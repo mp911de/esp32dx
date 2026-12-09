@@ -164,9 +164,6 @@ It is slimmed down to what this project needs, with a neat user experience.
 |Chip revision
 |ESP-IDF 6.1 builds for revisions below 3.0 or from 3.0 on, never both. The firmware targets below 3.0, which caps the CPU at 360 MHz. The first flash shows the real revision.
 
-|Soak duration
-|Mark decides how long the system runs before "no crashes" counts.
-
 |Speed target
 |Mark decides whether one exists. The definition of done names none.
 

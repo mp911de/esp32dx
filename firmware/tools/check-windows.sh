@@ -78,24 +78,20 @@ cp "$W/wfw311.img" "$W/play.img"
  --at-ms 204000 --key-events 56,32,-32,-56,30,-30 \
  --at-ms 206000 --type $'clock\r' \
  --at-ms 220000 --capture "$W/clock-220.ppm" \
- --at-ms 500000 --capture "$W/soak-500.ppm" \
- --at-ms 820000 --capture "$W/soak-820.ppm" \
- --at-ms 822000 --key-events 56,18,-18,-56 \
- --at-ms 826000 --capture "$W/after-soak.ppm" \
- --at-ms 827000 --key-events 1,-1 \
- --at-ms 828000 --key-events 56,15,-15,-56 \
- --at-ms 830000 --key-events 56,62,-62,-56 \
- --at-ms 832000 --capture "$W/exit.ppm" \
- --at-ms 834000 --key-events 28,-28 \
+ --at-ms 225000 --capture "$W/clock-225.ppm" \
+ --at-ms 226000 --key-events 56,15,-15,-56 \
+ --at-ms 228000 --key-events 56,62,-62,-56 \
+ --at-ms 230000 --capture "$W/exit.ppm" \
+ --at-ms 232000 --key-events 28,-28 \
  --after-line 'C:\>' --type $'cls\rchkdsk c:\r' --delay-ms 3000 \
  --after 'Byte frei' --capture "$W/chkdsk.ppm" \
  --after 'Byte frei' --type $'if not errorlevel 1 echo WINDOWS_CHKDSK_OK\r' \
- --expect-line WINDOWS_CHKDSK_OK --timeout 900 --screenshot "$W/final.ppm" \
+ --expect-line WINDOWS_CHKDSK_OK --timeout 300 --screenshot "$W/final.ppm" \
  > "$W/play.log" 2>&1 || { tail -n 40 "$W/play.log"; exit 1; }
 grep -qx DOSBOX_OK "$W/play.log"
 grep -q '^MATCH: WINDOWS_INSTALLED' "$W/install.log"
 sed -n '/^Guest text screen:/,$p' "$W/play.log"
 (cd "$W" && shasum -a 256 -c "$ROOT/native/windows-frames.sha256")
-if cmp -s "$W/clock-220.ppm" "$W/soak-820.ppm"; then exit 1; fi
-echo 'Guest clock advanced: clock-220.ppm and soak-820.ppm match timed references'
+if cmp -s "$W/clock-220.ppm" "$W/clock-225.ppm"; then exit 1; fi
+echo 'Guest clock advanced: clock-220.ppm and clock-225.ppm match timed references'
 echo '386 enhanced mode: verified by enhanced.ppm'

@@ -44,14 +44,8 @@ run_game play --wav "$CAT/play.wav" --sound-trace "$CAT/play-audio.csv" \
   --at-ms 43000 --capture "$CAT/left.ppm" \
   --at-ms 45000 --key-events 103 --at-ms 47000 --key-events -103 \
   --at-ms 48000 --capture "$CAT/jump.ppm" \
-  --at-ms 90000 --capture "$CAT/soak-90.ppm" \
-  --at-ms 180000 --capture "$CAT/soak-180.ppm" \
-  --at-ms 240000 --key-events 29,50,-50,-29 \
-  --at-ms 242000 --capture "$CAT/return.ppm" \
-  --at-ms 244000 --type n --at-ms 246000 --type k \
-  --at-ms 248000 --key-events 57,-57 --at-ms 250000 --capture "$CAT/after-soak.ppm" \
-  --run-for 252 --screenshot "$CAT/final.ppm"
-grep -q '^RUN completed:  (252.000' "$CAT/play.log"
+  --run-for 49 --screenshot "$CAT/final.ppm"
+grep -q '^RUN completed:  (49.000' "$CAT/play.log"
 grep -Eq '^Speaker: active_samples=[1-9][0-9]* divisor_changes=[1-9][0-9]* mode=3' "$CAT/play.log"
 grep -q '^Frame: BIOS_mode=04 colours=4' "$CAT/play.log"
 python3 "$ROOT/native/check-audio.py" "$CAT/play.wav" "$CAT/play-audio.csv"

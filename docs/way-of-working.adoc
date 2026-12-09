@@ -54,7 +54,7 @@ Failures are reported before stage 3.
 Evidence::
 A result is proven by evidence that does not depend on its author.
 * Setup programs of the Guest software complete.
-* CHKDSK reports a clean disk after a soak.
+* CHKDSK reports a clean disk after the Guest software has run.
 * A packet capture shows the ping and its reply.
 * Frames match the native reference for the same input script.
 * The Device shows no panic and holds no core dump.

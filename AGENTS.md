@@ -19,7 +19,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | A Gate script calls presets, targets and the front end. It holds no inline program, hash, address or path into the owner's media. | Host check lint.gates |
 | Upstream code changes only through a patch file in `firmware/patches`, numbered per component, in mail format, with one `Gate:` trailer. | Host check lint.patches |
 | One function applies patches, exactly, with no fuzz and no offset. | Host check lint.patches, and the configure fails |
-| Each patch has a Gate that fails without it. | `firmware/tools/check-patches.sh` |
+| Each patch has a Gate that fails without it. | `firmware/tools/check-patches.sh --each`, for CI. Without `--each` it leaves out all patches in one build, which is the quick local check |
 | The firmware and the native Mac build compile the same tiny386 sources and features. | One list, `firmware/cmake/tiny386.cmake` |
 | Every Python and shell file of ours is linted. | Host checks lint.ruff and lint.shellcheck, by glob |
 | A build installs nothing. | Presets check-deps and build-deps |
