@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 20:00:00 +0000
+Subject: [PATCH] cmos: report installed extended memory in AT configuration bytes
+
+MS-DOS 6.22 Setup reads CMOS 17h/18h to decide whether to write
+HIMEM.SYS and DOS=HIGH. Its memory routine first checks that CMOS 17h
+is writable, restores its original byte, then combines 17h and 18h.
+The CPU check returns the 386-or-later class, but extended memory
+returns zero because cmos_init leaves both configuration bytes zero.
+The 30h/31h tested-memory bytes alone do not satisfy that check.
+
+Initialize the AT installed-memory bytes in KiB above 1 MiB, capped
+at 65535 KiB, the 16-bit field limit, as QEMU does. Leave the existing tested
+memory and above-16-MiB fields unchanged.
+
+Verification: check-dos.sh requires Setup's own generated CONFIG.SYS
+to contain HIMEM.SYS and DOS=HIGH. check-screen checks CMOS values
+below 1 MiB, at 16 MiB, and above the legacy limit.
+
+Gate: check-native.sh
+
+---
+ misc.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/misc.c b/misc.c
+--- a/misc.c
++++ b/misc.c
+@@ -153,6 +153,11 @@
+ 	c->data[12] = 0x00;
+ 	c->data[13] = 0x80;
+ 	if (mem_size >= 1024 * 1024) {
++		long extended_kb = (mem_size - 1024 * 1024) >> 10;
++		if (extended_kb > 65535)
++			extended_kb = 65535;
++		c->data[0x17] = extended_kb;
++		c->data[0x18] = extended_kb >> 8;
+ 		if (mem_size >= 64 * 1024 * 1024) {
+ 			mem_size -= 16 * 1024 * 1024;
+ 			c->data[0x35] = mem_size >> 24;
+-- 
+2.0.0

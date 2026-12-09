@@ -1,0 +1,7 @@
+brew "cmake"
+brew "ninja"
+brew "nasm"
+brew "i686-elf-gcc"
+brew "ruff"
+brew "shellcheck"
+brew "sdl2"

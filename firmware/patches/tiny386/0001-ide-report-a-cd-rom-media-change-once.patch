@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 12:00:00 +0000
+Subject: [PATCH] ide: report a CD-ROM media change once
+
+After ide_change_cd() every ATAPI packet command other than REQUEST
+SENSE and INQUIRY fails with CHECK CONDITION until the host sends
+REQUEST SENSE. FreeDOS CD-ROM drivers take the sense key from the ATA
+error register and never send REQUEST SENSE (UDVD2.ASM:990-1017,
+XCDROM.ASM:857-888 and UIDE.ASM:1535-1564 in the FreeDOS 1.4
+sources). A trace of UDVD2 after a change shows TEST UNIT READY and
+READ TOC, both failed, and no REQUEST SENSE. DOS then shows "drive
+not ready" on every access to the drive.
+
+SCSI-2 7.9: a pending unit attention fails one command with CHECK
+CONDITION. INQUIRY before that is performed and leaves it pending.
+REQUEST SENSE reports it and clears it. Any other command after the
+CHECK CONDITION is performed and clears the unit attention and its
+sense data.
+
+Keep the pending change only in cdrom_changed, which only
+ide_change_cd() sets, so an error from an unrelated command cannot
+overwrite it:
+- The first command other than REQUEST SENSE and INQUIRY gets CHECK
+  CONDITION with UNIT ATTENTION / MEDIUM MAY HAVE CHANGED.
+- REQUEST SENSE reports that sense data, also while the change is
+  still pending, and clears it.
+- Any other command clears unit attention sense data, key and ASC.
+- TEST UNIT READY no longer reports MEDIUM NOT PRESENT once. That
+  report came after the unit attention had been cleared and fired on
+  whichever TEST UNIT READY came next, however late.
+
+QEMU reports NOT READY / MEDIUM NOT PRESENT once and then UNIT
+ATTENTION once. That sequence was tried here: UDVD2 turns the NOT
+READY into "drive not ready, (A)bort, (R)etry, (F)ail" on the first
+DIR that reaches the drive after the change. QEMU also keeps the unit
+attention until REQUEST SENSE, as tiny386 does before this change.
+
+Verified on macOS with FreeDOS 1.4, UDVD2 and SHSUCDX: after a change
+DIR lists the new disc and no error appears. Register-level results
+after a change:
+  REQUEST SENSE 06/28, TEST UNIT READY good, REQUEST SENSE 00/00
+  TEST UNIT READY CHECK, REQUEST SENSE 06/28, TEST UNIT READY good
+  TEST UNIT READY CHECK, TEST UNIT READY good x2, REQUEST SENSE 00/00
+  TEST UNIT READY CHECK, INQUIRY good, REQUEST SENSE 00/00
+  INQUIRY good, TEST UNIT READY CHECK, REQUEST SENSE 06/28
+  two changes, TEST UNIT READY CHECK, REQUEST SENSE 06/28,
+  TEST UNIT READY good
+Gate: check-cdrom.sh
+
+---
+ ide.c | 32 ++++++++++++++++++++------------
+ 1 file changed, 20 insertions(+), 12 deletions(-)
+
+diff --git a/ide.c b/ide.c
+index 2f5423e6acb0..42c83d9032fd 100644
+--- a/ide.c
++++ b/ide.c
+@@ -1211,23 +1211,26 @@ static void ide_atapi_cmd(IDEState *s)
+         printf("\n");
+     }
+ #endif
+-    /* If there's a UNIT_ATTENTION condition pending, only
+-       REQUEST_SENSE and INQUIRY commands are allowed to complete. */
++    /* A media change fails the first command other than REQUEST_SENSE
++       and INQUIRY with UNIT_ATTENTION once. The sense data lasts until
++       the next command, and REQUEST_SENSE reports it. */
+     if (s->sense_key == SENSE_UNIT_ATTENTION &&
++        s->io_buffer[0] != GPCMD_REQUEST_SENSE) {
++        s->sense_key = SENSE_NONE;
++        s->asc = 0;
++    }
++    if (s->cdrom_changed &&
+         s->io_buffer[0] != GPCMD_REQUEST_SENSE &&
+         s->io_buffer[0] != GPCMD_INQUIRY) {
++        s->cdrom_changed = 0;
++        s->sense_key = SENSE_UNIT_ATTENTION;
++        s->asc = ASC_MEDIUM_MAY_HAVE_CHANGED;
+         ide_atapi_cmd_check_status(s);
+         return;
+     }
+     switch(s->io_buffer[0]) {
+     case GPCMD_TEST_UNIT_READY:
+-        if (!s->cdrom_changed) {
+-            ide_atapi_cmd_ok(s);
+-        } else {
+-            s->cdrom_changed = 0;
+-            ide_atapi_cmd_error(s, SENSE_NOT_READY,
+-                                ASC_MEDIUM_NOT_PRESENT);
+-        }
++        ide_atapi_cmd_ok(s);
+         break;
+     case GPCMD_MODE_SENSE_6:
+     case GPCMD_MODE_SENSE_10:
+@@ -1311,14 +1314,21 @@ static void ide_atapi_cmd(IDEState *s)
+         }
+         break;
+     case GPCMD_REQUEST_SENSE:
++        if (s->cdrom_changed) {
++            s->cdrom_changed = 0;
++            s->sense_key = SENSE_UNIT_ATTENTION;
++            s->asc = ASC_MEDIUM_MAY_HAVE_CHANGED;
++        }
+         max_len = packet[4];
+         memset(buf, 0, 18);
+         buf[0] = 0x70 | (1 << 7);
+         buf[2] = s->sense_key;
+         buf[7] = 10;
+         buf[12] = s->asc;
+-        if (s->sense_key == SENSE_UNIT_ATTENTION)
++        if (s->sense_key == SENSE_UNIT_ATTENTION) {
+             s->sense_key = SENSE_NONE;
++            s->asc = 0;
++        }
+         ide_atapi_cmd_reply(s, 18, max_len);
+         break;
+     case GPCMD_PREVENT_ALLOW_MEDIUM_REMOVAL:
+@@ -2425,8 +2435,6 @@ void ide_change_cd(IDEIFState *sif, int drive, const c
+     IDEState *s = sif->drives[drive];
+     if (s && s->drive_kind == IDE_CD) {
+         block_device_reinit(s->bs, filename);
+-        s->sense_key = SENSE_UNIT_ATTENTION;
+-        s->asc = ASC_MEDIUM_MAY_HAVE_CHANGED;
+         s->cdrom_changed = 1;
+         ide_set_irq(s);
+     }

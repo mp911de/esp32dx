@@ -59,6 +59,21 @@ A result is proven by evidence that does not depend on its author.
 * Frames match the native reference for the same input script.
 * The Device shows no panic and holds no core dump.
 
+== External components
+
+External code is used as a pinned upstream archive, named in the manifest `firmware/cmake/dependencies.json`.
+It is not copied into the repository and it is not edited in place.
+When upstream code has to change, the change is a patch file.
+
+* A patch is the last resort. First check whether our own code around the component solves the problem at its cause. A workaround that hides the problem does not count.
+* Patches live in `firmware/patches/<component>/`. The component name is its name in the manifest.
+* One patch per concern. A second concern is a second file, never a longer patch.
+* The file name carries the order and the concern: `0001-<what-it-fixes>.patch`. The build applies the patches in that order to a fresh copy of the archive, for the firmware and for the native Mac build alike.
+* A patch is in the mail format of `git format-patch`. Its message says what is wrong upstream, why, and how the fix was verified. It can be sent upstream as it is.
+* Each patch has a Gate that fails without it.
+* Every patch is meant to go upstream. When upstream has it, the pin moves forward and the patch is deleted.
+* A patch that no longer applies after a pin change fails the build. It is rebased or dropped, never applied loosely.
+
 == Stages
 
 [cols="1,6"]

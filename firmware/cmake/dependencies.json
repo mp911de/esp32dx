@@ -1,0 +1,110 @@
+{
+	"tiny386": {
+		"url": "https://codeload.github.com/hchunhui/tiny386/tar.gz/d74b3a708d84f8598ad92615762168eeb56cd6cc",
+		"file": "tiny386-d74b3a708d84f8598ad92615762168eeb56cd6cc.tar.gz",
+		"sha256": "c5ca020fe2f346ba60c5dbc742fcacd70c3468d64b4957b7f3fa769a12ae289e",
+		"license": "BSD-3-Clause"
+	},
+	"seabios": {
+		"url": "https://www.seabios.org/downloads/seabios-1.17.0.tar.gz",
+		"file": "seabios-1.17.0.tar.gz",
+		"sha256": "5159a35fac5c1579dd5d702001033c826ce45d30d3bd657ec1b2695455997712",
+		"license": "LGPL-3.0"
+	},
+	"test386": {
+		"url": "https://codeload.github.com/barotto/test386.asm/tar.gz/cfd052d1e64d5375dea5a681c1eadeed64ceda2c",
+		"file": "test386.asm-cfd052d1e64d5375dea5a681c1eadeed64ceda2c.tar.gz",
+		"sha256": "7e6658d5f3013a9b481fa12f7d497ec5db45e8015beabab41b6f7e46613e85aa",
+		"license": "GPL-3.0"
+	},
+	"freedos_cdrom": {
+		"url": "https://download.freedos.org/1.4/FD14-LiteUSB.zip",
+		"file": "FD14-LiteUSB.zip",
+		"sha256": "857dcd2ebf9d3d094320154db5fb5b830acba6fb98f981a95a0ca7ab3350338b",
+		"license": "Mixed FreeDOS distribution; UDVD2: Free w/sources; SHSUCDX: copyright reserved, free use program"
+	},
+	"freedos": {
+		"url": "https://download.freedos.org/1.4/FD14-FloppyEdition.zip",
+		"file": "FD14-FloppyEdition.zip",
+		"sha256": "45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a",
+		"license": "Mixed: open source licenses that differ per package"
+	},
+	"msdos_disk1": {
+		"local": "../../software/msdos-6.22-de",
+		"file": "Disk01.img",
+		"sha256": "c26713538be824bce64ae132d8b32d4566278303dd4f988bd92e63b18c6afb60",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"msdos_disk2": {
+		"local": "../../software/msdos-6.22-de",
+		"file": "Disk02.img",
+		"sha256": "4fc3fd26adfd90b227725296a1817ed4f22961e510309710e67d021843e88451",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"msdos_disk3": {
+		"local": "../../software/msdos-6.22-de",
+		"file": "Disk03.img",
+		"sha256": "54e64219667acf5f6bcefcb6bcc72cf3b14068e738c7a02e2ed3a7a6047c7fda",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"alleycat": {
+		"local": "../../software/alleycat",
+		"file": "cat.exe",
+		"sha256": "4979c8867826e08881d1d4bec95c95d6bc1ac70fd21050ccdb4f733a50d7bfdd",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk1": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk1.img",
+		"sha256": "ce6dfc78fbc9fec9c1c0c6081de904bf0183d44d1b644c1a25de637059670cbc",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk2": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk2.img",
+		"sha256": "7565906198082ecc6442facc4a8a88f8dd8757e3a6c91bc32a137d694a5a89a9",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk3": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk3.img",
+		"sha256": "9fff32854aee7e8a622a1a334fe43cd3007f6617d6be48fba66b8a28588bdb5d",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk4": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk4.img",
+		"sha256": "b2fd2dd31aab7d66c52b691c852247ba7e6c2e1a8f3a12d0b8ba7f9421c515f5",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk5": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk5.img",
+		"sha256": "f1e40f8fa6038ece683f564717246a44b784a56f8caba051531cd96f4b2204e8",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk6": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk6.img",
+		"sha256": "e88420e9369734ae478be549ebf97d03a4933f3ab29d40895699c6a85405b361",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk7": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk7.img",
+		"sha256": "a383aa47a8774b29327240e730847eaa4cb2abf117fd21aef111908d797e7eef",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk8": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk8.img",
+		"sha256": "6ce0c5813cb8856161e29f51cb1725dbe8bd41e497617102c3377ed6f2c2cb75",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	},
+	"mswfw_disk9": {
+		"local": "../../software/mswfw-3.11-de",
+		"file": "mswfw_3.11_de_disk9.img",
+		"sha256": "2a4c9aeaf26e50e86508eae640306231476dc4a4dc8fd4e2f3d6ced0f17d1a95",
+		"license": "Proprietary, owner-supplied media, no redistribution"
+	}
+}

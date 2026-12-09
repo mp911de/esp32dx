@@ -1,0 +1,121 @@
+cmake_minimum_required(VERSION 3.22)
+
+if(ESP386_DEPS_ONLY)
+    project(esp386dx-deps NONE)
+    add_custom_target(check-deps COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_SOURCE_DIR}/cmake/check-deps.cmake" VERBATIM)
+    find_program(BREW_EXECUTABLE brew)
+    add_custom_target(build-deps COMMAND "${BREW_EXECUTABLE}" bundle install --file "${CMAKE_SOURCE_DIR}/Brewfile"
+            USES_TERMINAL VERBATIM)
+    return()
+endif()
+
+if(ESP386_NATIVE)
+    project(esp386dx-native LANGUAGES C)
+    include(cmake/dependencies.cmake)
+    add_subdirectory(native)
+    return()
+endif()
+
+file(GLOB_RECURSE ESP386_FORMAT_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/main/*.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/main/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/main/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/main/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/components/*.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/components/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/components/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/components/*.hpp")
+
+if(NOT DEFINED ENV{IDF_PATH})
+    message(FATAL_ERROR "Activate ESP-IDF first: source ~/.espressif/tools/activate_idf_v6.1.sh")
+endif()
+
+if(ESP386_FORMAT_ONLY)
+    project(esp386dx-format NONE)
+    find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format REQUIRED)
+    add_custom_target(format COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file -i -- ${ESP386_FORMAT_SOURCES}
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" COMMENT "Formatting project sources" VERBATIM)
+    return()
+endif()
+
+set(version_file "${CMAKE_CURRENT_SOURCE_DIR}/version.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${version_file}")
+file(STRINGS "${version_file}" ESP386_VERSION)
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE ESP386_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE ESP386_CHANGES ERROR_QUIET)
+set(PROJECT_VER "${ESP386_VERSION}")
+if(ESP386_COMMIT)
+    string(APPEND PROJECT_VER "-${ESP386_COMMIT}")
+endif()
+if(ESP386_CHANGES)
+    string(APPEND PROJECT_VER "-dirty")
+endif()
+include(cmake/dependencies.cmake)
+esp386_dependency(tiny386)
+set(SDKCONFIG_DEFAULTS sdkconfig.defaults ${ESP386_BOARD_CONFIG} ${ESP386_MODE_CONFIG} ${ESP386_DEBUG_CONFIG})
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(DEPENDENCIES_LOCK dependencies.lock.${IDF_TARGET})
+idf_build_set_property(MINIMAL_BUILD ON)
+project(esp386dx)
+
+get_filename_component(ESP386_VARIANT "${CMAKE_BINARY_DIR}" NAME)
+idf_component_get_property(main_lib main COMPONENT_LIB)
+target_compile_definitions(${main_lib} PRIVATE "ESP386_VARIANT=\"${ESP386_VARIANT}\"")
+set(ESP386_IMAGES "${CMAKE_SOURCE_DIR}/build/images")
+add_custom_command(TARGET app POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${ESP386_IMAGES}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.bin"
+                "${ESP386_IMAGES}/${CMAKE_PROJECT_NAME}-${ESP386_VARIANT}-${PROJECT_VER}.bin"
+        VERBATIM)
+
+idf_build_get_property(python PYTHON)
+add_custom_target(flash-device
+        COMMAND "${python}" "$ENV{IDF_PATH}/tools/idf.py" -B "${CMAKE_BINARY_DIR}" monitor
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        DEPENDS flash USES_TERMINAL VERBATIM)
+
+if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "The firmware builds with the clang toolchain. Configure with a preset of CMakePresets.json.")
+endif()
+get_filename_component(compiler_directory "${CMAKE_C_COMPILER}" DIRECTORY)
+find_program(CLANG_TIDY_EXECUTABLE NAMES clang-tidy HINTS "${compiler_directory}" NO_DEFAULT_PATH)
+if(NOT CLANG_TIDY_EXECUTABLE)
+    message(FATAL_ERROR "No clang-tidy beside ${CMAKE_C_COMPILER}. Install the esp-clang of the ESP-IDF tools.")
+endif()
+find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format HINTS "${compiler_directory}" NO_DEFAULT_PATH REQUIRED)
+add_custom_target(format-check
+        COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file --dry-run --Werror ${ESP386_FORMAT_SOURCES}
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Checking C/C++ formatting"
+        VERBATIM)
+
+function(wait_for_format_check directory)
+    get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target ${targets})
+        get_target_property(type ${target} TYPE)
+        if(type MATCHES "^(STATIC_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$" OR target STREQUAL "bootloader")
+            add_dependencies(${target} format-check)
+        endif()
+    endforeach()
+    get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+    foreach(subdirectory ${subdirectories})
+        wait_for_format_check("${subdirectory}")
+    endforeach()
+endfunction()
+wait_for_format_check("${CMAKE_SOURCE_DIR}")
+
+execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-resource-dir OUTPUT_VARIABLE resource_directory
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+idf_build_get_property(components BUILD_COMPONENTS)
+foreach(component ${components})
+    idf_component_get_property(dir ${component} COMPONENT_DIR)
+    idf_component_get_property(lib ${component} COMPONENT_LIB)
+    get_target_property(type ${lib} TYPE)
+    if(dir MATCHES "^${CMAKE_SOURCE_DIR}/(main$|components/)" AND NOT type STREQUAL "INTERFACE_LIBRARY")
+        target_compile_options(${lib} PRIVATE -Wshadow "-resource-dir=${resource_directory}")
+        set_target_properties(${lib} PROPERTIES
+                C_CLANG_TIDY "${CLANG_TIDY_EXECUTABLE}" CXX_CLANG_TIDY "${CLANG_TIDY_EXECUTABLE}")
+    endif()
+endforeach()

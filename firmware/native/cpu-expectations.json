@@ -1,0 +1,868 @@
+{
+  "skips": [
+    {
+      "id": "v86-gate16",
+      "name": "V86 16-bit interrupt gate",
+      "reason": "POST 0x21, call_isr abort -206 on INT 0x2E",
+      "file": "src/test386.asm",
+      "start": "\tcall  switchToRing3V86_3\n\tBITS 16\n\tint 0x2E",
+      "end": "userV86ExitFuncRet_16bitinterrupts:",
+      "label": "native_skip_v86_gate16",
+      "post": "0x21"
+    },
+    {
+      "id": "tss-expanded",
+      "name": "POST 0x22 expanded TSS tests",
+      "reason": "128 KiB ROM enters the suite error loop during expanded TSS checks. Task-switching coverage is failing, not passed.",
+      "post": "0x22",
+      "file": "src/test386.asm",
+      "start": "\tpush cs\n\tcall nexthighbios",
+      "end": "\ttest386TSSend:",
+      "label": "native_skip_tss_expanded"
+    },
+    {
+      "id": "mov-segment",
+      "name": "POST 0x0B protected segment-register MOV tests",
+      "reason": "Missing privilege #GP; after skipping that subcase, CS-register subtests also stop with #UD. Remaining subcases are not labelled passed.",
+      "post": "0x0B",
+      "file": "src/test386.asm",
+      "start": "\ttestMovSegR_prot ds",
+      "end": "\tloadProtModeStack\n\tadvTestSegProt",
+      "label": "native_skip_mov_segment"
+    },
+    {
+      "id": "paging",
+      "name": "POST 0x11 page faults and PTE bits",
+      "reason": "The 128 KiB ROM stops in the suite error handler with exception 14 while testing paging. Remaining assertions in this block are skipped.",
+      "post": "0x11",
+      "file": "src/test386.asm",
+      "start": "\tsetProtModeIntGate EX_PF, PageFaultHandler",
+      "end": "\tmov ax, D1_SEG_PROT\n\tmov ds, ax",
+      "label": "native_skip_paging"
+    },
+    {
+      "id": "memory-faults",
+      "name": "POST 0x12 memory access faults",
+      "reason": "The 128 KiB ROM stops in the suite error handler with exception 13 while checking segment write/limit faults and LOCK legality. Remaining assertions in this block are skipped.",
+      "post": "0x12",
+      "file": "src/test386.asm",
+      "start": "\tmov ax, RO_SEG_PROT ; write protect DS",
+      "end": "\tmov ax, D1_SEG_PROT\n\tmov ds, ax",
+      "label": "native_skip_memory_faults"
+    },
+    {
+      "id": "enter",
+      "name": "POST 0x1A ENTER stack-frame tests",
+      "reason": "ENTER 2,1 with 16-bit operand/stack returns ESP=0x1fffc, expected 0x1fffa. Remaining ENTER assertions are skipped.",
+      "post": "0x1A",
+      "file": "src/test386.asm",
+      "start": "\ttestENTER16 1, 0,16",
+      "end": "\ttestCPL 0\n\tmov   ax, D1_SEG_PROT",
+      "label": "native_skip_enter"
+    },
+    {
+      "id": "verr-verw",
+      "name": "POST 0x1C VERR/VERW descriptor checks",
+      "reason": "The 128 KiB ROM stops in the suite error handler with exception 13 during VERR/VERW checks. Remaining descriptor assertions are skipped.",
+      "post": "0x1C",
+      "file": "src/test386.asm",
+      "start": "\ttestVERR NULL,0",
+      "end": "%include \"print_init.asm\"",
+      "label": "native_skip_verr_verw"
+    }
+  ],
+  "cases": [
+    {
+      "id": "probe-v86-gate16",
+      "skip_ids": [],
+      "outcome": "known_failure",
+      "test": "V86 16-bit interrupt gate",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21"
+          ],
+          "exit": -6,
+          "terminal": [
+            "abort: -206 ffffff32 cycle 798774",
+            "IP 00006684|AX 00000118|CX 000056d5|DX 00006682|BX 00000000|SP 00007fff|BP 0001fffc|SI 000000d0|DI 00000000|FL 00023246|CS f000|DS 2010|SS 1000|ES 3040|FS 5060|GS 7080|CR0 80000001|CR2 00000000|CR3 00001000|CPL 3|IOPL 3|CSBASE 000f0000/0000ffff|DSBASE 00020100/0000ffff|SSBASE 00010000/0000ffff|ESBASE 00030400/0000ffff|GSBASE 00070800/0000ffff   "
+          ],
+          "text_rows": 0
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21"
+          ],
+          "exit": -6,
+          "terminal": [
+            "abort: -206 ffffff32 cycle 798765",
+            "IP 00006684|AX 00000118|CX 000056d5|DX 00006682|BX 00000000|SP 00007fff|BP 0001fffc|SI 000000d0|DI 00000000|FL 00023246|CS f000|DS 2010|SS 1000|ES 3040|FS 5060|GS 7080|CR0 80000001|CR2 00000000|CR3 00001000|CPL 3|IOPL 3|CSBASE 000f0000/0000ffff|DSBASE 00020100/0000ffff|SSBASE 00010000/0000ffff|ESBASE 00030400/0000ffff|GSBASE 00070800/0000ffff   "
+          ],
+          "text_rows": 0
+        }
+      }
+    },
+    {
+      "id": "probe-tss-expanded",
+      "skip_ids": [
+        "v86-gate16"
+      ],
+      "outcome": "known_failure",
+      "test": "POST 0x22 expanded TSS tests",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22"
+          ],
+          "exit": 1,
+          "terminal": [
+            "FINAL post=0x22 halted=0 cs=0x00AB ip=0x0000FF5A exception=13 guest_us=60000256"
+          ],
+          "text_rows": 0
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22"
+          ],
+          "exit": 1,
+          "terminal": [
+            "FINAL post=0x22 halted=0 cs=0x00AB ip=0x000E082B exception=13 guest_us=60000256"
+          ],
+          "text_rows": 0
+        }
+      }
+    },
+    {
+      "id": "probe-mov-segment",
+      "skip_ids": [
+        "v86-gate16",
+        "tss-expanded"
+      ],
+      "outcome": "known_failure",
+      "test": "POST 0x0B protected segment-register MOV tests",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B"
+          ],
+          "exit": 1,
+          "terminal": [
+            "FINAL post=0x0B halted=0 cs=0x00AB ip=0x0000FF5E exception=13 guest_us=60000256"
+          ],
+          "text_rows": 0
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B"
+          ],
+          "exit": 1,
+          "terminal": [
+            "FINAL post=0x0B halted=0 cs=0x00AB ip=0x00002C2B exception=13 guest_us=60000256"
+          ],
+          "text_rows": 0
+        }
+      }
+    },
+    {
+      "id": "probe-paging",
+      "skip_ids": [
+        "v86-gate16",
+        "tss-expanded",
+        "mov-segment"
+      ],
+      "outcome": "known_failure",
+      "test": "POST 0x11 page faults and PTE bits",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x11 halted=1 cs=0x00D0 ip=0x0000FF65 exception=14 guest_us=163840"
+          ],
+          "text_rows": 0
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x11 halted=1 cs=0x00D0 ip=0x0000FF65 exception=14 guest_us=187392"
+          ],
+          "text_rows": 0
+        }
+      }
+    },
+    {
+      "id": "probe-memory-faults",
+      "skip_ids": [
+        "v86-gate16",
+        "tss-expanded",
+        "mov-segment",
+        "paging"
+      ],
+      "outcome": "known_failure",
+      "test": "POST 0x12 memory access faults",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x12 halted=1 cs=0x00D0 ip=0x0000FF69 exception=13 guest_us=162816"
+          ],
+          "text_rows": 0
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x12 halted=1 cs=0x00D0 ip=0x0000FF69 exception=13 guest_us=186368"
+          ],
+          "text_rows": 0
+        }
+      }
+    },
+    {
+      "id": "probe-enter",
+      "skip_ids": [
+        "v86-gate16",
+        "tss-expanded",
+        "mov-segment",
+        "paging",
+        "memory-faults"
+      ],
+      "outcome": "known_failure",
+      "test": "POST 0x1A ENTER stack-frame tests",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12",
+            "0x13",
+            "0x14",
+            "0x15",
+            "0x16",
+            "0x17",
+            "0x18",
+            "0x19",
+            "0x1A"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x1A halted=1 cs=0x00D0 ip=0x0000FF6D exception=5 guest_us=165888"
+          ],
+          "text_rows": 0
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12",
+            "0x13",
+            "0x14",
+            "0x15",
+            "0x16",
+            "0x17",
+            "0x18",
+            "0x19",
+            "0x1A"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x1A halted=1 cs=0x00D0 ip=0x0000FF6D exception=5 guest_us=188416"
+          ],
+          "text_rows": 0
+        }
+      }
+    },
+    {
+      "id": "probe-verr-verw",
+      "skip_ids": [
+        "v86-gate16",
+        "tss-expanded",
+        "mov-segment",
+        "paging",
+        "memory-faults",
+        "enter"
+      ],
+      "outcome": "known_failure",
+      "test": "POST 0x1C VERR/VERW descriptor checks",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12",
+            "0x13",
+            "0x14",
+            "0x15",
+            "0x16",
+            "0x17",
+            "0x18",
+            "0x19",
+            "0x1A",
+            "0x1B",
+            "0x1C"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x1C halted=1 cs=0x00D0 ip=0x0000FF75 exception=13 guest_us=165888"
+          ],
+          "text_rows": 0
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12",
+            "0x13",
+            "0x14",
+            "0x15",
+            "0x16",
+            "0x17",
+            "0x18",
+            "0x19",
+            "0x1A",
+            "0x1B",
+            "0x1C"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0x1C halted=1 cs=0x00D0 ip=0x0000FF75 exception=13 guest_us=188416"
+          ],
+          "text_rows": 0
+        }
+      }
+    },
+    {
+      "id": "continuation",
+      "skip_ids": [
+        "v86-gate16",
+        "tss-expanded",
+        "mov-segment",
+        "paging",
+        "memory-faults",
+        "enter",
+        "verr-verw"
+      ],
+      "outcome": "completed_with_skips",
+      "test": "All remaining POST blocks and arithmetic output",
+      "expected": {
+        "interpreter": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12",
+            "0x13",
+            "0x14",
+            "0x15",
+            "0x16",
+            "0x17",
+            "0x18",
+            "0x19",
+            "0x1A",
+            "0x1B",
+            "0x1C",
+            "0xE0",
+            "0xEE",
+            "0xFF"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0xFF halted=1 cs=0x00D0 ip=0x0000FF6C exception=0 guest_us=12703744"
+          ],
+          "text_rows": 44926,
+          "arithmetic": {
+            "reference_rows": 44926,
+            "actual_rows": 44926,
+            "groups": {
+              "00": 81,
+              "01": 1053,
+              "02": 81,
+              "03": 1053,
+              "04": 9,
+              "05": 45,
+              "08": 49,
+              "09": 637,
+              "0A": 49,
+              "0B": 637,
+              "0C": 7,
+              "0D": 35,
+              "0FA4": 495,
+              "0FA5": 495,
+              "0FAC": 495,
+              "0FAD": 495,
+              "0FAF": 1872,
+              "10": 81,
+              "11": 1053,
+              "12": 81,
+              "13": 1053,
+              "14": 9,
+              "15": 45,
+              "18": 81,
+              "19": 1053,
+              "1A": 81,
+              "1B": 1053,
+              "1C": 9,
+              "1D": 45,
+              "20": 49,
+              "21": 637,
+              "22": 49,
+              "23": 637,
+              "24": 7,
+              "25": 35,
+              "28": 81,
+              "29": 1053,
+              "2A": 81,
+              "2B": 1053,
+              "2C": 9,
+              "2D": 45,
+              "30": 49,
+              "31": 637,
+              "32": 49,
+              "33": 637,
+              "34": 7,
+              "35": 35,
+              "38": 49,
+              "39": 637,
+              "3A": 49,
+              "3B": 637,
+              "3C": 7,
+              "3D": 35,
+              "40": 45,
+              "41": 45,
+              "42": 45,
+              "43": 45,
+              "44": 45,
+              "45": 45,
+              "46": 45,
+              "47": 45,
+              "48": 45,
+              "49": 45,
+              "4A": 45,
+              "4B": 45,
+              "4C": 45,
+              "4D": 45,
+              "4E": 45,
+              "4F": 45,
+              "69": 1872,
+              "6B": 3744,
+              "80": 64,
+              "81": 320,
+              "83": 320,
+              "84": 49,
+              "85": 637,
+              "98": 27,
+              "99": 45,
+              "A8": 7,
+              "A9": 35,
+              "C0": 144,
+              "C1": 1665,
+              "D0": 63,
+              "D1": 315,
+              "D2": 252,
+              "D3": 3465,
+              "F6": 887,
+              "F7": 11347,
+              "FE": 18,
+              "FF": 90,
+              "aaa": 8,
+              "aad": 1,
+              "aam": 1,
+              "aas": 8,
+              "daa": 13,
+              "das": 13
+            },
+            "differences": {},
+            "first_differences": {}
+          }
+        },
+        "fast": {
+          "posts": [
+            "0x00",
+            "0x01",
+            "0x02",
+            "0x03",
+            "0x04",
+            "0x05",
+            "0x06",
+            "0x08",
+            "0x09",
+            "0x20",
+            "0x21",
+            "0x22",
+            "0x0B",
+            "0x0C",
+            "0x0D",
+            "0x0E",
+            "0x0F",
+            "0x10",
+            "0x11",
+            "0x12",
+            "0x13",
+            "0x14",
+            "0x15",
+            "0x16",
+            "0x17",
+            "0x18",
+            "0x19",
+            "0x1A",
+            "0x1B",
+            "0x1C",
+            "0xE0",
+            "0xEE",
+            "0xFF"
+          ],
+          "exit": 0,
+          "terminal": [
+            "FINAL post=0xFF halted=1 cs=0x00D0 ip=0x0000FF6C exception=0 guest_us=12910592"
+          ],
+          "text_rows": 44926,
+          "arithmetic": {
+            "reference_rows": 44926,
+            "actual_rows": 44926,
+            "groups": {
+              "00": 81,
+              "01": 1053,
+              "02": 81,
+              "03": 1053,
+              "04": 9,
+              "05": 45,
+              "08": 49,
+              "09": 637,
+              "0A": 49,
+              "0B": 637,
+              "0C": 7,
+              "0D": 35,
+              "0FA4": 495,
+              "0FA5": 495,
+              "0FAC": 495,
+              "0FAD": 495,
+              "0FAF": 1872,
+              "10": 81,
+              "11": 1053,
+              "12": 81,
+              "13": 1053,
+              "14": 9,
+              "15": 45,
+              "18": 81,
+              "19": 1053,
+              "1A": 81,
+              "1B": 1053,
+              "1C": 9,
+              "1D": 45,
+              "20": 49,
+              "21": 637,
+              "22": 49,
+              "23": 637,
+              "24": 7,
+              "25": 35,
+              "28": 81,
+              "29": 1053,
+              "2A": 81,
+              "2B": 1053,
+              "2C": 9,
+              "2D": 45,
+              "30": 49,
+              "31": 637,
+              "32": 49,
+              "33": 637,
+              "34": 7,
+              "35": 35,
+              "38": 49,
+              "39": 637,
+              "3A": 49,
+              "3B": 637,
+              "3C": 7,
+              "3D": 35,
+              "40": 45,
+              "41": 45,
+              "42": 45,
+              "43": 45,
+              "44": 45,
+              "45": 45,
+              "46": 45,
+              "47": 45,
+              "48": 45,
+              "49": 45,
+              "4A": 45,
+              "4B": 45,
+              "4C": 45,
+              "4D": 45,
+              "4E": 45,
+              "4F": 45,
+              "69": 1872,
+              "6B": 3744,
+              "80": 64,
+              "81": 320,
+              "83": 320,
+              "84": 49,
+              "85": 637,
+              "98": 27,
+              "99": 45,
+              "A8": 7,
+              "A9": 35,
+              "C0": 144,
+              "C1": 1665,
+              "D0": 63,
+              "D1": 315,
+              "D2": 252,
+              "D3": 3465,
+              "F6": 887,
+              "F7": 11347,
+              "FE": 18,
+              "FF": 90,
+              "aaa": 8,
+              "aad": 1,
+              "aam": 1,
+              "aas": 8,
+              "daa": 13,
+              "das": 13
+            },
+            "differences": {},
+            "first_differences": {}
+          }
+        }
+      }
+    }
+  ],
+  "disabled_tests": [
+    {
+      "post": "0xE0",
+      "name": "Undefined behaviour",
+      "reason": "TEST_UNDEF=0. CPU_FAMILY=3. Undefined flags are outside the defined-behaviour comparison."
+    }
+  ]
+}
