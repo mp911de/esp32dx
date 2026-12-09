@@ -1,0 +1,40 @@
+= Definition of done
+
+The project is done when every item below holds on the Device.
+Terms are defined in link:../GLOSSARY.md[GLOSSARY.md].
+
+== Guest software
+
+All four run on the Guest.
+
+* MS-DOS 6.22
+* Windows for Workgroups 3.11
+* Alley Cat
+* Soko-Ban
+
+== Conditions
+
+* No crashes and no segfaults, in the firmware and in the Guest.
+* Video works.
+* Mouse works.
+* Keyboard works.
+* Windows pings `1.1.1.1` and receives a response.
+
+== Proof
+
+The Lead checks the system against this document and presents videos to Mark.
+
+* MS-DOS running
+* The Windows installation
+* Alley Cat, first level
+* Soko-Ban, first level
+
+A video may be a screen recording.
+Sound is included where possible.
+
+== Stretch goals
+
+These do not block done.
+
+* Maniac Mansion is playable.
+* The Secret of Monkey Island is playable.

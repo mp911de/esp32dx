@@ -1,0 +1,153 @@
+= Requirements
+
+What the system has to do.
+Terms are defined in link:../GLOSSARY.md[GLOSSARY.md].
+The goal is in link:definition-of-done.adoc[definition-of-done.adoc].
+
+== Platform
+
+* The Device is an Olimex ESP32-P4-PC.
+* The firmware uses every P4 accelerator that is useful.
+* Wi-Fi and Bluetooth Classic come from an Olimex ESP32-POE-ISO module connected over SDIO. Mark supplies it later.
+
+== Guest
+
+* The Guest is an 80386 PC.
+* The emulator core is tiny386, used as an unmodified upstream component. The firmware around it is our own. This strategy is adjusted if it hits obstacles.
+* It runs MS-DOS 6.22 and Windows for Workgroups 3.11.
+* It offers 8 bpp and 16 bpp video modes.
+* It has Sound Blaster and AdLib sound and a PC speaker.
+
+== Display
+
+* Two outputs are supported: the 10.1 inch Raspberry Pi Touch Display 2 over DSI at 30 Hz, and HDMI.
+* The firmware detects at startup which output is connected.
+* The panel image is rotated by 90°, not 270°.
+* The panel driver uses the Raspberry Pi kernel driver code, which is GPL-2.0. That is allowed because nothing ships. It is revisited before the firmware is distributed.
+* Low resolutions are pixel-doubled. 640×480 becomes 1280×960.
+* 800×600 and 1024×768 render at native size, centered, with black bars left and right.
+
+== Input
+
+All sources feed the PS/2 bridge.
+
+* One USB keyboard and one USB mouse.
+* A Bluetooth keyboard and a Bluetooth mouse, as an alternative to USB.
+* Keyboard and mouse input submitted through the Service interface.
+
+== Storage
+
+* The hard disk of the Guest is a Disk image on a normally formatted SD card.
+* Disk images have selectable file names. Several versions of a hard disk exist side by side, for backup and similar uses.
+* The Virtual console is the entry point for all Disk image and Exchange disc operations.
+* The Virtual console initializes a Disk image. The result is a blank image of a chosen size. The Guest partitions and formats it, as DOS Setup does with a new hard disk.
+* The Virtual console selects the Active image.
+* A new selection applies when the Guest restarts. There is no hot swap.
+* One synchronized I/O path, guarded by a mutex, carries all storage access. The Guest and the File explorer both respect it, so they cannot corrupt each other's data.
+* USB sticks run at full speed, about 1 MB/s. That is accepted.
+* New peripherals may follow, such as a floppy drive emulated through USB sticks.
+
+== File exchange
+
+* The File explorer writes into a Disk image only while the Guest is stopped, or when the image is not the Active image.
+* While the Guest runs, the File explorer reads the Active image and never writes to it. A file the Guest has just written may lag or be incomplete until DOS has flushed it.
+* The Guest has a CD-ROM drive.
+* Files reach a running Guest on an Exchange disc. The File explorer builds it from a folder as an ISO 9660 image and inserts it. The Guest sees a disc change and reads the disc again.
+* An uploaded ISO image is inserted the same way.
+* Files leave a running Guest through the read-only view of the Active image.
+
+== Network
+
+* The Guest network runs over the onboard Ethernet port with its own MAC address.
+* Wi-Fi carries the Service interface only.
+
+== Service interface
+
+The Service interface is what the Lead and the agents test against.
+
+Wi-Fi setup::
+The Device first hosts its own Wi-Fi network.
+That network allows configuring Mark's Wi-Fi.
+Once configured, the Device joins Mark's Wi-Fi and serves the HTTP API there.
+Until the Wi-Fi module is available, the Service interface is served over Ethernet.
+
+HTTP API::
+* Everything the Virtual console needs.
+* WebSocket streams for keyboard, mouse and debug events.
+* A screen capture endpoint that returns one frame of the Guest screen as a JPEG, encoded by the hardware JPEG codec of the P4. It is the cheap check: no sound, no motion.
+* A live stream of the Guest screen, encoded by the hardware H.264 encoder of the P4, together with the Guest sound. The Remote desktop shows it. A recorder saves it as the proof videos.
+* Endpoints to submit mouse and keyboard input.
+
+Virtual console::
+The Virtual console has two tabs.
+The first tab holds the Remote desktop and the Debug console.
+The second tab holds the File explorer.
+
+Remote desktop::
+Shows the screen of the Guest and sends keyboard and mouse input to it.
+
+Debug console view::
+A terminal that mirrors the Debug console on the USB port.
+
+File explorer::
+Uploads and downloads files, in the manner of Windows Explorer.
+It can zip and unzip.
+It is slimmed down to what this project needs, with a neat user experience.
+
+== Debug console
+
+* The Debug console runs on the default USB port, the one used for flashing the firmware.
+* The Debug console uses linenoise, as in the airgrep firmware.
+* Service commands are always present: `reboot`, `uptime`, `status`.
+* Commands exist to un-brick the Device.
+* Device tests run directly from the Debug console while their task is open.
+* The Debug console stays clean and tidy.
+
+== Build and tooling
+
+* The build is CMake-based, set up like airgrep.
+* Lint rules and formatting follow airgrep.
+* Verification is split into focused scripts.
+* Building and deploying the firmware is convenient.
+
+== Stretch goals
+
+* Touch input on the panel acts as mouse input.
+* Maniac Mansion and The Secret of Monkey Island are playable.
+
+== Open points
+
+[cols="2,3"]
+|===
+|Point |State
+
+|Panel on two DSI lanes
+|Unproven. The Raspberry Pi driver uses four lanes. A bench spike in stage 1 decides.
+
+|HDMI resolution
+|Not chosen. 1280×1024 fits the scaling rules and is unproven on the P4.
+
+|USB keyboard and mouse behind the onboard hub
+|Needs the USB port in full-speed-only mode. Bench check in stage 1.
+
+|ESP32-POE-ISO as SDIO Wi-Fi module
+|Wiring and Bluetooth Classic input through it are unverified.
+
+|H.264 stream in the browser
+|The encoder is baseline H.264, up to 1080p at 30 fps, and takes RGB565 input. Playback in the browser and the reachable frame rate are unverified. A prototype in stage 2 decides.
+
+|PSRAM bandwidth
+|The display framebuffer and the Guest RAM share the PSRAM. The load is unmeasured. A measurement in stage 1 decides.
+
+|tiny386 as an unmodified component
+|Unproven, including its CD-ROM disc change. A native Mac build in stage 1 decides.
+
+|Soak duration
+|Mark decides how long the system runs before "no crashes" counts.
+
+|Speed target
+|Mark decides whether one exists. The definition of done names none.
+
+|Game versions
+|Mark decides which versions of the games count.
+|===

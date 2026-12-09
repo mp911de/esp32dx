@@ -1,0 +1,88 @@
+= Way of working
+
+How the project is run.
+Terms are defined in link:../GLOSSARY.md[GLOSSARY.md].
+
+== Roles
+
+[cols="1,3"]
+|===
+|Role |Responsibility
+
+|Mark
+|Owner. Decides. Supplies hardware and the Guest software: MS-DOS, Windows for Workgroups and the games.
+
+|Lead
+|Claude, the project lead. Plans, cuts work into steps, delegates, oversees and validates the Gates before calling work done.
+
+|Team
+|Claude Opus and Codex `gpt-6.1-sol` at medium effort. They implement and they review.
+|===
+
+The Lead delegates everything except one area.
+The Lead designs and builds the Wi-Fi setup, the HTTP server and the Virtual console itself.
+
+== Rules
+
+* Invent as little as possible. Reuse what exists.
+* No single verification script that does everything. Each Gate is focused.
+* Building and deploying the firmware is convenient.
+* The Team works. The Lead validates the Gates before work counts as done.
+* A Device test lives only as long as its task. Its code and its Debug console command are removed when the task is done.
+* Mark supplies the Guest software over time. Missing software is the only reason to stop in stage 5.
+
+== Method
+
+This is the result of stage 0.
+
+Raw material::
+Work from the board schematic Rev D, the P4 reference manual and the errata for the chip revision read from the Device, tiny386 at a pinned commit, and the original media Mark supplies.
+
+Experiment before assumption::
+A choice that an experiment can settle is settled by a prototype.
+The recommendation follows from what was observed.
+The open points in link:requirements.adoc[requirements.adoc] are settled this way before anything depends on them.
+
+Mac first::
+Guest behaviour is developed on a native Mac build of the same emulator core.
+The Device is used for hardware questions.
+
+CPU core::
+A public 386 CPU test suite runs against the core.
+Failures are reported before stage 3.
+
+Evidence::
+A result is proven by evidence that does not depend on its author.
+* Setup programs of the Guest software complete.
+* CHKDSK reports a clean disk after a soak.
+* A packet capture shows the ping and its reply.
+* Frames match the native reference for the same input script.
+* The Device shows no panic and holds no core dump.
+
+== Stages
+
+[cols="1,6"]
+|===
+|Stage |Content
+
+|0
+|Sharpen the plan with `pstack:sharpen`.
+
+|1
+|Set up the project. Set up the first Gates with `pstack:create-verification-skill`.
+
+|2
+|Build the Wi-Fi and HTML parts. Show them to Mark in a dummy application, so he learns the look and feel. Prove that the intended actions reach the system.
+
+|3
+|Build the 386 emulator and everything that belongs to it. The Lead creates a plan and cuts it into steps that several agents work on in parallel.
+
+|4
+|Build verification. Reuse the existing checks. Add a deterministic way to exercise the real application: a remote test suite that verifies the build meets the goals.
+
+|5
+|Flash. The Lead runs the verifications and identifies what is missing for the link:definition-of-done.adoc[definition of done]. The Lead iterates with the Team and runs this loop autonomously until the goal is met.
+
+|6
+|Prove the system works against the link:definition-of-done.adoc[definition of done] and present the videos.
+|===
