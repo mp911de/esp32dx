@@ -1,0 +1,57 @@
+{
+ "version": 6,
+ "configurePresets": [
+  {
+   "name": "poe-iso",
+   "displayName": "Radio module firmware for the Olimex ESP32-POE-ISO",
+   "generator": "Ninja",
+   "binaryDir": "${sourceDir}/../firmware/build/radio",
+   "cacheVariables": {
+    "IDF_TARGET": "esp32",
+    "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
+    "SDKCONFIG": "${sourceDir}/../firmware/build/radio/sdkconfig"
+   }
+  }
+ ],
+ "buildPresets": [
+  {
+   "name": "poe-iso",
+   "configurePreset": "poe-iso"
+  },
+  {
+   "name": "poe-iso-flash",
+   "configurePreset": "poe-iso",
+   "targets": [
+    "flash-device"
+   ]
+  }
+ ],
+ "workflowPresets": [
+  {
+   "name": "poe-iso",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "poe-iso"
+    },
+    {
+     "type": "build",
+     "name": "poe-iso"
+    }
+   ]
+  },
+  {
+   "name": "poe-iso-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "poe-iso"
+    },
+    {
+     "type": "build",
+     "name": "poe-iso-flash"
+    }
+   ]
+  }
+ ]
+}
