@@ -1,0 +1,35 @@
+#include <windows.h>
+#include "claude.h"
+
+ClaudeIcon ICON claude.ico
+
+ClaudeMenu MENU
+BEGIN
+	POPUP "&Chat"
+	BEGIN
+		MENUITEM "&Neu\tStrg+N", ID_NEW
+		MENUITEM "&Senden\tEingabe", ID_SEND
+		MENUITEM SEPARATOR
+		MENUITEM "&Beenden\tAlt+F4", ID_EXIT
+	END
+	POPUP "&Bearbeiten"
+	BEGIN
+		MENUITEM "&Ausschneiden\tStrg+X", ID_CUT
+		MENUITEM "&Kopieren\tStrg+C", ID_COPY
+		MENUITEM "&Einf\374gen\tStrg+V", ID_PASTE
+		MENUITEM SEPARATOR
+		MENUITEM "&Chat kopieren", ID_COPY_CHAT
+	END
+	POPUP "&Hilfe"
+	BEGIN
+		MENUITEM "&Info \374ber Claude...", ID_ABOUT
+	END
+END
+
+ClaudeKeys ACCELERATORS
+BEGIN
+	"N", ID_NEW, VIRTKEY, CONTROL
+	"N", ID_NEW, VIRTKEY, ALT
+	"S", ID_SEND, VIRTKEY, ALT
+	"L", ID_FOCUS_LIST, VIRTKEY, ALT
+END
