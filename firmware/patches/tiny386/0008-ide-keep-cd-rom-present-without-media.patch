@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 22:00:00 +0000
+Subject: [PATCH] ide: keep a CD-ROM drive present without media
+
+An ATAPI CD-ROM drive needs to identify itself while its tray is empty.
+The file backend currently requires a filename at construction and during
+media changes, so an empty drive cannot be attached and eject attempts
+fopen(NULL). The application cannot create the opaque IDE drive itself.
+
+Allow a NULL filename only for a read-only backend, representing absent
+media with no file and zero sectors. Eject closes the previous image and
+returns that backend to the same state. Open and measure the replacement
+before releasing the old image. Return failure without raising unit
+attention if the image cannot supply even one CD sector.
+
+Verified by storage-cdrom-test through the real ATAPI registers: identify
+an initially empty removable CD-ROM, check no-medium sense, insert an ISO,
+read its capacity and ISO9660 descriptor, eject and release its file lease,
+then reinsert and read it again.
+Gate: check-startup.sh
+
+---
+
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -2065,8 +2065,8 @@
+ {
+     BlockDevice *bs;
+     BlockDeviceFile *bf;
+-    int64_t file_size;
+-    FILE *f;
++    int64_t file_size = 0;
++    FILE *f = NULL;
+     const char *mode_str;
+ 
+     if (mode == BF_MODE_RW) {
+@@ -2075,20 +2075,24 @@
+         mode_str = "rb";
+     }
+     
+-    f = fopen(filename, mode_str);
+-    if (!f) {
+-        perror(filename);
+-        exit(1);
+-    }
+-    char buf[8];
+     int start_offset = 0;
+-    if (mode == BF_MODE_RO || mode == BF_MODE_RW) {
+-        fread(buf, 1, 8, f);
+-        if (memcmp(buf, ide_magic, 8) == 0)
+-            start_offset = 1024;
+-    }
+-    fseeko(f, 0, SEEK_END);
+-    file_size = ftello(f) - start_offset;
++    if (filename) {
++        f = fopen(filename, mode_str);
++        if (!f) {
++            perror(filename);
++            exit(1);
++        }
++        char buf[8];
++        if (mode == BF_MODE_RO || mode == BF_MODE_RW) {
++            fread(buf, 1, 8, f);
++            if (memcmp(buf, ide_magic, 8) == 0)
++                start_offset = 1024;
++        }
++        fseeko(f, 0, SEEK_END);
++        file_size = ftello(f) - start_offset;
++    } else {
++        assert(mode == BF_MODE_RO);
++    }
+ 
+     bs = pcmalloc(sizeof(*bs));
+     bf = pcmalloc(sizeof(*bf));
+@@ -2296,6 +2300,7 @@
+ static int __ciso_open(BlockDeviceCISO *handle, const char *path)
+ {
+     memset(handle, 0, sizeof(*handle));
++    if (!path) return 1;
+     FILE *fp = fopen(path, "rb");
+     if (!fp) return 0;
+ 
+@@ -2389,55 +2394,58 @@
+     return 0;
+ }
+ 
+-static void block_device_reinit(BlockDevice *bs, const char *filename)
++static int block_device_reinit(BlockDevice *bs, const char *filename)
+ {
+ #ifdef IDE_ENABLE_CISO
+     if (bs->get_sector_count == ciso_get_sector_count) {
+         BlockDeviceCISO *bf = bs->opaque;
++        BlockDeviceCISO next;
++        if (!__ciso_open(&next, filename))
++            return -1;
++        if (filename && next.nb_sectors < 4) {
++            __ciso_close(&next);
++            return -1;
++        }
+         __ciso_close(bf);
+-        __ciso_open(bf, filename);
+-        return;
+-    }
+-#endif
+-    if (bs->get_sector_count != bf_get_sector_count) {
+-        fprintf(stderr, "block_device_reinit: not supported device\n");
+-        return;
+-    }
++        *bf = next;
++        return 0;
++    }
++#endif
++    if (bs->get_sector_count != bf_get_sector_count)
++        return -1;
+     BlockDeviceFile *bf = bs->opaque;
+-
+-    if (bf->mode != BF_MODE_RO || bs->get_chs) {
+-        fprintf(stderr, "block_device_reinit: not supported device mode\n");
+-        return;
+-    }
+-
+-    int64_t file_size;
+-    FILE *f;
+-    const char *mode_str = "rb";
+-
+-    f = fopen(filename, mode_str);
+-    if (!f) {
+-        fprintf(stderr, "block_device_reinit: open failed: %s\n", filename);
+-        return;
+-    }
+-
+-    fseeko(f, 0, SEEK_END);
+-    file_size = ftello(f);
+-
+-    bf->nb_sectors = file_size / 512;
++    if (bf->mode != BF_MODE_RO || bs->get_chs)
++        return -1;
++
++    FILE *f = NULL;
++    int64_t file_size = 0;
++    if (filename) {
++        f = fopen(filename, "rb");
++        if (!f)
++            return -1;
++        if (fseeko(f, 0, SEEK_END) != 0 || (file_size = ftello(f)) < 2048) {
++            fclose(f);
++            return -1;
++        }
++    }
+     if (bf->f)
+         fclose(bf->f);
+     bf->f = f;
++    bf->nb_sectors = file_size / SECTOR_SIZE;
+     bf->start_offset = 0;
+-}
+-
+-void ide_change_cd(IDEIFState *sif, int drive, const char *filename)
+-{
++    return 0;
++}
++
++int ide_change_cd(IDEIFState *sif, int drive, const char *filename)
++{
++    if (drive < 0 || drive > 1)
++        return -1;
+     IDEState *s = sif->drives[drive];
+-    if (s && s->drive_kind == IDE_CD) {
+-        block_device_reinit(s->bs, filename);
+-        s->cdrom_changed = 1;
+-        ide_set_irq(s);
+-    }
++    if (!s || s->drive_kind != IDE_CD || block_device_reinit(s->bs, filename))
++        return -1;
++    s->cdrom_changed = 1;
++    ide_set_irq(s);
++    return 0;
+ }
+ 
+ PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn)
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -31,7 +31,7 @@
+ IDEIFState *ide_allocate(int irq, void *pic, void (*set_irq)(void *pic, int irq, int level));
+ int ide_attach(IDEIFState *s, int drive, const char *filename);
+ int ide_attach_cd(IDEIFState *s, int drive, const char *filename);
+-void ide_change_cd(IDEIFState *sif, int drive, const char *filename);
++int ide_change_cd(IDEIFState *sif, int drive, const char *filename);
+ 
+ void ide_data_writew(void *opaque, uint32_t val);
+ uint32_t ide_data_readw(void *opaque);

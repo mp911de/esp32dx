@@ -1,1 +1,141 @@
-# ESP386DX Emulator 
+= ESP386DX Emulator
+
+image::docs/images/logo.svg[esp386dx,342]
+
+Back to 1993.
+
+== Set up the build tools
+
+The build runs on macOS.
+
+Requirements:
+
+* Homebrew
+* ESP-IDF 6.1.
+
+Run each command block from the repository root.
+
+. Install the Homebrew tools.
++
+[source,sh]
+----
+brew bundle install --file firmware/Brewfile
+eim install
+----
+. Check that no tool is missing.
++
+[source,sh]
+----
+cmake --workflow --preset check-deps
+----
+
+Run `cmake --workflow --list-presets` to see all workflows.
+The firmware and radio workflows load the ESP-IDF environment automatically.
+
+== Operate the Device with edx
+
+Use the address on the Pre-boot screen.
+Run `edx/edx --help` for the link:edx/[command-line utility].
+
+[source,sh]
+----
+export EDX_TARGET=HOST:PORT
+edx/edx status
+edx/edx hdd list
+edx/edx kvm screenshot -o screen.jpg
+----
+
+== Build Claude for Windows 3.11
+
+[source,sh]
+----
+cmake --workflow --preset claude-win311
+----
+
+The build writes `CLAUDE.EXE` and `CLAUDE.INI` to `claude-win311/build/`.
+Copy both files to the same directory in Windows 3.11.
+
+== Build and flash the Device firmware
+
+The Device is the Olimex https://www.olimex.com/Products/IoT/ESP32-P4/ESP32-P4-PC/open-source-hardware[ESP32-P4-PC].
+
+. Connect the USB-C port of the Device to the Mac.
+. Build the firmware, flash it, and open the Debug console.
++
+[source,sh]
+----
+cmake --workflow --preset p4pc-flash
+----
+. Press `Ctrl+A`, then `Ctrl+X` to leave the Debug console.
+
+Choose the preset by the hardware you have.
+
+[cols="1,3"]
+|===
+|Preset |Firmware
+
+|`p4pc-flash`
+|The Device without the Radio module. The Service interface is served over Ethernet.
+
+|`p4pc+radio-flash`
+|The Device with the Radio module, for Wi-Fi and Bluetooth.
+|===
+
+To build without a board, drop `-flash` from the preset name.
+The build writes the image to `firmware/build/images`.
+
+When more than one board is on USB, name the port of the board that you flash.
+
+[source,sh]
+----
+ls /dev/cu.*
+ESPPORT=/dev/cu.usbmodem101 cmake --workflow --preset p4pc-flash
+----
+
+== Flash the Radio module
+
+The Radio module is the https://www.olimex.com/Products/IoT/ESP32/ESP32-POE-ISO/open-source-hardware[Olimex ESP32-POE-ISO].
+It gives the Device Wi-Fi and Bluetooth.
+It runs the stock `esp_hosted` firmware from Espressif, which the project in `radio/` configures and builds.
+
+Flash the Radio module before you wire it to the Device.
+
+. Take the microSD card out of the Radio module.
+The card slot shares its pins with the link to the Device.
+. Connect the micro-USB port of the Radio module to the Mac.
+. Build the firmware, flash it, and open the log.
++
+[source,sh]
+----
+cmake --workflow --preset poe-iso-flash
+----
+. Press `Ctrl+]` to leave the log.
+. Unplug the USB cable of the Radio module.
+
+== Wire the Radio module to the Device
+
+The two boards connect from `UEXT1` to `UEXT1` using 7 links.
+The Device powers the Radio module, so the USB cable of the Radio module stays unplugged.
+
+image::docs/images/radio-wiring.svg[Wiring between UEXT1 of the Device and UEXT1 of the Radio module]
+
+[cols="1,1,2,1,1"]
+|===
+|Device pin |Device GPIO |Signal |Radio module pin |Radio module GPIO
+
+|1 |- |3.3 V |1 |-
+|2 |- |GND |2 |-
+|4 |GPIO38 |SDIO D1 |3 |GPIO4
+|7 |GPIO54 |SDIO CMD |7 |GPIO15
+|8 |GPIO53 |SDIO D0 |8 |GPIO2
+|9 |GPIO4 |SDIO CLK |9 |GPIO14
+|10 |GPIO5 |Reset |10 |GPIO5
+|===
+
+CAUTION: A straight UEXT1 ribbon cable does not work, because Device pin 4 goes to Radio module pin 3.
+
+. Unplug the USB cables of both boards.
+. Connect the seven wires.
+Keep the wires at 15 cm or shorter.
+. Connect the USB-C port of the Device to the Mac.
+The Device starts and powers the Radio module.

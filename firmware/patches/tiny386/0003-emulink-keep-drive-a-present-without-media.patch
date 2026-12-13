@@ -10,7 +10,7 @@ Advertise the existing first drive independently of its media.
 Verification: check-windows boots DOS without a floppy and inserts
 the installation media later. check-screen checks empty-drive detection.
 
-Gate: check-native.sh
+Gate: check-machine.sh
 
 ---
 diff --git a/misc.c b/misc.c

@@ -18,7 +18,7 @@ Verification: check-dos.sh requires Setup's own generated CONFIG.SYS
 to contain HIMEM.SYS and DOS=HIGH. check-screen checks CMOS values
 below 1 MiB, at 16 MiB, and above the legacy limit.
 
-Gate: check-native.sh
+Gate: check-machine.sh
 
 ---
  misc.c | 5 +++++

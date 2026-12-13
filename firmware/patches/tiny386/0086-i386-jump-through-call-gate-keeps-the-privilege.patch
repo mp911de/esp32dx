@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 13 Dec 2026 10:00:00 +0100
+Subject: [PATCH] i386: refuse a jump through a call gate to more privileged code
+
+A JMP through a call gate needs a nonconforming code segment with DPL
+equal to CPL and raises #GP with the code segment selector otherwise,
+before the present check of that segment (JMP, 230985 page 17-88). The
+CALL listing checks the DPL in the same place (page 17-42). The jump
+took the path to an inner ring: it loaded SS:ESP from the TSS and ran
+the inner code.
+
+Check the privilege of the code segment before its present bit, with
+DPL equal to CPL for a jump. Only a CALL reaches the inner ring path
+now, and it always pushes the frame.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -4948,10 +4948,11 @@
+ 
+ 		int newdpl = (neww2 >> 13) & 0x3;
+ 		int newp = (neww2 >> 15) & 1;
++		bool conforming = (neww2 >> 8) & 0x4;
++		if (newdpl > cpu->cpl || (isjmp && !conforming && newdpl != cpu->cpl))
++			THROW(EX_GP, newcs & ~0x3);
+ 		if (!newp) THROW(EX_NP, newcs & ~0x3);
+-		if (newdpl > cpu->cpl) THROW(EX_GP, newcs & ~0x3);
+ 
+-		bool conforming = (neww2 >> 8) & 0x4;
+ 		bool gate16 = (gt == 4);
+ 		if (gate16) newip &= 0xffff;
+ 		if (!conforming && newdpl < cpu->cpl) {
+@@ -4978,7 +4979,7 @@
+ 			}
+ 
+ 			int width = gate16 ? 2 : 4;
+-			int count = isjmp ? 0 : 4 + wc;
++			int count = 4 + wc;
+ 			OptAddr slots[35];
+ 			if (!inner_stack(cpu, newss, newsp, newdpl, width, count, slots, 0)) {
+ 				if (cpu->excno == EX_SS)
+@@ -5006,20 +5007,18 @@
+ 			cpu->seg[SEG_SS] = newseg;
+ 			cpu->sp_mask = newmask;
+ 			REGi(4) = newsp;
+-			if (count) {
+-				uword frame[35];
+-				frame[0] = oldss;
+-				frame[1] = oldsp;
+-				for (int i = 0; i < wc; i++)
+-					frame[1 + wc - i] = params[i];
+-				frame[2 + wc] = cpu->seg[SEG_CS].sel;
+-				frame[3 + wc] = cpu->next_ip;
+-				for (int i = 0; i < count; i++) {
+-					if (gate16) saddr16(&slots[i], frame[i]);
+-					else saddr32(&slots[i], frame[i]);
+-				}
+-				set_sp(newsp - width * count, cpu->sp_mask);
++			uword frame[35];
++			frame[0] = oldss;
++			frame[1] = oldsp;
++			for (int i = 0; i < wc; i++)
++				frame[1 + wc - i] = params[i];
++			frame[2 + wc] = cpu->seg[SEG_CS].sel;
++			frame[3 + wc] = cpu->next_ip;
++			for (int i = 0; i < count; i++) {
++				if (gate16) saddr16(&slots[i], frame[i]);
++				else saddr32(&slots[i], frame[i]);
+ 			}
++			set_sp(newsp - width * count, cpu->sp_mask);
+ 			newcs = (newcs & 0xfffc) | newdpl;
+ 		} else {
+ 			// same privilege

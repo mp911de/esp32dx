@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 13:40:00 +0100
+Subject: [PATCH] sb16: schedule terminal count and DSP block boundaries
+
+One timer per sample forces the CPU to break 44100 times a second.
+Carry fractional frames on the guest clock. Fetch elapsed samples on
+DMA access, before state changes and at the end of each machine slice.
+The next boundary still raises the IRQ at the exact sample deadline.
+The sound gate compares interrupt times across render sizes and files.
+
+Gate: check-sound.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -277,10 +277,12 @@
+ 		return val;
+ 	case 0x00: case 0x01: case 0x02: case 0x03:
+ 	case 0x04: case 0x05: case 0x06: case 0x07:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_chan(pc->isa_dma, addr - 0x00, 1);
+ 		return val;
+ 	case 0x08: case 0x09: case 0x0a: case 0x0b:
+ 	case 0x0c: case 0x0d: case 0x0e: case 0x0f:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_cont(pc->isa_dma, addr - 0x08, 1);
+ 		return val;
+ 	case 0x81: case 0x82: case 0x83: case 0x87:
+@@ -291,10 +293,12 @@
+ 		return val;
+ 	case 0xc0: case 0xc2: case 0xc4: case 0xc6:
+ 	case 0xc8: case 0xca: case 0xcc: case 0xce:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_chan(pc->isa_hdma, addr - 0xc0, 1);
+ 		return val;
+ 	case 0xd0: case 0xd2: case 0xd4: case 0xd6:
+ 	case 0xd8: case 0xda: case 0xdc: case 0xde:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_cont(pc->isa_hdma, addr - 0xd0, 1);
+ 		return val;
+ 	case 0x89: case 0x8a: case 0x8b: case 0x8f:
+@@ -513,30 +517,42 @@
+ 		return;
+ 	case 0x00: case 0x01: case 0x02: case 0x03:
+ 	case 0x04: case 0x05: case 0x06: case 0x07:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_chan(pc->isa_dma, addr - 0x00, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0x08: case 0x09: case 0x0a: case 0x0b:
+ 	case 0x0c: case 0x0d: case 0x0e: case 0x0f:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_cont(pc->isa_dma, addr - 0x08, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0x81: case 0x82: case 0x83: case 0x87:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_page(pc->isa_dma, addr - 0x80, val);
+ 		return;
+ 	case 0x481: case 0x482: case 0x483: case 0x487:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_pageh(pc->isa_dma, addr - 0x480, val);
+ 		return;
+ 	case 0xc0: case 0xc2: case 0xc4: case 0xc6:
+ 	case 0xc8: case 0xca: case 0xcc: case 0xce:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_chan(pc->isa_hdma, addr - 0xc0, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0xd0: case 0xd2: case 0xd4: case 0xd6:
+ 	case 0xd8: case 0xda: case 0xdc: case 0xde:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_cont(pc->isa_hdma, addr - 0xd0, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0x89: case 0x8a: case 0x8b: case 0x8f:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_page(pc->isa_hdma, addr - 0x88, val);
+ 		return;
+ 	case 0x489: case 0x48a: case 0x48b: case 0x48f:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_pageh(pc->isa_hdma, addr - 0x488, val);
+ 		return;
+ 	case 0x224:
+diff --git a/sb16.h b/sb16.h
+--- a/sb16.h
++++ b/sb16.h
+@@ -10,6 +10,8 @@
+ uint32_t sb16_mixer_read(void *opaque, uint32_t nport);
+ void sb16_mixer_write_indexb(void *opaque, uint32_t nport, uint32_t val);
+ void sb16_mixer_write_datab(void *opaque, uint32_t nport, uint32_t val);
++void sb16_dma_sync(SB16State *s);
++void sb16_dma_schedule(SB16State *s);
+ void sb16_set_dac(SB16State *s, void (*write)(void *, int), void *opaque);
+ void sb16_audio_callback (void *opaque, uint8_t *stream, int free);
+ 
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -126,6 +126,7 @@
+     int bytes_per_second;
+     int align;
+     GuestTimer dma_timer;
++    uint64_t dma_time;
+     unsigned dma_phase;
+     int dma_request;
+     uint8_t audio_buf[AUDIO_BUF_LEN];
+@@ -216,35 +217,57 @@
+     /* AUD_enable (s->voice, on); */
+ }
+ 
+-static void next_sample(SB16State *s)
+-{
+-    unsigned ticks = 1000000000 + s->dma_phase;
+-    s->dma_phase = ticks % s->freq;
+-    timer_mod(&s->dma_timer, clock_now(s->dma_timer.clock) + ticks / s->freq);
+-}
+-
+-static void dma_sample(void *opaque)
+-{
+-    SB16State *s = opaque;
++void sb16_dma_sync(SB16State *s)
++{
++    if (!s->dma_running || s->freq <= 0)
++        return;
++
++    uint64_t now = clock_now(s->dma_timer.clock);
++    uint64_t ticks = (now - s->dma_time) * s->freq + s->dma_phase;
++    s->dma_time = now;
++    s->dma_phase = ticks % 1000000000;
++    int frames = ticks / 1000000000;
++    if (!frames)
++        return;
++
+     int dma = s->use_hdma ? s->hdma : s->dma;
+     IsaDma *isa_dma = s->use_hdma ? s->isa_hdma : s->isa_dma;
+-
+-    s->dma_request = 1;
++    s->dma_request = frames * (s->align + 1);
+     i8257_dma_hold_DREQ(isa_dma, dma);
+     s->dma_request = 0;
+     i8257_dma_release_DREQ(isa_dma, dma);
+-    if (s->dma_running)
+-        next_sample(s);
++}
++
++void sb16_dma_schedule(SB16State *s)
++{
++    if (!s->dma_running || s->freq <= 0 || s->block_size <= 0) {
++        timer_del(&s->dma_timer);
++        return;
++    }
++    int bytes = s->use_hdma ? i8257_remaining(s->isa_hdma, s->hdma)
++                            : i8257_remaining(s->isa_dma, s->dma);
++    if (bytes <= 0) {
++        timer_del(&s->dma_timer);
++        return;
++    }
++    if (bytes > s->left_till_irq)
++        bytes = s->left_till_irq;
++    uint64_t frames = (bytes + s->align) / (s->align + 1);
++    uint64_t ticks = frames * 1000000000 - s->dma_phase;
++    timer_mod(&s->dma_timer, s->dma_time + (ticks + s->freq - 1) / s->freq);
++}
++
++static void dma_boundary(void *opaque)
++{
++    sb16_dma_sync(opaque);
++    sb16_dma_schedule(opaque);
+ }
+ 
+ static void restart_samples(SB16State *s)
+ {
+-    if (s->dma_running && s->freq > 0) {
+-        s->dma_phase = s->freq - 1;
+-        next_sample(s);
+-    } else {
+-        timer_del(&s->dma_timer);
+-    }
++    s->dma_time = clock_now(s->dma_timer.clock);
++    s->dma_phase = 0;
++    sb16_dma_schedule(s);
+ }
+ 
+ static void control (SB16State *s, int hold)
+@@ -922,6 +945,7 @@
+     SB16State *s = opaque;
+     int iport;
+ 
++    sb16_dma_sync(s);
+     iport = nport - s->port;
+ 
+     ldebug ("write %#x <- %#x\n", nport, val);
+@@ -1171,8 +1195,7 @@
+ static int SB_read_DMA (void *opaque, int nchan, int dma_pos, int dma_len)
+ {
+     SB16State *s = opaque;
+-    uint8_t sample[4] = {0};
+-    int copy = s->align + 1;
++    int copy = s->dma_request;
+     if (!s->dma_request || s->block_size <= 0 || dma_pos >= dma_len)
+         return dma_pos;
+     if (copy > s->left_till_irq && !s->dma_auto)
+@@ -1181,9 +1204,17 @@
+         copy = dma_len - dma_pos;
+     }
+     IsaDma *dma = nchan == s->dma ? s->isa_dma : s->isa_hdma;
+-    int written = i8257_dma_read_memory(dma, nchan, sample, dma_pos, copy);
+-    for (int i = 0; i < written; i++)
+-        s->audio_buf[s->audio_q++ % AUDIO_BUF_LEN] = sample[i];
++    int written = 0;
++    while (written < copy) {
++        unsigned pos = s->audio_q % AUDIO_BUF_LEN;
++        int n = AUDIO_BUF_LEN - pos;
++        if (n > copy - written)
++            n = copy - written;
++        memset(s->audio_buf + pos, 0, n);
++        i8257_dma_read_memory(dma, nchan, s->audio_buf + pos, dma_pos + written, n);
++        s->audio_q += n;
++        written += n;
++    }
+     if (s->audio_q - s->audio_p > AUDIO_BUF_LEN)
+         s->audio_p = s->audio_q - AUDIO_BUF_LEN;
+     dma_pos += written;
+@@ -1516,7 +1547,7 @@
+ 
+     reset_mixer (s);
+     timer_init(&s->aux_ts, clock, aux_timer, s);
+-    timer_init(&s->dma_timer, clock, dma_sample, s);
++    timer_init(&s->dma_timer, clock, dma_boundary, s);
+ 
+     i8257_dma_register_channel(s->isa_hdma, s->hdma, SB_read_DMA, s);
+ 

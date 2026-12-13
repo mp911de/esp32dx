@@ -1,0 +1,30 @@
+#ifndef ESP386DX_INPUT_USB_H
+#define ESP386DX_INPUT_USB_H
+
+#include "esp_err.h"
+#include "input.h"
+
+typedef struct {
+	uint8_t address;
+	uint8_t index;
+} InputUsbDevice;
+
+typedef struct {
+	uint16_t vendor;
+	uint16_t product;
+	uint8_t interface;
+	void (*attach)(InputUsbDevice device);
+	void (*detach)(void);
+	void (*transferred)(const uint8_t* reply, size_t size);
+} InputUsbDriver;
+
+esp_err_t input_usb_start(InputKey* key, InputMove* move, void* context);
+bool input_usb_driver(const InputUsbDriver* driver);
+bool input_usb_feature_write(InputUsbDevice device, const uint8_t* report,
+							 size_t size);
+bool input_usb_feature_read(InputUsbDevice device, size_t size);
+void input_usb_leds(unsigned ps2_leds);
+size_t input_usb_status(char* text, size_t capacity);
+bool input_usb_keyboard(void);
+
+#endif

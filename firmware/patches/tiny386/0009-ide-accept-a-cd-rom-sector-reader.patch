@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 10 Dec 2026 12:00:00 +0000
+Subject: [PATCH] ide: accept a sector reader for removable CD-ROM media
+
+CD-ROM insertion accepts only a filename while the block backend is
+private. An application cannot serve a read-only volume without first
+copying its contents into an image file.
+
+Expose a synchronous 2048-byte sector reader and sector count on an
+existing CD-ROM drive. Reuse its read-only backend so switching between
+a reader, an image and no medium releases the previous file and retains
+the existing media-change notification. Reject unaligned or out-of-range
+backend requests before calling the reader.
+
+Verified on macOS by comparing every folder-disc sector to the pinned
+ISO and listing and reading the volume with the Guest CD-ROM driver,
+including folder-to-folder, folder-to-image and eject transitions.
+Failed replacements leave the reader, sectors and file leases intact.
+Gate: check-exchange.sh
+
+---
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -33,6 +33,13 @@
+ int ide_attach_cd(IDEIFState *s, int drive, const char *filename);
+ int ide_change_cd(IDEIFState *sif, int drive, const char *filename);
+ 
++#define IDE_HAS_CD_READER 1
++
++typedef int IDECDReadFunc(void *opaque, uint32_t sector, uint8_t *buf,
++                          uint32_t count);
++int ide_change_cd_reader(IDEIFState *sif, int drive, IDECDReadFunc *read,
++                         void *opaque, uint32_t sectors);
++
+ void ide_data_writew(void *opaque, uint32_t val);
+ uint32_t ide_data_readw(void *opaque);
+ 
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -1966,6 +1966,8 @@
+     int64_t nb_sectors;
+     BlockDeviceModeEnum mode;
+     uint8_t **sector_table;
++    IDECDReadFunc *cd_read;
++    void *cd_opaque;
+ } BlockDeviceFile;
+ 
+ static int64_t bf_get_sector_count(BlockDevice *bs)
+@@ -1999,6 +2001,14 @@
+         fprintf(f, "%" PRId64 " %d\n", sector_num, n);
+     }
+ #endif
++    if (bf->cd_read) {
++        if ((sector_num & 3) || n < 0 || (n & 3) ||
++            sector_num > (uint64_t)bf->nb_sectors ||
++            (uint64_t)n > (uint64_t)bf->nb_sectors - sector_num)
++            return -1;
++        return bf->cd_read(bf->cd_opaque, (uint32_t)(sector_num >> 2),
++                           buf, (uint32_t)n >> 2);
++    }
+     if (!bf->f)
+         return -1;
+     if (bf->mode == BF_MODE_SNAPSHOT) {
+@@ -2431,8 +2441,29 @@
+     if (bf->f)
+         fclose(bf->f);
+     bf->f = f;
++    bf->cd_read = NULL;
++    bf->cd_opaque = NULL;
+     bf->nb_sectors = file_size / SECTOR_SIZE;
+     bf->start_offset = 0;
++    return 0;
++}
++
++int ide_change_cd_reader(IDEIFState *sif, int drive, IDECDReadFunc *read,
++                         void *opaque, uint32_t sectors)
++{
++    if (drive < 0 || drive > 1 || !read || !sectors)
++        return -1;
++    IDEState *s = sif->drives[drive];
++    if (!s || s->drive_kind != IDE_CD ||
++        s->bs->get_sector_count != bf_get_sector_count ||
++        block_device_reinit(s->bs, NULL))
++        return -1;
++    BlockDeviceFile *bf = s->bs->opaque;
++    bf->cd_read = read;
++    bf->cd_opaque = opaque;
++    bf->nb_sectors = (int64_t)sectors * 4;
++    s->cdrom_changed = 1;
++    ide_set_irq(s);
+     return 0;
+ }
+ 

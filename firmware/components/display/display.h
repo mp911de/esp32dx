@@ -1,0 +1,50 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "picture.h"
+
+typedef struct {
+	unsigned int width;
+	unsigned int height;
+} DisplaySize;
+
+typedef enum {
+	DISPLAY_ROTATION_0 = 0,
+	DISPLAY_ROTATION_90 = 90,
+	DISPLAY_ROTATION_270 = 270
+} DisplayRotation;
+
+typedef struct {
+	DisplaySize picture;
+	DisplaySize output;
+	DisplayRotation rotation;
+	unsigned int scale;
+	unsigned int sixteenths;
+	unsigned int x;
+	unsigned int y;
+	unsigned int width;
+	unsigned int height;
+	unsigned int left;
+	unsigned int right;
+	unsigned int top;
+	unsigned int bottom;
+} DisplayPlacement;
+
+typedef enum { DISPLAY_KEEP, DISPLAY_BLACK, DISPLAY_RENDER } DisplayStep;
+
+uint16_t display_rgb565(uint32_t pixel);
+DisplayStep display_step(const PictureView* view, uint32_t shown,
+						 DisplaySize output, DisplayRotation rotation,
+						 DisplayPlacement* placement);
+const char* display_path(DisplayStep step, const DisplayPlacement* placement);
+bool display_place(DisplaySize picture, DisplaySize output,
+				   DisplayRotation rotation, DisplayPlacement* placement);
+bool display_clear_bars_rgb565(const DisplayPlacement* placement,
+							   uint16_t* destination,
+							   size_t destination_stride);
+bool display_blit_rgb565(const DisplayPlacement* placement,
+						 const uint32_t* source, size_t source_stride,
+						 uint16_t* destination, size_t destination_stride);

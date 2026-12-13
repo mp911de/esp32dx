@@ -1,0 +1,381 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from edxlib import cli, media, player
+from edxlib.service import Client, Error, Target
+
+
+class Commands(unittest.TestCase):
+    def invoke(self, *args):
+        stream = io.TextIOWrapper(io.BytesIO())
+        with patch("sys.stdout", stream), patch.dict(os.environ, EDX_TARGET="example"):
+            code = cli.main(list(args))
+            stream.flush()
+            return code, stream.buffer.getvalue()
+
+    def test_explicit_target_wins(self):
+        with patch.object(Client, "status", autospec=True, return_value={"system": {}}) as status:
+            code, data = self.invoke("status", "--json", "--target", "local:3000")
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(data)["target"], "local:3000")
+            self.assertEqual(status.call_args.args[0].target, Target("local", 3000))
+
+    def test_invalid_targets(self):
+        for target in ("", "host:0", "host:65536", "http://host", "host/a", "a,b"):
+            with self.assertRaises(Error):
+                Target.parse(target)
+
+    def test_json_never_prompts_or_mixes_binary(self):
+        with patch.object(Client, "_request") as request, patch("builtins.input") as prompt:
+            for args in (["hdd", "create", "2"], ["cdrom", "delete", "demo.iso"],
+                         ["cp", "c:/TEST", "-"], ["hdd", "download", "a.img", "-"],
+                         ["storage", "download", "/foo", "-"], ["kvm", "screenshot", "-o", "-"]):
+                code, data = self.invoke("--json", *args)
+                self.assertEqual((code, json.loads(data)["error"]["kind"]), (2, "usage"))
+            request.assert_not_called()
+            prompt.assert_not_called()
+
+    def test_binary_has_no_trailing_text(self):
+        def read(route, *, query, sink):
+            return sink.write(b"\x00\xff\n")
+
+        with patch.object(Client, "status", return_value={"system": {"attached": "a.img"}}), \
+                patch.object(Client, "_request", side_effect=read):
+            for args in (["cp", "C:/file", "-"], ["hdd", "file", "download", "a.img", "/foo", "-"],
+                         ["cdrom", "download", "foo.iso", "-"], ["storage", "download", "Disk1.img", "-"],
+                         ["kvm", "screenshot", "-o", "-"]):
+                self.assertEqual(self.invoke(*args), (0, b"\x00\xff\n"))
+
+    def test_implicit_dash_is_a_filename(self):
+        client = Mock()
+        for name in (None, "./-"):
+            media.download(client, media.Remote.disc("-"), name)
+            self.assertEqual(client.download.call_args.args[-1], Path("-"))
+
+    def test_upload_destinations(self):
+        with patch.object(Client, "upload", return_value={}) as upload:
+            for args, remote in (
+                (["hdd", "upload", "dir/work.img"], media.Remote.disk("work.img")),
+                (["hdd", "file", "upload", "work.img", "dir/File.txt"], media.Remote.guest("work.img", "/File.txt")),
+                (["cdrom", "upload", "dir/File.txt", "docs/"], media.Remote.disc("docs/File.txt")),
+                (["storage", "upload", "dir/File.txt"], media.Remote("/File.txt")),
+                (["storage", "upload", "dir/File.txt", "/setup/"], media.Remote("/setup/File.txt")),
+                (["storage", "upload", "dir/File.txt", "setup/a.txt"], media.Remote("/setup/a.txt")),
+            ):
+                code, data = self.invoke("--json", *args)
+                self.assertEqual(code, 0, data)
+                self.assertEqual(upload.call_args.args[0], remote)
+
+    def test_sd_paths(self):
+        with patch.object(Client, "_request", return_value={}) as request:
+            for args, path in (([], "/"), (["/"], "/"), (["setup/"], "/setup"), (["/setup"], "/setup")):
+                self.assertEqual(self.invoke("storage", "list", *args, "--json")[0], 0)
+                request.assert_called_with("files", query={"path": path})
+            request.reset_mock()
+            for path in ("/images/.active", "/.hidden/file", "a/.x", "/discs/.inserted", "a/../b", "//a",
+                         "C:/file", "/EdxWork/test.img", "ESP386.TMP", "ESP386.bak", "a//b", "a\\b"):
+                for group, verb in (("storage", "list"), ("floppy", "mount")):
+                    self.assertEqual(self.invoke(group, verb, path, "--json")[0], 2, path)
+            request.assert_not_called()
+
+    def test_floppy_flags_and_receipt(self):
+        for flags in ([], ["--read-write"], ["--fork"], ["--fork", "--read-write"], ["--read-write", "--fork"]):
+            fork, writable = "--fork" in flags, "--read-write" in flags
+            final = floppy("b2", source="/setup", backing="/setup-fork" if fork else "/setup",
+                           fork=fork, read_write=writable)
+            with patch.object(Client, "_request", side_effect=[floppy("a1"), {"ok": True, "revision": "b2"},
+                                                               floppy("b2", pending=True), final]) as request, \
+                    patch("time.sleep"):
+                code, data = self.invoke("--json", "floppy", "mount", "setup", *flags)
+                self.assertEqual(code, 0, data)
+                self.assertEqual(json.loads(data)["result"], {"floppy": final["system"]["floppy"]})
+                put = request.call_args_list[1]
+                self.assertEqual(put.args, ("guest/media", "PUT"))
+                self.assertEqual(put.kwargs["query"], {"drive": "floppy", "expected": "a1", "path": "/setup",
+                                                       "read_write": int(writable), "fork": int(fork)})
+
+    def test_floppy_eject(self):
+        with patch.object(Client, "_request", side_effect=[floppy("a1"), {"ok": True, "revision": "b2"},
+                                                           floppy("b2")]) as request:
+            code, data = self.invoke("floppy", "eject")
+            self.assertEqual(code, 0)
+            self.assertIn(b"empty", data)
+            self.assertEqual(request.call_args_list[1].kwargs["query"], {"drive": "floppy", "expected": "a1"})
+
+    def test_status_distinguishes_external_media(self):
+        with patch.object(Client, "status", return_value=floppy("a1", source=None, backing=None)):
+            self.assertIn(b"external", self.invoke("status")[1])
+
+
+def floppy(revision, **fields):
+    return {"system": {"floppy": {"revision": revision, "pending": False, "outcome": "ok", "error": "",
+                                   "source": "", "backing": "", "fork": False, "read_write": False, **fields}}}
+
+
+class Floppy(unittest.TestCase):
+    def test_no_change_when_unsupported_or_pending(self):
+        for state in ({"system": {}}, floppy("a1", pending=True), floppy(None)):
+            client = Mock()
+            client.status.return_value = state
+            with self.assertRaises(Error) as caught:
+                media.change_floppy(client, None)
+            self.assertEqual(caught.exception.code, 3)
+            client.change_floppy.assert_not_called()
+
+    def test_failed_or_superseded_change(self):
+        for state, reason in ((floppy("b2", outcome="failed", error="Bad disk", source="/old.img",
+                                      backing="/old.img"), "Bad disk"),
+                              (floppy("c3"), "superseded")):
+            client = Mock()
+            client.status.side_effect = [floppy("a1"), state]
+            client.change_floppy.return_value = {"ok": True, "revision": "b2"}
+            with self.assertRaisesRegex(Error, reason) as caught:
+                media.change_floppy(client, None)
+            self.assertEqual(caught.exception.code, 3)
+            self.assertEqual(caught.exception.details["floppy"], state["system"]["floppy"])
+            client.change_floppy.assert_called_once()
+
+    def test_fork_must_have_distinct_backing(self):
+        client = Mock()
+        client.change_floppy.return_value = {"ok": True, "revision": "b2"}
+        client.status.side_effect = [floppy("a1"), floppy("b2", source="/setup", backing="/setup", fork=True)]
+        with self.assertRaisesRegex(Error, "differs"):
+            media.change_floppy(client, media.Mount(media.Remote.storage("setup"), fork=True))
+
+    def test_unconfirmed_change_never_replays(self):
+        for state in (Error("Deadline expired.", 5), Error("offline", 4), floppy("b2", source="/old", backing="/old")):
+            client = Mock()
+            client.status.side_effect = [floppy("a1"), state]
+            client.change_floppy.return_value = {"ok": True, "revision": "b2"}
+            with self.assertRaises(Error) as caught:
+                media.change_floppy(client, None)
+            self.assertTrue(caught.exception.details["outcome_unknown"])
+            client.change_floppy.assert_called_once()
+
+
+class Service(unittest.TestCase):
+    def test_conditional_and_explicit_disc_changes(self):
+        client = Client(Target("example"))
+        with patch.object(client, "_request") as request:
+            client.change_disc("/discs/demo", "", 10)
+            request.assert_called_with("guest/media", "PUT", deadline=10,
+                                       query={"drive": "cdrom", "expected": "empty", "path": "/discs/demo"})
+            client.change_disc("", "/discs/demo", 10)
+            request.assert_called_with("guest/media", "PUT", deadline=10,
+                                       query={"drive": "cdrom", "expected": "/discs/demo"})
+            client.change_disc("", None, 10)
+            request.assert_called_with("guest/media", "POST", deadline=10, query={"drive": "cdrom"})
+
+    def test_folder_lookup_propagates_service_failures(self):
+        client = Client(Target("example"))
+        folder = media.Remote.disc("demo")
+        with patch.object(client, "listing", side_effect=[Error("missing", 3, http_status=404), Error("offline", 4)]):
+            self.assertFalse(client.folder_exists(folder))
+            with self.assertRaisesRegex(Error, "offline"):
+                client.folder_exists(folder)
+
+    def test_probe_only_retries_out_of_frame_spots(self):
+        client = Client(Target("example"))
+        errors = [Error("A spot lies outside the picture", 3, http_status=400),
+                  Error("Invalid spot", 3, http_status=400)]
+        with patch.object(client, "_request", side_effect=errors):
+            self.assertIn("error", client.probe([[5, 455, 1, 1]], 10))
+            with self.assertRaisesRegex(Error, "Invalid spot"):
+                client.probe([], 10)
+
+
+class Transfer(unittest.TestCase):
+    @unittest.skipUnless(Path("/sbin/newfs_msdos").is_file(), "Requires macOS FAT formatter")
+    def test_partition_matches_volume(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "disk.img"
+            media.format_fat(path, 4)
+            with path.open("rb") as source:
+                mbr = source.read(512)
+                self.assertEqual(mbr[510:], b"\x55\xaa")
+                start = int.from_bytes(mbr[454:458], "little")
+                length = int.from_bytes(mbr[458:462], "little")
+                self.assertLessEqual((start + length) * 512, path.stat().st_size)
+                source.seek(start * 512)
+                boot = source.read(512)
+                self.assertEqual(int.from_bytes(boot[19:21], "little"), length)
+                self.assertEqual(int.from_bytes(boot[28:32], "little"), start)
+                self.assertEqual(boot[54:62], b"FAT16   ")
+
+    def test_publication_conflict_or_interruption(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "copy"
+            client = Client(Target("example"))
+
+            def interrupted(route, query, sink):
+                sink.write(b"partial")
+                raise KeyboardInterrupt
+
+            with patch.object(client, "_request", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+                client.download(media.Remote.disc("source"), path)
+            self.assertEqual(list(path.parent.iterdir()), [])
+
+            def concurrent(route, query, sink):
+                path.write_bytes(b"winner")
+                return sink.write(b"loser")
+
+            with patch.object(client, "_request", side_effect=concurrent), self.assertRaises(Error) as caught:
+                client.download(media.Remote.disc("source"), path)
+            self.assertEqual(caught.exception.code, 3)
+            self.assertEqual(path.read_bytes(), b"winner")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_lost_reply_never_retries(self):
+        with patch("http.client.HTTPConnection") as connection:
+            http = connection.return_value
+            http.getresponse.side_effect = ConnectionResetError
+            with self.assertRaises(Error) as caught:
+                Client(Target("example")).select("work.img")
+            self.assertTrue(caught.exception.details["outcome_unknown"])
+            http.request.assert_called_once()
+
+    def test_path_boundaries(self):
+        for name in ("../images", "/a", "a//b", "a/..", "a/.", ".INSERTED", "a\\b", "b:", "a."):
+            with self.assertRaises(Error):
+                media.Remote.disc(name)
+        for name in ("", "/foo.img", "a/b.img", ".img", "x.iso"):
+            with self.assertRaises(Error):
+                media.Remote.disk(name)
+
+    def test_c_uses_only_attached(self):
+        client = Mock()
+        for letter in "Cc":
+            ref = media.drive(letter + ":/Foo.Txt")
+            for system in ({}, {"attached": ""}):
+                client.status.return_value = {"system": system, "selected": "other.img"}
+                with self.assertRaises(Error):
+                    media.resolve(client, ref)
+            client.status.return_value = {"system": {"attached": "work.img"}}
+            self.assertEqual(media.resolve(client, ref), media.Remote.guest("work.img", "/Foo.Txt"))
+
+    def test_c_destination_cannot_write_after_reset(self):
+        client = Mock()
+        client.status.return_value = {"system": {"attached": "old.img"}}
+        with self.assertRaises(Error):
+            media.copy(client, __file__, "C:/", False)
+        client.upload.assert_not_called()
+
+    def test_mount_timeout_keeps_last_observation(self):
+        client = Mock()
+        client.status.side_effect = [{"system": {"cdrom": "/discs/old"}}, Error("Deadline expired.", 5)]
+        with patch("time.sleep"), self.assertRaises(Error) as caught:
+            media.mount(client, "/discs/new")
+        self.assertEqual(caught.exception.details["observed"], "/discs/old")
+        self.assertEqual(caught.exception.details["expected"], "/discs/new")
+
+    def test_exchange_keeps_competing_disc(self):
+        client = Mock()
+        client.status.return_value = {"system": {"cdrom": ""}}
+        client.change_disc.side_effect = Error("The disc changed.", 3, http_status=409)
+        with self.assertRaises(Error) as caught:
+            media.copy(client, __file__, "d:/", False)
+        self.assertEqual(caught.exception.details["copied"], 1)
+        self.assertEqual(client.change_disc.call_args.args[:2], ("/discs/exchange", ""))
+
+    def test_iso_is_never_ejected(self):
+        client = Mock()
+        client.status.return_value = {"system": {"cdrom": "/discs/demo.iso"}}
+        client.folder_exists.return_value = False
+        with self.assertRaises(Error):
+            media.copy(client, __file__, "d:/", False)
+        client.folder_exists.assert_called_once_with(media.Remote.disc("demo.iso"))
+        client.change_disc.assert_not_called()
+
+    def test_recursive_failure_preserves_cause_and_count(self):
+        client = Mock()
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("a", "b"):
+                (Path(root) / name).touch()
+            for mounted in ("", "/discs/old"):
+                with patch.object(media, "inserted", return_value=mounted), \
+                        patch.object(media, "mount") as mount, \
+                        patch.object(client, "upload", side_effect=[{}, Error("exists", 3)]), \
+                        self.assertRaises(Error) as caught:
+                    media.copy(client, root, "D:/folder", True)
+                exc = caught.exception
+                self.assertEqual((exc.code, exc.details["copied"], exc.details["failed"]), (3, 1, "folder/b"))
+                if mounted:
+                    self.assertEqual([call.args[1] for call in mount.call_args_list], ["", mounted])
+                    self.assertEqual([call.kwargs["expected"] for call in mount.call_args_list], [mounted, ""])
+                else:
+                    mount.assert_not_called()
+
+
+class Scripts(unittest.TestCase):
+    def test_bad_late_step_prevents_all_input(self):
+        client = Mock()
+        for step in ({"do": [{"type": "x"}]}, {"wait": "missing"}, {"do": [{"mouse": [0, 0, 0, 8]}]}):
+            with self.assertRaises(Error):
+                player.Player(client).play({"steps": [{"do": [{"keys": "42"}]}, step]})
+        client.session.assert_not_called()
+        client.send_input.assert_not_called()
+
+    def test_wait_only_does_not_acquire(self):
+        client = Mock()
+        client.status.return_value = {"system": {"state": "running"}}
+        script = {"steps": [{"wait": "ok"}], "conditions": {"ok": {"status": {"system.state": "running"}}}}
+        with patch("time.sleep"):
+            player.Player(client).play(script)
+        client.session.assert_not_called()
+        client.send_input.assert_not_called()
+        self.assertEqual(client.status.call_count, 2)
+
+    def test_release_after_rejected_input(self):
+        client = Mock()
+        client.session.return_value = {"owner": "abc", "ttl_ms": 10000}
+        client.send_input.side_effect = Error("stale", 3)
+        with self.assertRaises(Error) as caught:
+            player.Player(client).play({"steps": [{"do": [{"keys": "42,-42"}]}]})
+        self.assertEqual(caught.exception.details["step"], 1)
+        self.assertEqual([call.args[:2] for call in client.session.call_args_list], [("acquire", None), ("release", "abc")])
+        self.assertEqual(client.send_input.call_args.args[:3], ("abc", "keys", {"codes": "42"}))
+
+    def test_session_renews_before_expiry(self):
+        client = Mock()
+        client.session.return_value = {"owner": "abc", "ttl_ms": 10000}
+        runner = player.Player(client)
+        with patch("time.monotonic", return_value=0):
+            runner.session("acquire")
+        with patch("time.monotonic", return_value=6):
+            runner.check(10)
+        client.session.assert_called_with("renew", "abc", 10)
+
+    def test_no_late_success(self):
+        client = Mock()
+        client.status.return_value = {"ready": True}
+        with patch("time.monotonic", side_effect=[0, 0, 2]), self.assertRaises(Error) as caught:
+            player.Player(client).step({"ready": {"status": {"ready": True}}}, [], "ready", 1, 1)
+        self.assertEqual(caught.exception.code, 5)
+
+    def test_absence_needs_observation(self):
+        self.assertFalse(player.matches({"no_text": ["error"]}, {"error": "connection failed"}))
+
+    def test_spot_waits_for_larger_picture(self):
+        client = Mock()
+        client.probe.side_effect = [{"error": "A spot lies outside the picture"},
+                                      {"width": 640, "height": 480, "spots": [[0, 0, 0]]}]
+        condition = {"picture": [640, 480], "spots": [{"at": [5, 455], "colour": "#000000"}]}
+        with patch("time.sleep"):
+            player.Player(client).step({"ready": condition}, [], "ready", 5, 1)
+        self.assertEqual(client.probe.call_count, 2)
+
+    def test_spots_share_probe(self):
+        client = Mock()
+        client.probe.return_value = {"width": 640, "height": 480, "spots": [[5, 5, 5], [255, 255, 255]]}
+        condition = {"picture": [640, 480], "spots": [
+            {"at": [5, 5], "colour": "#000000"}, {"at": [10, 10], "colour": "#ffffff"}]}
+        self.assertTrue(player.matches(condition, player.sample(client, condition, None)))
+        client.probe.assert_called_once_with([[3, 3, 5, 5], [8, 8, 5, 5]], None)

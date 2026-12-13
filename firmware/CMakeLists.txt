@@ -13,6 +13,7 @@ if(ESP386_NATIVE)
     project(esp386dx-native LANGUAGES C)
     include(cmake/dependencies.cmake)
     add_subdirectory(native)
+    include(tests/gates.cmake)
     return()
 endif()
 
@@ -54,8 +55,24 @@ if(ESP386_CHANGES)
 endif()
 include(cmake/dependencies.cmake)
 esp386_dependency(tiny386)
+set(ESP386_EXTERNAL "")
+if(ESP386_RADIO)
+    list(APPEND ESP386_EXTERNAL esp_hosted)
+endif()
+foreach(component ${ESP386_EXTERNAL})
+    esp386_dependency(${component})
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/external")
+    file(CREATE_LINK "${${component}_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/external/${component}" SYMBOLIC)
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_BINARY_DIR}/external/${component}")
+endforeach()
 set(SDKCONFIG_DEFAULTS sdkconfig.defaults ${ESP386_BOARD_CONFIG} ${ESP386_MODE_CONFIG} ${ESP386_DEBUG_CONFIG})
+if(DEFINED SDKCONFIG)
+    file(REMOVE "${SDKCONFIG}")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SDKCONFIG_DEFAULTS})
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(IDF_COMPONENT_MANAGER 0)
+idf_build_set_property(ESP386_RADIO "${ESP386_RADIO}")
 idf_build_set_property(DEPENDENCIES_LOCK dependencies.lock.${IDF_TARGET})
 idf_build_set_property(MINIMAL_BUILD ON)
 project(esp386dx)
@@ -63,6 +80,9 @@ project(esp386dx)
 get_filename_component(ESP386_VARIANT "${CMAKE_BINARY_DIR}" NAME)
 idf_component_get_property(main_lib main COMPONENT_LIB)
 target_compile_definitions(${main_lib} PRIVATE "ESP386_VARIANT=\"${ESP386_VARIANT}\"")
+if(IDF_TARGET STREQUAL "linux")
+    return()
+endif()
 set(ESP386_IMAGES "${CMAKE_SOURCE_DIR}/build/images")
 add_custom_command(TARGET app POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${ESP386_IMAGES}"
@@ -70,9 +90,8 @@ add_custom_command(TARGET app POST_BUILD
                 "${ESP386_IMAGES}/${CMAKE_PROJECT_NAME}-${ESP386_VARIANT}-${PROJECT_VER}.bin"
         VERBATIM)
 
-idf_build_get_property(python PYTHON)
 add_custom_target(flash-device
-        COMMAND "${python}" "$ENV{IDF_PATH}/tools/idf.py" -B "${CMAKE_BINARY_DIR}" monitor
+        COMMAND "${CMAKE_SOURCE_DIR}/tools/console.sh"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         DEPENDS flash USES_TERMINAL VERBATIM)
 

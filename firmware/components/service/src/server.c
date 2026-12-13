@@ -1,0 +1,353 @@
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "internal.h"
+#include "priority.h"
+#include "radio.h"
+#include "storage.h"
+
+enum {
+	TRANSFER_WAIT_SECONDS = 5,
+	SESSIONS = 12,
+	SERVER_SOCKETS = 3,
+	SETUP_NAME_SOCKETS = 1
+};
+
+#ifdef CONFIG_LWIP_MAX_SOCKETS
+_Static_assert(CONFIG_LWIP_MAX_SOCKETS >=
+				   SESSIONS + SERVER_SOCKETS + SETUP_NAME_SOCKETS,
+			   "every HTTP session gets an lwIP socket beside the sockets the "
+			   "HTTP server and the setup network keep open");
+#endif
+
+static const char* const TAG = "service";
+
+httpd_handle_t service_server;
+const ServiceSystem* service_system;
+const ServiceConfig* service_config;
+static SemaphoreHandle_t clients_lock;
+
+esp_err_t service_register(const char* uri, httpd_method_t method,
+						   esp_err_t (*handler)(httpd_req_t*)) {
+	const httpd_uri_t route = {
+		.uri = uri, .method = method, .handler = handler};
+	return httpd_register_uri_handler(service_server, &route);
+}
+
+esp_err_t service_register_stream(const char* uri,
+								  esp_err_t (*opened)(httpd_req_t*),
+								  esp_err_t (*frame)(httpd_req_t*)) {
+	const httpd_uri_t route = {.uri = uri,
+							   .method = HTTP_GET,
+							   .handler = frame,
+							   .is_websocket = true,
+							   .ws_post_handshake_cb = opened};
+	return httpd_register_uri_handler(service_server, &route);
+}
+
+esp_err_t service_reply_json(httpd_req_t* request, const char* json) {
+	httpd_resp_set_type(request, "application/json");
+	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+	const esp_err_t result = httpd_resp_sendstr(request, json);
+	(void)httpd_sess_trigger_close(request->handle,
+								   httpd_req_to_sockfd(request));
+	return result;
+}
+
+bool service_query_int(httpd_req_t* request, const char* key, int* value) {
+	const char* query = NULL;
+	size_t length = 0;
+	char text[16];
+	if (httpd_req_get_url_query_str_ptr(request, &query, &length) != ESP_OK ||
+		httpd_query_key_value(query, key, text, sizeof(text)) != ESP_OK) {
+		return false;
+	}
+	char* end = NULL;
+	const long parsed = strtol(text, &end, 10);
+	if (end == text || *end != '\0' || parsed < INT16_MIN ||
+		parsed > INT16_MAX) {
+		return false;
+	}
+	*value = (int)parsed;
+	return true;
+}
+
+static int hex(char digit) {
+	if (digit >= '0' && digit <= '9') {
+		return digit - '0';
+	}
+	const int lower = tolower((unsigned char)digit);
+	return lower >= 'a' && lower <= 'f' ? lower - 'a' + 10 : -1;
+}
+
+static bool decode(char* text) {
+	char* out = text;
+	for (const char* in = text; *in != '\0'; in++) {
+		if (*in != '%') {
+			*out++ = *in;
+			continue;
+		}
+		const int high = hex(in[1]);
+		const int low = high < 0 ? -1 : hex(in[2]);
+		if (low < 0 || (high == 0 && low == 0)) {
+			return false;
+		}
+		*out++ = (char)(high * 16 + low);
+		in += 2;
+	}
+	*out = '\0';
+	return true;
+}
+
+bool service_query_text(httpd_req_t* request, const char* key, char* value,
+						size_t capacity) {
+	const char* query = NULL;
+	size_t length = 0;
+	return httpd_req_get_url_query_str_ptr(request, &query, &length) ==
+			   ESP_OK &&
+		   httpd_query_key_value(query, key, value, capacity) == ESP_OK &&
+		   decode(value);
+}
+
+void service_json_escape(char* json, size_t capacity, const char* text) {
+	size_t used = 0;
+	for (; *text != '\0' && used + 7 < capacity; text++) {
+		const unsigned char byte = (unsigned char)*text;
+		if (byte == '"' || byte == '\\') {
+			json[used++] = '\\';
+			json[used++] = (char)byte;
+		} else if (byte < 0x20) {
+			used += (size_t)snprintf(json + used, 7, "\\u%04x", (unsigned)byte);
+		} else {
+			json[used++] = (char)byte;
+		}
+	}
+	json[used] = '\0';
+}
+
+void service_clients_add(ServiceClients* clients, int socket) {
+	xSemaphoreTake(clients_lock, portMAX_DELAY);
+	int free_slot = -1;
+	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
+		if (clients->sockets[slot] == socket) {
+			free_slot = -1;
+			break;
+		}
+		if (clients->sockets[slot] == 0 && free_slot < 0) {
+			free_slot = slot;
+		}
+	}
+	if (free_slot >= 0) {
+		clients->sockets[free_slot] = socket;
+	}
+	xSemaphoreGive(clients_lock);
+}
+
+bool service_clients_any(const ServiceClients* clients) {
+	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
+		if (clients->sockets[slot] != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void service_clients_remove(ServiceClients* clients, int socket) {
+	xSemaphoreTake(clients_lock, portMAX_DELAY);
+	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
+		if (clients->sockets[slot] == socket) {
+			clients->sockets[slot] = 0;
+		}
+	}
+	xSemaphoreGive(clients_lock);
+}
+
+void service_clients_send(ServiceClients* clients, httpd_ws_type_t type,
+						  const uint8_t* payload, size_t length) {
+	int sockets[SERVICE_STREAMS];
+	xSemaphoreTake(clients_lock, portMAX_DELAY);
+	memcpy(sockets, clients->sockets, sizeof(sockets));
+	xSemaphoreGive(clients_lock);
+	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
+		if (sockets[slot] == 0) {
+			continue;
+		}
+		httpd_ws_frame_t frame = {.final = true,
+								  .type = type,
+								  .payload = (uint8_t*)payload,
+								  .len = length};
+		if (httpd_ws_send_data(service_server, sockets[slot], &frame) !=
+			ESP_OK) {
+			service_clients_remove(clients, sockets[slot]);
+		}
+	}
+}
+
+static bool interrupted(ssize_t count, TickType_t start) {
+	return count < 0 && errno == EINTR &&
+		   xTaskGetTickCount() - start <
+			   pdMS_TO_TICKS(TRANSFER_WAIT_SECONDS * 1000);
+}
+
+static int transferred(ssize_t count) {
+	if (count >= 0) {
+		return (int)count;
+	}
+	return errno == EAGAIN || errno == EINTR ? HTTPD_SOCK_ERR_TIMEOUT
+											 : HTTPD_SOCK_ERR_FAIL;
+}
+
+static int receive(httpd_handle_t server, int socket, char* bytes,
+				   size_t length, int flags) {
+	(void)server;
+	const TickType_t start = xTaskGetTickCount();
+	ssize_t count = recv(socket, bytes, length, flags);
+	while (interrupted(count, start)) {
+		count = recv(socket, bytes, length, flags);
+	}
+	return transferred(count);
+}
+
+static int transmit(httpd_handle_t server, int socket, const char* bytes,
+					size_t length, int flags) {
+	(void)server;
+	const TickType_t start = xTaskGetTickCount();
+	size_t sent = 0;
+	while (sent < length) {
+		const ssize_t count = send(socket, bytes + sent, length - sent, flags);
+		if (count >= 0) {
+			sent += (size_t)count;
+		} else if (!interrupted(count, start)) {
+			return transferred(count);
+		}
+	}
+	return (int)sent;
+}
+
+static esp_err_t opened(httpd_handle_t server, int socket) {
+	const esp_err_t result =
+		httpd_sess_set_recv_override(server, socket, receive);
+	return result == ESP_OK
+			   ? httpd_sess_set_send_override(server, socket, transmit)
+			   : result;
+}
+
+static void closed(httpd_handle_t server, int socket) {
+	(void)server;
+	service_console_closed(socket);
+	service_screen_closed(socket);
+	service_sound_closed(socket);
+	service_input_closed(socket);
+	close(socket);
+}
+
+static esp_err_t status(httpd_req_t* request) {
+	char json[4096];
+	const size_t desktop = service_screen_bytes();
+	int length = snprintf(json, sizeof(json),
+						  "{\"uptime_ms\":%lld,\"storage\":{\"available\":%s,"
+						  "\"message\":\"%s\"},\"remote_desktop\":{\"on\":%s,"
+						  "\"bytes\":%zu},\"radio\":{\"present\":%s},",
+						  (long long)pdTICKS_TO_MS(xTaskGetTickCount()),
+						  storage_available() ? "true" : "false",
+						  storage_status(), desktop != 0 ? "true" : "false",
+						  desktop, radio_present() ? "true" : "false");
+	if (service_config->device_status != NULL) {
+		length += snprintf(json + length, sizeof(json) - (size_t)length,
+						   "\"device\":");
+		const size_t device = service_config->device_status(
+			json + length, sizeof(json) - (size_t)length - 16);
+		length += device != 0 ? (int)device
+							  : snprintf(json + length,
+										 sizeof(json) - (size_t)length, "null");
+		json[length++] = ',';
+	}
+	length +=
+		snprintf(json + length, sizeof(json) - (size_t)length, "\"system\":");
+	const size_t system_length =
+		service_system->status(service_system->context, json + length,
+							   sizeof(json) - (size_t)length - 2);
+	if (!system_length) {
+		return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+								   "System status too large.");
+	}
+	length += (int)system_length;
+	json[length] = '}';
+	json[length + 1] = '\0';
+	return service_reply_json(request, json);
+}
+
+esp_err_t service_start(const ServiceConfig* config,
+						const ServiceSystem* system) {
+	service_config = config;
+	service_system = system;
+	clients_lock = xSemaphoreCreateMutex();
+	httpd_config_t server = HTTPD_DEFAULT_CONFIG();
+	server.server_port = config->port;
+	server.ctrl_port =
+		config->control_port != 0 ? config->control_port : config->port;
+	server.task_priority = PRIORITY_SERVICE_HTTP;
+	server.stack_size = 16384;
+	server.max_uri_handlers = 48;
+	server.max_open_sockets = SESSIONS;
+	server.lru_purge_enable = true;
+	server.keep_alive_enable = true;
+	server.uri_match_fn = httpd_uri_match_wildcard;
+	server.recv_wait_timeout = TRANSFER_WAIT_SECONDS;
+	server.send_wait_timeout = TRANSFER_WAIT_SECONDS;
+	server.open_fn = opened;
+	server.close_fn = closed;
+	esp_err_t result = httpd_start(&service_server, &server);
+	if (result != ESP_OK) {
+		ESP_LOGE(TAG, "The HTTP server did not start: %s",
+				 esp_err_to_name(result));
+		return result;
+	}
+	result = service_register("/api/v1/status", HTTP_GET, status);
+	if (result == ESP_OK) {
+		result = service_input_register();
+	}
+	if (result == ESP_OK) {
+		result = service_console_register();
+	}
+	if (result == ESP_OK) {
+		result = service_screen_register();
+	}
+	if (result == ESP_OK) {
+		result = service_sound_register();
+	}
+	if (result == ESP_OK) {
+		result = service_wifi_register();
+	}
+	if (result == ESP_OK) {
+		result = service_bluetooth_register();
+	}
+	if (result == ESP_OK) {
+		result = service_control_register();
+	}
+	if (result == ESP_OK) {
+		result = service_jobs_register();
+	}
+	if (result == ESP_OK) {
+		result = service_files_register();
+	}
+	if (result == ESP_OK) {
+		result = service_image_register();
+	}
+	if (result == ESP_OK) {
+		result = service_assets_register();
+	}
+	if (result == ESP_OK) {
+		ESP_LOGI(TAG, "Service interface on port %u", (unsigned)config->port);
+	}
+	return result;
+}

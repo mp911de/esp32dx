@@ -26,10 +26,10 @@ static int header(Audio* audio) {
 		   fwrite(data, 1, sizeof(data), audio->wave) != sizeof(data);
 }
 
-int audio_open(Audio* audio, PC* pc, const char* path, const char* trace,
-			   unsigned int block) {
-	*audio = (Audio){.block = block};
+int audio_open(Audio* audio, PC* pc, const char* path, const char* trace) {
+	*audio = (Audio){0};
 	if (!path) {
+		audio_trace_set(NULL, pc);
 		return 0;
 	}
 	audio->wave = fopen(path, "wb");
@@ -49,43 +49,59 @@ int audio_open(Audio* audio, PC* pc, const char* path, const char* trace,
 			return 2;
 		}
 		fputs(
-			"kind,time_us,start_frame,frames,port,value,active,divisor,mode\n",
+			"kind,time_us,start_frame,frames,port,value,active,divisor,mode,reg,args,channel,address,count,command_mode,time_ns,clock,hz\n",
 			audio->trace);
 	}
 	audio_trace_set(audio->trace, pc);
 	return 0;
 }
 
-int audio_step(Audio* audio, PC* pc, uint64_t elapsed, int finish) {
+static int pull(Audio* audio, Machine* machine, unsigned int count) {
+	int16_t samples[MACHINE_SOUND_FRAMES * 2];
+	unsigned char bytes[MACHINE_SOUND_FRAMES * 4];
+	audio_trace_mix(audio->frames, count);
+	machine_sound(machine, samples, count);
+	audio->frames += count;
 	if (!audio->wave) {
 		return 0;
 	}
-	uint64_t target = elapsed * 44100 / 1000000;
-	while (target - audio->frames >= audio->block ||
-		   (finish && target > audio->frames)) {
-		unsigned int count = target - audio->frames < audio->block
-								 ? (unsigned int)(target - audio->frames)
-								 : audio->block;
-		int16_t samples[512 * 2] = {0};
-		unsigned char bytes[512 * 4];
-		audio_trace_mix(audio->frames, count);
-		mixer_callback(pc, (uint8_t*)samples, (int)count * 4);
-		for (unsigned int i = 0; i < count * 2; i++) {
-			little(bytes + i * 2, (uint16_t)samples[i], 2);
-		}
-		if (fwrite(bytes, 4, count, audio->wave) != count) {
-			audio->failed = 1;
-			return 2;
-		}
-		audio->frames += count;
+	for (unsigned int i = 0; i < count * 2; i++) {
+		little(bytes + i * 2, (uint16_t)samples[i], 2);
+	}
+	if (fwrite(bytes, 4, count, audio->wave) != count) {
+		audio->failed = 1;
+		return 2;
 	}
 	return 0;
 }
 
+int audio_step(Audio* audio, Machine* machine, uint64_t elapsed) {
+	while (machine_sound_due(&audio->produced, elapsed)) {
+		if (pull(audio, machine, MACHINE_SOUND_FRAMES)) {
+			return 2;
+		}
+	}
+	return 0;
+}
+
+int audio_finish(Audio* audio, Machine* machine, uint64_t elapsed) {
+	if (audio_step(audio, machine, elapsed)) {
+		return 2;
+	}
+	const uint64_t target = elapsed * MACHINE_SOUND_RATE / 1000000;
+	if (target <= audio->produced) {
+		return 0;
+	}
+	const unsigned int count = (unsigned int)(target - audio->produced);
+	audio->produced = target;
+	return pull(audio, machine, count);
+}
+
 int audio_close(Audio* audio) {
+	audio->failed |= audio_trace_failed();
 	audio_trace_set(NULL, NULL);
 	if (!audio->wave) {
-		return 0;
+		return audio->failed ? 2 : 0;
 	}
 	int failed = audio->failed || header(audio);
 	failed |= fclose(audio->wave) != 0;

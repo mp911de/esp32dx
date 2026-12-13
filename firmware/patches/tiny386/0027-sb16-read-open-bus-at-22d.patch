@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 10:30:00 +0100
+Subject: [PATCH] sb16: return open bus on reads at 22Dh
+
+Windows Setup scans 22Dh twice. sb16_dsp_read invents a timer
+clear register there and returns 00h, making an unused port
+look driven. Creative Hardware Programming Guide, Table A-15,
+lists no such register. DOSBox-X sblaster.cpp:3284-3290 returns
+FFh for unhandled reads. 86Box snd_sb_dsp.c:2719 defaults to zero.
+
+Match the PC open bus value. The command probe reads FFh at 22Dh.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -1029,10 +1029,8 @@
+         retval = s->can_write ? 0 : 0x80;
+         break;
+ 
+-    case 0x0d:                  /* timer interrupt clear */
+-        /* dolog ("timer interrupt clear\n"); */
+-        retval = 0;
+-        break;
++    case 0x0d:
++        return 0xff;
+ 
+     case 0x0e:                  /* data available status | irq 8 ack */
+         retval = (!s->out_data_len || s->highspeed) ? 0x7f : 0xff;

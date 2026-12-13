@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 18:00:00 +0100
+Subject: [PATCH] sb16: map CT1745 aliases to shared level registers
+
+Independent bytes let legacy and fine level reads disagree. Apply
+the CT1745 masks and defaults from Creative 4-12 and 4-15 to 4-17.
+Leave CT1345 controls 0C and 0E unassigned. Use only the low nibble
+to select IRQ and expose the DSP revision bits on status reads.
+
+Remove the Sound Blaster Pro stereo switch at mixer 0Eh bit 1,
+the stereo block alignment and the note about Act1 and Second Reality.
+Creative 4-9 and 4-11 place the switch on the CT1345 only. Table 3-1
+on page 3-8 lists high-speed 8-bit stereo only for DSP 3.xx.
+
+The sound-card mixer rows check reset, masks, aliases, routing,
+status and unassigned reads and writes.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -295,34 +295,17 @@
+     s->use_hdma = 0;
+     s->fmt_bits = 8;
+     s->fmt_signed = 0;
+-    s->fmt_stereo = (s->mixer_regs[0x0e] & 2) != 0;
++    s->fmt_stereo = 0;
+     s->freq = s->sample_rate > 0 ? s->sample_rate : 11025;
+ 
+     if (dma_len != -1) {
+         s->block_size = dma_len;
+     }
+-    else {
+-        /* This is apparently the only way to make both Act1/PL
+-           and SecondReality/FC work
+-
+-           Act1 sets block size via command 0x48 and it's an odd number
+-           SR does the same with even number
+-           Both use stereo, and Creatives own documentation states that
+-           0x48 sets block size in bytes less one.. go figure */
+-        s->block_size &= ~s->fmt_stereo;
+-    }
+-
+-    s->freq >>= s->fmt_stereo;
++
+     s->left_till_irq = s->block_size;
+-    s->bytes_per_second = (s->freq << s->fmt_stereo);
+-    /* s->highspeed = (mask & DMA8_HIGH) != 0; */
++    s->bytes_per_second = s->freq;
+     s->dma_auto = (mask & DMA8_AUTO) != 0;
+-    s->align = (1 << s->fmt_stereo) - 1;
+-
+-    if (s->block_size & s->align) {
+-        qemu_log_mask(LOG_GUEST_ERROR, "warning: misaligned block size %d,"
+-                      " alignment %d\n", s->block_size, s->align + 1);
+-    }
++    s->align = 0;
+ 
+     ldebug ("freq %d, stereo %d, sign %d, bits %d, "
+             "dma %d, auto %d, fifo %d, high %d\n",
+@@ -829,107 +812,118 @@
+     return 0xff;
+ }
+ 
+-static void reset_mixer (SB16State *s)
+-{
+-    int i;
+-
+-    memset (s->mixer_regs, 0xff, 0x7f);
+-    memset (s->mixer_regs + 0x83, 0xff, sizeof (s->mixer_regs) - 0x83);
+-
+-    s->mixer_regs[0x02] = 4;    /* master volume 3bits */
+-    s->mixer_regs[0x06] = 4;    /* MIDI volume 3bits */
+-    s->mixer_regs[0x08] = 0;    /* CD volume 3bits */
+-    s->mixer_regs[0x0a] = 0;    /* voice volume 2bits */
+-
+-    /* d5=input filt, d3=lowpass filt, d1,d2=input source */
+-    s->mixer_regs[0x0c] = 0;
+-
+-    /* d5=output filt, d1=stereo switch */
+-    s->mixer_regs[0x0e] = 0;
+-
+-    /* voice volume L d5,d7, R d1,d3 */
+-    s->mixer_regs[0x04] = (4 << 5) | (4 << 1);
+-    /* master ... */
+-    s->mixer_regs[0x22] = (4 << 5) | (4 << 1);
+-    /* MIDI ... */
+-    s->mixer_regs[0x26] = (4 << 5) | (4 << 1);
+-
+-    for (i = 0x30; i < 0x48; i++) {
+-        s->mixer_regs[i] = 0x20;
+-    }
++enum MixerEffect { UNUSED, RESET, STEREO, MONO, MIC, STORE, IRQ_ROUTE, DMA_ROUTE, STATUS };
++
++typedef struct {
++    uint8_t mask;
++    uint8_t initial;
++    uint8_t alias;
++    uint8_t effect;
++} MixerRegister;
++
++static const MixerRegister mixer[256] = {
++    [0x00] = { 0xff, 0x00, 0x00, RESET },
++    [0x02] = { 0x0e, 0x00, 0x30, MONO },
++    [0x04] = { 0xff, 0x00, 0x32, STEREO },
++    [0x06] = { 0x0e, 0x00, 0x34, MONO },
++    [0x08] = { 0x0e, 0x00, 0x36, MONO },
++    [0x0a] = { 0x07, 0x00, 0x3a, MIC },
++    [0x22] = { 0xff, 0x00, 0x30, STEREO },
++    [0x26] = { 0xff, 0x00, 0x34, STEREO },
++    [0x28] = { 0xff, 0x00, 0x36, STEREO },
++    [0x2e] = { 0xff, 0x00, 0x38, STEREO },
++    [0x30] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x31] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x32] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x33] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x34] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x35] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x36] = { 0xf8, 0x00, 0x00, STORE },
++    [0x37] = { 0xf8, 0x00, 0x00, STORE },
++    [0x38] = { 0xf8, 0x00, 0x00, STORE },
++    [0x39] = { 0xf8, 0x00, 0x00, STORE },
++    [0x3a] = { 0xf8, 0x00, 0x00, STORE },
++    [0x3b] = { 0xc0, 0x00, 0x00, STORE },
++    [0x3c] = { 0x1f, 0x1f, 0x00, STORE },
++    [0x3d] = { 0x7f, 0x15, 0x00, STORE },
++    [0x3e] = { 0x7f, 0x0b, 0x00, STORE },
++    [0x3f] = { 0xc0, 0x00, 0x00, STORE },
++    [0x40] = { 0xc0, 0x00, 0x00, STORE },
++    [0x41] = { 0xc0, 0x00, 0x00, STORE },
++    [0x42] = { 0xc0, 0x00, 0x00, STORE },
++    [0x43] = { 0x01, 0x00, 0x00, STORE },
++    [0x44] = { 0xf0, 0x80, 0x00, STORE },
++    [0x45] = { 0xf0, 0x80, 0x00, STORE },
++    [0x46] = { 0xf0, 0x80, 0x00, STORE },
++    [0x47] = { 0xf0, 0x80, 0x00, STORE },
++    [0x80] = { 0x0f, 0x00, 0x00, IRQ_ROUTE },
++    [0x81] = { 0xeb, 0x00, 0x00, DMA_ROUTE },
++    [0x82] = { 0x07, 0x20, 0x00, STATUS },
++};
++
++static void reset_mixer(SB16State *s)
++{
++    for (unsigned i = 0; i < 0x80; ++i)
++        s->mixer_regs[i] = mixer[i].initial;
+ }
+ 
+ void sb16_mixer_write_indexb(void *opaque, uint32_t nport, uint32_t val)
+ {
+     SB16State *s = opaque;
+-    (void) nport;
+-    s->mixer_nreg = val;
++    (void)nport;
++    s->mixer_nreg = (uint8_t)val;
+ }
+ 
+ void sb16_mixer_write_datab(void *opaque, uint32_t nport, uint32_t val)
+ {
+     SB16State *s = opaque;
+-
+-    (void) nport;
+-    ldebug ("mixer_write [%#x] <- %#x\n", s->mixer_nreg, val);
+-
+-    SOUND_EVENT("mixer-write", nport, val, s->mixer_nreg,
+-                (s->mixer_nreg == 0x80 && irq_of_magic(val) < 0) ||
+-                (s->mixer_nreg == 0x81 && val != ((1u << s->dma) | (1u << s->hdma))) ||
+-                s->mixer_nreg == 0x82);
+-    switch (s->mixer_nreg) {
+-    case 0x00:
+-        reset_mixer (s);
+-        break;
+-
+-    case 0x80:
+-        {
+-            int irq = irq_of_magic (val);
+-            ldebug ("setting irq to %d (val=%#x)\n", irq, val);
+-            if (irq > 0) {
+-                s->irq = irq;
+-            }
+-        }
+-        break;
+-
+-    case 0x81:
+-        if (val != ((1u << s->dma) | (1u << s->hdma))) {
+-            qemu_log_mask(LOG_GUEST_ERROR, "attempt to change DMA mask to %#x\n",
+-                          val);
+-        }
+-        break;
+-
+-    case 0x82:
+-        qemu_log_mask(LOG_GUEST_ERROR, "attempt to write into IRQ status"
+-                      " register (val=%#x)\n", val);
+-        return;
+-
+-    default:
+-        if (s->mixer_nreg >= 0x80) {
+-            ldebug ("attempt to write mixer[%#x] <- %#x\n", s->mixer_nreg, val);
+-        }
+-        break;
+-    }
+-
+-    s->mixer_regs[s->mixer_nreg] = val;
++    unsigned reg = s->mixer_nreg;
++    const MixerRegister *r = &mixer[reg];
++    unsigned data = val & r->mask;
++    unsigned alias = r->alias;
++    int irq = r->effect == IRQ_ROUTE ? irq_of_magic(data) : 0;
++    (void)nport;
++
++    if (r->effect == RESET) {
++        reset_mixer(s);
++    } else if (r->effect == STEREO) {
++        s->mixer_regs[alias] = data & 0xf0;
++        s->mixer_regs[alias + 1] = data << 4;
++    } else if (r->effect == MONO) {
++        s->mixer_regs[alias] = s->mixer_regs[alias + 1] = data << 4;
++    } else if (r->effect == MIC) {
++        s->mixer_regs[alias] = data << 5;
++    } else if (irq > 0) {
++        s->irq = irq;
++        s->mixer_regs[reg] = data;
++    } else if (r->effect == STORE) {
++        s->mixer_regs[reg] = data;
++    }
++    SOUND_EVENT("mixer-write", nport, val, reg,
++                irq < 0 || !r->effect || r->effect == STATUS ||
++                (r->effect == DMA_ROUTE && data != s->mixer_regs[reg]));
+ }
+ 
+ uint32_t sb16_mixer_read(void *opaque, uint32_t nport)
+ {
+     SB16State *s = opaque;
+-
+-    (void) nport;
+-#ifndef DEBUG_SB16_MOST
+-    if (s->mixer_nreg != 0x82) {
+-        ldebug ("mixer_read[%#x] -> %#x\n",
+-                s->mixer_nreg, s->mixer_regs[s->mixer_nreg]);
+-    }
+-#else
+-    ldebug ("mixer_read[%#x] -> %#x\n",
+-            s->mixer_nreg, s->mixer_regs[s->mixer_nreg]);
+-#endif
+-    SOUND_EVENT("mixer-read", nport, s->mixer_regs[s->mixer_nreg], s->mixer_nreg, 0);
+-    return s->mixer_regs[s->mixer_nreg];
++    unsigned reg = s->mixer_nreg;
++    const MixerRegister *r = &mixer[reg];
++    unsigned alias = r->alias;
++    (void)nport;
++    unsigned value = s->mixer_regs[reg];
++    if (r->effect == STEREO)
++        value = (s->mixer_regs[alias] & 0xf0) | (s->mixer_regs[alias + 1] >> 4);
++    else if (r->effect == MONO)
++        value = (s->mixer_regs[alias] >> 4) & r->mask;
++    else if (r->effect == MIC)
++        value = s->mixer_regs[alias] >> 5;
++    else if (r->effect == STATUS)
++        value = r->initial | (value & r->mask);
++    else if (!r->effect)
++        value = 0xff;
++    SOUND_EVENT("mixer-read", nport, value, reg, !r->effect);
++    return value;
+ }
+ 
+ static int SB_read_DMA (void *opaque, int nchan, int dma_pos, int dma_len)
+@@ -1280,7 +1274,6 @@
+ 
+     s->mixer_regs[0x80] = magic_of_irq (s->irq);
+     s->mixer_regs[0x81] = (1 << s->dma) | (1 << s->hdma);
+-    s->mixer_regs[0x82] = 2 << 5;
+ 
+     s->csp_regs[5] = 1;
+     s->csp_regs[9] = 0xf8;

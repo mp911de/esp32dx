@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 21:00:00 +0100
+Subject: [PATCH] i386: bound REP STOS and REP MOVS batches by the segment
+
+A repeated STOS or MOVS runs a page of elements at a time and checks
+only the first element of the batch against the segment, so the rest of
+the batch runs past the limit. The 386 faults at the element that
+crosses the limit and leaves the count and the index registers at that
+element, so the instruction can be restarted.
+
+Take the number of elements from the first one to the end of the
+segment, or to the end of a 16-bit index, from the bounds kept for the
+segment register, and end the batch there. The next element is then
+translated on its own and raises the fault. The bound is computed once
+for a batch. A segment whose bounds need the full check goes element by
+element.
+
+The fast core hands a batch whose last element fails the bounds to this
+code.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -2996,6 +2996,14 @@
+ 	return cx > count ? cx - count : 0;
+ }
+ 
++static inline uword rep_room(CPUI386 *cpu, int seg, int wr, uword addr, int size, int dir, uword mask)
++{
++	uword top = cpu->seg[seg].ok[wr][size >> 1];
++	if (top > mask) top = mask + 1;
++	if (addr >= top) return 0;
++	return dir > 0 ? 1 + (top - addr - 1) / size : 1 + addr / size;
++}
++
+ static inline int rep_credit(CPUI386 *cpu, int setup)
+ {
+ 	if (!cpu->repeating)
+@@ -3021,7 +3029,8 @@
+ 	uword cx = lreg ## ABIT(1); \
+ 	while (cx != stop_cx) { \
+ 		TRY(translate ## BIT(cpu, &memld, 2, SEG_ES, lreg ## ABIT(7))); \
+-		if (memld.addr1 % (BIT / 8)) { \
++		uword room = rep_room(cpu, SEG_ES, 1, lreg ## ABIT(7), BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		if (memld.addr1 % (BIT / 8) || !room) { \
+ 			/* slow path */ \
+ 			while (lreg ## ABIT(1) != stop_cx) { \
+ 				stdi(BIT, ABIT) \
+@@ -3036,6 +3045,8 @@
+ 		else countd = 1 + (memld.addr1 & 4095) / (BIT / 8); \
+ 		if (countd < count) \
+ 			count = countd; \
++		if (room < count) \
++			count = room; \
+ 		for (uword i = 0; i <= count - 1; i++) { \
+ 			raw_store ## BIT(cpu, &memld, ax); \
+ 			memld.addr1 += dir; \
+@@ -3129,7 +3140,9 @@
+ 	while (cx != stop_cx) { \
+ 		TRY(translate ## BIT(cpu, &memls, 1, curr_seg, lreg ## ABIT(6))); \
+ 		TRY(translate ## BIT(cpu, &memld, 2, SEG_ES, lreg ## ABIT(7))); \
+-		if (memls.addr1 % (BIT / 8) || memld.addr1 % (BIT / 8)) { \
++		uword rooms = rep_room(cpu, curr_seg, 0, lreg ## ABIT(6), BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		uword roomd = rep_room(cpu, SEG_ES, 1, lreg ## ABIT(7), BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		if (memls.addr1 % (BIT / 8) || memld.addr1 % (BIT / 8) || !rooms || !roomd) { \
+ 			/* slow path */ \
+ 			while (lreg ## ABIT(1) != stop_cx) { \
+ 				ldsistdi(BIT, ABIT) \
+@@ -3151,6 +3164,10 @@
+ 			count = counts; \
+ 		if (countd < count) \
+ 			count = countd; \
++		if (rooms < count) \
++			count = rooms; \
++		if (roomd < count) \
++			count = roomd; \
+ 		if (cpu->cb.iomem_write_string && in_iomem(memld.addr1) && \
+ 		    dir > 0  && in_iomem(memld.addr1 + count - 1) && \
+ 		    (memls.addr1 | 4095) < cpu->phys_mem_size && \

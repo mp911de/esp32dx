@@ -19,7 +19,6 @@ The Guest starts the German Windows for Workgroups 3.11 in 386 enhanced mode fro
 Preconditions:
 
 - The Doctor shows `ok    windows/wfw311.img`.
-- No run is named `win-menu`.
 
 - **Start Windows.** Type `win`. The Program Manager is up 32 seconds of Guest time after power on.
 - **Tile the groups.** Press Shift and F4. The Program Manager arranges its group windows, which gives the pinned layout.
@@ -61,4 +60,4 @@ Preconditions:
 - A mouse step with a pressed button needs a later step with BUTTONS 0, or the button stays down.
 - Mouse moves are relative to where the pointer is. Reuse the moves above to reach the Datei menu, and check a new target with a capture before the click.
 - `--run-for` ends the run while Windows is still open. That leaves the copy of the disk without a clean exit, so do not use this run's `guest.img` as a base.
-- The Gate `firmware/tools/check-windows.sh` covers the install from floppies, Notepad, Paintbrush, Solitaire, the DOS box, a clock that advances by five seconds and a clean exit with CHKDSK.
+- The Gate `firmware/tools/check-windows.sh` plays the same steps and goes on to the About dialog, the Control Panel, programs, a DOS box and a clean exit. Use it for those instead of a new drive.

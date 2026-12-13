@@ -1,0 +1,528 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 18:00:00 +0100
+Subject: [PATCH] i386: check segment limits and access rights on data access
+
+The limit check in segcheck is compiled out and the read-only check is
+a todo, so a store to a read-only segment and an access past the limit
+both succeed. The 386 raises #GP(0), or #SS(0) through SS.
+
+Keep, for each segment register, the number of offsets at which a
+read or a write of 1, 2 or 4 bytes is allowed. It is computed where
+the register is loaded. An access compares its offset with that
+number, which replaces the null segment test of the fast core, so the
+common path keeps one compare. Any other access goes to segcheck,
+which decides by limit, direction and type and raises the fault.
+Instruction fetch stays unchecked.
+
+A null selector clears the valid bit of the register and leaves base
+and limit, as the MOV listing of the manual says. Real-address mode
+keeps the limit that protected mode loaded: a load there sets the base
+and writable data rights, and 64 KiB for CS. Virtual-8086 mode sets
+64 KiB. Reset starts with 64 KiB and writable data, as the processor
+does.
+
+An interrupt in real-address mode whose stack words cross the limit
+now faults where it aborted the emulator, and ends in shutdown.
+
+The limit and write faults of block 0x12 of test386 are raised on the
+interpreter and the fast core.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -133,18 +133,6 @@
+ 		return 1;
+ 	*paddr = fast_mmio_addr(cpu, lin, size, write);
+ 	return *paddr != (uword) -1 ? 2 : 0;
+-}
+-
+-/* protected-mode null segments (tiny386's segcheck faults on them): their accesses go to tiny386 */
+-static inline unsigned fast_nullsegs(CPUI386 *cpu)
+-{
+-	unsigned m = 0;
+-	if (cpu->cr0 & 1) {
+-		for (int i = 0; i < 6; i++)
+-			if (cpu->seg[i].limit == 0 && (cpu->seg[i].sel & ~0x3) == 0)
+-				m |= 1 << i;
+-	}
+-	return m;
+ }
+ 
+ /* ---- operands */
+@@ -455,7 +443,6 @@
+ 	bool code16;
+ 	const void *const *ops_cur;   /* ops_32 or ops_16 */
+ 	uword sp_mask;
+-	unsigned nullsegs;
+ 	/* prefixes: bit 0 16-bit operands, bit 1 16-bit addresses, bits 2-3 REP (1) / REPNE (2),
+ 	 * bits 4-6 segment override + 1; pfx0: none */
+ 	unsigned pfx, pfx0;
+@@ -525,10 +512,12 @@
+ 		JUMP_CLK; \
+ 	} while (0)
+ #define JUMP_ABS(neweip) do { pc = (const u8 *) (ipd + (uword) (neweip)); PD_JUMPED; JUMP_CLK; } while (0)
++#define SEG_OK(sg, off, size, wr) ((size) <= 4 ? (uword) (off) < cpu->seg[sg].ok[wr][(size) >> 1] : \
++		cpu->seg[sg].ok[wr][2] > (uword) (size) - 4 && (uword) (off) < cpu->seg[sg].ok[wr][2] - ((size) - 4))
+ 	/* host address of a memory operand, or the instruction goes to tiny386. The tag is compared with the
+ 	 * page of the last byte, so an access across pages misses (and ftlb_miss refuses it). */
+ #define FPTR(p, sg, off, size, wr) do { \
+-		if (unlikely(nullsegs) && (nullsegs & (1 << (sg)))) goto slow; \
++		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
+ 		uword _lin = cpu->seg[sg].base + (off); \
+ 		uword _pg = _lin >> 12; \
+ 		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
+@@ -539,7 +528,7 @@
+ 	} while (0)
+ 	/* as FPTR, but an access that isn't to RAM goes to LABEL (mlin, msize set) to try MMIO */
+ #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
+-		if (unlikely(nullsegs) && (nullsegs & (1 << (sg)))) goto slow; \
++		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
+ 		uword _lin = cpu->seg[sg].base + (off); \
+ 		uword _pg = _lin >> 12; \
+ 		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
+@@ -575,7 +564,7 @@
+ #define V86_IOPL3 (!(cpu->flags & VM) || get_IOPL(cpu) == 3)   /* not trapped in virtual-8086 mode */
+ 	/* protected-mode load of DS ES FS GS; false: the instruction goes to tiny386 */
+ #define FAST_LOAD_SEG(sg, sel, clocks) (COUNT_DONE, load_seg(cpu, (sg), (sel), true) ? \
+-	(steps = (int)(deadline - cpu->cycle - PD_STEPS), nullsegs = fast_nullsegs(cpu), CLK(clocks), true) : false)
++	(steps = (int)(deadline - cpu->cycle - PD_STEPS), CLK(clocks), true) : false)
+ 	/* instructions done here, for cpui386_get_cycle */
+ #define FAST_COUNT() do { PD_UNCALL; COUNT_DONE; } while (0)
+ 	/* after CS changed (eip: the next instruction) */
+@@ -615,7 +604,6 @@
+ 	pfx0 = code16 ? 3 : 0;
+ 	ops_cur = code16 ? ops_16 : ops_32;
+ 	sp_mask = cpu->sp_mask;
+-	nullsegs = fast_nullsegs(cpu);
+ 	WINDOW(eip);
+ 	PD_ENTER;
+ 	DISPATCH;
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -125,10 +125,7 @@
+ 		if (!FAST_LOAD_SEG(r, sel, 16)) goto slow;
+ 		NEXT;
+ 	}
+-	cpu->seg[r].sel = sel;
+-	cpu->seg[r].base = sel << 4;
+-	cpu->seg[r].limit = 0xffff;
+-	cpu->seg[r].flags = 0;
++	real_seg(cpu, r, sel);
+ 	if (r == SEG_SS) {
+ 		sp_mask = cpu->sp_mask = 0xffff;
+ 		if (steps < 1) SET_BUDGET(1);   // no interrupt before the next instruction
+@@ -282,10 +279,7 @@
+ 		NEXT;
+ 	}
+ 	SP_ADD(opsz16 ? 2 : 4);
+-	cpu->seg[sg].sel = sel;
+-	cpu->seg[sg].base = sel << 4;
+-	cpu->seg[sg].limit = 0xffff;
+-	cpu->seg[sg].flags = 0;
++	real_seg(cpu, sg, sel);
+ 	if (sg == SEG_SS) {
+ 		sp_mask = cpu->sp_mask = 0xffff;
+ 		if (steps < 1) SET_BUDGET(1);
+@@ -308,18 +302,12 @@
+ 	if (opsz16) {
+ 		EA_PTR(p, m, 4, 0);
+ 		sreg16(r, fm16(p));
+-		u16 sel = fm16(p + 2);
+-		cpu->seg[sg].sel = sel;
+-		cpu->seg[sg].base = sel << 4;
++		real_seg(cpu, sg, fm16(p + 2));
+ 	} else {
+ 		EA_PTR(p, m, 6, 0);
+ 		sreg32(r, fm32(p));
+-		u16 sel = fm16(p + 4);
+-		cpu->seg[sg].sel = sel;
+-		cpu->seg[sg].base = sel << 4;
+-	}
+-	cpu->seg[sg].limit = 0xffff;
+-	cpu->seg[sg].flags = 0;
++		real_seg(cpu, sg, fm16(p + 4));
++	}
+ 	NEXT; }
+ 
+ 	// IMUL with an immediate, PUSHF/POPF, flags
+@@ -463,7 +451,6 @@
+ 	if (pc[2] & 31) goto slow;
+ 	pc += 3;
+ 	int delta = -(opsz16 ? 2 : 4) - size;
+-	if (!enter_stack_ok(cpu, (REGi(4) + delta) & sp_mask)) goto slow;
+ 	u8 *last; STACK_PTR(last, delta, 1, 1);
+ 	if (opsz16) {
+ 		u8 *s; STACK_PTR(s, -2, 2, 1);
+@@ -494,10 +481,7 @@
+ 
+ 	// far jumps, calls, returns, INT, IRET: real mode here, protected mode by pmcall/pmret or tiny386
+ #define LOAD_CS(sel) do { \
+-		cpu->seg[SEG_CS].sel = (sel); \
+-		cpu->seg[SEG_CS].base = (uword) (sel) << 4; \
+-		cpu->seg[SEG_CS].limit = 0xffff; \
+-		cpu->seg[SEG_CS].flags = 0; \
++		real_seg(cpu, SEG_CS, (sel)); \
+ 		cpu->cpl = cpu->flags & VM ? 3 : 0; \
+ 		cpu->code16 = true; \
+ 	} while (0)
+@@ -837,7 +821,7 @@
+ 		NEXT;
+ FL(movs_io):   // either side may be MMIO; both checked before any read (reads have side effects)
+ 		{
+-			if (unlikely(nullsegs) && (nullsegs & ((1 << ss) | (1 << SEG_ES)))) goto slow;   // (FPTR_IO came here before ES's check)
++			if (unlikely(!SEG_OK(SEG_ES, DI_, n, 1))) goto slow;
+ 			uword ps = 0, pd = 0;
+ 			int ks = fast_where(cpu, cpu->seg[ss].base + SI_, n, 0, &s, &ps);
+ 			int kd = fast_where(cpu, cpu->seg[SEG_ES].base + DI_, n, 1, &d, &pd);
+@@ -864,6 +848,8 @@
+ 		if (c2 < cnt) cnt = c2;
+ 		if (adsz16 && (dir > 0 ? (si > di ? si : di) + cnt * n > 0x10000 : (si < di ? si : di) < (cnt - 1) * n))
+ 			goto slow;   // would wrap around the segment: tiny386
++		if (!SEG_OK(ss, si + (cnt - 1) * dir, n, 0) || !SEG_OK(SEG_ES, di + (cnt - 1) * dir, n, 1))
++			goto slow;
+ 		u8 *s, *d;
+ 		FPTR(s, ss, si, n, 0);
+ 		FPTR(d, SEG_ES, di, n, 1);
+@@ -912,6 +898,8 @@
+ 		if (c2 < cnt) cnt = c2;
+ 		if (adsz16 && (dir > 0 ? di + cnt * n > 0x10000 : di < (cnt - 1) * n))
+ 			goto slow;
++		if (!SEG_OK(SEG_ES, di + (cnt - 1) * dir, n, 1))
++			goto slow;
+ 		u8 *d; FPTR_IO(d, SEG_ES, di, n, 1, FL(stos_rep_io));
+ 		if (n == 1 && dir > 0) FMEMSET(d, v, cnt);
+ 		else for (uword i = 0; i < cnt; i++, d += dir) {
+diff --git a/fast/fast_pd_ops.h b/fast/fast_pd_ops.h
+--- a/fast/fast_pd_ops.h
++++ b/fast/fast_pd_ops.h
+@@ -16,7 +16,7 @@
+ 	// as FPTR_IO (not RAM: to MISS, mlin and msize set)
+ #define PD_PTR(p, sg, off, size, wr, MISS) do { \
+ 		const int _sg = (sg); \
+-		if (unlikely(nullsegs) && (nullsegs & (1 << _sg))) goto pd_slow; \
++		if (unlikely(!SEG_OK(_sg, off, size, wr))) goto pd_slow; \
+ 		uword _lin = cpu->seg[_sg].base + (off); \
+ 		struct ftlb_entry *_e = &ftlb[(_lin >> 12) & (FTLB_N - 1)]; \
+ 		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
+@@ -221,7 +221,7 @@
+ 	// ---- segment registers (protected mode: set_seg), PUSHA POPA ENTER, POP to memory
+ #define PD_LOAD_SEG(sg, v) do { \
+ 		if (PROTECTED) { if (!FAST_LOAD_SEG((sg), (v))) goto pd_slow; } \
+-		else { cpu->seg[sg].sel = (v); cpu->seg[sg].base = (v) << 4; cpu->seg[sg].limit = 0xffff; cpu->seg[sg].flags = 0; } \
++		else real_seg(cpu, sg, (v)); \
+ 	} while (0)
+ pd_push_sw: { PD_BEGIN; PD_STACK(s, -2, 2, 1); SP_ADD(-2); fs16(s, cpu->seg[pu->r].sel); PD_NEXT; }
+ pd_push_sd: { PD_BEGIN; PD_STACK(s, -4, 2, 1); SP_ADD(-4); fs16(s, cpu->seg[pu->r].sel); PD_NEXT; }
+@@ -235,13 +235,11 @@
+ pd_lesd: { PD_BEGIN; PD_MEM(p, 6, 0); u32 _off = fm32(p); u16 _sel = fm16(p + 4); PD_LOAD_SEG(pu->i, _sel); sreg32(pu->r, _off); PD_NEXT; }
+ pd_enterw: { PD_BEGIN; PD_STACK(s, -2, 2, 1);
+ 	int delta = -2 - (u16) pu->i;
+-	if (!enter_stack_ok(cpu, (REGi(4) + delta) & sp_mask)) goto pd_slow;
+ 	PD_STACK(last, delta, 1, 1);
+ 	uword _sp = REGi(4); set_sp(_sp + delta, sp_mask);
+ 	fs16(s, lreg16(5)); sreg16(5, (_sp - 2) & sp_mask); PD_NEXT; }
+ pd_enterd: { PD_BEGIN; PD_STACK(s, -4, 4, 1);
+ 	int delta = -4 - (u16) pu->i;
+-	if (!enter_stack_ok(cpu, (REGi(4) + delta) & sp_mask)) goto pd_slow;
+ 	PD_STACK(last, delta, 1, 1);
+ 	uword _sp = REGi(4); set_sp(_sp + delta, sp_mask);
+ 	fs32(s, lreg32(5)); sreg32(5, (_sp - 4) & sp_mask); PD_NEXT; }
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -58,6 +58,7 @@
+ 		uword base;
+ 		uword limit;
+ 		uword flags;
++		uword ok[2][3];
+ 	} seg[8];
+ 
+ 	struct {
+@@ -205,6 +206,7 @@
+ enum {
+ 	SEG_D_BIT = 1 << 14,
+ 	SEG_B_BIT = 1 << 14,
++	SEG_VALID = 1 << 7,
+ };
+ 
+ #ifdef I386_OPT1
+@@ -822,28 +824,55 @@
+ 	return true;
+ }
+ 
+-static bool IRAM_ATTR segcheck(CPUI386 *cpu, int rwm, int seg, uword addr, int size)
+-{
+-	if (cpu->cr0 & 1) {
+-		/* null selector check */
+-		if (cpu->seg[seg].limit == 0 && (cpu->seg[seg].sel & ~0x3) == 0) {
+-//			dolog("segcheck: seg %d is null %x\n", seg, cpu->seg[seg].sel);
+-			THROW(EX_GP, 0);
+-		}
+-#if 0
+-		/* limit check */
+-		bool expand_down = (cpu->seg[seg].flags & 0xc) == 0x4;
+-		bool over = addr + size - 1 > cpu->seg[seg].limit;
+-		if (expand_down)
+-			over = addr <= cpu->seg[seg].limit;
+-		if (over) {
+-			dolog("over: addr %08x size %08x limit %08x\n", addr, size, cpu->seg[seg].limit);
+-			THROW(EX_GP, 0);
+-		}
+-		/* todo: readonly check */
+-#endif
+-	}
++static void seg_bounds(CPUI386 *cpu, int seg)
++{
++	struct I386Segment *s = &cpu->seg[seg];
++	bool valid = s->flags & SEG_VALID;
++	bool table = seg >= SEG_LDT;
++	bool code = s->flags & 0x8;
++	bool rw = s->flags & 0x2;
++	bool down = (s->flags & 0xc) == 0x4;
++	for (int i = 0; i < 3; i++) {
++		uword span = (1 << i) - 1;
++		uword n = 0;
++		if (valid && table) {
++			n = 0xffffffff;
++		} else if (valid && !down && s->limit >= span) {
++			n = s->limit - span;
++			n += n != 0xffffffff;
++		}
++		s->ok[0][i] = !table && code && !rw ? 0 : n;
++		s->ok[1][i] = !table && (code || !rw) ? 0 : n;
++	}
++}
++
++static bool segcheck_slow(CPUI386 *cpu, int rwm, int seg, uword addr, int size)
++{
++	struct I386Segment *s = &cpu->seg[seg];
++	if (!(s->flags & SEG_VALID))
++		THROW(EX_GP, 0);
++	if (seg >= SEG_LDT || !rwm)
++		return true;
++	uword last = addr + size - 1;
++	bool bad = last < addr;
++	if ((s->flags & 0xc) == 0x4)
++		bad |= addr <= s->limit || (!(s->flags & SEG_B_BIT) && last > 0xffff);
++	else
++		bad |= last > s->limit;
++	if (s->flags & 0x8)
++		bad |= (rwm & 2) || !(s->flags & 0x2);
++	else
++		bad |= (rwm & 2) && !(s->flags & 0x2);
++	if (bad)
++		THROW(seg == SEG_SS ? EX_SS : EX_GP, 0);
+ 	return true;
++}
++
++static inline bool segcheck(CPUI386 *cpu, int rwm, int seg, uword addr, int size)
++{
++	if (likely(size <= 4 && addr < cpu->seg[seg].ok[rwm >> 1][size >> 1]))
++		return true;
++	return segcheck_slow(cpu, rwm, seg, addr, size);
+ }
+ 
+ static bool IRAM_ATTR translate(CPUI386 *cpu, OptAddr *res, int rwm, int seg, uword addr, int size, int cpl)
+@@ -860,8 +889,6 @@
+ {
+ 	assert(seg != -1);
+ 	uword laddr = cpu->seg[seg].base + addr;
+-
+-	TRYL(segcheck(cpu, 1, seg, addr, 1));
+ 
+ 	if (cpu->cr0 & CR0_PG) {
+ 		uword lpgno = laddr >> 12;
+@@ -1209,7 +1236,7 @@
+ 		*val = pload16(cpu, cpu->ifetch.xaddr ^ laddr);
+ 	} else {
+ 		OptAddr res;
+-		TRY(translate16(cpu, &res, 1, SEG_CS, cpu->next_ip));
++		TRY(translate16(cpu, &res, 0, SEG_CS, cpu->next_ip));
+ 		*val = raw_load16(cpu, &res);
+ 	}
+ 	cpu->next_ip += 2;
+@@ -1229,7 +1256,7 @@
+ 		*val = pload32(cpu, cpu->ifetch.xaddr ^ laddr);
+ 	} else {
+ 		OptAddr res;
+-		TRY(translate32(cpu, &res, 1, SEG_CS, cpu->next_ip));
++		TRY(translate32(cpu, &res, 0, SEG_CS, cpu->next_ip));
+ 		*val = raw_load32(cpu, &res);
+ 	}
+ 	cpu->next_ip += 4;
+@@ -1352,7 +1379,7 @@
+ 
+ static struct I386Segment decode_segment(int sel, uword w1, uword w2)
+ {
+-	struct I386Segment desc;
++	struct I386Segment desc = { 0 };
+ 	desc.sel = sel;
+ 	desc.base = (w1 >> 16) | ((w2 & 0xff) << 16) | (w2 & 0xff000000);
+ 	desc.limit = (w2 & 0xf0000) | (w1 & 0xffff);
+@@ -1362,14 +1389,25 @@
+ 	return desc;
+ }
+ 
++static inline void real_seg(CPUI386 *cpu, int seg, int sel)
++{
++	struct I386Segment *s = &cpu->seg[seg];
++	uword limit = (cpu->flags & VM) || seg == SEG_CS ? 0xffff : s->limit;
++	uword flags = cpu->flags & VM ? 0xf3 : 0x93;
++	s->sel = sel;
++	s->base = sel << 4;
++	if (unlikely(s->limit != limit || s->flags != flags)) {
++		s->limit = limit;
++		s->flags = flags;
++		seg_bounds(cpu, seg);
++	}
++}
++
+ static bool load_seg(CPUI386 *cpu, int seg, int sel, bool checked)
+ {
+ 	sel = sel & 0xffff;
+ 	if (!(cpu->cr0 & 1) || (cpu->flags & VM)) {
+-		cpu->seg[seg].sel = sel;
+-		cpu->seg[seg].base = sel << 4;
+-		cpu->seg[seg].limit = 0xffff;
+-		cpu->seg[seg].flags = 0; // D_BIT is not set
++		real_seg(cpu, seg, sel);
+ 		if (seg == SEG_CS) {
+ 			cpu->cpl = cpu->flags & VM ? 3 : 0;
+ 			cpu->code16 = true;
+@@ -1410,7 +1448,13 @@
+ 		THROW(EX_GP, 0);
+ 	}
+ 
+-	cpu->seg[seg] = decode_segment(sel, w1, w2);
++	if ((sel & ~0x3) || seg >= SEG_LDT)
++		cpu->seg[seg] = decode_segment(sel, w1, w2);
++	else {
++		cpu->seg[seg].sel = sel;
++		cpu->seg[seg].flags = 0;
++	}
++	seg_bounds(cpu, seg);
+ 	if (seg == SEG_CS) {
+ //		if ((sel & 3) != cpu->cpl)
+ //			dolog("set_seg: PVL %d => %d\n", cpu->cpl, sel & 3);
+@@ -1443,12 +1487,8 @@
+ 		int dpl = (w2 >> 13) & 0x3;
+ 		bool conforming = (w2 >> 8) & 0x4;
+ 		if (is_dataseg || !conforming) {
+-			if (dpl < cpu->cpl) {
+-				cpu->seg[segs[i]].sel = 0;
+-				cpu->seg[segs[i]].base = 0;
+-				cpu->seg[segs[i]].limit = 0;
+-				cpu->seg[segs[i]].flags = 0;
+-			}
++			if (dpl < cpu->cpl)
++				set_seg(cpu, segs[i], 0);
+ 		}
+ 	}
+ }
+@@ -3506,13 +3546,6 @@
+ 
+ #define RET() RETw(0, limm, 0)
+ 
+-static inline bool enter_stack_ok(CPUI386 *cpu, uword offset)
+-{
+-	if (!(cpu->cr0 & 1) || (cpu->flags & VM)) return true;
+-	const struct I386Segment *ss = &cpu->seg[SEG_SS];
+-	return (ss->flags & 4) ? offset > ss->limit : offset <= ss->limit;
+-}
+-
+ static bool enter_helper(CPUI386 *cpu, bool opsz16, uword sp_mask,
+ 			 int level, int allocsz)
+ {
+@@ -3536,7 +3569,6 @@
+ 		}
+ 	}
+ 	uword final_sp = (sp - allocsz) & sp_mask;
+-	if (!enter_stack_ok(cpu, final_sp)) THROW(EX_SS, 0);
+ 	OptAddr last;
+ 	TRY(translate8(cpu, &last, 2, SEG_SS, final_sp));
+ 	set_sp(final_sp, sp_mask);
+@@ -4246,14 +4278,16 @@
+ 	cpu->seg[SEG_CS].sel = (cs & 0xfffc) | pl;
+ 	cpu->seg[SEG_CS].base = 0;
+ 	cpu->seg[SEG_CS].limit = 0xffffffff;
+-	cpu->seg[SEG_CS].flags = SEG_D_BIT | 0x5b | (pl << 5);
++	cpu->seg[SEG_CS].flags = SEG_D_BIT | SEG_VALID | 0x5b | (pl << 5);
+ 	cpu->cpl = pl;
+ 	cpu->code16 = false;
+ 	cpu->sp_mask = 0xffffffff;
+ 	cpu->seg[SEG_SS].sel = ((cs + 8) & 0xfffc) | pl;
+ 	cpu->seg[SEG_SS].base = 0;
+ 	cpu->seg[SEG_SS].limit = 0xffffffff;
+-	cpu->seg[SEG_SS].flags = SEG_B_BIT | 0x53 | (pl << 5);
++	cpu->seg[SEG_SS].flags = SEG_B_BIT | SEG_VALID | 0x53 | (pl << 5);
++	seg_bounds(cpu, SEG_CS);
++	seg_bounds(cpu, SEG_SS);
+ }
+ 
+ #define SYSENTER() \
+@@ -4653,6 +4687,7 @@
+ 		return false;
+ 	}
+ 	cpu->seg[seg] = decode_segment(sel, w1, w2);
++	seg_bounds(cpu, seg);
+ 	return true;
+ }
+ 
+@@ -5072,9 +5107,9 @@
+ 
+ 		OptAddr meml1, meml2, meml3;
+ 		uword sp = lreg32(4);
+-		TRY1(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
+-		TRY1(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
+-		TRY1(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, 0));
++		TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
++		TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
++		TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, 0));
+ 		refresh_flags(cpu);
+ 		cpu->cc.mask = 0;
+ 		saddr16(&meml1, cpu->flags);
+@@ -5657,13 +5692,13 @@
+ 	cpu->repeating = false;
+ 
+ 	for (int i = 0; i < 8; i++) {
+-		cpu->seg[i].sel = 0;
+-		cpu->seg[i].base = 0;
+-		cpu->seg[i].limit = 0;
+-		cpu->seg[i].flags = 0;
+-	}
+-	cpu->seg[2].flags = (1 << 22);
+-	cpu->seg[1].flags = (1 << 22);
++		cpu->seg[i] = (struct I386Segment) { 0 };
++		if (i < SEG_LDT) {
++			cpu->seg[i].limit = 0xffff;
++			cpu->seg[i].flags = 0x93;
++			seg_bounds(cpu, i);
++		}
++	}
+ 
+ 	cpu->ip = 0xfff0;
+ 	cpu->next_ip = cpu->ip;
+@@ -5699,7 +5734,8 @@
+ 	cpu->seg[SEG_CS].sel = 0x8;
+ 	cpu->seg[SEG_CS].base = 0;
+ 	cpu->seg[SEG_CS].limit = 0xffffffff;
+-	cpu->seg[SEG_CS].flags = SEG_D_BIT;
++	cpu->seg[SEG_CS].flags = SEG_D_BIT | 0x9b;
++	seg_bounds(cpu, SEG_CS);
+ 	cpu->next_ip = start_addr;
+ 	cpu->cpl = 0;
+ 	cpu->code16 = false;
+@@ -5707,7 +5743,8 @@
+ 	cpu->seg[SEG_SS].sel = 0x10;
+ 	cpu->seg[SEG_SS].base = 0;
+ 	cpu->seg[SEG_SS].limit = 0xffffffff;
+-	cpu->seg[SEG_SS].flags = SEG_B_BIT;
++	cpu->seg[SEG_SS].flags = SEG_B_BIT | 0x93;
++	seg_bounds(cpu, SEG_SS);
+ 
+ 	cpu->seg[SEG_DS] = cpu->seg[SEG_SS];
+ 	cpu->seg[SEG_ES] = cpu->seg[SEG_SS];

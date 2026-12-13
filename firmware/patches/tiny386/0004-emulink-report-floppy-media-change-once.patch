@@ -12,7 +12,7 @@ Only emulink drives report AH=2 and consume the latch through AH=16h.
 Verification: check-windows checks AH=15h and repeated AH=16h calls,
 then reads two different disks immediately after swapping them.
 
-Gate: check-native.sh
+Gate: check-machine.sh
 
 ---
 diff --git a/misc.c b/misc.c

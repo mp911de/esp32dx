@@ -1,0 +1,64 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+enum {
+	SERVICE_REVISION = 17,
+	SERVICE_SOUND_RATE = 44100,
+	SERVICE_SOUND_PENDING_BYTES = SERVICE_SOUND_RATE / 25 * 4 * 8,
+	SERVICE_TEXT_BYTES = 16384
+};
+
+#define SERVICE_SCREEN_PICTURE_BYTES(width, height) \
+	((size_t)(width) * (size_t)(height) * sizeof(uint16_t))
+#define SERVICE_SCREEN_SLACK_BYTES 128U
+#define SERVICE_SCREEN_PSRAM_BYTES(width, height)               \
+	(2U * SERVICE_SCREEN_PICTURE_BYTES(width, height) + 4096U + \
+	 SERVICE_SCREEN_SLACK_BYTES)
+
+typedef struct {
+	const uint32_t* xrgb8888;
+	int width;
+	int height;
+	int stride;
+} ServiceFrame;
+
+typedef enum { SERVICE_DRIVE_FLOPPY, SERVICE_DRIVE_CDROM } ServiceDrive;
+
+typedef struct {
+	void* context;
+	void (*key)(void* context, int code, bool down);
+	void (*mouse)(void* context, int dx, int dy, int wheel, unsigned buttons);
+	void (*console_line)(void* context, const char* line);
+	void (*describe)(void* context);
+	bool (*frame_acquire)(void* context, ServiceFrame* frame);
+	void (*frame_release)(void* context);
+	size_t (*status)(void* context, char* json, size_t capacity);
+	bool (*text)(void* context, char* text, size_t capacity, size_t* length);
+	bool (*insert)(void* context, ServiceDrive drive, const char* file,
+				   const char* expected);
+	bool (*floppy)(void* context, const char* file, const char* expected,
+				   bool read_write, bool fork, char* revision);
+	void (*reset)(void* context);
+} ServiceSystem;
+
+typedef struct {
+	uint16_t port;
+	uint16_t control_port;
+	const char* storage_root;
+	size_t (*device_status)(char* json, size_t capacity);
+} ServiceConfig;
+
+esp_err_t service_start(const ServiceConfig* config,
+						const ServiceSystem* system);
+void service_console_write(const char* text, size_t length);
+void service_sound_write(const int16_t* stereo, size_t frames);
+size_t service_screen_bytes(void);
+void service_radio_describe(void);
+bool service_wifi_address(char* address, size_t capacity);
+void service_console_printf(const char* format, ...)
+	__attribute__((format(printf, 1, 2)));

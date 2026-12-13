@@ -1,0 +1,383 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 11 Dec 2026 17:00:00 +0000
+Subject: [PATCH] i386: shut down only when double fault delivery fails
+
+A fault during interrupt or exception delivery aborts the emulator.
+The 80386 can deliver the second fault separately or raise a double
+fault, depending on the pair. Share the delivery loop across both
+cores and apply tables 9-3 and 9-4 of the Intel 80386 Programmer's
+Reference Manual. Return descriptor page faults to that loop.
+
+Check the saved error code and return address for recoverable faults
+and verify shutdown and reset when the double fault gate is missing.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.h b/i386.h
+--- a/i386.h
++++ b/i386.h
+@@ -69,6 +69,10 @@
+ void cpui386_reset(CPUI386 *cpu);
+ void cpui386_reset_pm(CPUI386 *cpu, uint32_t start_addr);
+ void cpui386_step(CPUI386 *cpu, int stepcount);
++
++#define CPUI386_HAS_SHUTDOWN 1
++
++bool cpui386_shutdown(CPUI386 *cpu);
+ void cpui386_raise_irq(CPUI386 *cpu);
+ void cpui386_set_gpr(CPUI386 *cpu, int i, u32 val);
+ long cpui386_get_cycle(CPUI386 *cpu);
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -47,10 +47,11 @@
+ 	bool code16;
+ 	uword sp_mask;
+ 	bool halt;
++	bool shutdown;
+ 
+ 	FPU *fpu;
+ 
+-	struct {
++	struct I386Segment {
+ 		uword sel;
+ 		uword base;
+ 		uword limit;
+@@ -4783,7 +4784,7 @@
+ 	if ((sel & ~0x3) == 0 || off + 7 > limit)
+ 		THROW(EX_GP, ext);
+ 
+-	TRY1(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
++	TRY(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
+ 	uword w2 = load32(cpu, &meml);
+ 	int s = (w2 >> 12) & 1;
+ 	bool code = (w2 >> 8) & 0x8;
+@@ -4821,6 +4822,28 @@
+ 	}
+ }
+ 
++static bool interrupt_stack(CPUI386 *cpu, uword ss, uword sp, int width, int count, OptAddr *slots)
++{
++	struct I386Segment oldss = cpu->seg[SEG_SS];
++	uword oldmask = cpu->sp_mask, oldflags = cpu->flags;
++	cpu->flags &= ~VM;
++	if (!set_seg(cpu, SEG_SS, ss)) {
++		cpu->flags = oldflags;
++		return false;
++	}
++	for (int i = 0; i < count; i++) {
++		uword addr = (sp - width * (i + 1)) & cpu->sp_mask;
++		if (!translate(cpu, &slots[i], 2, SEG_SS, addr, width, 0)) {
++			cpu->seg[SEG_SS] = oldss;
++			cpu->sp_mask = oldmask;
++			cpu->flags = oldflags;
++			return false;
++		}
++	}
++	REGi(4) = sp;
++	return true;
++}
++
+ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
+ {
+ 	if (!(cpu->cr0 & 1)) {
+@@ -4829,7 +4852,7 @@
+ 		OptAddr meml;
+ 		uword base = cpu->idt.base;
+ 		int off = no * 4;
+-		TRY1(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
++		TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
+ 		uword w1 = load32(cpu, &meml);
+ 		int newcs = w1 >> 16;
+ 		uword newip = w1 & 0xffff;
+@@ -4862,9 +4885,9 @@
+ 		THROW(EX_GP, off | 2 | ext);
+ 	}
+ 
+-	TRY1(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
++	TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
+ 	uword w1 = load32(cpu, &meml);
+-	TRY1(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
++	TRY(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
+ 	uword w2 = load32(cpu, &meml);
+ 
+ 	int gt = (w2 >> 8) & 0xf;
+@@ -4975,55 +4998,38 @@
+ 			newss = load16(cpu, &mss0);
+ 		}
+ 
+-		REGi(4) = newsp;
+-		TRY(set_seg(cpu, SEG_SS, newss));
+-		uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-		OptAddr meml1, meml2, meml3, meml4, meml5, meml6;
+-		uword sp = lreg32(4);
++		OptAddr slots[6];
++		TRY(interrupt_stack(cpu, newss, newsp, gate16 ? 2 : 4, 5 + pusherr, slots));
++		uword sp_mask = cpu->sp_mask;
++		uword sp = newsp;
+ 		if (gate16) {
+-			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 2 * 4) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml5, 2, SEG_SS, (sp - 2 * 5) & sp_mask, 2, 0));
+-			if (pusherr) {
+-				TRY(translate(cpu, &meml6, 2, SEG_SS, (sp - 2 * 6) & sp_mask, 2, 0));
+-			}
+-			saddr16(&meml1, oldss);
+-			saddr16(&meml2, oldsp);
++			saddr16(&slots[0], oldss);
++			saddr16(&slots[1], oldsp);
+ 
+ 			refresh_flags(cpu);
+ 			cpu->cc.mask = 0;
+-			saddr16(&meml3, cpu->flags);
+-
+-			saddr16(&meml4, cpu->seg[SEG_CS].sel);
+-			saddr16(&meml5, cpu->ip);
++			saddr16(&slots[2], cpu->flags);
++
++			saddr16(&slots[3], cpu->seg[SEG_CS].sel);
++			saddr16(&slots[4], cpu->ip);
+ 			if (pusherr) {
+-				saddr16(&meml6, cpu->excerr);
++				saddr16(&slots[5], cpu->excerr);
+ 				set_sp(sp - 2 * 6, sp_mask);
+ 			} else {
+ 				set_sp(sp - 2 * 5, sp_mask);
+ 			}
+ 		} else {
+-			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * 3) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * 4) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml5, 2, SEG_SS, (sp - 4 * 5) & sp_mask, 4, 0));
+-			if (pusherr) {
+-				TRY(translate(cpu, &meml6, 2, SEG_SS, (sp - 4 * 6) & sp_mask, 4, 0));
+-			}
+-			saddr32(&meml1, oldss);
+-			saddr32(&meml2, oldsp);
++			saddr32(&slots[0], oldss);
++			saddr32(&slots[1], oldsp);
+ 
+ 			refresh_flags(cpu);
+ 			cpu->cc.mask = 0;
+-			saddr32(&meml3, cpu->flags);
+-
+-			saddr32(&meml4, cpu->seg[SEG_CS].sel);
+-			saddr32(&meml5, cpu->ip);
++			saddr32(&slots[2], cpu->flags);
++
++			saddr32(&slots[3], cpu->seg[SEG_CS].sel);
++			saddr32(&slots[4], cpu->ip);
+ 			if (pusherr) {
+-				saddr32(&meml6, cpu->excerr);
++				saddr32(&slots[5], cpu->excerr);
+ 				sreg32(4, sp - 4 * 6);
+ 			} else {
+ 				sreg32(4, sp - 4 * 5);
+@@ -5047,46 +5053,25 @@
+ 		TRY(translate(cpu, &mss0, 1, SEG_TR, 8 + 8 * newpl, 4, 0));
+ 		newsp = load32(cpu, &msp0);
+ 		newss = load32(cpu, &mss0) & 0xffff;
+-		uword oldflags = cpu->flags;
+-		cpu->flags &= ~VM;
+-		REGi(4) = newsp;
+-		if (!set_seg(cpu, SEG_SS, newss)) {
+-			cpu->flags = oldflags;
+-			REGi(4) = oldsp;
+-			return false;
+-		}
+-
+-		uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-		OptAddr memlg, memlf, memld, memle;
+-		OptAddr meml1, meml2, meml3, meml4, meml5, meml6;
+-		uword sp = lreg32(4);
+-		TRY1(translate(cpu, &memlg, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &memlf, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &memld, 2, SEG_SS, (sp - 4 * 3) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &memle, 2, SEG_SS, (sp - 4 * 4) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 5) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 6) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * 7) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * 8) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml5, 2, SEG_SS, (sp - 4 * 9) & sp_mask, 4, 0));
+-		if (pusherr) {
+-			TRY(translate(cpu, &meml6, 2, SEG_SS, (sp - 4 * 10) & sp_mask, 4, 0));
+-		}
+-		saddr32(&memlg, cpu->seg[SEG_GS].sel);
+-		saddr32(&memlf, cpu->seg[SEG_FS].sel);
+-		saddr32(&memld, cpu->seg[SEG_DS].sel);
+-		saddr32(&memle, cpu->seg[SEG_ES].sel);
+-		saddr32(&meml1, oldss);
+-		saddr32(&meml2, oldsp);
++		OptAddr slots[10];
++		TRY(interrupt_stack(cpu, newss, newsp, 4, 9 + pusherr, slots));
++		uword sp_mask = cpu->sp_mask;
++		uword sp = newsp;
++		saddr32(&slots[0], cpu->seg[SEG_GS].sel);
++		saddr32(&slots[1], cpu->seg[SEG_FS].sel);
++		saddr32(&slots[2], cpu->seg[SEG_DS].sel);
++		saddr32(&slots[3], cpu->seg[SEG_ES].sel);
++		saddr32(&slots[4], oldss);
++		saddr32(&slots[5], oldsp);
+ 
+ 		refresh_flags(cpu);
+ 		cpu->cc.mask = 0;
+-		saddr32(&meml3, cpu->flags | VM);
+-
+-		saddr32(&meml4, cpu->seg[SEG_CS].sel);
+-		saddr32(&meml5, cpu->ip);
++		saddr32(&slots[6], cpu->flags | VM);
++
++		saddr32(&slots[7], cpu->seg[SEG_CS].sel);
++		saddr32(&slots[8], cpu->ip);
+ 		if (pusherr) {
+-			saddr32(&meml6, cpu->excerr);
++			saddr32(&slots[9], cpu->excerr);
+ 			set_sp(sp - 4 * 10, sp_mask);
+ 		} else {
+ 			set_sp(sp - 4 * 9, sp_mask);
+@@ -5345,14 +5330,52 @@
+ 	return true;
+ }
+ 
++static bool contributory(int no)
++{
++	return no == EX_DE || (no >= EX_INT9 && no <= EX_GP);
++}
++
++static bool deliver(CPUI386 *cpu, int no, bool irq)
++{
++	for (;;) {
++		bool pusherr = !irq && (no == EX_DF || (no >= EX_TS && no <= EX_PF));
++#ifdef USE_FAST
++		int cpl0 = cpu->cpl;
++		uword flags0 = cpu->flags;
++		CLK(clk386[0xcd]);
++#endif
++		if (call_isr(cpu, no, pusherr, 1)) {
++#ifdef USE_FAST
++			if (cpu->cr0 & 1)
++				CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
++#endif
++			return true;
++		}
++		if (!irq && no == EX_DF) {
++			cpu->shutdown = true;
++			return false;
++		}
++		if (!irq && (((contributory(no) || no == EX_PF) && contributory(cpu->excno)) ||
++			     (no == EX_PF && cpu->excno == EX_PF))) {
++			cpu->excno = EX_DF;
++			cpu->excerr = 0;
++		}
++		irq = false;
++		no = cpu->excno;
++	}
++}
++
+ void cpui386_step(CPUI386 *cpu, int stepcount)
+ {
++	if (cpu->shutdown)
++		return;
+ 	if ((cpu->flags & IF) && cpu->intr) {
+ 		cpu->intr = false;
+ 		cpu->halt = false;
+ 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
+ 		cpu->ip = cpu->next_ip;
+-		TRY1(call_isr(cpu, no, false, 1));
++		if (!deliver(cpu, no, true))
++			return;
+ 	}
+ 
+ 	if (cpu->halt) {
+@@ -5367,16 +5390,14 @@
+ 		if (cpu->excno == 0x8664)
+ 			return;
+ #endif
+-		bool pusherr = false;
+-		switch (cpu->excno) {
+-		case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
+-		case EX_PF:
+-			pusherr = true;
+-		}
+ 		cpu->next_ip = cpu->ip;
+-
+-		TRY1(call_isr(cpu, cpu->excno, pusherr, 1));
+-	}
++		deliver(cpu, cpu->excno, false);
++	}
++}
++
++bool cpui386_shutdown(CPUI386 *cpu)
++{
++	return cpu->shutdown;
+ }
+ 
+ void cpu_setax(CPUI386 *cpu, u16 ax)
+@@ -5425,6 +5446,7 @@
+ 	cpu->code16 = true;
+ 	cpu->sp_mask = 0xffff;
+ 	cpu->halt = false;
++	cpu->shutdown = false;
+ 
+ 	for (int i = 0; i < 8; i++) {
+ 		cpu->seg[i].sel = 0;
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -756,30 +756,19 @@
+ 	tiny386_reset(cpu);
+ }
+ 
+-/* an interrupt or exception, with the clocks of INT n */
+-static bool fast_isr(CPUI386 *cpu, int no, bool pusherr)
+-{
+-	int cpl0 = cpu->cpl;
+-	uword flags0 = cpu->flags;
+-	bool pm = cpu->cr0 & 1;
+-	CLK(clk386[0xcd]);
+-	if (!call_isr(cpu, no, pusherr, 1))
+-		return false;
+-	if (pm)
+-		CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
+-	return true;
+-}
+-
+ /* tiny386's cpui386_step, with fast_exec for cpu_exec1 */
+ void cpui386_step(CPUI386 *cpu, int stepcount)
+ {
++	if (cpu->shutdown)
++		return;
+ 	if ((cpu->flags & IF) && cpu->intr) {
+ 		cpu->intr = false;
+ 		cpu->halt = false;
+ 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
+ 		cpu->ip = cpu->next_ip;
+ 		unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
+-		TRY1(fast_isr(cpu, no, false));
++		if (!deliver(cpu, no, true))
++			return;
+ 		stepcount = (int)(deadline - cpu->cycle);
+ 		if (stepcount <= 0)
+ 			return;
+@@ -795,14 +784,7 @@
+ 	int ret = fast_exec(cpu, stepcount);
+ 	cpu->ifetch.paddr = 0;
+ 	if (!ret) {
+-		bool pusherr = false;
+-		switch (cpu->excno) {
+-		case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
+-		case EX_PF:
+-			pusherr = true;
+-		}
+ 		cpu->next_ip = cpu->ip;
+-
+-		TRY1(fast_isr(cpu, cpu->excno, pusherr));
+-	}
+-}
++		deliver(cpu, cpu->excno, false);
++	}
++}

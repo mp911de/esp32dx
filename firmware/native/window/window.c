@@ -5,7 +5,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "pc.h"
+#include "machine.h"
 
 enum { WIDTH = 720, HEIGHT = 480, MAX_MEDIA = 16, FRAME_US = 16667 };
 
@@ -119,12 +119,23 @@ static const int keys[SDL_NUM_SCANCODES] = {
 	[SDL_SCANCODE_DELETE] = 111,
 };
 
-uint32_t get_uticks(void) {
+uint64_t machine_clock_us(void) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
-	return (uint32_t)((uint64_t)now.tv_sec * 1000000 +
-					  (uint64_t)now.tv_nsec / 1000);
+	return (uint64_t)now.tv_sec * 1000000 + (uint64_t)now.tv_nsec / 1000;
 }
+
+void machine_clock_wait(uint64_t due_us) {
+	uint64_t now = machine_clock_us();
+	if (due_us > now) {
+		struct timespec pause = {
+			.tv_sec = (time_t)((due_us - now) / 1000000),
+			.tv_nsec = (long)((due_us - now) % 1000000) * 1000};
+		nanosleep(&pause, NULL);
+	}
+}
+
+uint32_t get_uticks(void) { return (uint32_t)machine_clock_us(); }
 
 time_t native_time(time_t* result) { return time(result); }
 
@@ -178,7 +189,8 @@ static int usage(const char* program) {
 	fprintf(
 		stderr,
 		"Usage: %s [--floppy FILE]... [--disk FILE] [--cdrom FILE]...\n"
-		"          [--bios FILE] [--vga-bios FILE]\n"
+		"          [--bios FILE] [--vga-bios FILE] [--fpu on|off]\n"
+		"          [--speed default|16mhz|33mhz|40mhz]\n"
 		"\n"
 		"Runs the Guest in a window with the wall clock, keyboard, mouse and "
 		"sound.\n"
@@ -210,15 +222,14 @@ static int buttons(uint32_t state) {
 		   !!(state & SDL_BUTTON_MMASK) << 2;
 }
 
-static void mix(void* pc, Uint8* stream, int length) {
-	SDL_memset(stream, 0, length);
-	mixer_callback(pc, stream, length);
+static void mix(void* machine, Uint8* stream, int length) {
+	machine_sound(machine, (int16_t*)stream, (unsigned int)length / 4);
 }
 
-static void release_keys(PC* pc, unsigned char* pressed) {
+static void release_keys(Machine* machine, unsigned char* pressed) {
 	for (int scancode = 0; scancode < SDL_NUM_SCANCODES; scancode++) {
 		if (pressed[scancode]) {
-			ps2_put_keycode(pc->kbd, 0, keys[scancode]);
+			machine_key(machine, 0, keys[scancode]);
 			pressed[scancode] = 0;
 		}
 	}
@@ -232,14 +243,15 @@ int main(int argc, char** argv) {
 	snprintf(vga_bios, sizeof(vga_bios), "%svgabios.bin",
 			 base != NULL ? base : "");
 	SDL_free(base);
-	PCConfig config = {.mem_size = 16 * 1024 * 1024,
-					   .vga_mem_size = 2 * 1024 * 1024,
-					   .width = WIDTH,
-					   .height = HEIGHT,
-					   .cpu_gen = 3,
-					   .fill_cmos = 1,
-					   .bios = bios,
-					   .vga_bios = vga_bios};
+	MachineConfig machine_config = {.pc = {.mem_size = 16 * 1024 * 1024,
+										   .vga_mem_size = 2 * 1024 * 1024,
+										   .width = WIDTH,
+										   .height = HEIGHT,
+										   .cpu_gen = 3,
+										   .fill_cmos = 1,
+										   .bios = bios,
+										   .vga_bios = vga_bios}};
+	PCConfig* config = &machine_config.pc;
 	Media floppies = {0};
 	Media discs = {0};
 	for (int i = 1; i < argc; i += 2) {
@@ -255,22 +267,33 @@ int main(int argc, char** argv) {
 				return usage(argv[0]);
 			}
 		} else if (strcmp(argv[i], "--disk") == 0) {
-			config.disks[0] = value;
+			machine_config.boot.disk = value;
 		} else if (strcmp(argv[i], "--bios") == 0) {
-			config.bios = value;
+			config->bios = value;
 		} else if (strcmp(argv[i], "--vga-bios") == 0) {
-			config.vga_bios = value;
+			config->vga_bios = value;
+		} else if (strcmp(argv[i], "--fpu") == 0) {
+			if (strcmp(value, "on") != 0 && strcmp(value, "off") != 0) {
+				return usage(argv[0]);
+			}
+			machine_config.boot.fpu = strcmp(value, "on") == 0;
+		} else if (strcmp(argv[i], "--speed") == 0) {
+			machine_config.boot.clock = machine_speed(value);
+			if (!machine_config.boot.clock) {
+				return usage(argv[0]);
+			}
 		} else {
 			return usage(argv[0]);
 		}
 	}
-	if (floppies.count == 0 && config.disks[0] == NULL && discs.count == 0) {
+	if (floppies.count == 0 && machine_config.boot.disk == NULL &&
+		discs.count == 0) {
 		return usage(argv[0]);
 	}
-	config.fdd[0] = floppies.count ? floppies.paths[0] : NULL;
+	config->fdd[0] = floppies.count ? floppies.paths[0] : NULL;
 	if (discs.count) {
-		config.disks[2] = discs.paths[0];
-		config.iscd[2] = 1;
+		config->disks[2] = discs.paths[0];
+		config->iscd[2] = 1;
 	}
 
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
@@ -297,14 +320,17 @@ int main(int argc, char** argv) {
 
 	uint32_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
 	int dirty = 1;
-	PC* pc = pc_new(redraw, &dirty, (uint8_t*)pixels, &config);
+	Machine* machine = machine_new(&machine_config, redraw, &dirty, pixels);
+	if (machine == NULL) {
+		return 2;
+	}
 
 	SDL_AudioSpec wanted = {.freq = 44100,
 							.format = AUDIO_S16SYS,
 							.channels = 2,
-							.samples = 512,
+							.samples = 128,
 							.callback = mix,
-							.userdata = pc};
+							.userdata = machine};
 	SDL_AudioSpec obtained;
 	SDL_AudioDeviceID audio =
 		SDL_OpenAudioDevice(NULL, 0, &wanted, &obtained, 0);
@@ -317,16 +343,21 @@ int main(int argc, char** argv) {
 		SDL_PauseAudioDevice(audio, 0);
 	}
 
-	load_bios_and_reset(pc);
-	pc->boot_start_time = get_uticks();
 	int grabbed = 0;
 	unsigned char pressed[SDL_NUM_SCANCODES] = {0};
 	show_title(window, &floppies, &discs, grabbed);
 	uint32_t next_frame = get_uticks();
 	int running = 1;
-	while (running && pc->shutdown_state != 8) {
-		pc_step(pc);
-		pc_vga_step(pc);
+	MachineState state = MACHINE_RUNNING;
+	while (running && state != MACHINE_OFF) {
+		state = machine_step(machine);
+		machine_draw(machine);
+		if (state == MACHINE_STOPPED) {
+			const MachineStop* stop = machine_stop(machine);
+			fprintf(stderr, "Guest stopped: %s at %04X:%08X, resetting\n",
+					stop->reason, stop->cs, stop->ip);
+			machine_reset(machine);
+		}
 		if ((int32_t)(get_uticks() - next_frame) < 0) {
 			continue;
 		}
@@ -339,7 +370,7 @@ int main(int argc, char** argv) {
 					break;
 				case SDL_WINDOWEVENT:
 					if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-						release_keys(pc, pressed);
+						release_keys(machine, pressed);
 					}
 					break;
 				case SDL_KEYDOWN:
@@ -350,10 +381,10 @@ int main(int argc, char** argv) {
 						const char* path = NULL;
 						if (scancode == SDL_SCANCODE_F &&
 							(path = next_media(&floppies)) != NULL) {
-							emulink_attach_floppy(pc->emulink, 0, path);
+							machine_floppy(machine, path, true);
 						} else if (scancode == SDL_SCANCODE_D &&
 								   (path = next_media(&discs)) != NULL) {
-							ide_change_cd(pc->ide2, 0, path);
+							machine_cdrom(machine, path);
 						} else if (scancode == SDL_SCANCODE_Q) {
 							running = 0;
 						} else if (scancode == SDL_SCANCODE_G) {
@@ -364,23 +395,23 @@ int main(int argc, char** argv) {
 						show_title(window, &floppies, &discs, grabbed);
 					} else if (keys[scancode] && (down || pressed[scancode])) {
 						pressed[scancode] = (unsigned char)down;
-						ps2_put_keycode(pc->kbd, down, keys[scancode]);
+						machine_key(machine, down, keys[scancode]);
 					}
 					break;
 				}
 				case SDL_MOUSEMOTION:
 					if (grabbed) {
-						ps2_mouse_event(pc->mouse, event.motion.xrel,
-										event.motion.yrel, 0,
-										buttons(event.motion.state));
+						machine_mouse(machine, event.motion.xrel,
+									  event.motion.yrel, 0,
+									  buttons(event.motion.state));
 					}
 					break;
 				case SDL_MOUSEBUTTONDOWN:
 				case SDL_MOUSEBUTTONUP:
 				case SDL_MOUSEWHEEL:
 					if (grabbed) {
-						ps2_mouse_event(
-							pc->mouse, 0, 0,
+						machine_mouse(
+							machine, 0, 0,
 							event.type == SDL_MOUSEWHEEL ? -event.wheel.y : 0,
 							buttons(SDL_GetMouseState(NULL, NULL)));
 					}
@@ -399,5 +430,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	SDL_Quit();
+	fprintf(stderr, "Sound shortfall: %llu frames\n",
+			(unsigned long long)machine_sound_shortfall(machine));
 	return 0;
 }

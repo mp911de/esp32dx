@@ -20,7 +20,6 @@ The Guest boots the German MS-DOS 6.22 from its hard disk to the `C:\>` prompt, 
 Preconditions:
 
 - The Doctor shows `ok    dos/msdos622.img`.
-- No run is named `dos-commands` or `dos-reboot`.
 
 - **Boot and version.** Wait for the prompt and type `ver`. The first three steps of the command below do this. The text screen shows `MS-DOS Version 6.22`.
 - **Memory.** Type `mem`. The text screen shows `MS-DOS ist resident im oberen Speicherbereich (High Memory Area).`
@@ -57,4 +56,5 @@ Preconditions:
 - Without `--keyboard de` the characters `y`, `z`, `\`, `:` and `-` arrive as other characters, because the Guest loads the German layout.
 - The boot prints `Boot failed: could not read the boot disk` for the empty floppy drive before it boots from the hard disk. That line is normal.
 - `--expect-line` on text you type matches the output line, not the command line, because the command line starts with the prompt.
-- The Gate `firmware/tools/check-dos.sh` covers the Setup from floppies, CHKDSK, SCANDISK and EMM386. Use it for those instead of a new drive.
+- The Gate `firmware/tools/check-dos.sh` runs the same commands and also CHKDSK, SCANDISK and a boot with EMM386. Use it for those instead of a new drive.
+- `--keyboard de` has to stand before the first `--type`. The front end turns the text into keys while it reads the options.

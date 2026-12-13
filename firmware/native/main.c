@@ -3,7 +3,7 @@
 
 #include "actions.h"
 #include "audio.h"
-#include "platform.h"
+#include "net-native.h"
 #include "report.h"
 
 static volatile sig_atomic_t running = 1;
@@ -22,6 +22,10 @@ static void redraw(void* opaque, int x, int y, int width, int height) {
 }
 
 int main(int argc, char** argv) {
+	NativeNetwork network;
+	if (net_native_options(&network, &argc, argv)) {
+		return 2;
+	}
 	Options options;
 	int result = options_parse(&options, argc, argv);
 	if (result) {
@@ -29,43 +33,80 @@ int main(int argc, char** argv) {
 	}
 	uint32_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
 	TextScreen screen = {0};
-	PC* pc = pc_new(redraw, NULL, (uint8_t*)pixels, &options.config);
-	if (options.boot_order) {
-		cmos_set(pc->cmos, 0x3d, (uint8_t)options.boot_order);
-	}
-	Audio audio;
-	if (audio_open(&audio, pc, options.wav, options.sound_trace,
-				   options.audio_frames)) {
+	Machine* machine = machine_new(&options.machine, redraw, NULL, pixels);
+	if (!machine) {
 		return 2;
 	}
-	load_bios_and_reset(pc);
+	net_native_attach(&network, machine);
+	PC* pc = machine_pc(machine);
+	const MachineSpeed* speed = machine_clock(machine);
+	printf("Speed: %s %llu clocks per Guest second\n", speed->name,
+		   (unsigned long long)speed->clock_hz);
+	const MemoryWaits waits = machine_waits(machine);
+	printf("Memory waits: read %u write %u\n", waits.read_wait,
+		   waits.write_wait);
+	Audio audio;
+	if (audio_open(&audio, pc, options.wav, options.sound_trace)) {
+		return 2;
+	}
 	signal(SIGINT, stop);
 	signal(SIGTERM, stop);
-	pc->boot_start_time = get_uticks();
 	uint64_t elapsed = 0;
 	uint64_t next_capture_at = 0;
 	int matched = 0;
+	int stopped = 0;
 	int virtual8086_seen = 0;
 	int paging_seen = 0;
 	int paged_virtual8086_seen = 0;
 	CPUI386_State state;
-	Actions actions = {
-		.options = &options, .pc = pc, .pixels = pixels, .screen = &screen};
+	Actions actions = {.options = &options,
+					   .machine = machine,
+					   .pixels = pixels,
+					   .screen = &screen};
+	actions_start(&actions);
 	SpeakerStats speaker = {.last_divisor = pit_get_initial_count(pc->pit, 2)};
-	while (running && pc->shutdown_state != 8 &&
+	MachineState machine_state = MACHINE_RUNNING;
+	while (running && machine_state != MACHINE_OFF &&
 		   elapsed < options.timeout * 1000000ULL) {
-		pc_step(pc);
-		ps2_mouse_event(pc->mouse, 0, 0, 0, actions.mouse_buttons);
+		if (net_native_step(&network)) {
+			net_native_close(&network);
+			audio_close(&audio);
+			return 2;
+		}
+		machine_state = machine_step(machine);
+		machine_draw(machine);
+		elapsed = machine_clock_us();
 		cpui386_get_state(pc->cpu, &state);
+		const MachineStop shutdown = {"CPU shutdown", state.seg[1], state.ip};
+		const MachineStop* halt =
+			options.end_on_shutdown && cpui386_shutdown(pc->cpu) ? &shutdown
+			: machine_state == MACHINE_STOPPED ? machine_stop(machine)
+											   : NULL;
+		if (halt != NULL) {
+			printf("Guest stopped: %s at %04X:%08X (%.6f Guest seconds)\n",
+				   halt->reason, halt->cs, halt->ip,
+				   (double)elapsed / 1000000.0);
+			fflush(stdout);
+			if (halt == &shutdown || !options.reset_on_stop) {
+				stopped = 1;
+				break;
+			}
+			machine_reset(machine);
+			machine_state = MACHINE_RUNNING;
+			printf("Guest reset (%.6f Guest seconds)\n",
+				   (double)elapsed / 1000000.0);
+			continue;
+		}
 		virtual8086_seen |= (state.flags & 0x20000) != 0;
 		paging_seen |= (state.cr0 & 0x80000000U) != 0;
 		paged_virtual8086_seen |=
 			(state.flags & 0x20000) != 0 && (state.cr0 & 0x80000000U) != 0;
 		speaker_observe(&speaker, pc);
-		guest_clock_step();
-		pc_vga_step(pc);
-		elapsed = guest_time_us();
-		if (audio_step(&audio, pc, elapsed, 0)) {
+		if (audio_step(&audio, machine, elapsed)) {
+			audio_close(&audio);
+			return 2;
+		}
+		if (actions_input(&actions, elapsed)) {
 			audio_close(&audio);
 			return 2;
 		}
@@ -73,7 +114,7 @@ int main(int argc, char** argv) {
 			continue;
 		}
 		next_capture_at = elapsed + 16384;
-		capture_text(pc, pixels, &screen);
+		machine_text(machine, &screen);
 		int result = actions_run(&actions, elapsed);
 		if (result) {
 			audio_close(&audio);
@@ -81,6 +122,7 @@ int main(int argc, char** argv) {
 		}
 		matched = !options.run_for &&
 				  actions.action_index == options.action_count &&
+				  !actions.in_read &&
 				  (options.expect_line ? contains_line(&screen, options.expect)
 									   : contains(&screen, options.expect)) &&
 				  (!options.absent || !contains(&screen, options.absent));
@@ -90,15 +132,20 @@ int main(int argc, char** argv) {
 	}
 	if (options.run_for) {
 		matched = elapsed >= options.timeout * 1000000ULL &&
-				  actions.action_index == options.action_count && running &&
-				  pc->shutdown_state != 8;
+				  actions.action_index == options.action_count &&
+				  !actions.in_read && running &&
+				  machine_state == MACHINE_RUNNING;
 	}
-	int audio_failed = audio_step(&audio, pc, elapsed, 1);
+	int audio_failed = audio_finish(&audio, machine, elapsed);
+	printf("Sound shortfall: %llu frames\n",
+		   (unsigned long long)machine_sound_shortfall(machine));
 	audio_failed |= audio_close(&audio);
+	audio_failed |= net_native_close(&network);
 	if (audio_failed) {
 		return 2;
 	}
-	return report_finish(&options, pc, pixels, &screen, matched, elapsed,
-						 virtual8086_seen, paging_seen, paged_virtual8086_seen,
-						 &speaker);
+	result = report_finish(&options, pc, pixels, &screen, matched, elapsed,
+						   virtual8086_seen, paging_seen,
+						   paged_virtual8086_seen, &speaker);
+	return stopped && result != 2 ? 3 : result;
 }

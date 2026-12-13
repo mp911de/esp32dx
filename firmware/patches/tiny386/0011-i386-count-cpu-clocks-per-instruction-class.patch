@@ -1,0 +1,1043 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 10 Dec 2026 23:00:00 +0100
+Subject: [PATCH] i386: count CPU clocks per instruction class
+
+cpui386_step runs a number of instructions and cpu->cycle counts
+instructions, so every instruction takes the same time. A host that
+paces the CPU by instructions cannot give a 386 at a clock rate:
+programs that time a loop against the PIT see the wrong count. The
+Secret of Monkey Island counts a three-instruction loop for one 2.1 ms
+timer period and overflows a byte divide when the count is above 3071.
+A 386 at 16 MHz counts about 1600; the instruction count of the 16mhz
+mode gave 3756, and the game ended with R6003.
+
+cpu->cycle now counts clocks from the tables of Intel's 386 DX
+Programmer's Reference Manual (230985-003, 1990, chapter 17), and the
+step count of the fast core's cpui386_step is a clock budget. The plain
+interpreter still steps by instructions, and it charges every memory
+operand 3 and every near jump as not taken. Each instruction costs the
+clocks of its opcode in a table, charged where the opcode is dispatched,
+plus the classes the decoder knows: a memory operand, a jump taken with
+the m of the instruction jumped to, the multiplier of MUL and IMUL
+(early out), the operand size of DIV and IDIV, each element of a REP
+string instruction, port access by mode, protected-mode segment loads,
+and far transfers and interrupts by privilege change and virtual-8086
+mode, including far CALL and JMP through memory. Prefixes cost nothing, as in the table. Not modelled: the
+prefetch queue, wait states, misaligned operands, task switches and the
+387. FAST_PD, which this tree does not build, still counts instructions.
+
+Charge every fast instruction against the same deadline, including
+protected transfers and the destination decode of a jump across pages.
+Publish elapsed clocks at device and interpreter boundaries. Moving
+the deadline for MOV SS or STI preserves elapsed time. Check IRQ
+delivery across transfers.
+
+Verified by a probe that times loops of known content against the PIT
+in four clock rates and compares them with the table, and by The Secret
+of Monkey Island with AdLib sound, which starts at 16 MHz and overflows
+at 33 MHz, as the table says a 386 does.
+
+Gate: check-timing.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -339,6 +339,52 @@
+ #include "fast_pd.h"
+ #endif
+ 
++/* ---- m of a jump's clocks: the components of the instruction jumped to (prefixes and bytes, an entire
++ * displacement or immediate as one) */
++#define M_MODRM 4
++#define M_PREFIX 8
++static const u8 fast_m_tab[256] = {
++	[0x00 ... 0x03] = 1 | M_MODRM, [0x08 ... 0x0b] = 1 | M_MODRM, [0x10 ... 0x13] = 1 | M_MODRM,
++	[0x18 ... 0x1b] = 1 | M_MODRM, [0x20 ... 0x23] = 1 | M_MODRM, [0x28 ... 0x2b] = 1 | M_MODRM,
++	[0x30 ... 0x33] = 1 | M_MODRM, [0x38 ... 0x3b] = 1 | M_MODRM,
++	[0x04 ... 0x05] = 1, [0x0c ... 0x0d] = 1, [0x14 ... 0x15] = 1, [0x1c ... 0x1d] = 1,
++	[0x24 ... 0x25] = 1, [0x2c ... 0x2d] = 1, [0x34 ... 0x35] = 1, [0x3c ... 0x3d] = 1,
++	[0x26] = M_PREFIX, [0x2e] = M_PREFIX, [0x36] = M_PREFIX, [0x3e] = M_PREFIX, [0x64 ... 0x67] = M_PREFIX,
++	[0xf0] = M_PREFIX, [0xf2 ... 0xf3] = M_PREFIX,
++	[0x62 ... 0x63] = 1 | M_MODRM, [0x68] = 1, [0x69] = 2 | M_MODRM, [0x6a] = 1, [0x6b] = 2 | M_MODRM,
++	[0x70 ... 0x7f] = 1, [0x80 ... 0x83] = 2 | M_MODRM, [0x84 ... 0x8f] = 1 | M_MODRM, [0x9a] = 1,
++	[0xa0 ... 0xa3] = 1, [0xa8 ... 0xa9] = 1, [0xb0 ... 0xbf] = 1, [0xc0 ... 0xc1] = 2 | M_MODRM, [0xc2] = 1,
++	[0xc4 ... 0xc5] = 1 | M_MODRM, [0xc6 ... 0xc7] = 2 | M_MODRM, [0xc8] = 2, [0xca] = 1, [0xcd] = 1,
++	[0xd0 ... 0xd3] = 1 | M_MODRM, [0xd4 ... 0xd5] = 1, [0xd8 ... 0xdf] = 1 | M_MODRM,
++	[0xe0 ... 0xeb] = 1, [0xf6 ... 0xf7] = 1 | M_MODRM, [0xfe ... 0xff] = 1 | M_MODRM,
++};
++static int fast_m(const u8 *p, bool adsz16)
++{
++	int m = 1;
++	u8 t;
++	for (; (t = fast_m_tab[*p]) & M_PREFIX; p++, m++)
++		adsz16 ^= *p == 0x67;
++	if (*p == 0x0f) {
++		p++;
++		m++;
++		t = *p >= 0x80 && *p <= 0x8f ? 1 : (*p == 0xa4 || *p == 0xac || *p == 0xba ? 2 : 1) | M_MODRM;
++	}
++	m += t & 3;
++	if (!(t & M_MODRM))
++		return m;
++	u8 modrm = p[1];
++	int mod = modrm >> 6, rm = modrm & 7;
++	if (mod == 3)
++		return m;
++	if (adsz16)
++		return m + (mod != 0 || rm == 6);
++	if (rm == 4)
++		return m + 1 + (mod != 0 || (p[2] & 7) == 5);
++	return m + (mod != 0 || rm == 5);
++}
++#undef M_MODRM
++#undef M_PREFIX
++
+ /*
+  * Run up to stepcount instructions, as cpu_exec1: false on an exception (cpu->excno, cpu->ip at the instruction).
+  * The handlers (fast_ops.h) are compiled three times: for 32-bit and for 16-bit code with the operand and address
+@@ -347,8 +393,11 @@
+  */
+ /* i386.c's #DE (DIV, IDIV) leaves fast_exec through fault, as the other exceptions */
+ #pragma push_macro("THROW0")
++#pragma push_macro("CLK")
+ #undef THROW0
+ #define THROW0(ex) do { cpu->excno = (ex); goto fault; } while (0)
++#undef CLK
++#define CLK(n) (steps -= (n))
+ #if defined(__GNUC__) && !defined(__clang__)
+ __attribute__((optimize("O3", "reorder-blocks-algorithm=simple")))
+ #endif
+@@ -375,8 +424,9 @@
+ 	/* virtual-8086 mode runs as real mode, but traps (INT, IRET, I/O, IF with IOPL < 3) go to tiny386 */
+ 	const uword vm0 = cpu->flags & VM;
+ 
+-	int steps = stepcount - 1;    /* instructions left after this one */
+-	int nslow = 0;                /* instructions done by tiny386 (it counts them) */
++	unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
++	int steps = stepcount;        /* clocks left */
++	int ins_steps = steps;        /* clocks left before the current instruction */
+ 	const u8 *pc;                 /* next instruction byte (host address) */
+ 	const u8 *ins;                /* current instruction */
+ 	const u8 *win_lo, *win_end;   /* code window: instructions start in [win_lo, win_end) */
+@@ -427,33 +477,33 @@
+ #define PD_STEPS 0
+ #endif
+ 
+-/* devices read cpui386_get_cycle: count the instructions done so far before calling one */
+-#define COUNT_DONE do { \
+-		int done = stepcount - 1 - steps - PD_STEPS - nslow; \
+-		if (done > 0) { \
+-			cpu->cycle += done; \
+-			nslow += done; \
+-		} \
+-	} while (0)
++#define COUNT_DONE (cpu->cycle = deadline - steps - PD_STEPS)
+ #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
+ 	/* each handler dispatches the next instruction itself */
+-#define DISPATCH do { ins = pc; pfx = PFX0; FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
++#define DISPATCH do { ins = pc; pfx = PFX0; ins_steps = steps; CLK(clk386[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
+ #define NEXT do { \
+ 		FV_END(EIP_OF(pc)); \
+-		if (unlikely(--steps < 0)) goto out; \
++		if (unlikely(steps <= 0)) goto out; \
+ 		if (unlikely((uintptr_t) pc >= (uintptr_t) win_end)) goto refill; \
+ 		DISPATCH; \
+ 	} while (0)
+-	/* jumps; 16-bit code wraps at 64K. NEXT only checks the window's end, so a jump below its start moves
+-	 * the end there. */
+-#define JUMP_BELOW do { if (unlikely((uintptr_t) pc < (uintptr_t) win_lo)) win_end = pc; } while (0)
++#define JUMP_CLK do { \
++		CLK(CLK_TAKEN); \
++		if (likely((uintptr_t) pc >= (uintptr_t) win_lo && (uintptr_t) pc < (uintptr_t) win_end)) \
++			CLK(fast_m(pc, FAST_CODE16)); \
++		else \
++			goto jump_window; \
++	} while (0)
++#define SET_BUDGET(n) do { deadline = deadline - steps + (n); steps = (n); } while (0)
++	/* elements of a REP done: tiny386 does not count them again */
++#define REP_DONE(clocks) do { CLK(clocks); ins_steps -= (clocks); } while (0)
+ #define JUMP_REL(d) do { \
+ 		if (FAST_CODE16) pc = (const u8 *) (ipd + ((EIP_OF(pc) + (d)) & 0xffff)); \
+ 		else pc += (d); \
+ 		PD_JUMPED; \
+-		JUMP_BELOW; \
+-	} while (0)
+-#define JUMP_ABS(neweip) do { pc = (const u8 *) (ipd + (uword) (neweip)); PD_JUMPED; JUMP_BELOW; } while (0)
++		JUMP_CLK; \
++	} while (0)
++#define JUMP_ABS(neweip) do { pc = (const u8 *) (ipd + (uword) (neweip)); PD_JUMPED; JUMP_CLK; } while (0)
+ 	/* host address of a memory operand, or the instruction goes to tiny386. The tag is compared with the
+ 	 * page of the last byte, so an access across pages misses (and ftlb_miss refuses it). */
+ #define FPTR(p, sg, off, size, wr) do { \
+@@ -486,6 +536,7 @@
+ #define EA_PTR(p, m, size, wr) \
+ 	seg = SEG_OVERRIDE; \
+ 	uword _off = fast_ea(cpu, &pc, m, adsz16, &seg); \
++	CLK(CLK_MEM + (wr)); \
+ 	FPTR(p, seg, _off, size, wr)
+ 	/* stack slot at SP + d */
+ #define STACK_PTR(p, d, size, wr) do { \
+@@ -498,20 +549,23 @@
+ #define PROTECTED (PMODE && !(cpu->flags & VM))                /* protected mode */
+ #define V86_IOPL3 (!(cpu->flags & VM) || get_IOPL(cpu) == 3)   /* not trapped in virtual-8086 mode */
+ 	/* protected-mode load of DS ES FS GS; false: the instruction goes to tiny386 */
+-#define FAST_LOAD_SEG(sg, sel) (set_seg(cpu, (sg), (sel)) ? (nullsegs = fast_nullsegs(cpu), true) : false)
++#define FAST_LOAD_SEG(sg, sel, clocks) (set_seg(cpu, (sg), (sel)) ? (nullsegs = fast_nullsegs(cpu), CLK(clocks), true) : false)
+ 	/* instructions done here, for cpui386_get_cycle */
+-#define FAST_COUNT() do { PD_UNCALL; int _n = stepcount - 1 - steps - nslow; if (_n > 0) cpu->cycle += _n; } while (0)
++#define FAST_COUNT() do { PD_UNCALL; COUNT_DONE; } while (0)
+ 	/* after CS changed (eip: the next instruction) */
+ #define RELOAD do { \
+ 		FV_END(eip); \
+-		if (--steps < 0) { cpu->next_ip = eip; goto out_ip; } \
++		if (steps <= 0) { cpu->next_ip = eip; goto out_ip; } \
+ 		goto reload; \
+ 	} while (0)
+ 	/* protected-mode far CALL/JMP/RETF/IRET by pmcall/pmret; a fault is raised at the instruction, as tiny386 does */
+-#define PM_FAR(call) do { \
++#define PM_FAR(call, kind) do { \
+ 		cpu->ip = EIP_OF(ins); \
+ 		cpu->next_ip = EIP_OF(pc); \
++		int cpl0 = cpu->cpl; \
++		uword flags0 = cpu->flags; \
+ 		if (!(call)) goto fault; \
++		CLK(clk386_transfer(cpu, (kind), cpl0, flags0)); \
+ 		ftlb_check(cpu); \
+ 		eip = cpu->next_ip; \
+ 		if ((cpu->flags & VM) != vm0 || (cpu->intr && (cpu->flags & IF))) { FV_END(eip); goto out_ip; } \
+@@ -541,6 +595,11 @@
+ 	WINDOW(eip);
+ 	PD_ENTER;
+ 	DISPATCH;
++jump_window:
++	eip = EIP_OF(pc);
++	WINDOW(eip);
++	CLK(fast_m(pc, code16));
++	NEXT;
+ 
+ #define FAST_SFX _g
+ #include "fast_ops.h"
+@@ -632,26 +691,23 @@
+ fault:	/* an exception at the current instruction (cpu->excno): counted with it, as cpu_exec1 counts */
+ 	FV_SKIP;
+ 	FAST_COUNT();
+-	cpu->cycle++;
+ 	return false;
+ 
+-slow:	/* the current instruction goes to tiny386 */
++slow:	/* the current instruction goes to tiny386, which counts its clocks */
+ 	eip = EIP_OF(ins);
++	steps = ins_steps;
+ slow_eip:
+ 	cpu->next_ip = eip;
+ 	cpu->ifetch.paddr = 0;
+-	{
+-		COUNT_DONE;
+-		bool ok = cpu_exec1(cpu, 1);
+-		cpu->ifetch.paddr = 0;
+-		if (!ok) {
+-			FAST_COUNT();
+-			return false;
+-		}
+-		ftlb_check(cpu);
+-	}
+-	/* cpu_exec1 counted it: into nslow only with its step, or FAST_COUNT leaves it out twice when stopping here */
+-	if (cpu->halt || (cpu->flags & VM) != vm0 || (cpu->intr && (cpu->flags & IF)) || (nslow++, --steps < 0)) {
++	if (steps <= 0) goto out_ip;
++	COUNT_DONE;
++	bool ok = cpu_exec1(cpu, 1);
++	cpu->ifetch.paddr = 0;
++	if (!ok)
++		return false;
++	ftlb_check(cpu);
++	steps = (int)(deadline - cpu->cycle - PD_STEPS);
++	if (cpu->halt || (cpu->flags & VM) != vm0 || (cpu->intr && (cpu->flags & IF)) || steps <= 0) {
+ #ifdef FAST_PD
+ 		if (pd_call) {   /* pd_classic's instruction, by tiny386 */
+ 			PD_UNCALL;
+@@ -661,7 +717,6 @@
+ 			}
+ 		}
+ #endif
+-		FAST_COUNT();
+ 		return true;
+ 	}
+ 	eip = cpu->next_ip;
+@@ -679,13 +734,31 @@
+ #undef PD_STEPS
+ #undef COUNT_DONE
+ #undef PD_GO_ON
+-}
++#undef JUMP_CLK
++#undef SET_BUDGET
++#undef REP_DONE
++}
++#pragma pop_macro("CLK")
+ #pragma pop_macro("THROW0")
+ 
+ void cpui386_reset(CPUI386 *cpu)
+ {
+ 	ftlb_cr0 = -1;
+ 	tiny386_reset(cpu);
++}
++
++/* an interrupt or exception, with the clocks of INT n */
++static bool fast_isr(CPUI386 *cpu, int no, bool pusherr)
++{
++	int cpl0 = cpu->cpl;
++	uword flags0 = cpu->flags;
++	bool pm = cpu->cr0 & 1;
++	CLK(clk386[0xcd]);
++	if (!call_isr(cpu, no, pusherr, 1))
++		return false;
++	if (pm)
++		CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
++	return true;
+ }
+ 
+ /* tiny386's cpui386_step, with fast_exec for cpu_exec1 */
+@@ -696,7 +769,11 @@
+ 		cpu->halt = false;
+ 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
+ 		cpu->ip = cpu->next_ip;
+-		TRY1(call_isr(cpu, no, false, 1));
++		unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
++		TRY1(fast_isr(cpu, no, false));
++		stepcount = (int)(deadline - cpu->cycle);
++		if (stepcount <= 0)
++			return;
+ 	}
+ 
+ 	if (cpu->halt) {
+@@ -717,6 +794,6 @@
+ 		}
+ 		cpu->next_ip = cpu->ip;
+ 
+-		TRY1(call_isr(cpu, cpu->excno, pusherr, 1));
+-	}
+-}
++		TRY1(fast_isr(cpu, cpu->excno, pusherr));
++	}
++}
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -3,7 +3,7 @@
+  * prefixes; _32 and _16 have them fixed (a 66/67 prefix there continues in _g). Labels are FL(name).
+  */
+ 	// ---- prefixes
+-#define PFX_NEXT goto *FL(ops)[*pc++]
++#define PFX_NEXT do { CLK(clk386[*pc]); goto *FL(ops)[*pc++]; } while (0)
+ #define SEG_PREFIX(s) pfx = (pfx & 0x0f) | (((s) + 1) << 4); PFX_NEXT;
+ FL(pfx_es): SEG_PREFIX(SEG_ES)
+ FL(pfx_cs): SEG_PREFIX(SEG_CS)
+@@ -12,36 +12,36 @@
+ FL(pfx_fs): SEG_PREFIX(SEG_FS)
+ FL(pfx_gs): SEG_PREFIX(SEG_GS)
+ 	// sizes change: continue in the generic copy
+-FL(pfx_opsz): pfx = (pfx & ~1u) | ((PFX0 & 1) ^ 1); goto *ops_g[*pc++];
+-FL(pfx_adsz): pfx = (pfx & ~2u) | ((PFX0 & 2) ^ 2); goto *ops_g[*pc++];
++FL(pfx_opsz): pfx = (pfx & ~1u) | ((PFX0 & 1) ^ 1); CLK(clk386[*pc]); goto *ops_g[*pc++];
++FL(pfx_adsz): pfx = (pfx & ~2u) | ((PFX0 & 2) ^ 2); CLK(clk386[*pc]); goto *ops_g[*pc++];
+ FL(pfx_rep): pfx = (pfx & ~0xcu) | (1 << 2); PFX_NEXT;
+ FL(pfx_repne): pfx = (pfx & ~0xcu) | (2 << 2); PFX_NEXT;
+ FL(pfx_lock): PFX_NEXT;
+-FL(op_0f): goto *FL(ops0f)[*pc++];
++FL(op_0f): CLK(clk386_0f[*pc]); goto *FL(ops0f)[*pc++];
+ 
+ 	// ---- ALU: op Eb,Gb / Ev,Gv / Gb,Eb / Gv,Ev / AL,Ib / eAX,Iv
+ #define ALU6(L0, L1, L2, L3, L4, L5, OP, OPb, OPw, OPd, WR) \
+ L0: { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7; \
+ 	if (m >= 0xc0) { OPb(rm, r, fr8, fw8, fr8, fw8) } \
+-	else { u8 *p; EA_PTR(p, m, 1, WR); OPb(p, r, fm8, fs8, fr8, fw8) } \
++	else { u8 *p; EA_PTR(p, m, 1, WR); CLK(WR); OPb(p, r, fm8, fs8, fr8, fw8) } \
+ 	NEXT; } \
+ L1: { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7; \
+ 	if (m >= 0xc0) { \
+ 		if (opsz16) { OPw(rm, r, lreg16, sreg16, lreg16, sreg16) } \
+ 		else { OPd(rm, r, lreg32, sreg32, lreg32, sreg32) } \
+-	} else if (opsz16) { u8 *p; EA_PTR(p, m, 2, WR); OPw(p, r, fm16, fs16, lreg16, sreg16) } \
+-	else { u8 *p; EA_PTR(p, m, 4, WR); OPd(p, r, fm32, fs32, lreg32, sreg32) } \
++	} else if (opsz16) { u8 *p; EA_PTR(p, m, 2, WR); CLK(WR); OPw(p, r, fm16, fs16, lreg16, sreg16) } \
++	else { u8 *p; EA_PTR(p, m, 4, WR); CLK(WR); OPd(p, r, fm32, fs32, lreg32, sreg32) } \
+ 	NEXT; } \
+ L2: { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7; \
+ 	if (m >= 0xc0) { OPb(r, rm, fr8, fw8, fr8, fw8) } \
+-	else { u8 *p; EA_PTR(p, m, 1, 0); OPb(r, p, fr8, fw8, fm8, fs8) } \
++	else { u8 *p; EA_PTR(p, m, 1, 0); CLK(1); OPb(r, p, fr8, fw8, fm8, fs8) } \
+ 	NEXT; } \
+ L3: { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7; \
+ 	if (m >= 0xc0) { \
+ 		if (opsz16) { OPw(r, rm, lreg16, sreg16, lreg16, sreg16) } \
+ 		else { OPd(r, rm, lreg32, sreg32, lreg32, sreg32) } \
+-	} else if (opsz16) { u8 *p; EA_PTR(p, m, 2, 0); OPw(r, p, lreg16, sreg16, fm16, fs16) } \
+-	else { u8 *p; EA_PTR(p, m, 4, 0); OPd(r, p, lreg32, sreg32, fm32, fs32) } \
++	} else if (opsz16) { u8 *p; EA_PTR(p, m, 2, 0); CLK(1); OPw(r, p, lreg16, sreg16, fm16, fs16) } \
++	else { u8 *p; EA_PTR(p, m, 4, 0); CLK(1); OPd(r, p, lreg32, sreg32, fm32, fs32) } \
+ 	NEXT; } \
+ L4: { u8 i = *pc++; int r = 0; OPb(r, i, fr8, fw8, limm, 0) NEXT; } \
+ L5: { int r = 0; \
+@@ -72,14 +72,14 @@
+ 	NEXT; }
+ FL(op_86): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) { XCHGb(rm, r, fr8, fw8, fr8, fw8) }
+-	else { u8 *p; EA_PTR(p, m, 1, 1); XCHGb(p, r, fm8, fs8, fr8, fw8) }
++	else { u8 *p; EA_PTR(p, m, 1, 1); CLK(-2); XCHGb(p, r, fm8, fs8, fr8, fw8) }
+ 	NEXT; }
+ FL(op_87): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) {
+ 		if (opsz16) { XCHGw(rm, r, lreg16, sreg16, lreg16, sreg16) }
+ 		else { XCHGd(rm, r, lreg32, sreg32, lreg32, sreg32) }
+-	} else if (opsz16) { u8 *p; EA_PTR(p, m, 2, 1); XCHGw(p, r, fm16, fs16, lreg16, sreg16) }
+-	else { u8 *p; EA_PTR(p, m, 4, 1); XCHGd(p, r, fm32, fs32, lreg32, sreg32) }
++	} else if (opsz16) { u8 *p; EA_PTR(p, m, 2, 1); CLK(-2); XCHGw(p, r, fm16, fs16, lreg16, sreg16) }
++	else { u8 *p; EA_PTR(p, m, 4, 1); CLK(-2); XCHGd(p, r, fm32, fs32, lreg32, sreg32) }
+ 	NEXT; }
+ FL(op_88): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) fw8(rm, fr8(r));
+@@ -94,21 +94,21 @@
+ 	NEXT; }
+ FL(op_8a): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) fw8(r, fr8(rm));
+-	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 1, 0, mmio_ld); fw8(r, fm8(p)); }
++	else { EA_OFF(off, m) mreg = r; CLK(2); u8 *p; FPTR_IO(p, seg, off, 1, 0, mmio_ld); fw8(r, fm8(p)); }
+ 	NEXT; }
+ FL(op_8b): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) {
+ 		if (opsz16) sreg16(r, lreg16(rm));
+ 		else sreg32(r, lreg32(rm));
+-	} else if (opsz16) { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 2, 0, mmio_ld); sreg16(r, fm16(p)); }
+-	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_ld); sreg32(r, fm32(p)); }
++	} else if (opsz16) { EA_OFF(off, m) mreg = r; CLK(2); u8 *p; FPTR_IO(p, seg, off, 2, 0, mmio_ld); sreg16(r, fm16(p)); }
++	else { EA_OFF(off, m) mreg = r; CLK(2); u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_ld); sreg32(r, fm32(p)); }
+ 	NEXT; }
+ FL(op_8c): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;   // MOV Ew,Sw
+ 	if (r > 5) goto slow;
+ 	if (m >= 0xc0) {
+ 		if (opsz16) sreg16(rm, cpu->seg[r].sel);
+ 		else sreg32(rm, cpu->seg[r].sel);
+-	} else { u8 *p; EA_PTR(p, m, 2, 1); fs16(p, cpu->seg[r].sel); }
++	} else { u8 *p; EA_PTR(p, m, 2, 1); CLK(-4); fs16(p, cpu->seg[r].sel); }
+ 	NEXT; }
+ FL(op_8d): { u8 m = *pc++; int r = (m >> 3) & 7;   // LEA
+ 	if (m >= 0xc0) goto slow;
+@@ -122,7 +122,7 @@
+ 	if (m >= 0xc0) sel = lreg16(rm);
+ 	else { u8 *p; EA_PTR(p, m, 2, 0); sel = fm16(p); }
+ 	if (PROTECTED) {
+-		if (!FAST_LOAD_SEG(r, sel)) goto slow;
++		if (!FAST_LOAD_SEG(r, sel, 16)) goto slow;
+ 		NEXT;
+ 	}
+ 	cpu->seg[r].sel = sel;
+@@ -131,7 +131,7 @@
+ 	cpu->seg[r].flags = 0;
+ 	if (r == SEG_SS) {
+ 		sp_mask = cpu->sp_mask = 0xffff;
+-		steps++;   // no interrupt before the next instruction
++		if (steps < 1) SET_BUDGET(1);   // no interrupt before the next instruction
+ 		FV_SKIP;
+ 	}
+ 	NEXT; }
+@@ -277,7 +277,7 @@
+ 	u8 *s; STACK_PTR(s, 0, 2, 0);
+ 	u16 sel = fm16(s);
+ 	if (PROTECTED) {
+-		if (!FAST_LOAD_SEG(sg, sel)) goto slow;
++		if (!FAST_LOAD_SEG(sg, sel, 14)) goto slow;
+ 		SP_ADD(opsz16 ? 2 : 4);
+ 		NEXT;
+ 	}
+@@ -288,7 +288,7 @@
+ 	cpu->seg[sg].flags = 0;
+ 	if (sg == SEG_SS) {
+ 		sp_mask = cpu->sp_mask = 0xffff;
+-		steps++;
++		if (steps < 1) SET_BUDGET(1);
+ 		FV_SKIP;
+ 	}
+ 	NEXT; }
+@@ -301,7 +301,7 @@
+ 		u16 sel;
+ 		if (opsz16) { EA_PTR(p, m, 4, 0); off = fm16(p); sel = fm16(p + 2); }
+ 		else { EA_PTR(p, m, 6, 0); off = fm32(p); sel = fm16(p + 4); }
+-		if (!FAST_LOAD_SEG(sg, sel)) goto slow;
++		if (!FAST_LOAD_SEG(sg, sel, 15)) goto slow;
+ 		if (opsz16) sreg16(r, off); else sreg32(r, off);
+ 		NEXT;
+ 	}
+@@ -385,7 +385,7 @@
+ 	if (get_IOPL(cpu) < cpu->cpl) goto slow;
+ 	FV_SKIP;   // (tiny386 runs the next instruction with it)
+ 	cpu->flags |= IF;
+-	if (cpu->intr || steps < 1) steps = 1;   // interrupts after the next instruction
++	if (cpu->intr || steps < 1) SET_BUDGET(1);   // interrupts after the next instruction
+ 	NEXT; }
+ FL(op_nop): NEXT;
+ FL(op_xchg_ax): { int r = pc[-1] & 7;
+@@ -414,7 +414,7 @@
+ FL(op_setcc): { u8 m = *pc++; int rm = m & 7;
+ 	int c = fast_cond(cpu, pc[-2] & 15);
+ 	if (m >= 0xc0) fw8(rm, c);
+-	else { u8 *p; EA_PTR(p, m, 1, 1); fs8(p, c); }
++	else { u8 *p; EA_PTR(p, m, 1, 1); CLK(-3); fs8(p, c); }
+ 	NEXT; }
+ FL(op_jmp_b): { s8 d = *pc++; JUMP_REL(d); NEXT; }
+ FL(op_jmp_v): {
+@@ -502,7 +502,7 @@
+ 	uword off;
+ 	if (opsz16) { off = *(u16a *) pc; pc += 2; } else { off = *(u32a *) pc; pc += 4; }
+ 	u16 sel = *(u16a *) pc;
+-	if (PROTECTED) { pc += 2; PM_FAR(pmcall(cpu, opsz16, off, sel, true)); }
++	if (PROTECTED) { pc += 2; PM_FAR(pmcall(cpu, opsz16, off, sel, true), CLK386_JMPF); }
+ 	LOAD_CS(sel);
+ 	eip = off;
+ 	RELOAD; }
+@@ -510,7 +510,7 @@
+ 	uword off;
+ 	if (opsz16) { off = *(u16a *) pc; pc += 2; } else { off = *(u32a *) pc; pc += 4; }
+ 	u16 sel = *(u16a *) pc; pc += 2;
+-	if (PROTECTED) PM_FAR(pmcall(cpu, opsz16, off, sel, false));
++	if (PROTECTED) PM_FAR(pmcall(cpu, opsz16, off, sel, false), CLK386_CALLF);
+ 	if (opsz16) {
+ 		u8 *s; STACK_PTR(s, -4, 4, 1);
+ 		SP_ADD(-4);
+@@ -528,7 +528,7 @@
+ FL(op_retf): {
+ 	uword n = 0;
+ 	if (pc[-1] == 0xca) { n = *(u16a *) pc; pc += 2; }
+-	if (PROTECTED) PM_FAR(pmret(cpu, opsz16, n, false));
++	if (PROTECTED) PM_FAR(pmret(cpu, opsz16, n, false), CLK386_RETF);
+ 	if (opsz16) {
+ 		u8 *s; STACK_PTR(s, 0, 4, 0);
+ 		eip = fm16(s);
+@@ -562,7 +562,7 @@
+ 	cpu->flags &= ~(IF | TF);
+ 	RELOAD; }
+ FL(op_iret): {   // protected mode by pmret
+-	if (PROTECTED) PM_FAR(pmret(cpu, opsz16, 0, true));
++	if (PROTECTED) PM_FAR(pmret(cpu, opsz16, 0, true), CLK386_IRET);
+ 	if (!opsz16 || (cpu->flags & VM)) goto slow;
+ 	u8 *s; STACK_PTR(s, 0, 6, 0);
+ 	eip = fm16(s);
+@@ -607,6 +607,7 @@
+ 		case 6: { XORb(p, i, fm8, fs8, limm, 0) } break;
+ 		default: { FCMPb(p, i, fm8, fs8, limm, 0) } break;
+ 		}
++		CLK(op != 7);
+ 	}
+ 	NEXT; }
+ #define GRP1_V(I16, I32) \
+@@ -637,7 +638,7 @@
+ 			} \
+ 		} \
+ 	} else if (opsz16) { \
+-		u8 *p; EA_PTR(p, m, 2, op != 7); \
++		u8 *p; EA_PTR(p, m, 2, op != 7); CLK(op != 7); \
+ 		u16 i = I16; \
+ 		switch (op) { \
+ 		case 0: { ADDw(p, i, fm16, fs16, limm, 0) } break; \
+@@ -650,7 +651,7 @@
+ 		default: { FCMPw(p, i, fm16, fs16, limm, 0) } break; \
+ 		} \
+ 	} else { \
+-		u8 *p; EA_PTR(p, m, 4, op != 7); \
++		u8 *p; EA_PTR(p, m, 4, op != 7); CLK(op != 7); \
+ 		u32 i = I32; \
+ 		switch (op) { \
+ 		case 0: { ADDd(p, i, fm32, fs32, limm, 0) } break; \
+@@ -675,8 +676,8 @@
+ 		switch (op) { \
+ 		case 0: { ROL##SFX(X, N, LA, SA, limm, 0) } break; \
+ 		case 1: { ROR##SFX(X, N, LA, SA, limm, 0) } break; \
+-		case 2: { RCL##SFX(X, N, LA, SA, limm, 0) } break; \
+-		case 3: { RCR##SFX(X, N, LA, SA, limm, 0) } break; \
++		case 2: { CLK(6); RCL##SFX(X, N, LA, SA, limm, 0) } break; \
++		case 3: { CLK(6); RCR##SFX(X, N, LA, SA, limm, 0) } break; \
+ 		case 4: case 6: { SHL##SFX(X, N, LA, SA, limm, 0) } break; \
+ 		case 5: { SHR##SFX(X, N, LA, SA, limm, 0) } break; \
+ 		default: { SAR##SFX(X, N, LA, SA, limm, 0) } break; \
+@@ -753,7 +754,11 @@
+ 		u16 sel;
+ 		if (opsz16) { EA_PTR(p, m, 4, 0); off = fm16(p); sel = fm16(p + 2); }
+ 		else { EA_PTR(p, m, 6, 0); off = fm32(p); sel = fm16(p + 4); }
+-		if (PROTECTED) PM_FAR(pmcall(cpu, opsz16, off, sel, op == 5));
++		if (PROTECTED) {
++			CLK(op == 3 ? 38 - 34 + 17 - CLK_RR - CLK_MEM : 31 - 27 + 12 - CLK_RR - CLK_MEM);
++			PM_FAR(pmcall(cpu, opsz16, off, sel, op == 5), op == 5 ? CLK386_JMPF : CLK386_CALLF);
++		}
++		CLK(op == 3 ? 22 - CLK_RR - CLK_MEM : 43 - CLK_RR - CLK_MEM);
+ 		if (op == 3) {
+ 			if (opsz16) {
+ 				u8 *s; STACK_PTR(s, -4, 4, 1);
+@@ -789,9 +794,11 @@
+ 	case 2:
+ 		if (opsz16) { u8 *s; STACK_PTR(s, -2, 2, 1); SP_ADD(-2); fs16(s, EIP_OF(pc)); }
+ 		else { u8 *s; STACK_PTR(s, -4, 4, 1); SP_ADD(-4); fs32(s, EIP_OF(pc)); }
++		CLK(7 - CLK_TAKEN - CLK_RR);
+ 		JUMP_ABS(v);
+ 		break;
+ 	case 4:
++		CLK(7 - CLK_TAKEN - CLK_RR);
+ 		JUMP_ABS(v);
+ 		break;
+ 	default:   // 6: PUSH
+@@ -840,6 +847,7 @@
+ 			NEXT;
+ 		}
+ 	}
++	CLK(5 - 8);
+ 	while (CX_) {
+ 		uword si = SI_, di = DI_;
+ 		uword ls = cpu->seg[ss].base + si, ld = cpu->seg[SEG_ES].base + di;
+@@ -862,6 +870,7 @@
+ 		SET_SI(si + cnt * dir);
+ 		SET_DI(di + cnt * dir);
+ 		SET_CX(CX_ - cnt);
++		REP_DONE(4 * (int) cnt);
+ 	}
+ 	NEXT; }
+ FL(op_stosb): strn = 1; goto FL(stos);
+@@ -906,6 +915,7 @@
+ FL(stos_rep_next):
+ 		SET_DI(di + cnt * dir);
+ 		SET_CX(CX_ - cnt);
++		REP_DONE(5 * (int) cnt);
+ 	}
+ 	NEXT; }
+ FL(op_lodsb): strn = 1; goto FL(lods);
+@@ -931,11 +941,12 @@
+ FL(op_scas): strn = opsz16 ? 2 : 4;
+ FL(scas): { int n = strn;
+ 	int dir = (cpu->flags & DF) ? -n : n;
++	if (rep) CLK(5 - 8);
+ 	do {
+ 		if (rep && !CX_) break;
+ 		u8 *d; FPTR(d, SEG_ES, DI_, n, 0);
+ 		SET_DI(DI_ + dir);
+-		if (rep) SET_CX(CX_ - 1);
++		if (rep) { SET_CX(CX_ - 1); REP_DONE(8); }
+ 		if (n == 1) { u8 a = fr8(0), b = fm8(d); FCMPb(a, b, limm, 0, limm, 0) }
+ 		else if (n == 2) { u16 a = lreg16(0), b = fm16(d); FCMPw(a, b, limm, 0, limm, 0) }
+ 		else { u32 a = lreg32(0), b = fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
+@@ -947,6 +958,7 @@
+ FL(cmps): { int n = strn;
+ 	int dir = (cpu->flags & DF) ? -n : n;
+ 	int ss = STR_SEG;
++	if (rep) CLK(5 - 10);
+ 	do {
+ 		if (rep && !CX_) break;
+ 		u8 *s, *d;
+@@ -954,7 +966,7 @@
+ 		FPTR(d, SEG_ES, DI_, n, 0);
+ 		SET_SI(SI_ + dir);
+ 		SET_DI(DI_ + dir);
+-		if (rep) SET_CX(CX_ - 1);
++		if (rep) { SET_CX(CX_ - 1); REP_DONE(9); }
+ 		if (n == 1) { u8 a = fm8(s), b = fm8(d); FCMPb(a, b, limm, 0, limm, 0) }
+ 		else if (n == 2) { u16 a = fm16(s), b = fm16(d); FCMPw(a, b, limm, 0, limm, 0) }
+ 		else { u32 a = fm32(s), b = fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
+@@ -967,6 +979,7 @@
+ FL(op_in_ib): FL(op_in_dx): {
+ 	if (!IO_ALLOWED) goto slow;
+ 	FV_SKIP;
++	if (PMODE) CLK(6 - 12);
+ 	COUNT_DONE;
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+@@ -977,6 +990,7 @@
+ FL(op_out_ib): FL(op_out_dx): {
+ 	if (!IO_ALLOWED) goto slow;
+ 	FV_SKIP;
++	if (PMODE) CLK(4 - 10);
+ 	COUNT_DONE;
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+@@ -1040,6 +1054,7 @@
+ 	} else {
+ 		seg = SEG_OVERRIDE;
+ 		uword off = fast_ea(cpu, &pc, m, adsz16, &seg);
++		CLK(b == 0xa3 ? 12 - 3 : 13 - 6);
+ 		u8 *p;
+ 		if (opsz16) {
+ 			off += lreg16(r) / 16 * 2;
+@@ -1055,6 +1070,7 @@
+ FL(op_bt_ib): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;   // 0F BA /4-7 Ev,Ib
+ 	if (op < 4) goto slow;
+ 	u8 b = op == 4 ? 0xa3 : op == 5 ? 0xab : op == 6 ? 0xb3 : 0xbb;
++	if (op > 4) CLK(m >= 0xc0 ? 6 - 3 : 8 - 3 - CLK_MEM - 1);
+ 	if (m >= 0xc0) {
+ 		u8 i = *pc++;
+ 		if (opsz16) { BT_OPS(w, rm, i, lreg16, sreg16, limm, 0) }
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -528,6 +528,89 @@
+ 	return (cpu->flags & IOPL) >> 12;
+ }
+ 
++/* CPU clocks of the 386 DX Programmer's Reference Manual (Intel 230985-003, 1990), chapter 17 */
++#define CLK(n) (cpu->cycle = (unsigned long)cpu->cycle + (n))
++#define CLK_RR 2
++#define CLK_MEM 3
++#define CLK_TAKEN 4
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Woverride-init"
++static const u8 clk386[256] = {
++	[0x00 ... 0xff] = CLK_RR,
++	[0x07] = 7, [0x17] = 7, [0x1f] = 7, [0x0f] = 0,
++	[0x26] = 0, [0x2e] = 0, [0x36] = 0, [0x3e] = 0, [0x64 ... 0x67] = 0, [0xf0] = 0, [0xf2] = 0, [0xf3] = 0,
++	[0x27] = 4, [0x2f] = 4, [0x37] = 4, [0x3f] = 4,
++	[0x58 ... 0x5f] = 4, [0x60] = 18, [0x61] = 24, [0x62] = 10, [0x63] = 20,
++	[0x6c ... 0x6d] = 15, [0x6e ... 0x6f] = 14, [0x70 ... 0x7f] = 3,
++	[0x86 ... 0x87] = 3, [0x8f] = 5, [0x90 ... 0x98] = 3, [0x9a] = 17, [0x9b] = 7,
++	[0x9c] = 4, [0x9d] = 5, [0x9e] = 3,
++	[0xa0 ... 0xa1] = 4, [0xa4 ... 0xa5] = 8, [0xa6 ... 0xa7] = 10, [0xaa ... 0xad] = 5, [0xae ... 0xaf] = 8,
++	[0xc0 ... 0xc1] = 3, [0xc2 ... 0xc3] = 10 - CLK_TAKEN, [0xc4 ... 0xc5] = 7 - CLK_MEM, [0xc8] = 10, [0xc9] = 4,
++	[0xca ... 0xcb] = 18, [0xcc] = 33, [0xcd] = 37, [0xce] = 3, [0xcf] = 22,
++	[0xd0 ... 0xd3] = 3, [0xd4] = 17, [0xd5] = 19, [0xd7] = 5,
++	[0xe0 ... 0xe2] = 11 - CLK_TAKEN, [0xe3] = 9 - CLK_TAKEN, [0xe4 ... 0xe5] = 12, [0xe6 ... 0xe7] = 10,
++	[0xe8 ... 0xe9] = 7 - CLK_TAKEN, [0xea] = 12, [0xeb] = 7 - CLK_TAKEN,
++	[0xec ... 0xed] = 13, [0xee ... 0xef] = 11, [0xf4] = 5, [0xfa ... 0xfb] = 8,
++};
++static const u8 clk386_0f[256] = {
++	[0x00 ... 0xff] = CLK_RR,
++	[0x00 ... 0x01] = 10, [0x02] = 15, [0x03] = 20, [0x06] = 5, [0x20 ... 0x26] = 10,
++	[0x80 ... 0x8f] = 3, [0x90 ... 0x9f] = 4, [0xa1] = 7, [0xa3 ... 0xa5] = 3, [0xa9] = 7,
++	[0xab] = 6, [0xac ... 0xad] = 3, [0xb2] = 7 - CLK_MEM, [0xb3] = 6, [0xb4 ... 0xb5] = 7 - CLK_MEM,
++	[0xb6 ... 0xb7] = 3, [0xba] = 3, [0xbb] = 6, [0xbc ... 0xbd] = 10, [0xbe ... 0xbf] = 3,
++};
++#pragma GCC diagnostic pop
++
++static inline int clk386_mul(u32 m)
++{
++	return m == 0 ? 9 : 6 + (m <= 8 ? 3 : 32 - __builtin_clz(m - 1));
++}
++
++static inline int clk386_imul(u32 m)
++{
++	return clk386_mul((s32) m < 0 ? -m : m);
++}
++
++static inline int clk386_io(CPUI386 *cpu)
++{
++	if (!(cpu->cr0 & 1))
++		return 0;
++	return (cpu->flags & VM) || cpu->cpl > get_IOPL(cpu) ? 14 : -6;
++}
++
++static inline int clk386_pm(CPUI386 *cpu, int op)
++{
++	switch (op) {
++	case 0x6c: case 0x6d: case 0x6e: case 0x6f:
++	case 0xe4: case 0xe5: case 0xe6: case 0xe7:
++	case 0xec: case 0xed: case 0xee: case 0xef:
++		return clk386_io(cpu);
++	}
++	if (cpu->flags & VM)
++		return 0;
++	switch (op) {
++	case 0x07: case 0x17: case 0x1f: return 14;
++	case 0x8e: return 16;
++	case 0xc4: case 0xc5: return 15;
++	}
++	return 0;
++}
++
++enum { CLK386_INT, CLK386_IRET, CLK386_CALLF, CLK386_RETF, CLK386_JMPF };
++
++static inline int clk386_transfer(CPUI386 *cpu, int kind, int cpl0, uword flags0)
++{
++	static const u8 extra[5][3] = {
++		[CLK386_INT] = { 59 - 37, 99 - 37, 119 - 37 },
++		[CLK386_IRET] = { 38 - 22, 82 - 22, 60 - 22 },
++		[CLK386_CALLF] = { 34 - 17, 86 - 17, 86 - 17 },
++		[CLK386_RETF] = { 32 - 18, 69 - 18, 69 - 18 },
++		[CLK386_JMPF] = { 27 - 12, 27 - 12, 27 - 12 },
++	};
++	int to = (flags0 ^ cpu->flags) & VM ? 2 : cpl0 != cpu->cpl;
++	return extra[kind][to];
++}
++
+ /* MMU */
+ #define CR0_PG (1<<31)
+ #define CR0_WP (0x10000)
+@@ -1074,6 +1157,7 @@
+ 
+ static bool IRAM_ATTR modsib(CPUI386 *cpu, int adsz16, int mod, int rm, uword *addr, int *seg)
+ {
++	CLK(CLK_MEM);
+ 	if (adsz16) return modsib16(cpu, mod, rm, addr, seg);
+ 	else return modsib32(cpu, mod, rm, addr, seg);
+ }
+@@ -2006,6 +2090,7 @@
+ #define IMUL2w(a, b, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext16(la(a)); \
+ 	cpu->cc.src2 = sext16(lb(b)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL16; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2014,6 +2099,7 @@
+ #define IMUL2d(a, b, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext32(la(a)); \
+ 	cpu->cc.src2 = sext32(lb(b)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	int64_t res = (int64_t) (s32) cpu->cc.src1 * (int64_t) (s32) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2024,6 +2110,7 @@
+ #define IMUL2wI_helper(BIT, BITI, a, b, c, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext ## BIT(lb(b)); \
+ 	cpu->cc.src2 = sext ## BITI(c); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL ## BIT; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2032,6 +2119,7 @@
+ #define IMUL2dI_helper(BIT, BITI, a, b, c, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext ## BIT(lb(b)); \
+ 	cpu->cc.src2 = sext ## BITI(c); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	int64_t res = (int64_t) (s32) cpu->cc.src1 * (int64_t) (s32) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2047,6 +2135,7 @@
+ #define IMULb(a, la, sa) \
+ 	cpu->cc.src1 = sext8(lreg8(0)); \
+ 	cpu->cc.src2 = sext8(la(a)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL8; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2055,6 +2144,7 @@
+ #define IMULw(a, la, sa) \
+ 	cpu->cc.src1 = sext16(lreg16(0)); \
+ 	cpu->cc.src2 = sext16(la(a)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL16; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2064,6 +2154,7 @@
+ #define IMULd(a, la, sa) \
+ 	cpu->cc.src1 = sext32(lreg32(0)); \
+ 	cpu->cc.src2 = sext32(la(a)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	int64_t res = (int64_t) (s32) cpu->cc.src1 * (int64_t) (s32) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2075,6 +2166,7 @@
+ #define MULb(a, la, sa) \
+ 	cpu->cc.src1 = lreg8(0); \
+ 	cpu->cc.src2 = la(a); \
++	CLK(clk386_mul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = sext16(cpu->cc.src1 * cpu->cc.src2); \
+ 	cpu->cc.op = CC_MUL8; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2083,6 +2175,7 @@
+ #define MULw(a, la, sa) \
+ 	cpu->cc.src1 = lreg16(0); \
+ 	cpu->cc.src2 = la(a); \
++	CLK(clk386_mul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_MUL16; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2092,6 +2185,7 @@
+ #define MULd(a, la, sa) \
+ 	cpu->cc.src1 = lreg32(0); \
+ 	cpu->cc.src2 = la(a); \
++	CLK(clk386_mul(cpu->cc.src2) - CLK_RR); \
+ 	uint64_t res = (uint64_t) cpu->cc.src1 * (uint64_t) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2101,6 +2195,7 @@
+ 	sreg32(2, cpu->cc.dst2);
+ 
+ #define IDIVb(a, la, sa) \
++	CLK(8 + 11 - CLK_RR); \
+ 	sword src1 = sext16(lreg16(0)); \
+ 	sword src2 = sext8(la(a)); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2110,6 +2205,7 @@
+ 	sreg8(4, src1 % src2);
+ 
+ #define IDIVw(a, la, sa) \
++	CLK(16 + 11 - CLK_RR); \
+ 	sword src1 = sext32(lreg16(0) | (lreg16(2)<< 16)); \
+ 	sword src2 = sext16(la(a)); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2119,6 +2215,7 @@
+ 	sreg16(2, src1 % src2);
+ 
+ #define IDIVd(a, la, sa) \
++	CLK(32 + 11 - CLK_RR); \
+ 	int64_t src1 = (((uint64_t) lreg32(2)) << 32) | lreg32(0); \
+ 	int64_t src2 = (sword) (la(a));	\
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2128,6 +2225,7 @@
+ 	sreg32(2, src1 % src2);
+ 
+ #define DIVb(a, la, sa) \
++	CLK(8 + 6 - CLK_RR); \
+ 	uword src1 = lreg16(0); \
+ 	uword src2 = la(a); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2139,6 +2237,7 @@
+ 	sreg8(4, src1 % src2);
+ 
+ #define DIVw(a, la, sa) \
++	CLK(16 + 6 - CLK_RR); \
+ 	uword src1 = lreg16(0) | (lreg16(2)<< 16); \
+ 	uword src2 = la(a); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2150,6 +2249,7 @@
+ 	sreg16(2, src1 % src2);
+ 
+ #define DIVd(a, la, sa) \
++	CLK(32 + 6 - CLK_RR); \
+ 	uint64_t src1 = (((uint64_t) lreg32(2)) << 32) | lreg32(0); \
+ 	uint64_t src2 = la(a); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2320,14 +2420,20 @@
+ 	} \
+ 	uword oldip = cpu->ip; \
+ 	cpu->ip = cpu->next_ip; \
++	int cpl0 = cpu->cpl; \
++	uword flags0 = cpu->flags; \
+ 	if (!call_isr(cpu, li(i), false, 0)) { \
+ 		cpu->ip = oldip; \
+ 		return false; \
+-	}
++	} \
++	if (cpu->cr0 & 1) CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
+ 
+ #define IRET() \
+ 	if ((cpu->cr0 & 1) && (!(cpu->flags & VM) || get_IOPL(cpu) < 3)) { \
++		int cpl0 = cpu->cpl; \
++		uword flags0 = cpu->flags; \
+ 		TRY(pmret(cpu, opsz16, 0, true)); \
++		CLK(clk386_transfer(cpu, CLK386_IRET, cpl0, flags0)); \
+ 	} else if (!opsz16) { \
+ 		TRY(__IRETD_real_mode_helper(cpu)); \
+ 	} else { \
+@@ -2352,7 +2458,9 @@
+ 
+ #define RETFARw(i, li, _) \
+ 	if ((cpu->cr0 & 1) && !(cpu->flags & VM)) { \
++		int cpl0 = cpu->cpl; \
+ 		TRY(pmret(cpu, opsz16, li(i), false)); \
++		CLK(clk386_transfer(cpu, CLK386_RETF, cpl0, cpu->flags)); \
+ 	} else { \
+ 		if (opsz16) { \
+ 			OptAddr meml1, meml2; \
+@@ -2857,16 +2965,21 @@
+ 		} \
+ 	}
+ 
+-#define STOSb() STOS_helper(8)
+-#define LODSb() LODS_helper(8)
+-#define SCASb() SCAS_helper(8)
+-#define MOVSb() MOVS_helper(8)
+-#define CMPSb() CMPS_helper(8)
+-#define STOS() if (opsz16) { STOS_helper(16) } else { STOS_helper(32) }
+-#define LODS() if (opsz16) { LODS_helper(16) } else { LODS_helper(32) }
+-#define SCAS() if (opsz16) { SCAS_helper(16) } else { SCAS_helper(32) }
+-#define MOVS() if (opsz16) { MOVS_helper(16) } else { MOVS_helper(32) }
+-#define CMPS() if (opsz16) { CMPS_helper(16) } else { CMPS_helper(32) }
++#define REP_CLK(setup, each, STRING) { \
++	uword cx0 = REGi(1); \
++	STRING \
++	if (rep) CLK((setup) + (each) * (adsz16 ? (u16) (cx0 - REGi(1)) : cx0 - REGi(1))); \
++}
++#define STOSb() REP_CLK(0, 5, STOS_helper(8))
++#define LODSb() REP_CLK(0, 5, LODS_helper(8))
++#define SCASb() REP_CLK(-3, 8, SCAS_helper(8))
++#define MOVSb() REP_CLK(-3, 4, MOVS_helper(8))
++#define CMPSb() REP_CLK(-5, 9, CMPS_helper(8))
++#define STOS() REP_CLK(0, 5, if (opsz16) { STOS_helper(16) } else { STOS_helper(32) })
++#define LODS() REP_CLK(0, 5, if (opsz16) { LODS_helper(16) } else { LODS_helper(32) })
++#define SCAS() REP_CLK(-3, 8, if (opsz16) { SCAS_helper(16) } else { SCAS_helper(32) })
++#define MOVS() REP_CLK(-3, 4, if (opsz16) { MOVS_helper(16) } else { MOVS_helper(32) })
++#define CMPS() REP_CLK(-5, 9, if (opsz16) { CMPS_helper(16) } else { CMPS_helper(32) })
+ 
+ #define indxstdi(BIT, ABIT) \
+ 	TRY(translate ## BIT(cpu, &meml, 2, SEG_ES, lreg ## ABIT(7))); \
+@@ -2928,8 +3041,8 @@
+ 		if (adsz16) { INS_helper2(BIT, 16) } else { INS_helper2(BIT, 32) } \
+ 	}
+ 
+-#define INSb() INS_helper(8)
+-#define INS() if (opsz16) { INS_helper(16) } else { INS_helper(32) }
++#define INSb() REP_CLK(-2, 6, INS_helper(8))
++#define INS() REP_CLK(-2, 6, if (opsz16) { INS_helper(16) } else { INS_helper(32) })
+ 
+ #define ldsioutdx(BIT, ABIT) \
+ 	TRY(translate ## BIT(cpu, &meml, 1, curr_seg, lreg ## ABIT(6))); \
+@@ -2996,8 +3109,8 @@
+ 		} \
+ 	}
+ 
+-#define OUTSb() OUTS_helper(8)
+-#define OUTS() if (opsz16) { OUTS_helper(16) } else { OUTS_helper(32) }
++#define OUTSb() REP_CLK(-2, 5, OUTS_helper(8))
++#define OUTS() REP_CLK(-2, 5, if (opsz16) { OUTS_helper(16) } else { OUTS_helper(32) })
+ 
+ #define JCXZb(i, li, _) \
+ 	sword d = sext8(li(i)); \
+@@ -3097,16 +3210,21 @@
+ 	cpu->next_ip = li(i);
+ 
+ #define JMPFAR(addr, seg) \
++	if (b1 == 0xff) CLK((cpu->cr0 & 1) && !(cpu->flags & VM) ? 31 - 27 + 12 - CLK_RR - CLK_MEM : 43 - CLK_RR - CLK_MEM); \
+ 	if ((cpu->cr0 & 1) && !(cpu->flags & VM)) { \
+ 		TRY(pmcall(cpu, opsz16, addr, seg, true)); \
++		CLK(clk386_transfer(cpu, CLK386_JMPF, cpu->cpl, cpu->flags)); \
+ 	} else { \
+ 	TRY(set_seg(cpu, SEG_CS, seg)); \
+ 	cpu->next_ip = addr; \
+ 	}
+ 
+ #define CALLFAR(addr, seg) \
++	if (b1 == 0xff) CLK((cpu->cr0 & 1) && !(cpu->flags & VM) ? 38 - 34 + 17 - CLK_RR - CLK_MEM : 22 - CLK_RR - CLK_MEM); \
+ 	if ((cpu->cr0 & 1) && !(cpu->flags & VM)) { \
++		int cpl0 = cpu->cpl; \
+ 		TRY(pmcall(cpu, opsz16, addr, seg, false)); \
++		CLK(clk386_transfer(cpu, CLK386_CALLF, cpl0, cpu->flags)); \
+ 	} else { \
+ 	OptAddr meml1, meml2; \
+ 	uword sp = lreg32(4); \
+@@ -3992,7 +4110,7 @@
+ 
+ 	cpu->ip = cpu->next_ip;
+ 	TRY(fetch8pf(cpu, &b1));
+-	cpu->cycle++;
++	CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0));
+ 
+ #ifndef I386_OPT1
+ 	if (verbose) {
+@@ -4011,6 +4129,7 @@
+ 		if (b1 == C) { \
+ 			STMT; \
+ 			TRY(fetch8(cpu, &b1)); \
++			CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0)); \
+ 			continue; \
+ 		}
+ 		HANDLE_PREFIX(0x26, curr_seg = SEG_ES)
+@@ -4067,6 +4186,7 @@
+ 		pfx ## C: { \
+ 			STMT; \
+ 			TRY(fetch8(cpu, &b1)); \
++			CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0)); \
+ 			goto *pfxlabel[b1]; \
+ 		}
+ 		HANDLE_PREFIX(26, curr_seg = SEG_ES)
+@@ -4199,6 +4319,8 @@
+ 
+ 	ecase(0x0f): { // two byte
+ 		TRY(fetch8(cpu, &b1));
++		CLK(clk386_0f[b1] + (cpu->cr0 & 1 && !(cpu->flags & VM) && (b1 == 0xa1 || b1 == 0xa9) ? 14 : 0)
++		    + (cpu->cr0 & 1 && !(cpu->flags & VM) && (b1 == 0xb2 || b1 == 0xb4 || b1 == 0xb5) ? 15 : 0));
+ 		switch(b1) {
+ #define I2(_case, _rm, _rwm, _op) _case { _rm(_rwm, _op); ebreak; }
+ #include "i386ins.def"

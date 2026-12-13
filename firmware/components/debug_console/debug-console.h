@@ -1,0 +1,30 @@
+#pragma once
+
+#include "service.h"
+
+enum { CONSOLE_COUNTDOWN_S = 5, CONSOLE_COUNTDOWN_MAX_S = 60 };
+
+typedef struct {
+	char speed[8];
+	bool fpu;
+	bool safe;
+	bool skip_preboot;
+	unsigned countdown_s;
+} ConsoleSettings;
+
+typedef struct {
+	const char* settings_path;
+	const char* storage_root;
+	const char* version;
+	void (*status)(void* context);
+	void (*display)(void* context);
+	void (*reboot)(void* context);
+	void* context;
+} ConsoleConfig;
+
+esp_err_t console_init(const ConsoleConfig* config);
+ConsoleSettings console_settings(void);
+esp_err_t console_settings_put(const ConsoleSettings* value);
+const ServiceSystem* console_bind(const ServiceSystem* system);
+void console_execute(const char* line);
+esp_err_t console_usb_start(void);

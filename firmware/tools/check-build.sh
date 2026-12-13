@@ -1,9 +1,8 @@
 #!/bin/bash
 set -u
-PRESETS="p4pc p4pc+debug p4pc+test"
+PRESETS="p4pc p4pc+debug p4pc+test p4pc+radio"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(dirname "$HERE")"
-IDF_ACTIVATE="${IDF_ACTIVATE:-$HOME/.espressif/tools/activate_idf_v6.1.sh}"
 
 usage() {
   printf '%s\n' '# The Gate for the firmware build: every visible preset builds through its workflow.' \
@@ -19,21 +18,12 @@ case "${1:-}" in
   *) usage ;;
 esac
 
-if [ -z "${IDF_PATH:-}" ] && [ -f "$IDF_ACTIVATE" ]; then
-  while IFS='=' read -r key value; do
-    case "$key" in
-      PATH) export PATH="$value:$PATH" ;;
-      SYSTEM_PATH) ;;
-      *) export "$key=$value" ;;
-    esac
-  done < <(sh "$IDF_ACTIVATE" -e)
-fi
-
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/esp386dx-build.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
+trap 'exit 143' TERM
 rc=0
 for preset in $PRESETS; do
-  if (cd "$ROOT" && cmake --workflow --preset "$preset" > "$TMP/build.log" 2>&1); then
+  if (cd "$ROOT" && "$HERE/idf-run.sh" cmake --workflow --preset "$preset" > "$TMP/build.log" 2>&1); then
     printf 'ok   build    %s\n' "$preset"
   else
     printf 'FAIL build    %s\n' "$preset"

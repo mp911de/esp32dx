@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 13 Dec 2026 13:00:00 +0100
+Subject: [PATCH] i386: let a coprocessor operand wrap at the address limit
+
+A coprocessor operand may cross the address limit, 0FFFFFFFFh with
+32-bit addressing and 0FFFFh with 16-bit addressing, and continues at
+offset 0 (230985 section 11.1.5.2, page 11-4). Page 11-5: "The
+processor checks only the first and last bytes of a coprocessor operand
+before performing an operation on the operand. If the first and last
+bytes of the operand are in the segment, but on different sides of the
+address limit, it is possible for the middle part of the operand to be
+in memory which is outside of the segment, write-protected, or
+not-present. [...] Any of these cases will generate a
+coprocessor-segment-overrun exception." The core rejected every such
+operand with #GP(0) or #SS(0), and the parts of an operand did not wrap
+at 0FFFFh.
+
+The checks, in this order. The first that fails decides.
+
+  condition                       fault      error  basis
+  first byte past the limit       #GP, #SS   0      11-5, "checks only
+                                                    the first and last
+                                                    bytes"
+  last byte past the limit        #GP, #SS   0      11-5, same sentence
+  first byte's page absent or     #PF        page   11-5, same sentence,
+  protected, CR2 = its address                      9-20
+  last byte's page absent or      #PF        page   11-5, same sentence,
+  protected, CR2 = its address                      9-20
+  middle byte past the limit,     int 9      none   11-5, "Any of these
+  operand wraps                                     cases will generate"
+  middle page absent or           int 9      none   11-5, same; CR2 and
+  protected, operand wraps                          page bits unchanged
+
+Two at once: the earlier row wins. Intel names no order between the
+rows of the first and the last byte. Segment checks come before page
+checks because segmentation produces the linear address that paging
+translates (page 5-2), and both bytes are checked before the operation
+(page 11-5), so a fault of either end wins over the middle. Between the
+two ends the first byte goes first, as the transfer does. An operand
+that does not wrap has no middle row: a byte between its ends lies in
+the segment and on the page of one of them.
+
+Keep the address size of the ESC instruction while it transfers its
+operand. cpu_span runs the rows in this order. It reads the page
+permissions from the table walk of the TLB refill without setting an
+accessed or dirty bit, and raises a #PF of an end through that walk as
+any access does. No bit is set before every row has passed. The loads
+and stores of the coprocessor wrap at the address size and split a part
+that crosses it into bytes.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -47,6 +47,7 @@
+ 	int cpl;
+ 	bool code16;
+ 	uword sp_mask;
++	uword esc_mask;
+ 	enum { CPU_RUNNING, CPU_HALTED, CPU_RESCHEDULE } stop;
+ 	int limit;
+ 	bool shutdown;
+@@ -727,6 +728,26 @@
+ 		{ {0, 0}, {0, 0} }, // u,w
+ 	}
+ };
++
++static int IRAM_ATTR page_walk(CPUI386 *cpu, uword lpgno, int cpl, int rwm, u8 **pde, u8 **pte, uword *frame, int (**lookup)[2])
++{
++	u8 *mem = (u8 *) cpu->phys_mem;
++	uword base_addr = cpu->cr3 & ~0xfff;
++	uword i = lpgno >> 10;
++	uword j = lpgno & 1023;
++	uword dir = pload32(cpu, base_addr + i * 4);
++	if (!(dir & 1))
++		return 0;
++	*pde = &mem[base_addr + i * 4];
++	uword base_addr2 = dir & ~0xfff;
++	uword table = pload32(cpu, base_addr2 + j * 4);
++	if (!(table & 1))
++		return 0;
++	*pte = &mem[base_addr2 + j * 4];
++	*frame = table & ~0xfff;
++	*lookup = pte_lookup[!!(cpu->cr0 & CR0_WP)][((table & dir) >> 1) & 3];
++	return (*lookup)[cpl == 3][rwm > 1] ? 1 : -1;
++}
+ 
+ static int IRAM_ATTR tlb_refill(CPUI386 *cpu, struct tlb_entry *ent, uword lpgno, int cpl, int rwm)
+ {
+@@ -739,33 +760,35 @@
+ 		return -1;
+ 	}
+ 
+-	uword base_addr = cpu->cr3 & ~0xfff;
+-	uword i = lpgno >> 10;
+-	uword j = lpgno & 1023;
+-
+-	u8 *mem = (u8 *) cpu->phys_mem;
+-	uword pde = pload32(cpu, base_addr + i * 4);
+-	if (!(pde & 1))
+-		return 0;
+-	mem[base_addr + i * 4] |= 1 << 5; // accessed
++	u8 *pde = NULL, *pte;
++	uword frame;
++	int (*lookup)[2];
++	int result = page_walk(cpu, lpgno, cpl, rwm, &pde, &pte, &frame, &lookup);
++	if (pde)
++		*pde |= 1 << 5;
++	if (result >= 0)
++		return result;
++	*pte |= 1 << 5;
+ 
+-	uword base_addr2 = pde & ~0xfff;
+-	uword pte = pload32(cpu, base_addr2 + j * 4);
+-	if (!(pte & 1))
+-		return 0;
+-
+-	int (*lookup)[2] = pte_lookup[!!(cpu->cr0 & CR0_WP)][((pte & pde) >> 1) & 3];
+-	if (lookup[cpl == 3][rwm > 1])
+-		return 1;
+-
+-	mem[base_addr2 + j * 4] |= 1 << 5; // accessed
+-//	mem[base_addr2 + j * 4] |= 1 << 6; // dirty
+-
+ 	ent->lpgno = lpgno;
+-	ent->xaddr = (pte & ~0xfff) ^ (lpgno << 12);
++	ent->xaddr = frame ^ (lpgno << 12);
+ 	ent->pte_lookup = lookup;
+-	ent->ppte = &(mem[base_addr2 + j * 4]);
++	ent->ppte = pte;
+ 	return -1;
++}
++
++static bool page_ok(CPUI386 *cpu, int rwm, uword laddr)
++{
++	if (!(cpu->cr0 & CR0_PG) || GET_LM_EFER(cpu))
++		return true;
++	uword lpgno = laddr >> 12;
++	struct tlb_entry *ent = &(cpu->tlb.tab[lpgno % tlb_size]);
++	if (ent->lpgno == lpgno)
++		return !ent->pte_lookup[cpu->cpl == 3][rwm > 1];
++	u8 *pde, *pte;
++	uword frame;
++	int (*lookup)[2];
++	return page_walk(cpu, lpgno, cpu->cpl, rwm, &pde, &pte, &frame, &lookup) < 0;
+ }
+ 
+ static bool IRAM_ATTR translate_lpgno(CPUI386 *cpu, int rwm, uword lpgno, uword laddr, int cpl, uword *paddr)
+@@ -1137,6 +1160,16 @@
+ bool cpu_load ## BIT(CPUI386 *cpu, int seg, uword addr, u ## BIT *res) \
+ { \
+ 	OptAddr o; \
++	addr &= cpu->esc_mask; \
++	if (addr > cpu->esc_mask + 1 - BIT / 8) { \
++		u8 byte; \
++		*res = 0; \
++		for (int i = 0; i < BIT / 8; i++) { \
++			TRY(cpu_load8(cpu, seg, addr + i, &byte)); \
++			*res |= (u ## BIT) byte << (8 * i); \
++		} \
++		return true; \
++	} \
+ 	TRY(translate ## BIT(cpu, &o, 1, seg, addr)); \
+ 	*res = load ## BIT(cpu, &o); \
+ 	return true; \
+@@ -1145,6 +1178,12 @@
+ bool cpu_store ## BIT(CPUI386 *cpu, int seg, uword addr, u ## BIT val) \
+ { \
+ 	OptAddr o; \
++	addr &= cpu->esc_mask; \
++	if (addr > cpu->esc_mask + 1 - BIT / 8) { \
++		for (int i = 0; i < BIT / 8; i++) \
++			TRY(cpu_store8(cpu, seg, addr + i, val >> (8 * i))); \
++		return true; \
++	} \
+ 	TRY(translate ## BIT(cpu, &o, 2, seg, addr)); \
+ 	store ## BIT(cpu, &o, val); \
+ 	return true; \
+@@ -1156,7 +1195,26 @@
+ 
+ bool cpu_span(CPUI386 *cpu, int seg, uword addr, int size, bool write)
+ {
+-	return segcheck(cpu, write ? 2 : 1, seg, addr, size);
++	int rwm = write ? 2 : 1;
++	uword mask = cpu->esc_mask;
++	uword last = (addr + size - 1) & mask;
++	uword base = cpu->seg[seg].base;
++	bool wraps = last < addr;
++	OptAddr o;
++	if (!wraps) {
++		TRY(segcheck(cpu, rwm, seg, addr, size));
++	} else {
++		TRY(segcheck(cpu, rwm, seg, addr, 1));
++		TRY(segcheck(cpu, rwm, seg, last, 1));
++	}
++	if (!page_ok(cpu, rwm, base + addr))
++		TRY(translate8(cpu, &o, rwm, seg, addr));
++	if (!page_ok(cpu, rwm, base + last))
++		TRY(translate8(cpu, &o, rwm, seg, last));
++	if (wraps && (!segcheck(cpu, rwm, seg, mask, 1) || !segcheck(cpu, rwm, seg, 0, 1) ||
++			!page_ok(cpu, rwm, base + mask) || !page_ok(cpu, rwm, base)))
++		THROW0(EX_INT9);
++	return true;
+ }
+ 
+ static bool IRAM_ATTR peek8(CPUI386 *cpu, u8 *val)
+@@ -3843,7 +3901,10 @@
+ 		if (mod != 3) { \
+ 			TRY(modsib(cpu, adsz16, mod, rm, &addr, &curr_seg)); \
+ 			if (cpu->fpu) { \
+-				TRY(fpu_exec2(cpu->fpu, cpu, opsz16, op, group, curr_seg, addr)); \
++				cpu->esc_mask = adsz16 ? 0xffff : 0xffffffff; \
++				bool done = fpu_exec2(cpu->fpu, cpu, opsz16, op, group, curr_seg, addr); \
++				cpu->esc_mask = 0xffffffff; \
++				TRY(done); \
+ 			} \
+ 		} else { \
+ 			int reg = modrm & 7; \
+@@ -5739,6 +5800,7 @@
+ 	cpu->cpl = 0;
+ 	cpu->code16 = true;
+ 	cpu->sp_mask = 0xffff;
++	cpu->esc_mask = 0xffffffff;
+ 	cpu->stop = CPU_RUNNING;
+ 	cpu->shutdown = false;
+ 	cpu->repeating = false;

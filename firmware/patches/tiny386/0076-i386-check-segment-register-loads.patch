@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 16:00:00 +0100
+Subject: [PATCH] i386: check privileges when an instruction loads a segment register
+
+MOV, POP, LDS, LES, LFS, LGS and LSS load a segment register through
+set_seg, which checks only the descriptor class and the present bit.
+A program at CPL 3 can load a data segment of DPL 0, SS accepts a
+read-only or foreign-level segment, and a null selector loads the
+content of GDT entry 0.
+
+Apply the checks of the MOV listing in the 386 DX Programmer's
+Reference Manual to these instructions on both cores: type, RPL and
+DPL against CPL, and #GP(0) for a null SS. A null selector marks the
+register invalid without reading the table. Transfers of control keep
+their own rules and load unchecked as before.
+
+Block 0x0B of test386 passes on the interpreter and the fast core.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -574,7 +574,7 @@
+ #define PROTECTED (PMODE && !(cpu->flags & VM))                /* protected mode */
+ #define V86_IOPL3 (!(cpu->flags & VM) || get_IOPL(cpu) == 3)   /* not trapped in virtual-8086 mode */
+ 	/* protected-mode load of DS ES FS GS; false: the instruction goes to tiny386 */
+-#define FAST_LOAD_SEG(sg, sel, clocks) (COUNT_DONE, set_seg(cpu, (sg), (sel)) ? \
++#define FAST_LOAD_SEG(sg, sel, clocks) (COUNT_DONE, load_seg(cpu, (sg), (sel), true) ? \
+ 	(steps = (int)(deadline - cpu->cycle - PD_STEPS), nullsegs = fast_nullsegs(cpu), CLK(clocks), true) : false)
+ 	/* instructions done here, for cpui386_get_cycle */
+ #define FAST_COUNT() do { PD_UNCALL; COUNT_DONE; } while (0)
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -1362,7 +1362,7 @@
+ 	return desc;
+ }
+ 
+-static bool set_seg(CPUI386 *cpu, int seg, int sel)
++static bool load_seg(CPUI386 *cpu, int seg, int sel, bool checked)
+ {
+ 	sel = sel & 0xffff;
+ 	if (!(cpu->cr0 & 1) || (cpu->flags & VM)) {
+@@ -1380,22 +1380,34 @@
+ 		return true;
+ 	}
+ 
+-	uword w1, w2;
+-	TRY(read_desc(cpu, sel, &w1, &w2));
+-
+-	// TODO: various permission checks
+-	bool s = (w2 >> 12) & 1;
+-	bool p = (w2 >> 15) & 1;
++	uword w1 = 0, w2 = 0;
+ 	if (sel & ~0x3) {
++		TRY(read_desc(cpu, sel, &w1, &w2));
++		bool s = (w2 >> 12) & 1;
++		bool p = (w2 >> 15) & 1;
++		bool code = (w2 >> 11) & 1;
++		bool rw = (w2 >> 9) & 1;
++		bool conforming = (w2 >> 10) & 1;
++		int dpl = (w2 >> 13) & 0x3;
++		int rpl = sel & 0x3;
+ 		switch(seg) {
+ 		case SEG_DS: case SEG_ES: case SEG_FS: case SEG_GS:
+ 			if (!s) {
+ 				// to avoid win95 BSOD...
+ 				THROW(EX_GP, sel & ~0x3);
+ 			}
++			if (checked && ((code && !rw) ||
++					((!code || !conforming) && (rpl > dpl || cpu->cpl > dpl))))
++				THROW(EX_GP, sel & ~0x3);
++			break;
++		case SEG_SS:
++			if (checked && (!s || code || !rw || rpl != cpu->cpl || dpl != cpu->cpl))
++				THROW(EX_GP, sel & ~0x3);
+ 		}
+ 
+ 		if (!p) THROW((seg == SEG_SS ? EX_SS : EX_NP), sel & ~0x3);
++	} else if (checked && seg == SEG_SS) {
++		THROW(EX_GP, 0);
+ 	}
+ 
+ 	cpu->seg[seg] = decode_segment(sel, w1, w2);
+@@ -1415,6 +1427,11 @@
+ 		cpu->sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+ 	}
+ 	return true;
++}
++
++static bool set_seg(CPUI386 *cpu, int seg, int sel)
++{
++	return load_seg(cpu, seg, sel, false);
+ }
+ 
+ static inline void clear_segs(CPUI386 *cpu)
+@@ -2491,7 +2508,7 @@
+ #define MOVSeg(a, b, la, sa, lb, sb) \
+ 	if (a == SEG_CS) THROW0(EX_UD); \
+ 	if (a == SEG_SS) stepcount++; \
+-	TRY(set_seg(cpu, a, lb(b)));
++	TRY(load_seg(cpu, a, lb(b), true));
+ #define MOVZXdb(a, b, la, sa, lb, sb) sa(a, lb(b));
+ #define MOVZXwb(a, b, la, sa, lb, sb) sa(a, lb(b));
+ #define MOVZXww(a, b, la, sa, lb, sb) sa(a, lb(b));
+@@ -2838,12 +2855,12 @@
+ 	if (opsz16) { \
+ 		uword sp = lreg32(4); \
+ 		TRY(translate16(cpu, &meml, 1, SEG_SS, sp & sp_mask)); \
+-		TRY(set_seg(cpu, seg, laddr16(&meml))); \
++		TRY(load_seg(cpu, seg, laddr16(&meml), true)); \
+ 		set_sp(sp + 2, sp_mask); \
+ 	} else { \
+ 		uword sp = lreg32(4); \
+ 		TRY(translate16(cpu, &meml, 1, SEG_SS, sp & sp_mask)); \
+-		TRY(set_seg(cpu, seg, laddr16(&meml))); \
++		TRY(load_seg(cpu, seg, laddr16(&meml), true)); \
+ 		set_sp(sp + 4, sp_mask); \
+ 	}
+ #define POP_ES() POPSeg(SEG_ES)
+@@ -3660,7 +3677,7 @@
+ 	TRY(translate16(cpu, &meml2, 1, curr_seg, addr + 4)); \
+ 	u32 r = load32(cpu, &meml1); \
+ 	u32 s = load16(cpu, &meml2); \
+-	TRY(set_seg(cpu, seg, s)); \
++	TRY(load_seg(cpu, seg, s, true)); \
+ 	sreg32(reg, r);
+ 	return true;
+ }
+@@ -3673,7 +3690,7 @@
+ 	TRY(translate16(cpu, &meml2, 1, curr_seg, addr + 2)); \
+ 	u32 r = load16(cpu, &meml1); \
+ 	u32 s = load16(cpu, &meml2); \
+-	TRY(set_seg(cpu, seg, s)); \
++	TRY(load_seg(cpu, seg, s, true)); \
+ 	sreg16(reg, r);
+ 	return true;
+ }

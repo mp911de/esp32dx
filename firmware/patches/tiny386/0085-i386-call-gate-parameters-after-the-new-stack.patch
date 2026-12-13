@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 13 Dec 2026 09:00:00 +0100
+Subject: [PATCH] i386: read the parameters of a call gate after the new stack is checked
+
+A call through a gate to an inner ring checks the new stack first: its
+selector, its descriptor, that it is present and that the frame fits,
+with #TS or #SS (CALL, 230985 page 17-43). Then the 386 loads the new
+SS:ESP and copies the parameters from the old stack. The call read the
+parameters before it read the TSS, so a parameter past the limit of the
+old stack raised #SS(0) in place of the #TS(0) for a null new stack.
+
+Read the parameters after the new stack is checked, with the old stack
+segment, its mask and ESP put back for the reads. A fault on a
+parameter leaves SS and ESP as they were.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -4961,20 +4961,8 @@
+ 			uword oldsp = REGi(4);
+ 			uword params[31];
+ 			uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-
+-			if (!gate16) {
+-				for (int i = 0; i < wc; i++) {
+-					OptAddr meml;
+-					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 4 * i) & sp_mask, 4, 0));
+-					params[i] = laddr32(&meml);
+-				}
+-			} else {
+-				for (int i = 0; i < wc; i++) {
+-					OptAddr meml;
+-					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 2 * i) & sp_mask, 2, 0));
+-					params[i] = laddr16(&meml);
+-				}
+-			}
++			struct I386Segment oldseg = cpu->seg[SEG_SS];
++			uword oldmask = cpu->sp_mask;
+ 
+ 			uword newss, newsp;
+ 			if (!(cpu->seg[SEG_TR].flags & 0x8)) {
+@@ -4997,6 +4985,27 @@
+ 					cpu->excerr = newss & ~0x3;
+ 				return false;
+ 			}
++			struct I386Segment newseg = cpu->seg[SEG_SS];
++			uword newmask = cpu->sp_mask;
++			cpu->seg[SEG_SS] = oldseg;
++			cpu->sp_mask = oldmask;
++			REGi(4) = oldsp;
++			if (!gate16) {
++				for (int i = 0; i < wc; i++) {
++					OptAddr meml;
++					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 4 * i) & sp_mask, 4, 0));
++					params[i] = laddr32(&meml);
++				}
++			} else {
++				for (int i = 0; i < wc; i++) {
++					OptAddr meml;
++					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 2 * i) & sp_mask, 2, 0));
++					params[i] = laddr16(&meml);
++				}
++			}
++			cpu->seg[SEG_SS] = newseg;
++			cpu->sp_mask = newmask;
++			REGi(4) = newsp;
+ 			if (count) {
+ 				uword frame[35];
+ 				frame[0] = oldss;

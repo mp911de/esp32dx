@@ -1,0 +1,460 @@
+{
+  "settings": {
+    "sound_blaster": "A220 I5 D1 H5 T6",
+    "cdrom_letter": "D",
+    "windows_autostart": false,
+    "windows_display": "640x480x16",
+    "games": false,
+    "address_mode": "dhcp",
+    "static_address": "10.0.2.15 255.255.255.0 10.0.2.2"
+  },
+  "layers": [
+    {
+      "name": "dos",
+      "output": "dos/msdos622.img",
+      "inputs": [
+        "msdos_disk1",
+        "msdos_disk2",
+        "msdos_disk3"
+      ],
+      "steps": [
+        {
+          "write": {
+            "disk": {
+              "size": 67108864,
+              "source": "msdos_disk1"
+            }
+          }
+        },
+        {
+          "write": {
+            "msdos": {
+              "version": "6.22",
+              "disks": [
+                "msdos_disk1",
+                "msdos_disk2",
+                "msdos_disk3"
+              ],
+              "directory": "DOS"
+            }
+          }
+        },
+        {
+          "write": {
+            "path": "CONFIG.SYS",
+            "text": "DEVICE=C:\\DOS\\SETVER.EXE\nDEVICE=C:\\DOS\\HIMEM.SYS\nDOS=HIGH\nCOUNTRY=049,850,C:\\DOS\\COUNTRY.SYS\nDEVICE=C:\\DOS\\DISPLAY.SYS CON=(EGA,,1)\nFILES=30\n"
+          }
+        },
+        {
+          "write": {
+            "path": "AUTOEXEC.BAT",
+            "text": "@ECHO OFF\nC:\\DOS\\SMARTDRV.EXE /X\nPROMPT $p$g\nPATH C:\\DOS\nSET TEMP=C:\\DOS\nMODE CON CODEPAGE PREPARE=((850) C:\\DOS\\EGA.CPI)\nMODE CON CODEPAGE SELECT=850\nKEYB GR,,C:\\DOS\\KEYBOARD.SYS\n"
+          }
+        },
+        {
+          "run": {
+            "command": "A:\\FDISK.EXE /MBR\n{dos_expand_commands}\nC:\\DOS\\ATTRIB.EXE +S +H +R C:\\IO.SYS\nC:\\DOS\\ATTRIB.EXE +S +H +R C:\\MSDOS.SYS\nC:\\DOS\\ATTRIB.EXE +R C:\\COMMAND.COM\nC:\\DOS\\LABEL.EXE C: MS-DOS_6",
+            "marker": "BASE_DOS_READY",
+            "timeout": 180,
+            "floppy": "msdos_disk1",
+            "log": "dos/setup.log"
+          }
+        },
+        {
+          "write": {
+            "delete": [
+              "BASESRC/*",
+              "BASESRC"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "windows",
+      "output": "windows/wfw311.img",
+      "inputs": [
+        "mswfw_disk1",
+        "mswfw_disk2",
+        "mswfw_disk3",
+        "mswfw_disk4",
+        "mswfw_disk5",
+        "mswfw_disk6",
+        "mswfw_disk7",
+        "mswfw_disk8",
+        "mswfw_disk9"
+      ],
+      "settings": [
+        "windows_display"
+      ],
+      "steps": [
+        {
+          "write": {
+            "source": "mswfw_disk1",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk2",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk3",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk4",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk5",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk6",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk7",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk8",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "source": "mswfw_disk9",
+            "directory": "WFWSRCE",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "path": "BASE.SHH",
+            "text": "[sysinfo]\nshowsysinfo=no\n[configuration]\nmachine=ibm_compatible\ndisplay=vga\nmouse=ps2mouse\nnetwork=nonet\nkeyboard=t4s0enha\nlanguage=deu\nkblayout=gerdll\n[windir]\nc:\\windows\n[userinfo]\nesp386dx\n[options]\n[endinstall]\nconfigfiles=modify\nendopt=exit\n"
+          }
+        },
+        {
+          "unattended": {
+            "command": "C:\\WFWSRCE\\SETUP /H:C:\\BASE.SHH /S:C:\\WFWSRCE /C",
+            "answer": "C:\\BASE.SHH",
+            "marker": "WINDOWS_INSTALLED",
+            "timeout": 400,
+            "log": "windows/install.log"
+          }
+        }
+      ]
+    },
+    {
+      "name": "network",
+      "output": "winnet/network.img",
+      "inputs": [
+        "winnet_tcp32b"
+      ],
+      "settings": [
+        "address_mode",
+        "static_address"
+      ],
+      "steps": [
+        {
+          "write": {
+            "source": "winnet_tcp32b",
+            "files": {
+              "OEMSETUP.INF": "WINDOWS/SYSTEM/OEM0.INF",
+              "VDHCP.386": "WINDOWS/SYSTEM/VDHCP.386",
+              "VIP.386": "WINDOWS/SYSTEM/VIP.386",
+              "VNBT.386": "WINDOWS/SYSTEM/VNBT.386",
+              "VTCP.386": "WINDOWS/SYSTEM/VTCP.386",
+              "VTDI.386": "WINDOWS/SYSTEM/VTDI.386",
+              "WSASRV.EXE": "WINDOWS/SYSTEM/WSASRV.EXE",
+              "WSOCK.386": "WINDOWS/SYSTEM/WSOCK.386",
+              "WSTCP.386": "WINDOWS/SYSTEM/WSTCP.386",
+              "ARP.EXE": "WINDOWS/ARP.EXE",
+              "FTP.EXE": "WINDOWS/FTP.EXE",
+              "HOSTS.SAM": "WINDOWS/HOSTS.SAM",
+              "IPCONFIG.EXE": "WINDOWS/IPCONFIG.EXE",
+              "LMHOSTS.SAM": "WINDOWS/LMHOSTS.SAM",
+              "MSTCP32.DEF": "WINDOWS/MSTCP32.DEF",
+              "MTCPIP32.HLP": "WINDOWS/MTCPIP32.HLP",
+              "NBTSTAT.EXE": "WINDOWS/NBTSTAT.EXE",
+              "NETSTAT.EXE": "WINDOWS/NETSTAT.EXE",
+              "NETWORKS": "WINDOWS/NETWORKS",
+              "PING.EXE": "WINDOWS/PING.EXE",
+              "PROTOCOL": "WINDOWS/PROTOCOL",
+              "README.TXT": "WINDOWS/README.TXT",
+              "ROUTE.EXE": "WINDOWS/ROUTE.EXE",
+              "SERVICES": "WINDOWS/SERVICES",
+              "TCP32UI.DLL": "WINDOWS/TCP32UI.DLL",
+              "TELNET.EXE": "WINDOWS/TELNET.EXE",
+              "TELNET.HLP": "WINDOWS/TELNET.HLP",
+              "TRACERT.EXE": "WINDOWS/TRACERT.EXE",
+              "WINSOCK.DLL": "WINDOWS/WINSOCK.DLL"
+            }
+          }
+        },
+        {
+          "write": {
+            "source": "winnet_tcp32b",
+            "directory": "TCPIP",
+            "files": "*"
+          }
+        },
+        {
+          "write": {
+            "path": "WINDOWS/SYSTEM.INI",
+            "ini": {
+              "boot": {
+                "network.drv": "wfwnet.drv"
+              },
+              "boot.description": {
+                "network.drv": "Microsoft Windows Network (Version 3.11)"
+              },
+              "386Enh": {
+                "network": "*vnetbios,*vwc,vnetsup.386,vredir.386,vserver.386",
+                "netheapsize": "20",
+                "netmisc": "ndis.386,ndis2sup.386,wsock.386,wstcp.386",
+                "netcard": "ne2000.386",
+                "transport": "nwlink.386,nwnblink.386,netbeui.386,vip.386,vdhcp.386,vtdi.386,vtcp.386,vnbt.386",
+                "InDOSPolling": "FALSE"
+              },
+              "Network": {
+                "winnet": "wfwnet/00025100",
+                "multinet": "nonet",
+                "FileSharing": "No",
+                "PrintSharing": "No",
+                "LogonDisconnected": "yes",
+                "EnableSharing": "no",
+                "UserName": "ESP386DX",
+                "Workgroup": "WORKGROUP",
+                "ComputerName": "ESP386DX",
+                "Comment": "esp386dx",
+                "logonvalidated": "no",
+                "AutoLogon": "no"
+              },
+              "network drivers": {
+                "devdir": "C:\\WINDOWS",
+                "LoadRMDrivers": "No",
+                "netcard": "ne2000.dos",
+                "transport": "ndishlp.sys,*netbeui"
+              },
+              "NWNBLINK": {
+                "LANABASE": "1"
+              },
+              "ms$ne2clone0": {
+                "DefaultGateway": {
+                  "static": "{ip_gateway}",
+                  "dhcp": null
+                },
+                "IPMask": {
+                  "static": "{ip_mask}",
+                  "dhcp": "0.0.0.0"
+                },
+                "IPAddress": {
+                  "static": "{ip_address}",
+                  "dhcp": "0.0.0.0"
+                },
+                "Description": "NE2000 Compatible",
+                "Binding": "ms$ne2clone"
+              },
+              "MSTCP": {
+                "EnableRouting": "0",
+                "Interfaces": "ms$ne2clone0",
+                "deadgwdetect": "1",
+                "pmtudiscovery": "1"
+              },
+              "DNS": {
+                "DomainName": "",
+                "DNSDomains": ""
+              },
+              "NBT": {
+                "LANABASE": "0",
+                "EnableProxy": "0",
+                "EnableDNS": "0"
+              }
+            }
+          }
+        },
+        {
+          "write": {
+            "path": "WINDOWS/PROTOCOL.INI",
+            "text": "[network.setup]\nversion=0x3110\nnetcard=ms$ne2clone,1,MS$NE2CLONE,3\ntransport=ms$nwlinknb,NWLINK\ntransport=ms$ndishlp,MS$NDISHLP\ntransport=ms$netbeui,NETBEUI\ntransport=tcpip-32r,MSTCP32\nlana0=ms$ne2clone,1,tcpip-32r\nlana1=ms$ne2clone,1,ms$nwlinknb\nlana2=ms$ne2clone,1,ms$ndishlp\nlana3=ms$ne2clone,1,ms$netbeui\n\n\n[protman]\nDriverName=PROTMAN$\nPRIORITY=MS$NDISHLP\n\n[MS$NE2CLONE]\nDriverName=MS2000$\nINTERRUPT=9\nIOBASE=0x300\n\n[NE2000]\nAdapters=MS$NE2CLONE\n\n[NWLINK]\n\nBINDINGS=MS$NE2CLONE\n[MS$NDISHLP]\nDriverName=ndishlp$\nBINDINGS=MS$NE2CLONE\n\n[NETBEUI]\nDriverName=netbeui$\nSESSIONS=10\nNCBS=12\nBINDINGS=MS$NE2CLONE\nLANABASE=2\n\n[MSTCP32]\nBINDINGS=MS$NE2CLONE\nLANABASE=0\n"
+          }
+        },
+        {
+          "write": {
+            "path": "CONFIG.SYS",
+            "lines": [
+              "LASTDRIVE=Z"
+            ]
+          }
+        },
+        {
+          "write": {
+            "path": "AUTOEXEC.BAT",
+            "lines": [
+              "C:\\WINDOWS\\NET START"
+            ]
+          }
+        },
+        {
+          "run": {
+            "command": "C:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\LMSCRIPT.EX_ C:\\WINDOWS\\SYSTEM\\LMSCRIPT.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\LMSCRIPT.PI_ C:\\WINDOWS\\SYSTEM\\LMSCRIPT.PIF\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NDIS.38_ C:\\WINDOWS\\SYSTEM\\NDIS.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NDIS2SUP.38_ C:\\WINDOWS\\SYSTEM\\NDIS2SUP.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NE2000.38_ C:\\WINDOWS\\SYSTEM\\NE2000.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NETAPI.DL_ C:\\WINDOWS\\SYSTEM\\NETAPI.DLL\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NETBEUI.38_ C:\\WINDOWS\\SYSTEM\\NETBEUI.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NWLINK.38_ C:\\WINDOWS\\SYSTEM\\NWLINK.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NWNBLINK.38_ C:\\WINDOWS\\SYSTEM\\NWNBLINK.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\PMSPL.DL_ C:\\WINDOWS\\SYSTEM\\PMSPL.DLL\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\VNETSUP.38_ C:\\WINDOWS\\SYSTEM\\VNETSUP.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\VREDIR.38_ C:\\WINDOWS\\SYSTEM\\VREDIR.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\VSERVER.38_ C:\\WINDOWS\\SYSTEM\\VSERVER.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WFWAUDIT.DL_ C:\\WINDOWS\\SYSTEM\\WFWAUDIT.DLL\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WFWNET.DR_ C:\\WINDOWS\\SYSTEM\\WFWNET.DRV\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WFWNETCP.CP_ C:\\WINDOWS\\SYSTEM\\WFWNETCP.CPX\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\LOGONOFF.EX_ C:\\WINDOWS\\LOGONOFF.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NDDENB.DL_ C:\\WINDOWS\\NDDENB.DLL\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NET.EX_ C:\\WINDOWS\\NET.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NET.MS_ C:\\WINDOWS\\NET.MSG\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NETDDE.EX_ C:\\WINDOWS\\NETDDE.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NETH.MS_ C:\\WINDOWS\\NETH.MSG\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NETWATCH.EX_ C:\\WINDOWS\\NETWATCH.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NETWATCH.HL_ C:\\WINDOWS\\NETWATCH.HLP\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WFWNET.HL_ C:\\WINDOWS\\WFWNET.HLP\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WINCHAT.EX_ C:\\WINDOWS\\WINCHAT.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WINCHAT.HL_ C:\\WINDOWS\\WINCHAT.HLP\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WINMETER.EX_ C:\\WINDOWS\\WINMETER.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WINPOPUP.EX_ C:\\WINDOWS\\WINPOPUP.EXE\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\WINPOPUP.HL_ C:\\WINDOWS\\WINPOPUP.HLP\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NDISHLP.SY_ C:\\WINDOWS\\NDISHLP.SYS\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\NE2000.DO_ C:\\WINDOWS\\NE2000.DOS\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\PROTMAN.DO_ C:\\WINDOWS\\PROTMAN.DOS\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\PROTMAN.EX_ C:\\WINDOWS\\PROTMAN.EXE",
+            "marker": "BASE_NETWORK_READY",
+            "timeout": 180
+          }
+        }
+      ]
+    },
+    {
+      "name": "mouse",
+      "output": "baseline/mouse.img",
+      "inputs": [
+        "freedos_cdrom"
+      ],
+      "steps": [
+        {
+          "write": {
+            "source": "freedos_cdrom",
+            "archive": "PACKAGES/BASE/CTMOUSE.ZIP",
+            "files": {
+              "BIN/CTMOUSE.EXE": "DOS/CTMOUSE.EXE"
+            }
+          }
+        },
+        {
+          "write": {
+            "path": "CONFIG.SYS",
+            "lines": [
+              "DEVICE=C:\\DOS\\EMM386.EXE NOEMS",
+              "DOS=HIGH,UMB"
+            ]
+          }
+        },
+        {
+          "write": {
+            "path": "AUTOEXEC.BAT",
+            "lines": [
+              "LH C:\\DOS\\CTMOUSE.EXE /P"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "cdrom",
+      "output": "baseline/cdrom.img",
+      "inputs": [
+        "freedos_cdrom"
+      ],
+      "settings": [
+        "cdrom_letter"
+      ],
+      "steps": [
+        {
+          "write": {
+            "source": "freedos_cdrom",
+            "files": {
+              "FREEDOS/BIN/UDVD2.SYS": "DOS/UDVD2.SYS"
+            }
+          }
+        },
+        {
+          "write": {
+            "path": "CONFIG.SYS",
+            "lines": [
+              "DEVICEHIGH=C:\\DOS\\UDVD2.SYS /D:MSCD001 /UX"
+            ]
+          }
+        },
+        {
+          "write": {
+            "path": "AUTOEXEC.BAT",
+            "lines": [
+              "LH C:\\DOS\\MSCDEX.EXE /D:MSCD001 /L:{cdrom_letter}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sound",
+      "output": "baseline/baseline.img",
+      "settings": [
+        "sound_blaster",
+        "windows_autostart",
+        "games"
+      ],
+      "steps": [
+        {
+          "write": {
+            "path": "AUTOEXEC.BAT",
+            "lines": [
+              "SET BLASTER={sound_blaster}"
+            ]
+          }
+        },
+        {
+          "run": {
+            "command": "C:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\SNDBLST2.DR_ C:\\WINDOWS\\SYSTEM\\SNDBLST2.DRV\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\SNDBLST.DR_ C:\\WINDOWS\\SYSTEM\\SNDBLST.DRV\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\VSBD.38_ C:\\WINDOWS\\SYSTEM\\VSBD.386\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\MSADLIB.DR_ C:\\WINDOWS\\SYSTEM\\MSADLIB.DRV\nC:\\WFWSRCE\\EXPAND.EXE C:\\WFWSRCE\\VADLIBD.38_ C:\\WINDOWS\\SYSTEM\\VADLIBD.386",
+            "marker": "BASE_SOUND_READY",
+            "timeout": 180
+          }
+        },
+        {
+          "write": {
+            "path": "WINDOWS/SYSTEM.INI",
+            "ini": {
+              "drivers": {
+                "wave": "sndblst2.drv",
+                "midi": "msadlib.drv",
+                "midi1": "sndblst2.drv"
+              },
+              "386Enh": {
+                "device": [
+                  "vsbd.386",
+                  "vadlibd.386"
+                ]
+              },
+              "sndblst.drv": {
+                "port": "{sound_port}",
+                "int": "{sound_irq}",
+                "dmachannel": "{sound_dma}"
+              }
+            }
+          }
+        },
+        {
+          "write": {
+            "path": "AUTOEXEC.BAT",
+            "lines": [
+              "{windows_start_command}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

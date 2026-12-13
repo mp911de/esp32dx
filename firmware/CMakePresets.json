@@ -1,63 +1,498 @@
 {
-	"version": 6,
-	"configurePresets": [
-		{ "name": "format", "generator": "Ninja", "binaryDir": "${sourceDir}/build/format", "cacheVariables": { "ESP386_FORMAT_ONLY": "ON" } },
-		{ "name": "deps", "generator": "Unix Makefiles", "binaryDir": "${sourceDir}/build/deps", "cacheVariables": { "ESP386_DEPS_ONLY": "ON" } },
-		{
-			"name": "native",
-			"displayName": "Native Mac build of the emulator core",
-			"generator": "Ninja",
-			"binaryDir": "${sourceDir}/build/native",
-			"cacheVariables": { "ESP386_NATIVE": "ON", "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "/usr/bin/cc" }
-		},
-		{
-			"name": "esp-idf",
-			"hidden": true,
-			"generator": "Ninja",
-			"binaryDir": "${sourceDir}/build/${presetName}",
-			"cacheVariables": {
-				"IDF_TOOLCHAIN": "clang",
-				"PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
-				"SDKCONFIG": "${sourceDir}/build/${presetName}/sdkconfig"
-			}
-		},
-		{ "name": "+debug", "hidden": true, "cacheVariables": { "ESP386_DEBUG_CONFIG": "sdkconfig.debug" } },
-		{ "name": "+test", "hidden": true, "cacheVariables": { "ESP386_MODE_CONFIG": "sdkconfig.test" } },
-		{
-			"name": "p4pc",
-			"displayName": "esp386dx on Olimex ESP32-P4-PC",
-			"inherits": "esp-idf",
-			"cacheVariables": { "IDF_TARGET": "esp32p4", "ESP386_BOARD_CONFIG": "sdkconfig.board.p4pc" }
-		},
-		{ "name": "p4pc+debug", "displayName": "ESP32-P4-PC, debug build", "inherits": ["p4pc", "+debug"] },
-		{ "name": "p4pc+test", "displayName": "ESP32-P4-PC, Device tests", "inherits": ["p4pc", "+test"] }
-	],
-	"buildPresets": [
-		{ "name": "format", "configurePreset": "format", "targets": ["format"] },
-		{ "name": "check-deps", "configurePreset": "deps", "targets": ["check-deps"] },
-		{ "name": "build-deps", "configurePreset": "deps", "targets": ["build-deps"] },
-		{ "name": "native", "configurePreset": "native" },
-		{ "name": "seabios", "configurePreset": "native", "targets": ["seabios"] },
-		{ "name": "window", "configurePreset": "native", "targets": ["esp386dx-window"] },
-		{ "name": "p4pc", "configurePreset": "p4pc" },
-		{ "name": "p4pc-flash", "configurePreset": "p4pc", "targets": ["flash-device"] },
-		{ "name": "p4pc+debug", "configurePreset": "p4pc+debug" },
-		{ "name": "p4pc+debug-flash", "configurePreset": "p4pc+debug", "targets": ["flash-device"] },
-		{ "name": "p4pc+test", "configurePreset": "p4pc+test" },
-		{ "name": "p4pc+test-flash", "configurePreset": "p4pc+test", "targets": ["flash-device"] }
-	],
-	"workflowPresets": [
-		{ "name": "format", "steps": [{ "type": "configure", "name": "format" }, { "type": "build", "name": "format" }] },
-		{ "name": "check-deps", "steps": [{ "type": "configure", "name": "deps" }, { "type": "build", "name": "check-deps" }] },
-		{ "name": "build-deps", "steps": [{ "type": "configure", "name": "deps" }, { "type": "build", "name": "build-deps" }] },
-		{ "name": "native", "steps": [{ "type": "configure", "name": "native" }, { "type": "build", "name": "native" }] },
-		{ "name": "seabios", "steps": [{ "type": "configure", "name": "native" }, { "type": "build", "name": "seabios" }] },
-		{ "name": "window", "steps": [{ "type": "configure", "name": "native" }, { "type": "build", "name": "window" }] },
-		{ "name": "p4pc", "steps": [{ "type": "configure", "name": "p4pc" }, { "type": "build", "name": "p4pc" }] },
-		{ "name": "p4pc-flash", "steps": [{ "type": "configure", "name": "p4pc" }, { "type": "build", "name": "p4pc-flash" }] },
-		{ "name": "p4pc+debug", "steps": [{ "type": "configure", "name": "p4pc+debug" }, { "type": "build", "name": "p4pc+debug" }] },
-		{ "name": "p4pc+debug-flash", "steps": [{ "type": "configure", "name": "p4pc+debug" }, { "type": "build", "name": "p4pc+debug-flash" }] },
-		{ "name": "p4pc+test", "steps": [{ "type": "configure", "name": "p4pc+test" }, { "type": "build", "name": "p4pc+test" }] },
-		{ "name": "p4pc+test-flash", "steps": [{ "type": "configure", "name": "p4pc+test" }, { "type": "build", "name": "p4pc+test-flash" }] }
-	]
+ "version": 6,
+ "configurePresets": [
+  {
+   "name": "format",
+   "generator": "Ninja",
+   "binaryDir": "${sourceDir}/build/format",
+   "cacheVariables": {
+    "ESP386_FORMAT_ONLY": "ON"
+   }
+  },
+  {
+   "name": "deps",
+   "generator": "Unix Makefiles",
+   "binaryDir": "${sourceDir}/build/deps",
+   "cacheVariables": {
+    "ESP386_DEPS_ONLY": "ON"
+   }
+  },
+  {
+   "name": "native",
+   "displayName": "Native Mac build of the emulator core",
+   "generator": "Ninja",
+   "binaryDir": "${sourceDir}/build/native",
+   "cacheVariables": {
+    "ESP386_NATIVE": "ON",
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_C_COMPILER": "/usr/bin/cc"
+   }
+  },
+  {
+   "name": "mac",
+   "displayName": "The firmware as a Mac process, with the dummy system",
+   "generator": "Ninja",
+   "binaryDir": "${sourceDir}/build/mac",
+   "cacheVariables": {
+    "IDF_TARGET": "linux",
+    "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
+    "SDKCONFIG": "${sourceDir}/build/mac/sdkconfig"
+   }
+  },
+  {
+   "name": "esp-idf",
+   "hidden": true,
+   "generator": "Ninja",
+   "binaryDir": "${sourceDir}/build/${presetName}",
+   "environment": {
+    "IDF_COMPONENT_MANAGER": "0"
+   },
+   "cacheVariables": {
+    "IDF_TOOLCHAIN": "clang",
+    "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
+    "SDKCONFIG": "${sourceDir}/build/${presetName}/sdkconfig"
+   }
+  },
+  {
+   "name": "+debug",
+   "hidden": true,
+   "cacheVariables": {
+    "ESP386_DEBUG_CONFIG": "sdkconfig.debug"
+   }
+  },
+  {
+   "name": "+test",
+   "hidden": true,
+   "cacheVariables": {
+    "ESP386_MODE_CONFIG": "sdkconfig.test"
+   }
+  },
+  {
+   "name": "p4pc",
+   "displayName": "esp386dx on Olimex ESP32-P4-PC",
+   "inherits": "esp-idf",
+   "cacheVariables": {
+    "IDF_TARGET": "esp32p4",
+    "ESP386_BOARD_CONFIG": "sdkconfig.board.p4pc"
+   }
+  },
+  {
+   "name": "p4pc+debug",
+   "displayName": "ESP32-P4-PC, debug build",
+   "inherits": [
+    "p4pc",
+    "+debug"
+   ]
+  },
+  {
+   "name": "p4pc+test",
+   "displayName": "ESP32-P4-PC, Device tests",
+   "inherits": [
+    "p4pc",
+    "+test"
+   ]
+  },
+  {
+   "name": "p4pc+radio",
+   "displayName": "ESP32-P4-PC with the ESP32-POE-ISO radio module",
+   "inherits": "p4pc",
+   "cacheVariables": {
+    "ESP386_MODE_CONFIG": "sdkconfig.radio",
+    "ESP386_RADIO": "ON"
+   }
+  },
+  {
+   "name": "p4pc+radio+debug",
+   "displayName": "ESP32-P4-PC with the radio module, debug build",
+   "inherits": [
+    "p4pc+radio",
+    "+debug"
+   ]
+  }
+ ],
+ "buildPresets": [
+  {
+   "name": "format",
+   "configurePreset": "format",
+   "targets": [
+    "format"
+   ]
+  },
+  {
+   "name": "check-deps",
+   "configurePreset": "deps",
+   "targets": [
+    "check-deps"
+   ]
+  },
+  {
+   "name": "build-deps",
+   "configurePreset": "deps",
+   "targets": [
+    "build-deps"
+   ]
+  },
+  {
+   "name": "native",
+   "configurePreset": "native"
+  },
+  {
+   "name": "baseline",
+   "configurePreset": "native",
+   "targets": [
+    "baseline-image"
+   ]
+  },
+  {
+   "name": "seabios",
+   "configurePreset": "native",
+   "targets": [
+    "seabios"
+   ]
+  },
+  {
+   "name": "window",
+   "configurePreset": "native",
+   "targets": [
+    "esp386dx-window"
+   ]
+  },
+  {
+   "name": "mac",
+   "configurePreset": "mac"
+  },
+  {
+   "name": "p4pc",
+   "configurePreset": "p4pc"
+  },
+  {
+   "name": "p4pc-flash",
+   "configurePreset": "p4pc",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "p4pc+debug",
+   "configurePreset": "p4pc+debug"
+  },
+  {
+   "name": "p4pc+debug-flash",
+   "configurePreset": "p4pc+debug",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "p4pc+test",
+   "configurePreset": "p4pc+test"
+  },
+  {
+   "name": "p4pc+test-flash",
+   "configurePreset": "p4pc+test",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "p4pc+radio",
+   "configurePreset": "p4pc+radio"
+  },
+  {
+   "name": "p4pc+radio-flash",
+   "configurePreset": "p4pc+radio",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "p4pc+radio+debug",
+   "configurePreset": "p4pc+radio+debug"
+  },
+  {
+   "name": "p4pc+radio+debug-flash",
+   "configurePreset": "p4pc+radio+debug",
+   "targets": [
+    "flash-device"
+   ]
+  }
+ ],
+ "testPresets": [
+  {
+   "name": "gates",
+   "configurePreset": "native",
+   "output": {
+    "outputOnFailure": true
+   },
+   "execution": {
+    "jobs": 18
+   },
+   "filter": {
+    "exclude": {
+     "label": "xwing"
+    }
+   }
+  },
+  {
+   "name": "xwing",
+   "configurePreset": "native",
+   "output": {
+    "outputOnFailure": true
+   },
+   "filter": {
+    "include": {
+     "label": "xwing"
+    }
+   }
+  }
+ ],
+ "workflowPresets": [
+  {
+   "name": "format",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "format"
+    },
+    {
+     "type": "build",
+     "name": "format"
+    }
+   ]
+  },
+  {
+   "name": "check-deps",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "deps"
+    },
+    {
+     "type": "build",
+     "name": "check-deps"
+    }
+   ]
+  },
+  {
+   "name": "build-deps",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "deps"
+    },
+    {
+     "type": "build",
+     "name": "build-deps"
+    }
+   ]
+  },
+  {
+   "name": "native",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "native"
+    },
+    {
+     "type": "build",
+     "name": "native"
+    }
+   ]
+  },
+  {
+   "name": "baseline",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "native"
+    },
+    {
+     "type": "build",
+     "name": "baseline"
+    }
+   ]
+  },
+  {
+   "name": "seabios",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "native"
+    },
+    {
+     "type": "build",
+     "name": "seabios"
+    }
+   ]
+  },
+  {
+   "name": "window",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "native"
+    },
+    {
+     "type": "build",
+     "name": "window"
+    }
+   ]
+  },
+  {
+   "name": "mac",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "mac"
+    },
+    {
+     "type": "build",
+     "name": "mac"
+    }
+   ]
+  },
+  {
+   "name": "p4pc",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc"
+    },
+    {
+     "type": "build",
+     "name": "p4pc"
+    }
+   ]
+  },
+  {
+   "name": "p4pc-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc"
+    },
+    {
+     "type": "build",
+     "name": "p4pc-flash"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+debug",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+debug"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+debug"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+debug-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+debug"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+debug-flash"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+test",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+test"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+test"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+test-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+test"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+test-flash"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio-flash"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio+debug",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio+debug"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio+debug"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio+debug-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio+debug"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio+debug-flash"
+    }
+   ]
+  },
+  {
+   "name": "gates",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "native"
+    },
+    {
+     "type": "test",
+     "name": "gates"
+    }
+   ]
+  }
+ ]
 }

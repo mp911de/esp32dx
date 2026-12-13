@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>esp386dx</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+	<h1>esp386dx</h1>
+	<div role="tablist" aria-label="Views">
+		<button role="tab" id="tab-desktop" aria-controls="panel-desktop" aria-selected="true">Remote desktop</button>
+		<button role="tab" id="tab-files" aria-controls="panel-files" aria-selected="false" tabindex="-1">File explorer</button>
+	</div>
+	<div class="header-end">
+		<p id="status" role="status"><span id="link" class="dot"></span><span id="status-text">Connecting</span></p>
+		<button type="button" id="wifi-button" hidden></button>
+		<button type="button" id="bluetooth-button" hidden>Bluetooth</button>
+	</div>
+</header>
+
+<aside id="wifi-banner" hidden>
+	<p>Setup network <strong id="wifi-banner-name"></strong>.</p>
+	<button type="button" class="primary" id="wifi-banner-button">Set up Wi-Fi</button>
+</aside>
+
+<main>
+<section role="tabpanel" id="panel-desktop" aria-labelledby="tab-desktop">
+	<div class="desktop">
+		<div class="screen-frame">
+			<canvas id="screen" width="640" height="480" tabindex="0" role="application"
+				aria-label="Guest screen. Enter captures keyboard and mouse."></canvas>
+			<p id="no-signal" hidden>No picture</p>
+		</div>
+		<div class="toolbar">
+			<p id="capture-hint">Connecting to the Device.</p>
+			<div class="keys" role="group" aria-label="Guest controls">
+				<button type="button" data-keys="29,56,111,-111,-56,-29">Strg+Alt+Entf</button>
+				<a id="capture" href="/api/v1/screen.jpg" download="guest-screen.jpg">Save picture</a>
+				<button type="button" id="sound" aria-pressed="false">Sound</button>
+				<label><input type="checkbox" id="preboot" disabled> Pre-boot screen</label>
+				<label>Countdown <input type="number" id="countdown" min="1" max="60" disabled> s</label>
+			</div>
+		</div>
+		<div id="keyboard" class="keyboard" role="group" aria-label="Keyboard of the Guest"></div>
+	</div>
+	<div class="console">
+		<h2>Debug console</h2>
+		<pre id="console-log" role="log" aria-live="polite" tabindex="0"></pre>
+		<form id="console-form" autocomplete="off">
+			<label for="console-input">Command</label>
+			<input id="console-input" type="text" spellcheck="false" autocapitalize="off" placeholder="help" disabled>
+		</form>
+	</div>
+</section>
+
+<section role="tabpanel" id="panel-files" aria-labelledby="tab-files" hidden>
+	<div class="drives">
+		<label for="disk-select">Hard disk</label>
+		<select id="disk-select"></select>
+		<label for="disc-select">CD-ROM</label>
+		<select id="disc-select"></select>
+	</div>
+	<div class="files-bar">
+		<nav id="crumbs" aria-label="Folder"></nav>
+		<div class="actions">
+			<button type="button" id="upload-button">Upload</button>
+			<input type="file" id="upload-input" multiple hidden>
+			<button type="button" id="folder-button">New folder</button>
+			<button type="button" id="image-button">New Disk image</button>
+		</div>
+	</div>
+	<p id="files-message" role="status"></p>
+	<p id="files-note" hidden>Read only while the Guest uses it.</p>
+	<div id="drop" class="drop">
+		<table id="files">
+			<thead><tr><th scope="col">Name</th><th scope="col" class="number">Size</th><th scope="col">Changed</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+			<tbody></tbody>
+		</table>
+		<p id="files-empty" hidden>Empty. Drop files to upload.</p>
+	</div>
+</section>
+</main>
+
+<dialog id="ask">
+	<form method="dialog">
+		<h2 id="ask-title"></h2>
+		<div id="ask-fields"></div>
+		<div class="dialog-actions">
+			<button type="submit" value="cancel" formnovalidate>Cancel</button>
+			<button type="submit" value="ok" class="primary" id="ask-ok">OK</button>
+		</div>
+	</form>
+</dialog>
+
+<dialog id="wifi" aria-labelledby="wifi-title">
+	<form id="wifi-form">
+		<h2 id="wifi-title">Wi-Fi setup</h2>
+		<p id="wifi-state" role="status"></p>
+		<fieldset id="wifi-choice">
+			<legend>Network</legend>
+			<div id="wifi-networks"></div>
+			<button type="button" id="wifi-scan">Search again</button>
+		</fieldset>
+		<div id="wifi-secret">
+			<label for="wifi-password">Password</label>
+			<input id="wifi-password" type="password" autocomplete="off" minlength="8" maxlength="63">
+		</div>
+		<div class="dialog-actions">
+			<button type="button" id="wifi-forget" class="danger" hidden>Forget this network</button>
+			<button type="button" id="wifi-close">Close</button>
+			<button type="submit" class="primary" id="wifi-join">Join</button>
+		</div>
+	</form>
+</dialog>
+
+<dialog id="bluetooth" aria-labelledby="bluetooth-title">
+	<form method="dialog">
+		<h2 id="bluetooth-title">Bluetooth</h2>
+		<p id="bluetooth-state" role="status"></p>
+		<p id="bluetooth-code" aria-live="polite" hidden></p>
+		<div id="bluetooth-compare" class="dialog-actions" hidden>
+			<button type="button" id="bluetooth-different">Different</button>
+			<button type="button" class="primary" id="bluetooth-same">Same</button>
+		</div>
+		<div id="bluetooth-lists">
+			<fieldset>
+				<legend>Paired</legend>
+				<ul id="bluetooth-paired" class="devices"></ul>
+			</fieldset>
+			<fieldset>
+				<legend>Nearby</legend>
+				<ul id="bluetooth-found" class="devices"></ul>
+			</fieldset>
+		</div>
+		<div class="dialog-actions">
+			<button type="button" id="bluetooth-close">Close</button>
+			<button type="button" class="primary" id="bluetooth-scan">Search</button>
+		</div>
+	</form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

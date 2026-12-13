@@ -1,0 +1,6 @@
+if(IDF_TARGET STREQUAL "linux")
+  idf_component_register(SRCS guestnet.c peer.c tcp.c forward.c INCLUDE_DIRS ".")
+else()
+  idf_component_register(SRCS guestnet.c INCLUDE_DIRS ".")
+endif()
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror -pedantic)

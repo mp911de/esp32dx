@@ -35,6 +35,36 @@ All sources feed the PS/2 bridge.
 * A Bluetooth keyboard and a Bluetooth mouse, as an alternative to USB.
 * Keyboard and mouse input submitted through the Service interface.
 
+== Splash screen
+
+* The display starts before storage, network, sound and input.
+* The Splash screen appears as soon as the display is up and stays until the Pre-boot screen appears.
+* It shows the icon, the name, "Booting..." and a bar with a year that runs from 2026 to 1993.
+* The bar runs on time. It stays empty for 1 second, then fills at an even pace for 5 seconds. It waits one year short of 1993 until startup has finished, then shows 1993 for half a second.
+* It appears once, when the Device starts. A Guest reset does not show it.
+* It takes no key.
+* The recovery setting shows no Splash screen.
+
+== Mouse lights
+
+* USB input starts beside the display, before storage and network.
+* A Razer Basilisk V3 on USB shows the bar of the Splash screen on its 11 LEDs. The bar fills clockwise.
+* After startup the LEDs follow the colour of the picture: the strongest hue among 768 points, read every 100 ms.
+* The LEDs fade to a new colour. They do not switch.
+* The driver is a component of its own, chosen by the USB ID when the mouse is plugged in. Without that mouse it runs no task.
+* The protocol is taken from the OpenRazer project. No code of OpenRazer is copied.
+
+== Pre-boot screen
+
+* The Pre-boot screen appears before the Guest starts and at every Guest reset, whoever asked for the reset.
+* It offers Processor, Clock and Active image.
+* The Processor is a 386, with or without a 387. A 486 is out of scope for now.
+* It is operated by keyboard only: Up and Down choose, Tab changes the list, Enter starts the Guest.
+* The last choice is preselected. A countdown of 5 seconds starts the Guest with it. A key press stops the countdown.
+* The firmware intercepts no key combination. Ctrl+Alt+Del belongs to the Guest.
+* The screen shows the address of the Service interface, the state of the SD card, the firmware version and the Guest memory.
+* The Virtual console can switch the Pre-boot screen off and set the countdown.
+
 == Storage
 
 * The hard disk of the Guest is a Disk image on a normally formatted SD card.
@@ -42,7 +72,7 @@ All sources feed the PS/2 bridge.
 * The Virtual console is the entry point for all Disk image and Exchange disc operations.
 * The Virtual console initializes a Disk image. The result is a blank image of a chosen size. The Guest partitions and formats it, as DOS Setup does with a new hard disk.
 * The Virtual console selects the Active image.
-* A new selection applies when the Guest restarts. There is no hot swap.
+* A new selection applies at the next Guest reset. There is no hot swap.
 * One synchronized I/O path, guarded by a mutex, carries all storage access. The Guest and the File explorer both respect it, so they cannot corrupt each other's data.
 * USB sticks run at full speed, about 1 MB/s. That is accepted.
 * New peripherals may follow, such as a floppy drive emulated through USB sticks.
@@ -70,7 +100,7 @@ Wi-Fi setup::
 The Device first hosts its own Wi-Fi network.
 That network allows configuring Mark's Wi-Fi.
 Once configured, the Device joins Mark's Wi-Fi and serves the HTTP API there.
-Until the Wi-Fi module is available, the Service interface is served over Ethernet.
+Until the Radio module is available, the Service interface is served over Ethernet.
 
 HTTP API::
 * Everything the Virtual console needs.
@@ -131,7 +161,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 |USB keyboard and mouse behind the onboard hub
 |Needs the USB port in full-speed-only mode. Bench check in stage 1.
 
-|ESP32-POE-ISO as SDIO Wi-Fi module
+|ESP32-POE-ISO as Radio module
 |Wiring and Bluetooth Classic input through it are unverified.
 
 |H.264 stream in the browser
@@ -141,7 +171,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 |The display framebuffer and the Guest RAM share the PSRAM. The load is unmeasured. A measurement in stage 1 decides.
 
 |tiny386 as a pinned upstream component
-|Holds with four patches: the CD-ROM disc change, the extended memory size in the CMOS, drive A: without a disk, and the floppy change line. It compiles for the P4 on stock ESP-IDF 6.1. On the native Mac build MS-DOS 6.22 and Windows for Workgroups 3.11 install from the original floppies and run, and Alley Cat plays. Known and left alone: the CMOS checksum is not updated, and the tested-memory bytes stay zero above 64 MiB. The sound mixer adds onto the buffer it gets, so its caller has to pass silence: the Device's audio task must clear each buffer first. Open for stage 3: its ESP build mode hard-wires the Wi-Fi MAC address and a patched Wi-Fi receive hook for the network card, UART0 for serial input and a raw SD card for disks. Our own firmware has to supply these instead.
+|Holds with the patches in `firmware/patches/tiny386`. Each patch message says what it fixes. It compiles for the P4 on stock ESP-IDF 6.1. On the native Mac build MS-DOS 6.22 and Windows for Workgroups 3.11 install from the original floppies and run, and Alley Cat plays. Known and left alone: the CMOS checksum is not updated, and the tested-memory bytes stay zero above 64 MiB. The sound mixer adds onto the buffer it gets, so its caller has to pass silence: the Device's audio task must clear each buffer first. Open for stage 3: its ESP build mode hard-wires the Wi-Fi MAC address and a patched Wi-Fi receive hook for the network card, UART0 for serial input and a raw SD card for disks. Our own firmware has to supply these instead.
 
 |CD-ROM disc change
 |Works on the native build through the patch `firmware/patches/tiny386/0001-ide-report-a-cd-rom-media-change-once.patch`, with FreeDOS (UDVD2 and SHSUCDX) and with MS-DOS 6.22 (UDVD2 and MSCDEX). Upstream tiny386 keeps the "disc changed" condition pending until a REQUEST SENSE command arrives, and the free DOS drivers that were read never send one. The Gate `check-cdrom.sh` fails without the patch. With SHSUCDX a DIR typed right after the change still lists the old disc, because that redirector answers from its cache for about one second. With MSCDEX the first DIR already lists the new disc. A change in the middle of a read is a known upstream defect: tiny386 swaps the image at once, so the Guest gets sectors of both discs. It needs its own patch or a host that waits for the drive to be idle. The Device is unverified.
@@ -157,9 +187,6 @@ It is slimmed down to what this project needs, with a neat user experience.
 
 |BIOS images
 |Built from source: SeaBIOS 1.17.0 with the patch and configuration of tiny386. Two builds from scratch give identical files. Upstream tiny386 builds from a SeaBIOS state 24 commits after that release. Whether that difference matters is unverified.
-
-|Coprocessor
-|The 387 emulation is compiled in and switched off, as in the configuration tiny386 ships for the ESP32. Mark decides whether the Guest gets a 387.
 
 |Chip revision
 |ESP-IDF 6.1 builds for revisions below 3.0 or from 3.0 on, never both. The firmware targets below 3.0, which caps the CPU at 360 MHz. The first flash shows the real revision.

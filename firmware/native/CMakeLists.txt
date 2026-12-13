@@ -8,7 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
-foreach(dependency tiny386 seabios test386 freedos freedos_cdrom)
+foreach(dependency tiny386 seabios test386 freedos freedos_cdrom miniz)
   esp386_dependency(${dependency})
 endforeach()
 set(TINY386 "${tiny386_SOURCE_DIR}")
@@ -19,25 +19,43 @@ list(TRANSFORM DEVICE_SOURCES PREPEND "${TINY386}/")
 set_source_files_properties("${TINY386}/pc.c" PROPERTIES COMPILE_DEFINITIONS
   "i8254_ioport_write=native_pit_write;pcspk_ioport_write=native_speaker_write")
 add_library(tiny386_devices OBJECT ${DEVICE_SOURCES})
+target_include_directories(tiny386_devices PRIVATE ../components/machine)
 target_include_directories(tiny386_devices SYSTEM PUBLIC "${TINY386}")
 target_compile_definitions(tiny386_devices PRIVATE ${TINY386_FEATURES} time=native_time clock_gettime=native_clock_gettime)
-target_compile_options(tiny386_devices PRIVATE -fno-strict-aliasing)
+target_compile_definitions(tiny386_devices PRIVATE malloc=machine_malloc calloc=machine_calloc
+  realloc=machine_realloc free=machine_free strdup=machine_strdup exit=machine_core_exit
+  abort=machine_core_abort __assert_func=machine_core_assert __assert_rtn=machine_core_assert_rtn)
+target_compile_options(tiny386_devices PRIVATE -fno-strict-aliasing -UNDEBUG)
 
 foreach(core tiny386 tiny386_fast)
   add_library(${core} STATIC $<TARGET_OBJECTS:tiny386_devices>)
   target_include_directories(${core} SYSTEM PUBLIC "${TINY386}")
-  target_compile_definitions(${core} PRIVATE ${TINY386_FEATURES} time=native_time clock_gettime=native_clock_gettime)
-  target_compile_options(${core} PRIVATE -fno-strict-aliasing)
+  target_compile_definitions(${core} PRIVATE ${TINY386_FEATURES} ${TINY386_CORE_DEFINITIONS}
+    time=native_time clock_gettime=native_clock_gettime malloc=machine_malloc calloc=machine_calloc
+    realloc=machine_realloc free=machine_free strdup=machine_strdup exit=machine_core_exit
+    __assert_func=machine_core_assert __assert_rtn=machine_core_assert_rtn)
+  target_compile_options(${core} PRIVATE -fno-strict-aliasing -UNDEBUG)
   target_link_libraries(${core} PUBLIC m)
 endforeach()
 target_sources(tiny386 PRIVATE "${TINY386}/${TINY386_INTERPRETER_SOURCE}")
 target_sources(tiny386_fast PRIVATE "${TINY386}/${TINY386_FAST_SOURCE}")
-target_compile_definitions(tiny386_fast PRIVATE USE_FAST)
+target_compile_definitions(tiny386_fast PRIVATE USE_FAST TRACE_IO_IP)
+target_compile_options(tiny386_devices PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/sound-events.h")
 
-add_library(native_host STATIC platform.c audio-ports.c)
+set(MACHINE "${CMAKE_CURRENT_SOURCE_DIR}/../components/machine")
+add_library(picture STATIC ../components/picture/picture.c)
+target_include_directories(picture PUBLIC ../components/picture)
+target_compile_options(picture PRIVATE -Wall -Wextra -Werror -pedantic)
+add_library(machine STATIC "${MACHINE}/guest-timer.c" "${MACHINE}/machine.c" "${MACHINE}/platform.c" "${MACHINE}/screen.c" "${MACHINE}/allocation.c")
+target_include_directories(machine PUBLIC "${MACHINE}")
+target_include_directories(machine SYSTEM PUBLIC "${TINY386}")
+target_link_libraries(machine PUBLIC picture)
+target_compile_definitions(machine PRIVATE MACHINE_SLICE_US=1024 TINY386_MIXER_FRAMES=1024)
+target_compile_options(machine PRIVATE -Wall -Wextra -Werror -pedantic)
+add_library(native_host STATIC audio-ports.c)
 target_compile_options(native_host PRIVATE -Wall -Wextra -Werror -pedantic)
-target_include_directories(native_host SYSTEM PUBLIC "${TINY386}")
-add_library(native_platform STATIC clock.c screen.c)
+target_link_libraries(native_host PUBLIC machine)
+add_library(native_platform STATIC clock.c)
 target_link_libraries(native_platform PUBLIC native_host)
 target_compile_options(native_platform PRIVATE -Wall -Wextra -Werror -pedantic)
 target_include_directories(native_platform SYSTEM PUBLIC "${TINY386}")
@@ -47,10 +65,115 @@ function(native_executable name source core)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Werror -pedantic)
   target_link_libraries(${name} PRIVATE native_platform ${core})
 endfunction()
-native_executable(esp386dx-native "main.c;actions.c;report.c;audio.c" tiny386_fast)
+native_executable(esp386dx-native "main.c;actions.c;report.c;audio.c;net-native.c" tiny386_fast)
 native_executable(check-screen check-screen.c tiny386_fast)
+add_library(input STATIC ../components/input/keyboard.c ../components/input/mouse.c)
+target_include_directories(input PUBLIC ../components/input/include)
+target_compile_options(input PRIVATE -Wall -Wextra -Werror -pedantic)
+target_link_libraries(esp386dx-native PRIVATE input)
+add_executable(input-test input-test.c)
+target_compile_options(input-test PRIVATE -Wall -Wextra -Werror -pedantic)
+target_link_libraries(input-test PRIVATE input)
+add_executable(pairing-test pairing-test.c ../components/radio/pairing.c)
+target_include_directories(pairing-test PRIVATE ../components/radio/include)
+target_compile_options(pairing-test PRIVATE -Wall -Wextra -Werror -pedantic)
+add_library(preboot STATIC ../components/preboot/preboot.c ../components/preboot/splash.c)
+target_include_directories(preboot PUBLIC ../components/preboot)
+target_compile_options(preboot PRIVATE -Wall -Wextra -Werror -pedantic)
+add_executable(preboot-test preboot-test.c "${TINY386}/vgafont.c")
+target_compile_options(preboot-test PRIVATE -Wall -Wextra -Werror -pedantic)
+target_link_libraries(preboot-test PRIVATE preboot)
+add_executable(lights-test lights-test.c ../components/picture/mood.c ../components/razer/razer-report.c)
+target_include_directories(lights-test PRIVATE ../components/picture ../components/razer)
+target_compile_options(lights-test PRIVATE -Wall -Wextra -Werror -pedantic)
+add_executable(led-test led-test.c)
+target_include_directories(led-test PRIVATE ../main)
+target_compile_options(led-test PRIVATE -Wall -Wextra -Werror -pedantic)
 native_executable(test386-native cpu.c tiny386)
 native_executable(test386-native-fast cpu.c tiny386_fast)
+native_executable(cpu-test cpu-test.c tiny386)
+native_executable(cpu-test-fast cpu-test.c tiny386_fast)
+
+add_library(display STATIC ../components/display/display.c ../components/display/panel-modes.c)
+target_link_libraries(display PUBLIC picture)
+target_include_directories(display PUBLIC ../components/display)
+target_compile_options(display PRIVATE -Wall -Wextra -Werror -pedantic)
+foreach(tool display-render display-test)
+  add_executable(${tool} ${tool}.c)
+  target_link_libraries(${tool} PRIVATE display)
+  target_compile_options(${tool} PRIVATE -Wall -Wextra -Werror -pedantic)
+endforeach()
+target_include_directories(display-test PRIVATE picture-heap)
+
+add_library(miniz STATIC "${miniz_SOURCE_DIR}/miniz.c")
+target_include_directories(miniz SYSTEM PUBLIC "${miniz_SOURCE_DIR}")
+foreach(module exchange archive)
+  add_library(${module} STATIC ../components/${module}/${module}.c)
+  target_include_directories(${module} PUBLIC ../components/${module}/include)
+  target_compile_options(${module} PRIVATE -Wall -Wextra -Werror -pedantic)
+endforeach()
+target_link_libraries(archive PRIVATE miniz)
+target_sources(exchange PRIVATE ../components/exchange/shortname.c)
+target_link_libraries(machine PUBLIC exchange)
+foreach(tool exchange-iso exchange-reader-test archive-tool)
+  add_executable(${tool} ${tool}.c)
+  target_compile_options(${tool} PRIVATE -Wall -Wextra -Werror -pedantic)
+endforeach()
+target_link_libraries(exchange-iso PRIVATE exchange)
+target_link_libraries(exchange-reader-test PRIVATE exchange)
+target_link_libraries(archive-tool PRIVATE archive)
+add_executable(diskview-tool diskview-tool.c ../components/diskview/diskview.c ../components/exchange/shortname.c)
+target_include_directories(diskview-tool PRIVATE ../components/diskview/include ../components/exchange/include)
+target_compile_options(diskview-tool PRIVATE -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-sanitize-recover=all)
+target_link_options(diskview-tool PRIVATE -fsanitize=address,undefined)
+
+add_library(storage STATIC ../components/storage/storage.c)
+target_include_directories(storage PUBLIC ../components/storage)
+target_compile_options(storage PRIVATE -Wall -Wextra -Werror -pedantic)
+target_link_libraries(storage PUBLIC pthread)
+target_link_libraries(machine PUBLIC storage)
+foreach(component tiny386_devices miniz archive exchange)
+  target_compile_options(${component} PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/../components/storage/storage-io.h")
+endforeach()
+foreach(component tiny386 tiny386_fast archive exchange)
+  target_link_libraries(${component} PUBLIC storage)
+endforeach()
+add_executable(storage-test storage-test.c)
+target_compile_options(storage-test PRIVATE -Wall -Wextra -Werror -pedantic)
+target_link_libraries(storage-test PRIVATE archive storage)
+add_executable(storage-hold-test storage-hold-test.c)
+target_compile_options(storage-hold-test PRIVATE -Wall -Wextra -Werror -pedantic)
+target_link_libraries(storage-hold-test PRIVATE storage)
+native_executable(storage-rom-test storage-rom-test.c tiny386_fast)
+native_executable(storage-construction-test storage-construction-test.c tiny386_fast)
+native_executable(storage-cdrom-test storage-cdrom-test.c tiny386_fast)
+native_executable(exchange-machine-test exchange-machine-test.c tiny386_fast)
+add_executable(storage-pacing-test storage-pacing-test.c)
+target_include_directories(storage-pacing-test PRIVATE "${MACHINE}")
+target_compile_options(storage-pacing-test PRIVATE -Wall -Wextra -Werror -pedantic)
+foreach(port seek case)
+  add_library(storage_${port}_port OBJECT ../components/storage/storage.c)
+  target_include_directories(storage_${port}_port PRIVATE ../components/storage)
+  target_compile_options(storage_${port}_port PRIVATE -Wall -Wextra -Werror -pedantic)
+  add_executable(storage-${port}-test storage-${port}-test.c $<TARGET_OBJECTS:storage_${port}_port>)
+  target_include_directories(storage-${port}-test PRIVATE ../components/storage)
+  target_compile_options(storage-${port}-test PRIVATE -Wall -Wextra -Werror -pedantic)
+  target_link_libraries(storage-${port}-test PRIVATE pthread)
+endforeach()
+target_compile_definitions(storage_seek_port PRIVATE fseeko=storage_test_fseeko)
+target_compile_options(storage_case_port PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/storage-case-port.h")
+add_executable(storage-allocation-test storage-allocation-test.c "${MACHINE}/allocation.c")
+target_include_directories(storage-allocation-test PRIVATE "${MACHINE}")
+target_compile_definitions(storage-allocation-test PRIVATE MACHINE_ALLOCATION_TEST)
+target_compile_options(storage-allocation-test PRIVATE -Wall -Wextra -Werror -pedantic)
+include(net-build.cmake)
+target_link_libraries(machine PUBLIC guestnet)
+add_executable(check-dhcp dhcp-test.c)
+target_link_libraries(check-dhcp PRIVATE guestnet)
+target_compile_options(check-dhcp PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+add_executable(check-tcp tcp-test.c)
+target_link_libraries(check-tcp PRIVATE guestnet)
+target_compile_options(check-tcp PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
 
 include(../cmake/seabios.cmake)
 esp386_seabios("${TINY386}" bios_dir)
@@ -60,7 +183,6 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/bios.bin" "${CMAKE_BINARY_DIR}/vg
 configure_file("${freedos_SOURCE_DIR}/144m/x86BOOT.img" "${CMAKE_BINARY_DIR}/freedos.img" COPYONLY)
 configure_file("${freedos_cdrom_SOURCE_DIR}/FD14LITE.img" "${CMAKE_BINARY_DIR}/freedos-cdrom.img" COPYONLY)
 
-find_program(HDIUTIL_EXECUTABLE hdiutil REQUIRED)
 find_program(TOUCH_EXECUTABLE touch REQUIRED)
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/cdrom/first" "${CMAKE_BINARY_DIR}/cdrom/second")
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/cdrom/first/ALPHA.TXT" CONTENT "First Exchange disc\n")
@@ -73,152 +195,203 @@ foreach(disc first second)
   endif()
   add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/cdrom/${disc}.iso"
     COMMAND "${TOUCH_EXECUTABLE}" -t 200001010000 "${CMAKE_BINARY_DIR}/cdrom/${disc}/${marker}.TXT"
-    COMMAND "${HDIUTIL_EXECUTABLE}" makehybrid -iso -joliet -default-volume-name EXCHANGE
-      -o "${CMAKE_BINARY_DIR}/cdrom/${disc}.iso" "${CMAKE_BINARY_DIR}/cdrom/${disc}"
-    DEPENDS "${CMAKE_BINARY_DIR}/cdrom/${disc}/${marker}.TXT" VERBATIM)
+    COMMAND exchange-iso "${CMAKE_BINARY_DIR}/cdrom/${disc}" "${CMAKE_BINARY_DIR}/cdrom/${disc}.iso"
+    DEPENDS "${CMAKE_BINARY_DIR}/cdrom/${disc}/${marker}.TXT" exchange-iso VERBATIM)
 endforeach()
 add_custom_target(cdrom-media ALL DEPENDS "${CMAKE_BINARY_DIR}/cdrom/first.iso" "${CMAKE_BINARY_DIR}/cdrom/second.iso")
 
 find_program(NASM_EXECUTABLE nasm REQUIRED)
+native_executable(display-modes display-modes.c tiny386_fast)
+native_executable(vga-boot vga-boot.c tiny386_fast)
+add_executable(picture-test picture-test.c)
+target_link_libraries(picture-test PRIVATE picture)
+target_compile_options(picture-test PRIVATE -Wall -Wextra -Werror -pedantic)
+native_executable(picture-machine picture-machine.c tiny386_fast)
+add_executable(picture-jpeg-test picture-jpeg-test.c ../components/service/src/jpeg-capacity.c)
+target_include_directories(picture-jpeg-test PRIVATE ../components/service/src)
+target_compile_options(picture-jpeg-test PRIVATE -Wall -Wextra -Werror -pedantic)
+add_executable(picture-psram-test picture-psram-test.c ../components/psram/psram.c)
+target_include_directories(picture-psram-test PRIVATE ../components/psram picture-heap)
+target_compile_options(picture-psram-test PRIVATE -Wall -Wextra -Werror -pedantic)
+foreach(configuration "16 1 1" "20 1 0" "24 0 0")
+  separate_arguments(configuration)
+  list(GET configuration 0 megabytes)
+  list(GET configuration 1 desktop)
+  list(GET configuration 2 hdmi)
+  add_executable(budget-test-${megabytes} budget-test.c)
+  target_compile_definitions(budget-test-${megabytes} PRIVATE BUDGET_GUEST_MEMORY_MB=${megabytes}
+    EXPECT_DESKTOP=${desktop} EXPECT_HDMI=${hdmi})
+  target_include_directories(budget-test-${megabytes} PRIVATE ../main picture-heap ../components/psram ../components/picture
+    ../components/display ../components/service/include ../components/ethernet ../components/guestnet
+    ../components/exchange/include ../components/archive/include ../components/preboot)
+  target_compile_options(budget-test-${megabytes} PRIVATE -Wall -Wextra -Werror -pedantic)
+endforeach()
+add_library(picture-refuse SHARED picture-refuse.c)
+set_target_properties(picture-refuse PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+target_compile_options(picture-refuse PRIVATE -Wall -Wextra -Werror -pedantic)
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/display-modes.img"
+  COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/"
+          -o "${CMAKE_BINARY_DIR}/display-modes.img" "${CMAKE_CURRENT_SOURCE_DIR}/display-modes.asm"
+  DEPENDS display-modes.asm probe.inc VERBATIM)
+add_custom_target(display-modes-media DEPENDS "${CMAKE_BINARY_DIR}/display-modes.img")
 file(REAL_PATH "${NASM_EXECUTABLE}" nasm)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 file(GLOB_RECURSE test386_inputs LIST_DIRECTORIES false "${test386_SOURCE_DIR}/*")
-add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/cpu/roms.stamp"
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/cpu/test386-continuation.bin"
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/prepare-cpu.py" "${test386_SOURCE_DIR}"
           "${CMAKE_BINARY_DIR}/cpu" "${nasm}"
-  COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/cpu/roms.stamp"
-  DEPENDS prepare-cpu.py cpu-expectations.json "${nasm}" ${test386_inputs} VERBATIM)
+  DEPENDS prepare-cpu.py "${nasm}" ${test386_inputs} VERBATIM)
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/machine")
+set(probes "")
+foreach(probe fpu speed shutdown timing reset)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/machine/probe-${probe}.img"
+    COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/"
+            -o "${CMAKE_BINARY_DIR}/machine/probe-${probe}.img" "${CMAKE_CURRENT_SOURCE_DIR}/probe-${probe}.asm"
+    DEPENDS probe-${probe}.asm probe.inc VERBATIM)
+  list(APPEND probes "${CMAKE_BINARY_DIR}/machine/probe-${probe}.img")
+endforeach()
 add_custom_target(native-media ALL DEPENDS "${CMAKE_BINARY_DIR}/bios.bin" "${CMAKE_BINARY_DIR}/vgabios.bin"
-  "${CMAKE_BINARY_DIR}/cpu/roms.stamp")
+  "${CMAKE_BINARY_DIR}/cpu/test386-continuation.bin" ${probes})
 
-file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/dos/install.cmake" CONTENT [=[
-include("@CMAKE_CURRENT_SOURCE_DIR@/../cmake/dependencies.cmake")
-set(dos "@CMAKE_BINARY_DIR@/dos")
-file(MAKE_DIRECTORY "${dos}")
-file(LOCK "${dos}/msdos622.lock" GUARD PROCESS TIMEOUT 900)
-set(emulator "@CMAKE_BINARY_DIR@/esp386dx-native")
-set(bios "@CMAKE_BINARY_DIR@/bios.bin")
-set(vgabios "@CMAKE_BINARY_DIR@/vgabios.bin")
-file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" key)
-foreach(input "${emulator}" "${bios}" "${vgabios}")
-  file(SHA256 "${input}" digest)
-  string(APPEND key "${digest}")
-endforeach()
-foreach(i RANGE 1 3)
-  esp386_dependency(msdos_disk${i})
-  file(SHA256 "${msdos_disk${i}_FILE}" digest)
-  string(APPEND key "${digest}")
-endforeach()
-if(EXISTS "${dos}/msdos622.img" AND EXISTS "${dos}/msdos622.key")
-  file(READ "${dos}/msdos622.key" previous)
-  if(previous STREQUAL key)
-    message(STATUS "MS-DOS image cached: ${dos}/msdos622.img")
-    return()
-  endif()
-endif()
-file(REMOVE "${dos}/msdos622.key")
-foreach(i RANGE 1 3)
-  configure_file("${msdos_disk${i}_FILE}" "${dos}/disk${i}.img" COPYONLY)
-endforeach()
-execute_process(COMMAND "@Python3_EXECUTABLE@" -c
-  "import sys; f=open(sys.argv[1], 'wb'); f.truncate(64*1024*1024); f.close()"
-  "${dos}/msdos622.img" COMMAND_ERROR_IS_FATAL ANY)
-string(ASCII 13 enter)
-execute_process(COMMAND "${emulator}" --bios "${bios}" --vga-bios "${vgabios}"
-  --disk "${dos}/msdos622.img" --floppy "${dos}/disk1.img" --keyboard de
-  --after EINGABETASTE --type "${enter}"
-  --after "Nichtzugeordneten Speicherplatz konfigurieren" --type "${enter}"
-  --after "Setup wird Ihren Computer jetzt neu starten." --type "${enter}"
-  --after "Die Einstellungen sind richtig." --type "${enter}"
-  --after "C:\\DOS" --type "${enter}"
-  --after "Setup-Diskette 2" --change-floppy "${dos}/disk2.img"
-  --after "Setup-Diskette 2" --type "${enter}"
-  --after "Setup-Diskette 3" --change-floppy "${dos}/disk3.img"
-  --after "Setup-Diskette 3" --type "${enter}"
-  --after "Entfernen Sie alle Disketten" --change-floppy -
-  --after "Entfernen Sie alle Disketten" --type "${enter}"
-  --expect "MS-DOS 6.22 ist nun auf Ihrem Computer installiert."
-  --timeout 600 --screenshot "${dos}/setup.ppm"
-  OUTPUT_FILE "${dos}/setup.log" ERROR_FILE "${dos}/setup.log" RESULT_VARIABLE result)
-file(READ "${dos}/setup.log" output)
-string(FIND "${output}" "Guest text screen:" start)
-if(NOT start LESS 0)
-  string(SUBSTRING "${output}" ${start} -1 output)
-endif()
-message("${output}")
-if(NOT result STREQUAL "0")
-  message(FATAL_ERROR "MS-DOS Setup failed: ${result}. See ${dos}/setup.log")
-endif()
-file(WRITE "${dos}/msdos622.key" "${key}")
-]=] @ONLY)
 add_custom_target(dos-image
-  COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/dos/install.cmake"
-  DEPENDS esp386dx-native native-media VERBATIM)
+  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/baseline.py"
+    "${CMAKE_BINARY_DIR}" --through dos
+  DEPENDS esp386dx-native native-media diskview-tool VERBATIM)
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/floppy.cmake" CONTENT [=[
-include("@CMAKE_CURRENT_SOURCE_DIR@/../cmake/dependencies.cmake")
-get_filename_component(folder "${OUT}" DIRECTORY)
-file(MAKE_DIRECTORY "${folder}" "${folder}/mount")
-file(LOCK "${OUT}.lock" GUARD PROCESS TIMEOUT 900)
-if(COMPONENT STREQUAL "alleycat")
-  esp386_dependency(alleycat)
-  set(input "${alleycat_FILE}")
-  set(name CAT.EXE)
-elseif(COMPONENT STREQUAL "floppy_probe")
-  set(input "@CMAKE_BINARY_DIR@/windows/FLOPPY.COM")
-  set(name FLOPPY.COM)
-else()
-  set(input "${folder}/UDVD2.SYS")
-  set(name UDVD2.SYS)
-  file(MAKE_DIRECTORY "${folder}/readonly-source")
-  execute_process(COMMAND "@HDIUTIL_EXECUTABLE@" attach -nobrowse -readonly
-    -mountpoint "${folder}/readonly-source" "@CMAKE_BINARY_DIR@/freedos-cdrom.img"
-    COMMAND_ERROR_IS_FATAL ANY)
-  execute_process(COMMAND /bin/cp -X "${folder}/readonly-source/FREEDOS/BIN/UDVD2.SYS"
-    "${input}" RESULT_VARIABLE copied)
-  execute_process(COMMAND "@HDIUTIL_EXECUTABLE@" detach "${folder}/readonly-source"
-    COMMAND_ERROR_IS_FATAL ANY)
-  if(NOT copied EQUAL 0)
-    message(FATAL_ERROR "Cannot extract UDVD2.SYS")
-  endif()
-endif()
-file(SHA256 "${input}" key)
-file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" recipe)
-string(APPEND key "${recipe}")
-if(EXISTS "${OUT}" AND EXISTS "${OUT}.key")
-  file(READ "${OUT}.key" previous)
-  if(previous STREQUAL key)
-    return()
-  endif()
-endif()
-file(REMOVE "${OUT}.key")
-execute_process(COMMAND "@Python3_EXECUTABLE@" -c "import sys; f=open(sys.argv[1], 'wb'); f.truncate(1474560); f.close()" "${OUT}" COMMAND_ERROR_IS_FATAL ANY)
-execute_process(COMMAND /sbin/newfs_msdos -f 1440 -I 0x20000101 -v EXCHANGE "${OUT}" COMMAND_ERROR_IS_FATAL ANY)
-execute_process(COMMAND "@HDIUTIL_EXECUTABLE@" attach -imagekey diskimage-class=CRawDiskImage -nobrowse -mountpoint "${folder}/mount" "${OUT}" COMMAND_ERROR_IS_FATAL ANY)
-execute_process(COMMAND /bin/cp -X "${input}" "${folder}/mount/${name}" RESULT_VARIABLE copied)
-execute_process(COMMAND "@TOUCH_EXECUTABLE@" -t 200001010000 "${folder}/mount/${name}" RESULT_VARIABLE touched)
-execute_process(COMMAND "@HDIUTIL_EXECUTABLE@" detach "${folder}/mount" COMMAND_ERROR_IS_FATAL ANY)
-if(NOT copied EQUAL 0 OR NOT touched EQUAL 0)
-  message(FATAL_ERROR "Cannot populate floppy ${OUT}")
-endif()
-file(WRITE "${OUT}.key" "${key}")
+execute_process(COMMAND "@Python3_EXECUTABLE@" -I "@CMAKE_CURRENT_SOURCE_DIR@/baseline.py"
+  "@CMAKE_BINARY_DIR@" --media-component "${COMPONENT}" --output "${OUT}"
+  COMMAND_ERROR_IS_FATAL ANY)
 ]=] @ONLY)
 add_custom_target(alleycat-media
   COMMAND "${CMAKE_COMMAND}" -DCOMPONENT=alleycat "-DOUT=${CMAKE_BINARY_DIR}/alleycat/game.img" -P "${CMAKE_BINARY_DIR}/floppy.cmake"
-  VERBATIM)
+  DEPENDS diskview-tool VERBATIM)
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/exchange/one/BIG.TXT"
+  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/exchange-check.py" "${CMAKE_BINARY_DIR}" --folders
+  DEPENDS exchange-check.py VERBATIM)
+add_custom_target(exchange-reference-media
+  COMMAND "${CMAKE_COMMAND}" -DCOMPONENT=exchange "-DOUT=${CMAKE_BINARY_DIR}/exchange/reference.img" -P "${CMAKE_BINARY_DIR}/floppy.cmake"
+  DEPENDS "${CMAKE_BINARY_DIR}/exchange/one/BIG.TXT" diskview-tool VERBATIM)
 add_custom_target(dos-cdrom-media
   COMMAND "${CMAKE_COMMAND}" -DCOMPONENT=udvd2 "-DOUT=${CMAKE_BINARY_DIR}/dos-cdrom/driver.img" -P "${CMAKE_BINARY_DIR}/floppy.cmake"
-  VERBATIM)
+  DEPENDS diskview-tool VERBATIM)
+foreach(game sokoban:floppy maniac:disk monkey:disk)
+  string(REPLACE ":" ";" game "${game}")
+  list(GET game 0 name)
+  list(GET game 1 kind)
+  add_custom_target(${name}-media
+    COMMAND "${CMAKE_COMMAND}" -DGAME=${name} -DKIND=${kind} "-DOUT=${CMAKE_BINARY_DIR}/${name}/game.img"
+      "-DDOS=${CMAKE_BINARY_DIR}/dos/msdos622.img" "-DTOUCH=${TOUCH_EXECUTABLE}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/games-media.cmake"
+    DEPENDS baseline-image VERBATIM)
+endforeach()
+add_custom_target(xwing-media
+  COMMAND "${CMAKE_COMMAND}" "-DOUT=${CMAKE_BINARY_DIR}/xwing" -P "${CMAKE_CURRENT_SOURCE_DIR}/xwing-media.cmake"
+  DEPENDS native-media diskview-tool VERBATIM)
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/windows/FLOPPY.COM"
   COMMAND "${NASM_EXECUTABLE}" -f bin -o "${CMAKE_BINARY_DIR}/windows/FLOPPY.COM" "${CMAKE_CURRENT_SOURCE_DIR}/floppy.asm"
   DEPENDS floppy.asm VERBATIM)
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/diskview/WALK.COM"
+  COMMAND "${NASM_EXECUTABLE}" -f bin -o "${CMAKE_BINARY_DIR}/diskview/WALK.COM" "${CMAKE_CURRENT_SOURCE_DIR}/diskview-walk.asm"
+  DEPENDS diskview-walk.asm VERBATIM)
+add_custom_target(diskview-media DEPENDS "${CMAKE_BINARY_DIR}/diskview/WALK.COM")
 add_custom_target(windows-probe-media
   COMMAND "${CMAKE_COMMAND}" -DCOMPONENT=floppy_probe "-DOUT=${CMAKE_BINARY_DIR}/windows/probe-floppy.img" -P "${CMAKE_BINARY_DIR}/floppy.cmake"
-  DEPENDS "${CMAKE_BINARY_DIR}/windows/FLOPPY.COM" VERBATIM)
-configure_file(windows.cmake.in "${CMAKE_BINARY_DIR}/windows/install.cmake" @ONLY)
+  DEPENDS "${CMAKE_BINARY_DIR}/windows/FLOPPY.COM" diskview-tool VERBATIM)
 add_custom_target(windows-image
-  COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/windows/install.cmake"
-  DEPENDS dos-image VERBATIM)
-configure_file(dos-media.cmake.in "${CMAKE_BINARY_DIR}/dos-media.cmake" @ONLY)
-add_custom_target(dos-media-status
-  COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/dos-media.cmake" VERBATIM)
+  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/baseline.py"
+    "${CMAKE_BINARY_DIR}" --through windows
+  DEPENDS dos-image esp386dx-native native-media diskview-tool VERBATIM)
+add_custom_target(baseline-image
+  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/baseline.py"
+    "${CMAKE_BINARY_DIR}" --through sound
+  DEPENDS esp386dx-native native-media diskview-tool VERBATIM)
 add_subdirectory(window)
+
+include(net-media.cmake)
+include(input-media.cmake)
+
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/baseline/BASEPROB.COM"
+  COMMAND "${NASM_EXECUTABLE}" -f bin -o "${CMAKE_BINARY_DIR}/baseline/BASEPROB.COM"
+    "${CMAKE_CURRENT_SOURCE_DIR}/baseline-probe.asm"
+  DEPENDS baseline-probe.asm VERBATIM)
+add_custom_target(baseline-probe-media DEPENDS "${CMAKE_BINARY_DIR}/baseline/BASEPROB.COM")
+
+add_executable(sound-stress sound-stress.c "${TINY386}/sb16.c" "${TINY386}/i8257.c"
+  "${TINY386}/adlib.c" "${TINY386}/fmopl.c")
+target_link_libraries(sound-stress PRIVATE native_platform tiny386_fast)
+target_compile_definitions(sound-stress PRIVATE ${TINY386_FEATURES})
+target_compile_options(sound-stress PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/sound-events.h")
+target_compile_options(sound-stress PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all
+  -fno-omit-frame-pointer -fno-strict-aliasing)
+target_link_options(sound-stress PRIVATE -fsanitize=address,undefined)
+
+add_library(sound-clock STATIC ../components/sound/sound.c)
+target_include_directories(sound-clock PUBLIC ../components/sound)
+target_compile_options(sound-clock PRIVATE -Wall -Wextra -Werror -pedantic)
+native_executable(boot-timing boot-timing.c tiny386_fast)
+native_executable(boot-timing-interpreter boot-timing.c tiny386)
+native_executable(irq-timing irq-timing.c tiny386_fast)
+add_executable(queue-test queue-test.c "${MACHINE}/guest-timer.c")
+target_include_directories(queue-test PRIVATE "${MACHINE}")
+target_compile_options(queue-test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+add_executable(sound-test sound-test.c)
+target_link_libraries(sound-test PRIVATE sound-clock)
+target_compile_options(sound-test PRIVATE -Wall -Wextra -Werror -pedantic)
+native_executable(sound-machine "sound-machine.c;audio.c" tiny386_fast)
+target_link_libraries(sound-machine PRIVATE sound-clock)
+native_executable(sound-device "sound-machine.c;audio.c;${MACHINE}/machine.c" tiny386_fast)
+target_link_libraries(sound-device PRIVATE sound-clock)
+target_compile_definitions(sound-device PRIVATE MACHINE_SLICE_US=64 TINY386_MIXER_FRAMES=64)
+foreach(kind sb sb8000 sb22000 adlib)
+  if(kind MATCHES "^sb")
+    set(sound_define -DSOUND_SB=1)
+    if(kind STREQUAL "sb8000")
+      list(APPEND sound_define -DSOUND_FREQUENCY=8000)
+    elseif(kind STREQUAL "sb22000")
+      list(APPEND sound_define -DSOUND_FREQUENCY=22000)
+    endif()
+  else()
+    set(sound_define -DSOUND_ADLIB=1)
+  endif()
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-${kind}.img"
+    COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/" ${sound_define}
+            -o "${CMAKE_BINARY_DIR}/sound-${kind}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-probe.asm"
+    DEPENDS sound-probe.asm probe.inc VERBATIM)
+endforeach()
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-card.img" "${CMAKE_BINARY_DIR}/sound-card.txt"
+  COMMAND python3 -I "${CMAKE_CURRENT_SOURCE_DIR}/sound-card.py" "${TINY386}/sb16.c" sound-card.bin sound-card.txt
+  COMMAND "${NASM_EXECUTABLE}" -f bin -DCARD -i "${CMAKE_CURRENT_SOURCE_DIR}/"
+          -o sound-card.img "${CMAKE_CURRENT_SOURCE_DIR}/sound-commands.asm"
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  DEPENDS sound-card.py sound-commands.asm probe.inc "${TINY386}/sb16.c" VERBATIM)
+foreach(kind e2 commands)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-${kind}.img"
+    COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/"
+            -o "${CMAKE_BINARY_DIR}/sound-${kind}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-${kind}.asm"
+    DEPENDS sound-${kind}.asm probe.inc VERBATIM)
+endforeach()
+foreach(bits 8 16)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/stream-${bits}.img"
+    COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/" -DBITS_DMA=${bits}
+            -o "${CMAKE_BINARY_DIR}/stream-${bits}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-stream.asm"
+    DEPENDS sound-stream.asm probe.inc VERBATIM)
+endforeach()
+add_custom_target(sound-media DEPENDS "${CMAKE_BINARY_DIR}/stream-8.img" "${CMAKE_BINARY_DIR}/stream-16.img"
+  "${CMAKE_BINARY_DIR}/sound-sb.img" "${CMAKE_BINARY_DIR}/sound-adlib.img"
+  "${CMAKE_BINARY_DIR}/sound-sb8000.img" "${CMAKE_BINARY_DIR}/sound-sb22000.img" "${CMAKE_BINARY_DIR}/sound-e2.img"
+  "${CMAKE_BINARY_DIR}/sound-commands.img" "${CMAKE_BINARY_DIR}/sound-card.img")
+
+include(winnet-build.cmake)
+
+include(claude-build.cmake)
+
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/baseline/BASEAUD.EXE"
+  COMMAND "${CMAKE_COMMAND}" "-DOUT=${CMAKE_BINARY_DIR}/baseline"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/baseline-audio.cmake"
+  DEPENDS baseline-audio.c baseline-audio.cmake "${ESP386_DEPENDENCIES}" VERBATIM)
+add_custom_target(baseline-audio-media DEPENDS "${CMAKE_BINARY_DIR}/baseline/BASEAUD.EXE")
+
+add_custom_target(gate-inputs DEPENDS dos-image windows-image baseline-image windows-probe-media baseline-probe-media
+  baseline-audio-media alleycat-media sokoban-media maniac-media monkey-media exchange-reference-media dos-cdrom-media
+  display-modes-media sound-media net-media input-mouse-media winnet-image claude-media diskview-media)
+add_dependencies(baseline-image windows-image)

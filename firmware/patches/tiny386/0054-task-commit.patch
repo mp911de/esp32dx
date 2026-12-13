@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 16:00:00 +0100
+Subject: [PATCH] i386: restore the INT instruction pointer only before task commit
+
+INT restored the outgoing IP on every delivery fault, including
+faults while loading the incoming task. Report commitment at the
+TR load so faults after that point keep the new task context.
+Intel 230985-003 section 7.5 distinguishes steps 4 and 5.
+
+Verify with test386 POST 22 on both CPU cores.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -2496,7 +2496,7 @@
+ 		THROW0(EX_OF); \
+ 	}
+ 
+-static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
++static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext, bool *committed);
+ 
+ #define INT(i, li, _) \
+ 	/*dolog("int %02x %08x %04x:%08x\n", li(i), REGi[0], SEGi(SEG_CS), cpu->ip);*/ \
+@@ -2504,11 +2504,12 @@
+ 		if(get_IOPL(cpu) < 3) THROW(EX_GP, 0); \
+ 	} \
+ 	uword oldip = cpu->ip; \
++	bool committed = false; \
+ 	cpu->ip = cpu->next_ip; \
+ 	int cpl0 = cpu->cpl; \
+ 	uword flags0 = cpu->flags; \
+-	if (!call_isr(cpu, li(i), false, 0)) { \
+-		cpu->ip = oldip; \
++	if (!call_isr(cpu, li(i), false, 0, &committed)) { \
++		if (!committed) cpu->ip = oldip; \
+ 		return false; \
+ 	} \
+ 	if (cpu->cr0 & 1) CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
+@@ -4629,7 +4630,7 @@
+ 	return true;
+ }
+ 
+-static bool task_switch(CPUI386 *cpu, int tss, int sw_type)
++static bool task_switch(CPUI386 *cpu, int tss, int sw_type, bool *committed)
+ {
+ 	struct I386Segment tr;
+ 	int oldtss = cpu->seg[SEG_TR].sel;
+@@ -4650,6 +4651,7 @@
+ 	if (sw_type != TS_IRET) TRY(tss_busy(cpu, tss, true));
+ 	tr.flags |= 2;
+ 	cpu->seg[SEG_TR] = tr;
++	if (committed) *committed = true;
+ 	cpu->cr0 |= 8;
+ 	cpu->dr[7] &= ~0x155;
+ 
+@@ -4763,7 +4765,7 @@
+ 		int wc = w2 & 31;
+ 
+ 		if (gt == 1 || gt == 3 || gt == 9 || gt == 11 || gt == 5)
+-			return task_switch(cpu, gt == 5 ? newcs : sel, isjmp ? TS_JMP : TS_CALL);
++			return task_switch(cpu, gt == 5 ? newcs : sel, isjmp ? TS_JMP : TS_CALL, NULL);
+ 
+ 		if (gt != 4 && gt != 12) {
+ 			fprintf(stderr, "gate type = %d\n", gt);
+@@ -4978,7 +4980,7 @@
+ 	return true;
+ }
+ 
+-static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
++static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext, bool *committed)
+ {
+ 	cpu->repeating = false;
+ 	if (!(cpu->cr0 & 1)) {
+@@ -5042,7 +5044,7 @@
+ 
+ 	/* task gate */
+ 	if (gt == 5) {
+-		if (!task_switch(cpu, w1 >> 16, TS_INT)) {
++		if (!task_switch(cpu, w1 >> 16, TS_INT, committed)) {
+ 			if (cpu->excno >= EX_TS && cpu->excno <= EX_GP) cpu->excerr |= ext;
+ 			return false;
+ 		}
+@@ -5334,7 +5336,7 @@
+ 			OptAddr meml;
+ 			TRY(translate(cpu, &meml, 1, SEG_TR, 0, 2, 0));
+ 			int tssback = laddr16(&meml);
+-			return task_switch(cpu, tssback, TS_IRET);
++			return task_switch(cpu, tssback, TS_IRET, NULL);
+ 		}
+ 		if (opsz16)
+ 			off += 2;
+@@ -5477,7 +5479,7 @@
+ 		uword flags0 = cpu->flags;
+ 		CLK(clk386[0xcd]);
+ #endif
+-		if (call_isr(cpu, no, pusherr, 1)) {
++		if (call_isr(cpu, no, pusherr, 1, NULL)) {
+ #ifdef USE_FAST
+ 			if (cpu->cr0 & 1)
+ 				CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));

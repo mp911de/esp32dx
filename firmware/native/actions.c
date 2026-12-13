@@ -1,5 +1,6 @@
 #include "actions.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,6 +111,140 @@ static int encode_type(Action* action, int german) {
 	return action->event_count != 0;
 }
 
+enum { HID_REPORT_MAX = 64, HID_DESCRIPTOR_MAX = 512 };
+
+static size_t hex_bytes(const char* text, const char* end, uint8_t* bytes,
+						size_t capacity) {
+	size_t count = 0;
+	while (text < end) {
+		unsigned value = 0;
+		if (end - text < 2 || count == capacity ||
+			sscanf(text, "%2x", &value) != 1 || !isxdigit((unsigned char)text[0]) ||
+			!isxdigit((unsigned char)text[1])) {
+			return 0;
+		}
+		bytes[count++] = (uint8_t)value;
+		text += 2;
+	}
+	return count;
+}
+
+static const char* hid_token(const char* text, uint8_t* report, size_t* length,
+							 unsigned long* count) {
+	const char* end = text + strcspn(text, "*,");
+	*length = hex_bytes(text, end, report, HID_REPORT_MAX);
+	*count = 1;
+	if (*end == '*') {
+		char* after = NULL;
+		errno = 0;
+		*count = strtoul(end + 1, &after, 10);
+		if (errno || after == end + 1 || *count < 1 || *count > 100000) {
+			return NULL;
+		}
+		end = after;
+	}
+	if (*length == 0 || (*end != ',' && *end != '\0') ||
+		(*end == ',' && end[1] == '\0')) {
+		return NULL;
+	}
+	return *end == ',' ? end + 1 : end;
+}
+
+static int hid_valid(const char* text) {
+	uint8_t report[HID_REPORT_MAX];
+	size_t length = 0;
+	unsigned long count = 0;
+	while (text && *text) {
+		text = hid_token(text, report, &length, &count);
+	}
+	return text != NULL;
+}
+
+static void input_key(void* context, int code, bool down) {
+	machine_key(context, down, code);
+	printf("Input key: %d %s\n", code, down ? "down" : "up");
+}
+
+static void input_mouse(void* context, int dx, int dy, int wheel,
+						unsigned buttons) {
+	machine_mouse(context, dx, dy, wheel, (int)buttons);
+	printf("Input mouse: %d,%d,%d,%u\n", dx, dy, wheel, buttons);
+}
+
+void actions_start(Actions* actions) {
+	const InputSink sink = {
+		.key = input_key, .mouse = input_mouse, .context = actions->machine};
+	input_keyboard_start(&actions->keyboard, sink);
+	input_mouse_start(&actions->mouse, sink,
+					  actions->options->mouse_layout.bits
+						  ? &actions->options->mouse_layout
+						  : &input_boot_mouse);
+}
+
+static int change_cdrom(Machine* machine, const char* value) {
+	const char* image = strcmp(value, "-") == 0 ? NULL : value;
+	if (machine_cdrom(machine, image) != 0) {
+		fprintf(stderr, "Cannot insert CD-ROM: %s\n", value);
+		return 2;
+	}
+	return 0;
+}
+
+static void cdrom_sector(void* context, int start, int sectors, int sector) {
+	Actions* actions = context;
+	const Action* action = actions->in_read;
+	if (start != action->read[0] || sectors != action->read[1] ||
+		sector != action->read[2]) {
+		return;
+	}
+	ide_watch_cd_read(machine_pc(actions->machine)->ide2, 0, NULL, NULL);
+	actions->in_read = NULL;
+	actions->failed = change_cdrom(actions->machine, action->value);
+	if (!actions->failed) {
+		printf(
+			"CD changed during a read: %s, the drive holds sector %d of "
+			"the READ of %d sectors from sector %d\n",
+			action->value, sector, sectors, start);
+		fflush(stdout);
+	}
+}
+
+int actions_input(Actions* actions, uint64_t elapsed) {
+	input_keyboard_poll(&actions->keyboard, elapsed);
+	input_mouse_poll(&actions->mouse, elapsed);
+	const unsigned leds = machine_leds(actions->machine);
+	if (leds != actions->leds) {
+		actions->leds = leds;
+		printf("Keyboard LEDs: PS/2 %u, USB output report %02X (%.6f Guest "
+			   "seconds)\n",
+			   leds, input_keyboard_leds(leds), (double)elapsed / 1000000.0);
+	}
+	while (actions->hid && elapsed >= actions->action_key_at) {
+		uint8_t report[HID_REPORT_MAX];
+		size_t length = 0;
+		unsigned long count = 0;
+		const char* next = hid_token(actions->hid_next, report, &length, &count);
+		if (actions->hid_left == 0) {
+			actions->hid_left = count;
+		}
+		if (actions->hid->kind == ACTION_HID_KEYBOARD) {
+			input_keyboard_report(&actions->keyboard, report, length, elapsed);
+		} else {
+			input_mouse_report(&actions->mouse, report, length, elapsed);
+		}
+		actions->action_key_at += actions->hid->every_us;
+		if (--actions->hid_left == 0) {
+			actions->hid_next = next;
+		}
+		if (actions->hid_left == 0 && *next == '\0') {
+			actions->hid = NULL;
+			actions->action_index++;
+			actions->action_key_at = 0;
+		}
+	}
+	return actions->failed;
+}
+
 static int usage(const char* program) {
 	fprintf(
 		stderr,
@@ -119,58 +254,89 @@ static int usage(const char* program) {
 		"       [--key-after TEXT --scan-codes NUMBER,NUMBER,...]\n"
 		"       [--cdrom FILE] [--absent TEXT]\n"
 		"       [--keyboard us|de]\n"
-		"       [--wav FILE] [--audio-frames 128|512] [--sound-trace FILE]\n"
-		"       [--boot disk|floppy]\n"
+		"       [--wav FILE] [--sound-trace FILE]\n"
+		"       [--boot disk|floppy] [--fpu on|off] [--on-stop end|reset]\n"
+		"       [--on-shutdown reset|end]\n"
+		"       [--speed default|16mhz|33mhz|40mhz] [--slice-us MICROSECONDS]\n"
 		"       [--mouse DX,DY,DZ,BUTTONS after an action trigger]\n"
+		"       [--hid-keyboard|--hid-mouse HEX[*COUNT],... after an action "
+		"trigger [--every-ms MILLISECONDS]]\n"
+		"       [--hid-mouse-descriptor HEX]\n"
 		"       [--run-for GUEST_SECONDS] [--dump-memory FILE]\n"
+		"       [--after-pixel X,Y,RRGGBB --key-events CODES]\n"
+		"       [--after-tone PIT_DIVISOR | --after-dma CHANNEL,BYTES]\n"
 		"       [--at-ms MILLISECONDS {--capture FILE | --key-events "
 		"CODES}]...\n"
 		"       [--after TEXT {--type TEXT | --change-cdrom FILE | "
-		"--change-floppy FILE|- | --capture "
-		"FILE} [--delay-ms MILLISECONDS]]...\n",
+		"--change-cdrom-in-read FILE --read START,COUNT,SECTOR | "
+		"--change-floppy FILE|- | --capture FILE} [--delay-ms "
+		"MILLISECONDS]]...\n",
 		program);
 	return 2;
 }
 
 int options_parse(Options* options, int argc, char** argv) {
-	*options = (Options){.config = {.mem_size = 16 * 1024 * 1024,
-									.vga_mem_size = 2 * 1024 * 1024,
-									.width = WIDTH,
-									.height = HEIGHT,
-									.cpu_gen = 3,
-									.fill_cmos = 1},
-						 .timeout = 60,
-						 .audio_frames = 128};
+	*options = (Options){.machine.pc = {.mem_size = 16 * 1024 * 1024,
+										.vga_mem_size = 2 * 1024 * 1024,
+										.width = WIDTH,
+										.height = HEIGHT,
+										.cpu_gen = 3,
+										.fill_cmos = 1},
+						 .timeout = 60};
 	for (int i = 1; i < argc; i += 2) {
 		if (i + 1 == argc) {
 			return usage(argv[0]);
 		}
 		const char* value = argv[i + 1];
 		if (strcmp(argv[i], "--bios") == 0) {
-			options->config.bios = value;
+			options->machine.pc.bios = value;
 		} else if (strcmp(argv[i], "--vga-bios") == 0) {
-			options->config.vga_bios = value;
+			options->machine.pc.vga_bios = value;
 		} else if (strcmp(argv[i], "--floppy") == 0) {
-			options->config.fdd[0] = value;
+			options->machine.pc.fdd[0] = value;
 		} else if (strcmp(argv[i], "--wav") == 0) {
 			options->wav = value;
 		} else if (strcmp(argv[i], "--sound-trace") == 0) {
 			options->sound_trace = value;
-		} else if (strcmp(argv[i], "--audio-frames") == 0) {
-			if (strcmp(value, "128") != 0 && strcmp(value, "512") != 0) {
-				return usage(argv[0]);
-			}
-			options->audio_frames = (unsigned int)strtoul(value, NULL, 10);
 		} else if (strcmp(argv[i], "--disk") == 0) {
-			options->config.disks[0] = value;
+			options->machine.boot.disk = value;
 		} else if (strcmp(argv[i], "--boot") == 0) {
 			if (strcmp(value, "disk") != 0 && strcmp(value, "floppy") != 0) {
 				return usage(argv[0]);
 			}
-			options->boot_order = strcmp(value, "disk") == 0 ? 0x12 : 0x21;
+			options->machine.boot_order =
+				strcmp(value, "disk") == 0 ? 0x12 : 0x21;
+		} else if (strcmp(argv[i], "--fpu") == 0) {
+			if (strcmp(value, "on") != 0 && strcmp(value, "off") != 0) {
+				return usage(argv[0]);
+			}
+			options->machine.boot.fpu = strcmp(value, "on") == 0;
+		} else if (strcmp(argv[i], "--speed") == 0) {
+			options->machine.boot.clock = machine_speed(value);
+			if (!options->machine.boot.clock) {
+				return usage(argv[0]);
+			}
+		} else if (strcmp(argv[i], "--slice-us") == 0) {
+			char* end = NULL;
+			errno = 0;
+			unsigned long slice = strtoul(value, &end, 10);
+			if (errno || *end || end == value || slice < 1 || slice > 100000) {
+				return usage(argv[0]);
+			}
+			options->machine.slice_us = (uint32_t)slice;
+		} else if (strcmp(argv[i], "--on-stop") == 0) {
+			if (strcmp(value, "reset") != 0 && strcmp(value, "end") != 0) {
+				return usage(argv[0]);
+			}
+			options->reset_on_stop = strcmp(value, "reset") == 0;
+		} else if (strcmp(argv[i], "--on-shutdown") == 0) {
+			if (strcmp(value, "reset") != 0 && strcmp(value, "end") != 0) {
+				return usage(argv[0]);
+			}
+			options->end_on_shutdown = strcmp(value, "end") == 0;
 		} else if (strcmp(argv[i], "--cdrom") == 0) {
-			options->config.disks[2] = value;
-			options->config.iscd[2] = 1;
+			options->machine.pc.disks[2] = value;
+			options->machine.pc.iscd[2] = 1;
 		} else if (strcmp(argv[i], "--absent") == 0) {
 			options->absent = value;
 		} else if (strcmp(argv[i], "--keyboard") == 0) {
@@ -212,6 +378,43 @@ int options_parse(Options* options, int argc, char** argv) {
 				value = end + (field != 3);
 			}
 			action->kind = ACTION_MOUSE;
+		} else if (strcmp(argv[i], "--hid-keyboard") == 0 ||
+				   strcmp(argv[i], "--hid-mouse") == 0) {
+			if (!options->action_count ||
+				options->actions[options->action_count - 1].kind !=
+					ACTION_NONE ||
+				!hid_valid(value) || !*value) {
+				return usage(argv[0]);
+			}
+			Action* action = &options->actions[options->action_count - 1];
+			action->value = value;
+			action->every_us = 50000;
+			action->kind = strcmp(argv[i], "--hid-keyboard") == 0
+							   ? ACTION_HID_KEYBOARD
+							   : ACTION_HID_MOUSE;
+		} else if (strcmp(argv[i], "--every-ms") == 0) {
+			char* end = NULL;
+			errno = 0;
+			unsigned long every = strtoul(value, &end, 10);
+			if (!options->action_count ||
+				(options->actions[options->action_count - 1].kind !=
+					 ACTION_HID_KEYBOARD &&
+				 options->actions[options->action_count - 1].kind !=
+					 ACTION_HID_MOUSE) ||
+				errno || end == value || *end || every < 1 || every > 60000) {
+				return usage(argv[0]);
+			}
+			options->actions[options->action_count - 1].every_us = every * 1000;
+		} else if (strcmp(argv[i], "--hid-mouse-descriptor") == 0) {
+			uint8_t descriptor[HID_DESCRIPTOR_MAX];
+			const size_t length = hex_bytes(value, value + strlen(value),
+											descriptor, sizeof(descriptor));
+			if (length == 0 ||
+				!input_mouse_layout(&options->mouse_layout, descriptor,
+									length)) {
+				fprintf(stderr, "Refused HID mouse report descriptor\n");
+				return usage(argv[0]);
+			}
 		} else if (strcmp(argv[i], "--key-events") == 0) {
 			if (!options->action_count ||
 				options->actions[options->action_count - 1].kind !=
@@ -235,7 +438,10 @@ int options_parse(Options* options, int argc, char** argv) {
 					return usage(argv[0]);
 				}
 			} while (*value);
-		} else if (strcmp(argv[i], "--after") == 0 ||
+		} else if (strcmp(argv[i], "--after-pixel") == 0 ||
+				   strcmp(argv[i], "--after-tone") == 0 ||
+				   strcmp(argv[i], "--after-dma") == 0 ||
+				   strcmp(argv[i], "--after") == 0 ||
 				   strcmp(argv[i], "--after-line") == 0) {
 			if (options->action_count == MAX_ACTIONS || !*value ||
 				(options->action_count &&
@@ -243,23 +449,66 @@ int options_parse(Options* options, int argc, char** argv) {
 					 ACTION_NONE)) {
 				return usage(argv[0]);
 			}
-			options->actions[options->action_count].delay_us = 100000;
-			options->actions[options->action_count].exact =
-				strcmp(argv[i], "--after-line") == 0;
-			options->actions[options->action_count++].after = value;
+			Action* action = &options->actions[options->action_count++];
+			action->delay_us = 100000;
+			if (strcmp(argv[i], "--after-pixel") == 0) {
+				unsigned x, y;
+				char extra;
+				if (sscanf(value, "%4u,%4u,%6x%c", &x, &y, &action->colour,
+						   &extra) != 3 || x >= WIDTH || y >= HEIGHT) {
+					return usage(argv[0]);
+				}
+				action->pixel = y * WIDTH + x + 1;
+			} else if (strcmp(argv[i], "--after-tone") == 0) {
+				char extra;
+				if (sscanf(value, "%6d%c", &action->tone_divisor, &extra) != 1 ||
+					action->tone_divisor < 1 || action->tone_divisor > 65536) {
+					return usage(argv[0]);
+				}
+			} else if (strcmp(argv[i], "--after-dma") == 0) {
+				char extra;
+				if (sscanf(value, "%1u,%6u%c", &action->dma_channel,
+						   &action->dma_bytes, &extra) != 2 ||
+					action->dma_channel > 7 || action->dma_channel == 4 ||
+					!action->dma_bytes ||
+					action->dma_bytes > (65536u << (action->dma_channel >> 2)) ||
+					(action->dma_channel > 4 && (action->dma_bytes & 1))) {
+					return usage(argv[0]);
+				}
+			} else {
+				action->exact = strcmp(argv[i], "--after-line") == 0;
+				action->after = value;
+			}
 		} else if (strcmp(argv[i], "--delay-ms") == 0) {
 			char* end = NULL;
 			errno = 0;
 			unsigned long delay = strtoul(value, &end, 10);
-			if (!options->action_count ||
-				options->actions[options->action_count - 1].kind !=
-					ACTION_TYPE ||
+			const ActionKind kind =
+				options->action_count
+					? options->actions[options->action_count - 1].kind
+					: ACTION_NONE;
+			if ((kind != ACTION_TYPE && kind != ACTION_HID_KEYBOARD &&
+				 kind != ACTION_HID_MOUSE) ||
 				errno || end == value || *end || delay > 60000) {
 				return usage(argv[0]);
 			}
 			options->actions[options->action_count - 1].delay_us = delay * 1000;
+		} else if (strcmp(argv[i], "--read") == 0) {
+			Action* action = options->action_count
+								 ? &options->actions[options->action_count - 1]
+								 : NULL;
+			char extra;
+			if (!action || action->kind != ACTION_CD_IN_READ ||
+				sscanf(value, "%9d,%9d,%9d%c", &action->read[0],
+					   &action->read[1], &action->read[2], &extra) != 3 ||
+				action->read[0] < 0 || action->read[1] < 1 ||
+				action->read[2] < action->read[0] ||
+				action->read[2] - action->read[0] >= action->read[1]) {
+				return usage(argv[0]);
+			}
 		} else if (strcmp(argv[i], "--type") == 0 ||
 				   strcmp(argv[i], "--change-cdrom") == 0 ||
+				   strcmp(argv[i], "--change-cdrom-in-read") == 0 ||
 				   strcmp(argv[i], "--change-floppy") == 0 ||
 				   strcmp(argv[i], "--capture") == 0) {
 			if (!options->action_count ||
@@ -269,11 +518,12 @@ int options_parse(Options* options, int argc, char** argv) {
 			}
 			Action* action = &options->actions[options->action_count - 1];
 			action->value = value;
-			action->kind = strcmp(argv[i], "--type") == 0      ? ACTION_TYPE
-						   : strcmp(argv[i], "--capture") == 0 ? ACTION_CAPTURE
-						   : strcmp(argv[i], "--change-floppy") == 0
-							   ? ACTION_FLOPPY
-							   : ACTION_CD;
+			action->kind =
+				strcmp(argv[i], "--type") == 0            ? ACTION_TYPE
+				: strcmp(argv[i], "--capture") == 0       ? ACTION_CAPTURE
+				: strcmp(argv[i], "--change-floppy") == 0 ? ACTION_FLOPPY
+				: strcmp(argv[i], "--change-cdrom") == 0  ? ACTION_CD
+														  : ACTION_CD_IN_READ;
 			if (action->kind == ACTION_TYPE &&
 				!encode_type(action, options->german)) {
 				return usage(argv[0]);
@@ -316,7 +566,7 @@ int options_parse(Options* options, int argc, char** argv) {
 			return usage(argv[0]);
 		}
 	}
-	if (!options->config.bios || !options->config.vga_bios ||
+	if (!options->machine.pc.bios || !options->machine.pc.vga_bios ||
 		(!options->run_for && (!options->expect || !*options->expect)) ||
 		!options->screenshot ||
 		(options->key_after != NULL) != (options->key_count != 0) ||
@@ -325,8 +575,11 @@ int options_parse(Options* options, int argc, char** argv) {
 	}
 	for (size_t index = 0; index < options->action_count; index++) {
 		if (options->actions[index].kind == ACTION_NONE ||
-			(options->actions[index].kind == ACTION_CD &&
-			 !options->config.disks[2])) {
+			((options->actions[index].kind == ACTION_CD ||
+			  options->actions[index].kind == ACTION_CD_IN_READ) &&
+			 !options->machine.pc.disks[2]) ||
+			(options->actions[index].kind == ACTION_CD_IN_READ &&
+			 !options->actions[index].read[1])) {
 			return usage(argv[0]);
 		}
 	}
@@ -342,28 +595,58 @@ int actions_run(Actions* actions, uint64_t elapsed) {
 	if (actions->keys_started &&
 		actions->key_event < actions->options->key_count * 2 &&
 		elapsed >= actions->next_key_at) {
-		ps2_put_keycode(actions->pc->kbd, actions->key_event % 2 == 0,
-						actions->options->scan_codes[actions->key_event / 2]);
+		machine_key(actions->machine, actions->key_event % 2 == 0,
+					actions->options->scan_codes[actions->key_event / 2]);
 		actions->key_event++;
 		actions->next_key_at = elapsed + 50000;
 	}
 	if (actions->action_index < actions->options->action_count) {
 		const Action* action =
 			&actions->options->actions[actions->action_index];
+		if (!actions->action_key_at && action->pixel &&
+			(actions->pixels[action->pixel - 1] & 0xffffff) != action->colour) {
+			return 0;
+		}
+		if (!actions->action_key_at && action->tone_divisor) {
+			PC* pc = machine_pc(actions->machine);
+			if (!pcspk_get_active_out(pc->pcspk) ||
+				pit_get_mode(pc->pit, 2) != 3 ||
+				pit_get_initial_count(pc->pit, 2) != action->tone_divisor) {
+				return 0;
+			}
+		}
+		if (!actions->action_key_at && action->dma_bytes) {
+			PC* pc = machine_pc(actions->machine);
+			unsigned high = action->dma_channel >> 2;
+			unsigned channel = action->dma_channel & 3;
+			I8257State* dma = high ? pc->isa_hdma : pc->isa_dma;
+			if ((dma->mask & (1u << channel)) ||
+				((dma->regs[channel].base[1] + 1u) << high) != action->dma_bytes) {
+				return 0;
+			}
+		}
 		if (actions->action_key_at ||
 			(action->after
 				 ? (action->exact
 						? contains_line(actions->screen, action->after)
 						: contains(actions->screen, action->after))
 				 : elapsed >= action->at_us)) {
-			if (action->kind == ACTION_TYPE) {
+			if (action->kind == ACTION_HID_KEYBOARD ||
+				action->kind == ACTION_HID_MOUSE) {
+				if (!actions->hid) {
+					actions->hid = action;
+					actions->hid_next = action->value;
+					actions->hid_left = 0;
+					actions->action_key_at = elapsed + action->delay_us;
+				}
+			} else if (action->kind == ACTION_TYPE) {
 				if (!actions->action_key_at) {
 					actions->action_key_at = elapsed + action->delay_us;
 				}
 				if (elapsed >= actions->action_key_at) {
 					int event = action->events[actions->action_event++];
-					ps2_put_keycode(actions->pc->kbd, event > 0,
-									event > 0 ? event : -event);
+					machine_key(actions->machine, event > 0,
+								event > 0 ? event : -event);
 					actions->action_key_at = elapsed + 50000;
 					if (actions->action_event == action->event_count) {
 						actions->action_index++;
@@ -372,25 +655,33 @@ int actions_run(Actions* actions, uint64_t elapsed) {
 					}
 				}
 			} else if (action->kind == ACTION_MOUSE) {
-				actions->mouse_buttons = action->mouse[3];
-				ps2_mouse_event(actions->pc->mouse, action->mouse[0],
-								action->mouse[1], action->mouse[2],
-								action->mouse[3]);
+				machine_mouse(actions->machine, action->mouse[0],
+							  action->mouse[1], action->mouse[2],
+							  action->mouse[3]);
 				printf("Mouse: %d,%d,%d,%d (%.6f Guest seconds)\n",
 					   action->mouse[0], action->mouse[1], action->mouse[2],
 					   action->mouse[3], (double)elapsed / 1000000.0);
 				actions->action_index++;
 			} else if (action->kind == ACTION_CD) {
-				ide_change_cd(actions->pc->ide2, 0, action->value);
+				if (change_cdrom(actions->machine, action->value)) {
+					return 2;
+				}
 				printf("CD changed: %s (%.6f Guest seconds)\n", action->value,
 					   (double)elapsed / 1000000.0);
 				fflush(stdout);
 				actions->action_index++;
+			} else if (action->kind == ACTION_CD_IN_READ) {
+				if (ide_watch_cd_read(machine_pc(actions->machine)->ide2, 0,
+									  cdrom_sector, actions)) {
+					fprintf(stderr, "No CD-ROM drive to watch\n");
+					return 2;
+				}
+				actions->in_read = action;
+				actions->action_index++;
 			} else if (action->kind == ACTION_FLOPPY) {
 				const char* image =
 					strcmp(action->value, "-") == 0 ? NULL : action->value;
-				int result =
-					emulink_attach_floppy(actions->pc->emulink, 0, image);
+				int result = machine_floppy(actions->machine, image, true);
 				if (image && result != 0) {
 					fprintf(stderr, "Cannot insert floppy: %s\n",
 							action->value);
@@ -401,7 +692,7 @@ int actions_run(Actions* actions, uint64_t elapsed) {
 				actions->action_index++;
 			} else {
 				print_screen(actions->screen);
-				print_frame(actions->pc, actions->pixels);
+				print_frame(machine_pc(actions->machine), actions->pixels);
 				if (save_screenshot(action->value, actions->pixels,
 									actions->screen) != 0) {
 					return 2;

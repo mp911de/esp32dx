@@ -1,0 +1,50 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+enum { STORAGE_IO_CHUNK = 16384 };
+
+typedef struct {
+	uint64_t operations;
+	uint64_t bytes;
+	uint32_t largest_io;
+} StorageStats;
+
+typedef struct StorageHold StorageHold;
+
+typedef enum {
+	STORAGE_CARD_READY,
+	STORAGE_CARD_ABSENT,
+	STORAGE_CARD_UNREADABLE
+} StorageCard;
+
+int storage_init(const char* path);
+int storage_device_start(void);
+const char* storage_root(void);
+bool storage_public_path(const char* path);
+bool storage_same_path(const char* a, const char* b);
+const char* storage_status(void);
+bool storage_available(void);
+StorageCard storage_card(uint64_t* total_bytes, uint64_t* free_bytes);
+int storage_retry(void);
+bool storage_active(char* name, size_t capacity);
+int storage_choose(const char* name);
+void storage_unavailable(const char* problem);
+void storage_lock(void);
+void storage_unlock(void);
+StorageStats storage_stats(void);
+bool storage_accessed(void);
+StorageHold* storage_hold(const char* path);
+StorageHold* storage_reserve(const char* path);
+FILE* storage_open_reserved(StorageHold* owner, const char* mode);
+int storage_publish(StorageHold* owner, const char* stage, const char* backup,
+					bool* replaced);
+int storage_restore(StorageHold* owner, const char* stage, const char* backup,
+					bool replaced);
+void storage_release(StorageHold* hold);
+
+void* storage_startup_checkpoint(void);
+void storage_startup_rollback(void* checkpoint);

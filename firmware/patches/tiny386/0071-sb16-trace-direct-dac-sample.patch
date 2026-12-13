@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 22:00:00 +0100
+Subject: [PATCH] sb16: trace the direct DAC sample write
+
+The sound trace records command 10h when its command byte arrives. The
+output level changes one port write later, on the sample byte. A check
+that knows only the command time cannot name the output frame of the
+change. Report the sample write as its own event at the moment the
+level is handed to the host. The sound probe checks each level on the
+frame of that write.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -431,6 +431,7 @@
+ 
+ static void direct_dac(SB16State *s)
+ {
++    SOUND_EVENT("dac", s->port + 0x0c, s->args[0], 0, 0);
+     if (s->dac_write)
+         s->dac_write(s->dac_opaque, (s->args[0] - 128) * 256);
+ }

@@ -26,9 +26,9 @@ overwrite it:
 - REQUEST SENSE reports that sense data, also while the change is
   still pending, and clears it.
 - Any other command clears unit attention sense data, key and ASC.
-- TEST UNIT READY no longer reports MEDIUM NOT PRESENT once. That
-  report came after the unit attention had been cleared and fired on
-  whichever TEST UNIT READY came next, however late.
+- TEST UNIT READY checks for a full CD sector just like READ CAPACITY.
+  An empty drive reports NOT READY / MEDIUM NOT PRESENT after the
+  pending unit attention.
 
 QEMU reports NOT READY / MEDIUM NOT PRESENT once and then UNIT
 ATTENTION once. That sequence was tried here: UDVD2 turns the NOT
@@ -46,14 +46,10 @@ after a change:
   INQUIRY good, TEST UNIT READY CHECK, REQUEST SENSE 06/28
   two changes, TEST UNIT READY CHECK, REQUEST SENSE 06/28,
   TEST UNIT READY good
-Gate: check-cdrom.sh
+Gate: check-exchange.sh
 
 ---
- ide.c | 32 ++++++++++++++++++++------------
- 1 file changed, 20 insertions(+), 12 deletions(-)
-
 diff --git a/ide.c b/ide.c
-index 2f5423e6acb0..42c83d9032fd 100644
 --- a/ide.c
 +++ b/ide.c
 @@ -1211,23 +1211,26 @@ static void ide_atapi_cmd(IDEState *s)
@@ -62,9 +58,6 @@ index 2f5423e6acb0..42c83d9032fd 100644
  #endif
 -    /* If there's a UNIT_ATTENTION condition pending, only
 -       REQUEST_SENSE and INQUIRY commands are allowed to complete. */
-+    /* A media change fails the first command other than REQUEST_SENSE
-+       and INQUIRY with UNIT_ATTENTION once. The sense data lasts until
-+       the next command, and REQUEST_SENSE reports it. */
      if (s->sense_key == SENSE_UNIT_ATTENTION &&
 +        s->io_buffer[0] != GPCMD_REQUEST_SENSE) {
 +        s->sense_key = SENSE_NONE;
@@ -88,7 +81,10 @@ index 2f5423e6acb0..42c83d9032fd 100644
 -            ide_atapi_cmd_error(s, SENSE_NOT_READY,
 -                                ASC_MEDIUM_NOT_PRESENT);
 -        }
-+        ide_atapi_cmd_ok(s);
++        if (s->bs->get_sector_count(s->bs) < 4)
++            ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
++        else
++            ide_atapi_cmd_ok(s);
          break;
      case GPCMD_MODE_SENSE_6:
      case GPCMD_MODE_SENSE_10:

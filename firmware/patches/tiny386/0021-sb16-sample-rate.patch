@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 10:30:00 +0100
+Subject: [PATCH] sb16: latch the sample rate when command 40 completes
+
+A driver changing speed while playing gets no new samples until
+the next DMA start. command sets freq to -1 and complete only saves
+the time constant. dma_cmd8 and dma_cmd later round the division,
+which can also move an interrupt one sample earlier.
+
+Compute the rate in complete when the argument arrives. Use integer
+division as in DOSBox-X sblaster.cpp:2180-2186 and 86Box
+snd_sb_dsp.c:1820-1830. Keep the programmed rate separate from the
+legacy stereo frame rate. Reset both together.
+
+The probe changes 8000 Hz to time constant 160 during playback.
+The formula in Creative Hardware Programming Guide, command 40h,
+yields 10416 Hz after truncation. For a 10417-byte block, TC must
+be clear after 100 callbacks of 441 frames at 44100 Hz and set
+after callback 101.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -97,7 +97,7 @@
+     int block_size;
+     int fifo;
+     int freq;
+-    int time_const;
++    int sample_rate;
+     int speaker;
+     int needed_bytes;
+     int cmd;
+@@ -189,14 +189,14 @@
+ #if 0
+ static void log_dsp (SB16State *dsp)
+ {
+-    ldebug ("%s:%s:%d:%s:dmasize=%d:freq=%d:const=%d:speaker=%d\n",
++    ldebug ("%s:%s:%d:%s:dmasize=%d:freq=%d:rate=%d:speaker=%d\n",
+             dsp->fmt_stereo ? "Stereo" : "Mono",
+             dsp->fmt_signed ? "Signed" : "Unsigned",
+             dsp->fmt_bits,
+             dsp->dma_auto ? "Auto" : "Single",
+             dsp->block_size,
+             dsp->freq,
+-            dsp->time_const,
++            dsp->sample_rate,
+             dsp->speaker);
+ }
+ #endif
+@@ -254,14 +254,7 @@
+     s->fmt_bits = 8;
+     s->fmt_signed = 0;
+     s->fmt_stereo = (s->mixer_regs[0x0e] & 2) != 0;
+-    if (-1 == s->time_const) {
+-        if (s->freq <= 0)
+-            s->freq = 11025;
+-    }
+-    else {
+-        int tmp = (256 - s->time_const);
+-        s->freq = (1000000 + (tmp / 2)) / tmp;
+-    }
++    s->freq = s->sample_rate > 0 ? s->sample_rate : 11025;
+ 
+     if (dma_len != -1) {
+         s->block_size = dma_len << s->fmt_stereo;
+@@ -316,16 +309,7 @@
+         break;
+     }
+ 
+-    if (-1 != s->time_const) {
+-#if 1
+-        int tmp = 256 - s->time_const;
+-        s->freq = (1000000 + (tmp / 2)) / tmp;
+-#else
+-        /* s->freq = 1000000 / ((255 - s->time_const) << s->fmt_stereo); */
+-        s->freq = 1000000 / ((255 - s->time_const));
+-#endif
+-        s->time_const = -1;
+-    }
++    s->freq = s->sample_rate;
+ 
+     s->block_size = dma_len + 1;
+     s->block_size <<= (s->fmt_bits == 16);
+@@ -470,20 +454,14 @@
+             break;
+ 
+         case 0x40:
+-            s->freq = -1;
+-            s->time_const = -1;
+             s->needed_bytes = 1;
+             break;
+ 
+         case 0x41:
+-            s->freq = -1;
+-            s->time_const = -1;
+             s->needed_bytes = 2;
+             break;
+ 
+         case 0x42:
+-            s->freq = -1;
+-            s->time_const = -1;
+             s->needed_bytes = 2;
+             goto warn;
+ 
+@@ -771,8 +749,8 @@
+             break;
+ 
+         case 0x40:
+-            s->time_const = dsp_get_data (s);
+-            ldebug ("set time const %d\n", s->time_const);
++            s->sample_rate = 1000000 / (256 - dsp_get_data (s));
++            s->freq = s->sample_rate >> s->fmt_stereo;
+             break;
+ 
+         case 0x41:
+@@ -784,7 +762,7 @@
+              * and FT2 sets output freq with this (go figure).  Compare:
+              * http://homepages.cae.wisc.edu/~brodskye/sb16doc/sb16doc.html#SamplingRate
+              */
+-            s->freq = dsp_get_hilo (s);
++            s->freq = s->sample_rate = dsp_get_hilo (s);
+             ldebug ("set freq %d\n", s->freq);
+             break;
+ 
+@@ -879,7 +857,7 @@
+ 
+ static void legacy_reset (SB16State *s)
+ {
+-    s->freq = 11025;
++    s->freq = s->sample_rate = 11025;
+     s->fmt_signed = 0;
+     s->fmt_bits = 8;
+     s->fmt_stereo = 0;
+@@ -1582,6 +1560,7 @@
+     memset(s, 0, sizeof(SB16State));
+     s->voice = s;
+ 
++    s->sample_rate = 11025;
+     s->ver = 0x0405;
+     s->port = port;
+     s->irq = irq;

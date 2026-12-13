@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 14:00:00 +0100
+Subject: [PATCH] pc: derive ISA waits and equipment at boot
+
+Allocation precedes the choice of processor and clock. A later boot
+could therefore pay 42 wait clocks instead of 10 at 16 MHz. Use the
+allocated RAM size and selected processor when preparing the BIOS.
+Check instruction clocks, PIT periods and CMOS on consecutive boots.
+
+Gate: check-timing.sh
+---
+diff --git a/misc.h b/misc.h
+--- a/misc.h
++++ b/misc.h
+@@ -12,7 +12,8 @@
+ void CaptureKeyboardInput();
+ 
+ typedef struct CMOS CMOS;
+-CMOS *cmos_init(long mem_size, int irq, void *pic, void (*set_irq)(void *pic, int irq, int level), GuestClock *clock);
++void cmos_memory(CMOS *c, long mem_size);
++CMOS *cmos_init(int irq, void *pic, void (*set_irq)(void *pic, int irq, int level), GuestClock *clock);
+ uint8_t cmos_ioport_read(CMOS *cmos, int addr);
+ void cmos_ioport_write(CMOS *cmos, int addr, uint8_t val);
+ 
+diff --git a/misc.c b/misc.c
+--- a/misc.c
++++ b/misc.c
+@@ -140,7 +140,7 @@
+ 
+ static void cmos_interrupt(void *opaque);
+ 
+-CMOS *cmos_init(long mem_size, int irq, void *pic, void (*set_irq)(void *pic, int irq, int level), GuestClock *clock)
++CMOS *cmos_init(int irq, void *pic, void (*set_irq)(void *pic, int irq, int level), GuestClock *clock)
+ {
+ 	CMOS *c = malloc(sizeof(CMOS));
+ 	memset(c, 0, sizeof(CMOS));
+@@ -154,6 +154,11 @@
+ 	c->data[11] = 0x02;
+ 	c->data[12] = 0x00;
+ 	c->data[13] = 0x80;
++	return c;
++}
++
++void cmos_memory(CMOS *c, long mem_size)
++{
+ 	if (mem_size >= 1024 * 1024) {
+ 		long extended_kb = (mem_size - 1024 * 1024) >> 10;
+ 		if (extended_kb > 65535)
+@@ -170,7 +175,6 @@
+ 			c->data[0x30] = mem_size >> 10;
+ 		}
+ 	}
+-	return c;
+ }
+ 
+ static void u8250_update_interrupts(U8250 *uart)
+diff --git a/pc.h b/pc.h
+--- a/pc.h
++++ b/pc.h
+@@ -113,8 +113,6 @@
+ 	int width;
+ 	int height;
+ 	int cpu_gen;
+-	uint64_t clock_hz;
+-	int fpu;
+ 	int enable_serial;
+ 	int vga_force_8dm;
+ 	void (*retrace)(void *);
+@@ -131,6 +129,7 @@
+ 
+ int parse_conf_ini(void* user, const char* section,
+ 		   const char* name, const char* value);
++void pc_boot(PC *pc, uint64_t hz, int fpu, int fill_cmos);
+ void load_bios_and_reset(PC *pc);
+ 
+ #endif /* PC_H */
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -817,8 +817,6 @@
+ 	pcmalloc_init(mem + 0xa0020, 0xc0000 - 0xa0020);
+ 	pc->cpu = cpu_new(conf->cpu_gen, mem, conf->mem_size, &cb);
+ 	clock->counter = cpui386_cycle_counter(pc->cpu);
+-	if (conf->fpu)
+-		cpu_enable_fpu(pc->cpu);
+ #if defined(USE_AMD64)
+ 	if (conf->cpuid_vendor) {
+ #if defined(USE_CPUABS)
+@@ -851,11 +849,7 @@
+ 
+ 	pc->pit = i8254_init(0, pc->pic, set_irq, clock);
+ 	pc->serial = u8250_init(4, pc->pic, set_irq);
+-	pc->cmos = cmos_init(conf->mem_size, 8, pc->pic, set_irq, clock);
+-	/* the equipment byte's bit 1: a maths coprocessor, which the BIOS then
+-	   puts in the equipment word (seabios/patch) */
+-	if (conf->fpu && conf->fill_cmos)
+-		cmos_set(pc->cmos, 0x14, 0x02);
++	pc->cmos = cmos_init(8, pc->pic, set_irq, clock);
+ 	pc->ide = ide_allocate(14, pc->pic, set_irq);
+ 	pc->ide2 = ide_allocate(15, pc->pic, set_irq);
+ 	const char **disks = conf->disks;
+@@ -878,9 +872,6 @@
+ 		}
+ 	}
+ 
+-	if (conf->fill_cmos)
+-		ide_fill_cmos(pc->ide, pc->cmos, cmos_set);
+-
+ 	int piix3_devfn;
+ 	pc->i440fx = i440fx_init(&pc->pcibus, &piix3_devfn);
+ 	pc->pci_ide = piix3_ide_init(pc->pcibus, piix3_devfn + 1);
+@@ -888,10 +879,6 @@
+ 	pc->phys_mem = mem;
+ 	pc->phys_mem_size = conf->mem_size;
+ 
+-	pc->isa_byte = isa_wait(conf->clock_hz, 6);
+-	pc->isa_word = isa_wait(conf->clock_hz, 3);
+-	pc->isa_two_bytes = isa_wait(conf->clock_hz, 12);
+-	pc->isa_four_bytes = isa_wait(conf->clock_hz, 24);
+ 	cb->io = pc;
+ 	cb->io_wait = pc_io_wait;
+ 	cb->io_read8 = pc_io_read;
+@@ -999,6 +986,23 @@
+ 			d2[i] = res;
+ 		}
+ 	}
++}
++
++void pc_boot(PC *pc, uint64_t hz, int fpu, int fill_cmos)
++{
++	pc->isa_byte = isa_wait(hz, 6);
++	pc->isa_word = isa_wait(hz, 3);
++	pc->isa_two_bytes = isa_wait(hz, 12);
++	pc->isa_four_bytes = isa_wait(hz, 24);
++	cpui386_remove_fpu(pc->cpu);
++	if (fpu)
++		cpu_enable_fpu(pc->cpu);
++	cmos_memory(pc->cmos, pc->phys_mem_size);
++	if (fill_cmos) {
++		cmos_set(pc->cmos, 0x14, fpu ? 2 : 0);
++		ide_fill_cmos(pc->ide, pc->cmos, cmos_set);
++	}
++	load_bios_and_reset(pc);
+ }
+ 
+ void load_bios_and_reset(PC *pc)
+@@ -1117,8 +1121,6 @@
+ 	} else if (SEC("cpu")) {
+ 		if (NAME("gen")) {
+ 			conf->cpu_gen = atoi(value);
+-		} else if (NAME("fpu")) {
+-			conf->fpu = atoi(value);
+ 		} else if (NAME("cpuid_vendor")) {
+ 			conf->cpuid_vendor = strdup(value);
+ 		}

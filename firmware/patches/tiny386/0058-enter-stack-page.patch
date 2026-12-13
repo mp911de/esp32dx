@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 20:45:00 +0100
+Subject: [PATCH] i386: check write access at the final ENTER stack pointer
+
+A successful push does not guarantee that the last local byte is
+writable. Check the masked final SP against SS (Intel 230985-003
+p.17-63) and probe a byte for writing before committing BP and SP.
+The fast decoders can use their write TLB even under paging.
+
+This stopgap checks only ENTER's final stack pointer. The general
+segment limit check in segcheck (disabled at i386.c:768) supersedes
+the local limit check once restored. Keep the final write probe.
+Check an unpaged expand-down #SS(0) and POST 1A's paged #PF on
+both cores.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -3401,17 +3401,23 @@
+ 
+ #define RET() RETw(0, limm, 0)
+ 
++static inline bool enter_stack_ok(CPUI386 *cpu, uword offset)
++{
++	if (!(cpu->cr0 & 1) || (cpu->flags & VM)) return true;
++	const struct I386Segment *ss = &cpu->seg[SEG_SS];
++	return (ss->flags & 4) ? offset > ss->limit : offset <= ss->limit;
++}
++
+ static bool enter_helper(CPUI386 *cpu, bool opsz16, uword sp_mask,
+ 			 int level, int allocsz)
+ {
+-	assert(level != 0);
+ 	int width = opsz16 ? 2 : 4;
+ 	uword sp = lreg32(4);
+ 	uword frame = ((sp - width) & sp_mask) | (sp & ~sp_mask);
+ 	uword bp = lreg32(5);
+ 	for (int i = 0; i <= level; i++) {
+ 		OptAddr slot;
+-		uword value = i == level ? frame : bp;
++		uword value = i && i == level ? frame : bp;
+ 		if (i && i < level) {
+ 			TRY(translate(cpu, &slot, 1, SEG_SS, (bp - i * width) & sp_mask, width, cpu->cpl));
+ 			value = opsz16 ? laddr16(&slot) : laddr32(&slot);
+@@ -3424,7 +3430,11 @@
+ 			saddr32(&slot, value);
+ 		}
+ 	}
+-	set_sp(sp - allocsz, sp_mask);
++	uword final_sp = (sp - allocsz) & sp_mask;
++	if (!enter_stack_ok(cpu, final_sp)) THROW(EX_SS, 0);
++	OptAddr last;
++	TRY(translate8(cpu, &last, 2, SEG_SS, final_sp));
++	set_sp(final_sp, sp_mask);
+ 	if (opsz16) {
+ 		sreg16(5, frame);
+ 	} else {
+@@ -3434,24 +3444,7 @@
+ }
+ 
+ #define ENTER(i16, i8, l16, s16, l8, s8) \
+-	OptAddr meml1; \
+-	int level = l8(i8) % 32; \
+-	if (level == 0) { \
+-	uword sp = lreg32(4); \
+-	if (opsz16) { \
+-		TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask)); \
+-		set_sp(sp - 2 - l16(i16), sp_mask); \
+-		saddr16(&meml1, lreg16(5)); \
+-		sreg16(5, (sp - 2) & sp_mask); \
+-	} else { \
+-		TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask)); \
+-		set_sp(sp - 4 - l16(i16), sp_mask); \
+-		saddr32(&meml1, lreg32(5)); \
+-		sreg32(5, (sp - 4) & sp_mask); \
+-	} \
+-	} else { \
+-		TRY(enter_helper(cpu, opsz16, sp_mask, level, l16(i16))); \
+-	}
++	TRY(enter_helper(cpu, opsz16, sp_mask, l8(i8) % 32, l16(i16)));
+ 
+ #define LEAVE() \
+ 	uword sp = lreg32(5); \
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -462,6 +462,9 @@
+ 	u16 size = *(u16a *) pc;
+ 	if (pc[2] & 31) goto slow;
+ 	pc += 3;
++	int delta = -(opsz16 ? 2 : 4) - size;
++	if (!enter_stack_ok(cpu, (REGi(4) + delta) & sp_mask)) goto slow;
++	u8 *last; STACK_PTR(last, delta, 1, 1);
+ 	if (opsz16) {
+ 		u8 *s; STACK_PTR(s, -2, 2, 1);
+ 		uword sp = REGi(4);
+diff --git a/fast/fast_pd_ops.h b/fast/fast_pd_ops.h
+--- a/fast/fast_pd_ops.h
++++ b/fast/fast_pd_ops.h
+@@ -233,9 +233,17 @@
+ pd_mov_ms: { PD_BEGIN; PD_MEM(p, 2, 1); fs16(p, cpu->seg[pu->r].sel); PD_NEXT; }
+ pd_lesw: { PD_BEGIN; PD_MEM(p, 4, 0); u16 _off = fm16(p), _sel = fm16(p + 2); PD_LOAD_SEG(pu->i, _sel); sreg16(pu->r, _off); PD_NEXT; }
+ pd_lesd: { PD_BEGIN; PD_MEM(p, 6, 0); u32 _off = fm32(p); u16 _sel = fm16(p + 4); PD_LOAD_SEG(pu->i, _sel); sreg32(pu->r, _off); PD_NEXT; }
+-pd_enterw: { PD_BEGIN; PD_STACK(s, -2, 2, 1); uword _sp = REGi(4); set_sp(_sp - 2 - (u16) pu->i, sp_mask);
++pd_enterw: { PD_BEGIN; PD_STACK(s, -2, 2, 1);
++	int delta = -2 - (u16) pu->i;
++	if (!enter_stack_ok(cpu, (REGi(4) + delta) & sp_mask)) goto pd_slow;
++	PD_STACK(last, delta, 1, 1);
++	uword _sp = REGi(4); set_sp(_sp + delta, sp_mask);
+ 	fs16(s, lreg16(5)); sreg16(5, (_sp - 2) & sp_mask); PD_NEXT; }
+-pd_enterd: { PD_BEGIN; PD_STACK(s, -4, 4, 1); uword _sp = REGi(4); set_sp(_sp - 4 - (u16) pu->i, sp_mask);
++pd_enterd: { PD_BEGIN; PD_STACK(s, -4, 4, 1);
++	int delta = -4 - (u16) pu->i;
++	if (!enter_stack_ok(cpu, (REGi(4) + delta) & sp_mask)) goto pd_slow;
++	PD_STACK(last, delta, 1, 1);
++	uword _sp = REGi(4); set_sp(_sp + delta, sp_mask);
+ 	fs32(s, lreg32(5)); sreg32(5, (_sp - 4) & sp_mask); PD_NEXT; }
+ pd_pushaw: { PD_BEGIN; PD_STACK(s, -16, 16, 1); uword _sp = REGi(4);
+ 	for (int i = 0; i < 8; i++) fs16(s + 14 - 2 * i, i == 4 ? _sp : lreg16(i));

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 22:00:00 +0100
+Subject: [PATCH] Accept a set accessed bit in a present directory entry
+
+src/tests/paging_p.asm:457-458 requires the accessed bit of the page
+directory entry clear in every page fault. Intel 231630-011 section
+4.5.5, p. 55: "If P = 1 on the Page Directory Entry indicating that
+the page table is in memory, then the Intel386 DX will read the
+appropriate Page Table Entry and set the Access bit." A 386 DX sets
+the bit before the present bit of the table entry decides. Intel SDM
+325462-090, vol. 3A, p. 7-46, leaves the accessed flags after a
+protection violation model-specific.
+
+Require the clear bit only when the directory entry is not present.
+Verify POST 0x11 on both cores.
+
+Gate: check-cpu.sh
+---
+diff --git a/src/tests/paging_p.asm b/src/tests/paging_p.asm
+--- a/src/tests/paging_p.asm
++++ b/src/tests/paging_p.asm
+@@ -454,8 +454,11 @@
+ 	jne   error
+ 	; check the PDE flags
+ 	call  getPDE
++	test  eax, PTE_PRESENT
++	jnz   .pde_present
+ 	test  eax, PTE_ACCESSED ; PDE's A bit should be 0
+ 	jnz   error
++.pde_present:
+ 	; check the PTE flags
+ 	mov   eax, TESTPAGE_LIN
+ 	call  getPTE

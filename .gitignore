@@ -1,3 +1,6 @@
 firmware/build/
+claude-win311/build/
 software/
+storage/
+!firmware/components/storage/
 managed_components/

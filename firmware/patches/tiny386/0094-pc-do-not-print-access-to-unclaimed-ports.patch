@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 13 Dec 2026 13:40:00 +0100
+Subject: [PATCH] pc: do not print access to unclaimed ports
+
+A PC has many I/O ports that no device claims. A read returns the
+floating bus and a write is lost. The core printed one line to the
+error stream for each such word or dword read and for each write. A
+BIOS start writes hundreds of them, and on the Device every line goes
+out over the serial line of the Debug console.
+
+Drop the lines. The sound trace still records the access as a "port"
+event for the Gates that count unsupported requests.
+
+Gate: check-machine.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -357,7 +357,6 @@
+ 		return adlib_read(pc->adlib, addr);
+ 	default:
+ 		SOUND_EVENT("port", addr, 0, 0, 1);
+-		fprintf(stderr, "inw 0x%x <= 0x%x\n", addr, 0xffff);
+ 		return 0xffff;
+ 	}
+ }
+@@ -386,7 +385,6 @@
+ 		return val;
+ 	default:
+ 		SOUND_EVENT("port", addr, 0, 0, 1);
+-		fprintf(stderr, "ind 0x%x <= 0x%x\n", addr, 0xffffffff);
+ 	}
+ 	return 0xffffffff;
+ }
+@@ -571,7 +569,6 @@
+ 		return;
+ 	default:
+ 		SOUND_EVENT("port", addr, 0, 0, 1);
+-		fprintf(stderr, "out 0x%x => 0x%x\n", val, addr);
+ 		return;
+ 	}
+ }
+@@ -609,7 +606,6 @@
+ 		return;
+ 	default:
+ 		SOUND_EVENT("port", addr, 0, 0, 1);
+-		fprintf(stderr, "outw 0x%x => 0x%x\n", val, addr);
+ 		return;
+ 	}
+ }
+@@ -638,7 +634,6 @@
+ 		return;
+ 	default:
+ 		SOUND_EVENT("port", addr, 0, 0, 1);
+-		fprintf(stderr, "outd 0x%x => 0x%x\n", val, addr);
+ 		return;
+ 	}
+ }

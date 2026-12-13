@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 21:23:00 +0100
+Subject: [PATCH] Compare only the machine status word in the TS handler
+
+src/protected_tssinth.asm:104 compares all of CR0, including PG,
+with SMSW EAX. Intel 230985-003 p. 17-169 specifies a word and
+231630-011 section 2.3.6 limits SMSW to the low 16 bits. Intel
+SDM 325462-090US (February 2026), vol. 2B, SMSW, Description,
+p. 4-658 leaves the upper half undefined outside 64-bit mode.
+
+Keep the register form and compare every defined bit against MOV
+from CR0. Verify POST 22 with paging enabled on both cores.
+
+Gate: check-cpu.sh
+---
+diff --git a/src/protected_tssinth.asm b/src/protected_tssinth.asm
+--- a/src/protected_tssinth.asm
++++ b/src/protected_tssinth.asm
+@@ -101,7 +101,7 @@
+ 	push ebx
+ 	smsw eax ;Load CR0, alternative way
+ 	mov ebx, cr0 ;Load CR0, normal way
+-	cmp ebx, eax ;CR0 loaded correctly?
++	cmp bx, ax
+ 	jne errorCPLn ;Error out if not.
+ 	mov eax, [esp+4] ;Requested EAX restored.
+ 	shl eax, 3 ;Move tested bit to bit 3 (TS)

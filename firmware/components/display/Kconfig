@@ -1,0 +1,11 @@
+menu "esp386dx display"
+
+config ESP386_DISPLAY_ALTERNATE_PANEL
+	bool "Use the experimental Touch Display 2 driver with GPL panel tables"
+	default n
+
+config ESP386_DISPLAY_FPS
+	bool "Show the frame rate on the output"
+	default n
+
+endmenu

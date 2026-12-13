@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 10:30:00 +0100
+Subject: [PATCH] sb16: keep unused read status bits high
+
+A driver that compares the entire DSP read status gets 00h or 80h.
+sb16_dsp_read synthesizes only the ready flag and drives the other
+seven bits low. Creative Hardware Programming Guide, Read-Buffer
+Status, defines bit 7. Both DOSBox-X sblaster.cpp:3238-3241 and
+86Box snd_sb_dsp.c:2695-2700 leave the other bits high.
+
+Return FFh with data waiting and 7Fh when empty. The probe checks
+FFh after reset, consumes AAh, checks 7Fh, then reads FFh again
+before taking the two version bytes, 04h and 05h.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -1035,7 +1035,7 @@
+         break;
+ 
+     case 0x0e:                  /* data available status | irq 8 ack */
+-        retval = (!s->out_data_len || s->highspeed) ? 0 : 0x80;
++        retval = (!s->out_data_len || s->highspeed) ? 0x7f : 0xff;
+         if (s->mixer_regs[0x82] & 1) {
+             ack = 1;
+             s->mixer_regs[0x82] &= ~1;

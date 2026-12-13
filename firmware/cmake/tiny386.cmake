@@ -3,3 +3,4 @@ set(TINY386_DEVICE_SOURCES fpu.c pc.c ini.c misc.c pci.c i8259.c i8254.c i8257.c
 set(TINY386_FAST_SOURCE fast/fast.c)
 set(TINY386_INTERPRETER_SOURCE i386.c)
 set(TINY386_FEATURES I386_ENABLE_FPU USE_FMOPL)
+set(TINY386_CORE_DEFINITIONS abort=machine_core_abort)

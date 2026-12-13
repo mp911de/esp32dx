@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 21:00:00 +0100
+Subject: [PATCH] pc: share BIOS loading between power-on and reset
+
+Root cause: load_bios_and_reset couples ROM loading to a plain CPU
+reset. Power-on must also select the board's memory timing, while a
+keyboard reset must keep that timing. Factor out the ROM and kernel
+load so each entry point can perform its own reset.
+
+The machine Gate boots the selected image through the BIOS.
+
+Gate: check-machine.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -1005,7 +1005,7 @@
+ 	load_bios_and_reset(pc);
+ }
+ 
+-void load_bios_and_reset(PC *pc)
++static void load_bios(PC *pc)
+ {
+ 	uword hole_start = 0xc0000, hole_end = 0x100000;
+ 	if (pc->bios && pc->bios[0])
+@@ -1035,9 +1035,13 @@
+ 		cpu_set_gpr(pc->cpu, 3, initrd_size);
+ 		cpu_set_gpr(pc->cpu, 1, cmdline_addr);
+ 		cpu_set_gpr(pc->cpu, 2, kernel_size);
+-	} else {
+-		cpu_reset(pc->cpu);
+-	}
++	}
++}
++
++void load_bios_and_reset(PC *pc)
++{
++	cpu_reset(pc->cpu);
++	load_bios(pc);
+ }
+ 
+ static long parse_mem_size(const char *value)

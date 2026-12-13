@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3612" height="1040" viewBox="0 0 1806 520">
+<title>Wiring between UEXT1 of the Device, an Olimex ESP32-P4-PC, and UEXT1 of the Radio module, an Olimex ESP32-POE-ISO</title>
+<style>
+text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font-weight:700}
+.t{font-size:15px;fill:#fff;text-anchor:middle}
+.tt{font-size:15px;fill:#2f3437;text-anchor:middle}
+.n{font-size:11px;fill:#3b2c08;text-anchor:middle}
+.h{font-size:22px;fill:#2f3437;text-anchor:middle}
+.sub{font-size:13px;fill:#7b878d;text-anchor:middle}
+.l{fill:none;stroke:#9aa5ab;stroke-width:1.4}
+.pad{fill:#e2b34a;stroke:#b98a25;stroke-width:1.2}
+.pin{fill:#7a564a}.pwr{fill:#e5484d}.gnd{fill:#2f3437}.sdio{fill:#a24bbf}.sys{fill:#7890a0}
+.to{fill:#fff;stroke:#2f3437;stroke-width:1.6}
+</style>
+<rect width="100%" height="100%" fill="#fff"/>
+<text class="h" x="454.7" y="62">P4 UEXT1</text>
+<text class="sub" x="454.7" y="84">Olimex ESP32-P4-PC Rev D</text>
+<text class="h" x="1351.2" y="62">Radio module UEXT1</text>
+<text class="sub" x="1351.2" y="84">Olimex ESP32-POE-ISO Rev M</text>
+<rect x="408.6" y="131.5" width="92.2" height="192.4" rx="6" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
+<g id="P4-1"><title>P4 pin 1: 3V3, RADIO 1</title>
+<path class="l" d="M422.7,151.5 H97.0"/>
+<rect class="pad" x="422.7" y="138.5" width="26" height="26" rx="3"/>
+<text class="n" x="435.7" y="155.5">1</text>
+<rect class="pwr" x="289.0" y="137.5" width="112" height="28" rx="5"/><text class="t" x="345.0" y="156.5">3V3</text>
+<rect class="to" x="41.0" y="137.5" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="156.5">RADIO 1</text>
+</g>
+<g id="P4-2"><title>P4 pin 2: GND, RADIO 2</title>
+<path class="l" d="M486.7,151.5 H812.5"/>
+<circle class="pad" cx="473.7" cy="151.5" r="13"/>
+<text class="n" x="473.7" y="155.5">2</text>
+<rect class="gnd" x="508.5" y="137.5" width="112" height="28" rx="5"/><text class="t" x="564.5" y="156.5">GND</text>
+<rect class="to" x="756.5" y="137.5" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="156.5">RADIO 2</text>
+</g>
+<g id="P4-3"><title>P4 pin 3: not connected</title>
+<circle class="pad" cx="435.7" cy="189.6" r="13"/>
+<text class="n" x="435.7" y="193.6">3</text>
+</g>
+<g id="P4-4"><title>P4 pin 4: GPIO38, SDIO D1, RADIO 3</title>
+<path class="l" d="M486.7,189.6 H812.5"/>
+<circle class="pad" cx="473.7" cy="189.6" r="13"/>
+<text class="n" x="473.7" y="193.6">4</text>
+<rect class="pin" x="508.5" y="175.6" width="112" height="28" rx="5"/><text class="t" x="564.5" y="194.6">GPIO38</text>
+<rect class="sdio" x="632.5" y="175.6" width="112" height="28" rx="5"/><text class="t" x="688.5" y="194.6">SDIO D1</text>
+<rect class="to" x="756.5" y="175.6" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="194.6">RADIO 3</text>
+</g>
+<g id="P4-5"><title>P4 pin 5: not connected</title>
+<circle class="pad" cx="435.7" cy="227.7" r="13"/>
+<text class="n" x="435.7" y="231.7">5</text>
+</g>
+<g id="P4-6"><title>P4 pin 6: not connected</title>
+<circle class="pad" cx="473.7" cy="227.7" r="13"/>
+<text class="n" x="473.7" y="231.7">6</text>
+</g>
+<g id="P4-7"><title>P4 pin 7: GPIO54, SDIO CMD, RADIO 7</title>
+<path class="l" d="M422.7,265.8 H97.0"/>
+<circle class="pad" cx="435.7" cy="265.8" r="13"/>
+<text class="n" x="435.7" y="269.8">7</text>
+<rect class="pin" x="289.0" y="251.8" width="112" height="28" rx="5"/><text class="t" x="345.0" y="270.8">GPIO54</text>
+<rect class="sdio" x="165.0" y="251.8" width="112" height="28" rx="5"/><text class="t" x="221.0" y="270.8">SDIO CMD</text>
+<rect class="to" x="41.0" y="251.8" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="270.8">RADIO 7</text>
+</g>
+<g id="P4-8"><title>P4 pin 8: GPIO53, SDIO D0, RADIO 8</title>
+<path class="l" d="M486.7,265.8 H812.5"/>
+<circle class="pad" cx="473.7" cy="265.8" r="13"/>
+<text class="n" x="473.7" y="269.8">8</text>
+<rect class="pin" x="508.5" y="251.8" width="112" height="28" rx="5"/><text class="t" x="564.5" y="270.8">GPIO53</text>
+<rect class="sdio" x="632.5" y="251.8" width="112" height="28" rx="5"/><text class="t" x="688.5" y="270.8">SDIO D0</text>
+<rect class="to" x="756.5" y="251.8" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="270.8">RADIO 8</text>
+</g>
+<g id="P4-9"><title>P4 pin 9: GPIO4, SDIO CLK, RADIO 9</title>
+<path class="l" d="M422.7,303.9 H97.0"/>
+<circle class="pad" cx="435.7" cy="303.9" r="13"/>
+<text class="n" x="435.7" y="307.9">9</text>
+<rect class="pin" x="289.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="345.0" y="308.9">GPIO4</text>
+<rect class="sdio" x="165.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="221.0" y="308.9">SDIO CLK</text>
+<rect class="to" x="41.0" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="308.9">RADIO 9</text>
+</g>
+<g id="P4-10"><title>P4 pin 10: GPIO5, RESET, RADIO 10</title>
+<path class="l" d="M486.7,303.9 H812.5"/>
+<circle class="pad" cx="473.7" cy="303.9" r="13"/>
+<text class="n" x="473.7" y="307.9">10</text>
+<rect class="pin" x="508.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="564.5" y="308.9">GPIO5</text>
+<rect class="sys" x="632.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="688.5" y="308.9">RESET</text>
+<rect class="to" x="756.5" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="308.9">RADIO 10</text>
+</g>
+<rect x="1305.1" y="131.5" width="92.2" height="192.4" rx="6" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
+<g id="Radio-1"><title>Radio pin 1: 3V3, P4 1</title>
+<path class="l" d="M1319.2,151.5 H993.5"/>
+<rect class="pad" x="1319.2" y="138.5" width="26" height="26" rx="3"/>
+<text class="n" x="1332.2" y="155.5">1</text>
+<rect class="pwr" x="1185.5" y="137.5" width="112" height="28" rx="5"/><text class="t" x="1241.5" y="156.5">3V3</text>
+<rect class="to" x="937.5" y="137.5" width="112" height="28" rx="5"/><text class="tt" x="993.5" y="156.5">P4 1</text>
+</g>
+<g id="Radio-2"><title>Radio pin 2: GND, P4 2</title>
+<path class="l" d="M1383.2,151.5 H1709.0"/>
+<circle class="pad" cx="1370.2" cy="151.5" r="13"/>
+<text class="n" x="1370.2" y="155.5">2</text>
+<rect class="gnd" x="1405.0" y="137.5" width="112" height="28" rx="5"/><text class="t" x="1461.0" y="156.5">GND</text>
+<rect class="to" x="1653.0" y="137.5" width="112" height="28" rx="5"/><text class="tt" x="1709.0" y="156.5">P4 2</text>
+</g>
+<g id="Radio-3"><title>Radio pin 3: GPIO4, SDIO D1, P4 4</title>
+<path class="l" d="M1319.2,189.6 H993.5"/>
+<circle class="pad" cx="1332.2" cy="189.6" r="13"/>
+<text class="n" x="1332.2" y="193.6">3</text>
+<rect class="pin" x="1185.5" y="175.6" width="112" height="28" rx="5"/><text class="t" x="1241.5" y="194.6">GPIO4</text>
+<rect class="sdio" x="1061.5" y="175.6" width="112" height="28" rx="5"/><text class="t" x="1117.5" y="194.6">SDIO D1</text>
+<rect class="to" x="937.5" y="175.6" width="112" height="28" rx="5"/><text class="tt" x="993.5" y="194.6">P4 4</text>
+</g>
+<g id="Radio-4"><title>Radio pin 4: not connected</title>
+<circle class="pad" cx="1370.2" cy="189.6" r="13"/>
+<text class="n" x="1370.2" y="193.6">4</text>
+</g>
+<g id="Radio-5"><title>Radio pin 5: not connected</title>
+<circle class="pad" cx="1332.2" cy="227.7" r="13"/>
+<text class="n" x="1332.2" y="231.7">5</text>
+</g>
+<g id="Radio-6"><title>Radio pin 6: not connected</title>
+<circle class="pad" cx="1370.2" cy="227.7" r="13"/>
+<text class="n" x="1370.2" y="231.7">6</text>
+</g>
+<g id="Radio-7"><title>Radio pin 7: GPIO15, SDIO CMD, P4 7</title>
+<path class="l" d="M1319.2,265.8 H993.5"/>
+<circle class="pad" cx="1332.2" cy="265.8" r="13"/>
+<text class="n" x="1332.2" y="269.8">7</text>
+<rect class="pin" x="1185.5" y="251.8" width="112" height="28" rx="5"/><text class="t" x="1241.5" y="270.8">GPIO15</text>
+<rect class="sdio" x="1061.5" y="251.8" width="112" height="28" rx="5"/><text class="t" x="1117.5" y="270.8">SDIO CMD</text>
+<rect class="to" x="937.5" y="251.8" width="112" height="28" rx="5"/><text class="tt" x="993.5" y="270.8">P4 7</text>
+</g>
+<g id="Radio-8"><title>Radio pin 8: GPIO2, SDIO D0, P4 8</title>
+<path class="l" d="M1383.2,265.8 H1709.0"/>
+<circle class="pad" cx="1370.2" cy="265.8" r="13"/>
+<text class="n" x="1370.2" y="269.8">8</text>
+<rect class="pin" x="1405.0" y="251.8" width="112" height="28" rx="5"/><text class="t" x="1461.0" y="270.8">GPIO2</text>
+<rect class="sdio" x="1529.0" y="251.8" width="112" height="28" rx="5"/><text class="t" x="1585.0" y="270.8">SDIO D0</text>
+<rect class="to" x="1653.0" y="251.8" width="112" height="28" rx="5"/><text class="tt" x="1709.0" y="270.8">P4 8</text>
+</g>
+<g id="Radio-9"><title>Radio pin 9: GPIO14, SDIO CLK, P4 9</title>
+<path class="l" d="M1319.2,303.9 H993.5"/>
+<circle class="pad" cx="1332.2" cy="303.9" r="13"/>
+<text class="n" x="1332.2" y="307.9">9</text>
+<rect class="pin" x="1185.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="1241.5" y="308.9">GPIO14</text>
+<rect class="sdio" x="1061.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="1117.5" y="308.9">SDIO CLK</text>
+<rect class="to" x="937.5" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="993.5" y="308.9">P4 9</text>
+</g>
+<g id="Radio-10"><title>Radio pin 10: GPIO5, RESET, P4 10</title>
+<path class="l" d="M1383.2,303.9 H1709.0"/>
+<circle class="pad" cx="1370.2" cy="303.9" r="13"/>
+<text class="n" x="1370.2" y="307.9">10</text>
+<rect class="pin" x="1405.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="1461.0" y="308.9">GPIO5</text>
+<rect class="sys" x="1529.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="1585.0" y="308.9">RESET</text>
+<rect class="to" x="1653.0" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="1709.0" y="308.9">P4 10</text>
+</g>
+<rect class="pwr" x="537.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="593.0" y="405.0">POWER</text>
+<rect class="gnd" x="661.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="717.0" y="405.0">GND</text>
+<rect class="pin" x="785.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="841.0" y="405.0">PIN NAME</text>
+<rect class="sdio" x="909.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="965.0" y="405.0">SDIO</text>
+<rect class="sys" x="1033.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="1089.0" y="405.0">SYSTEM</text>
+<rect class="to" x="1157.0" y="386.0" width="112" height="28" rx="5"/><text class="tt" x="1213.0" y="405.0">WIRE TO</text>
+<text x="903.0" y="452" text-anchor="middle" font-size="13" fill="#7b878d">Pins 3 and 4 cross. P4 pin 4 goes to Radio module pin 3. A straight UEXT ribbon cable puts SDIO D1 on the wrong pin.</text>
+<text x="903.0" y="474" text-anchor="middle" font-size="13" fill="#7b878d">The P4 powers the Radio module through pin 1, so the USB cable of the Radio module stays unplugged.</text>
+</svg>

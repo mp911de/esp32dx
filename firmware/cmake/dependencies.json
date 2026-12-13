@@ -3,7 +3,7 @@
 		"url": "https://codeload.github.com/hchunhui/tiny386/tar.gz/d74b3a708d84f8598ad92615762168eeb56cd6cc",
 		"file": "tiny386-d74b3a708d84f8598ad92615762168eeb56cd6cc.tar.gz",
 		"sha256": "c5ca020fe2f346ba60c5dbc742fcacd70c3468d64b4957b7f3fa769a12ae289e",
-		"license": "BSD-3-Clause"
+		"license": "BSD-3-Clause (fmopl.c: LGPL-2.1-or-later)"
 	},
 	"seabios": {
 		"url": "https://www.seabios.org/downloads/seabios-1.17.0.tar.gz",
@@ -33,78 +33,162 @@
 		"local": "../../software/msdos-6.22-de",
 		"file": "Disk01.img",
 		"sha256": "c26713538be824bce64ae132d8b32d4566278303dd4f988bd92e63b18c6afb60",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["alleycat", "sokoban", "maniac", "monkey", "windows", "dos", "exchange", "input", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"msdos_disk2": {
 		"local": "../../software/msdos-6.22-de",
 		"file": "Disk02.img",
 		"sha256": "4fc3fd26adfd90b227725296a1817ed4f22961e510309710e67d021843e88451",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["alleycat", "sokoban", "maniac", "monkey", "windows", "dos", "exchange", "input", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"msdos_disk3": {
 		"local": "../../software/msdos-6.22-de",
 		"file": "Disk03.img",
 		"sha256": "54e64219667acf5f6bcefcb6bcc72cf3b14068e738c7a02e2ed3a7a6047c7fda",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["alleycat", "sokoban", "maniac", "monkey", "windows", "dos", "exchange", "input", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
+	},
+	"winnet_tcp32b": {
+		"local": "../../software/TCP-IP-32",
+		"file": "TCP32B.EXE",
+		"sha256": "50c4a4b5230725ce2693038b132777160d6de61891c834546747afae1cc78631",
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["baseline", "winnet", "claude", "bad-states", "device"]
 	},
 	"alleycat": {
 		"local": "../../software/alleycat",
 		"file": "cat.exe",
 		"sha256": "4979c8867826e08881d1d4bec95c95d6bc1ac70fd21050ccdb4f733a50d7bfdd",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["alleycat", "display", "bad-states", "device"]
+	},
+	"sokoban": {
+		"local": "../../software",
+		"file": "sokoban",
+		"sha256": "2853f91e478a8868ebb650505d7f09537dd4697a222cb37e8f3d40561e5f59dd",
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["sokoban", "device"]
+	},
+	"maniac": {
+		"local": "../../software",
+		"file": "maniac",
+		"sha256": "26e738888aff43a6bca114d180354374a157fe3b8b95efe738f376af88868a89",
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["maniac"]
+	},
+	"monkey": {
+		"local": "../../software",
+		"file": "monkey",
+		"sha256": "e492e2f9fc0303c896eb9b4879ce9e92cf08c9a784f4a80dc45f136068969c6b",
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["monkey"]
+	},
+	"xwing": {
+		"local": "../../software",
+		"file": "xwing",
+		"sha256": "bbfb55be358fed2ac35d210f59e6ac1905ac219266b699a0b1cc251f517c7d60",
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["xwing"]
 	},
 	"mswfw_disk1": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk1.img",
 		"sha256": "ce6dfc78fbc9fec9c1c0c6081de904bf0183d44d1b644c1a25de637059670cbc",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk2": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk2.img",
 		"sha256": "7565906198082ecc6442facc4a8a88f8dd8757e3a6c91bc32a137d694a5a89a9",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk3": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk3.img",
 		"sha256": "9fff32854aee7e8a622a1a334fe43cd3007f6617d6be48fba66b8a28588bdb5d",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk4": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk4.img",
 		"sha256": "b2fd2dd31aab7d66c52b691c852247ba7e6c2e1a8f3a12d0b8ba7f9421c515f5",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk5": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk5.img",
 		"sha256": "f1e40f8fa6038ece683f564717246a44b784a56f8caba051531cd96f4b2204e8",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk6": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk6.img",
 		"sha256": "e88420e9369734ae478be549ebf97d03a4933f3ab29d40895699c6a85405b361",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk7": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk7.img",
 		"sha256": "a383aa47a8774b29327240e730847eaa4cb2abf117fd21aef111908d797e7eef",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk8": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk8.img",
 		"sha256": "6ce0c5813cb8856161e29f51cb1725dbe8bd41e497617102c3377ed6f2c2cb75",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
 	"mswfw_disk9": {
 		"local": "../../software/mswfw-3.11-de",
 		"file": "mswfw_3.11_de_disk9.img",
 		"sha256": "2a4c9aeaf26e50e86508eae640306231476dc4a4dc8fd4e2f3d6ced0f17d1a95",
-		"license": "Proprietary, owner-supplied media, no redistribution"
+		"license": "Proprietary, owner-supplied media, no redistribution",
+		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
+	},
+	"miniz": {
+		"url": "https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip",
+		"file": "miniz-3.1.2.zip",
+		"sha256": "f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a",
+		"license": "MIT"
+	},
+	"net_crynwr": {
+		"url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.4/net/crynwr.zip",
+		"file": "crynwr.zip",
+		"sha256": "b5761639a1bf4ad4fa93bfa4643ca62ae46d08412c78d45ae1b5e10d91d0b9c8",
+		"license": "GPL-1.0-only (NE2000.COM, source included; other archive drivers have separate terms)"
+	},
+	"net_mtcp": {
+		"url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.4/net/mtcp.zip",
+		"file": "mtcp.zip",
+		"sha256": "087ae50048004a8fd23f26f3e3a1bac7985107d1912e9244cf5ec0488432aedc",
+		"license": "GPL-3.0-or-later (source included)"
+	},
+	"tinyusb": {
+		"url": "https://codeload.github.com/hathach/tinyusb/tar.gz/4bd61795cb7782ef3b1bf9636aa69d09120ae059",
+		"file": "tinyusb-4bd61795cb7782ef3b1bf9636aa69d09120ae059.tar.gz",
+		"sha256": "890e46e9cb871fd6b0b7a2a43b1d25b59ff090cbca64c3ad76ea2214c8f92abb",
+		"license": "MIT"
+	},
+	"esp_hosted": {
+		"url": "https://components-file.espressif.com/components/espressif/esp_hosted/3.1.0/espressif__esp_hosted-v3.1.0.zip",
+		"file": "espressif__esp_hosted-v3.1.0.zip",
+		"sha256": "6879c4babc9c1b8888dec9a019c497980f660395950cbb0a342f95d1cbc591f0",
+		"license": "Apache-2.0"
+	},
+	"openwatcom": {
+		"url": "https://github.com/open-watcom/open-watcom-v2/releases/download/2026-12-05-Build/ow-snapshot.tar.xz",
+		"file": "ow-snapshot-2026-12-05.tar.xz",
+		"sha256": "04dad87fb4193e697cdfb6ad3a32c92c8ea58ae1e4aa2dddddfedd52b25753d5",
+		"license": "Sybase Open Watcom Public License 1.0"
 	}
 }

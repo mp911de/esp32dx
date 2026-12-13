@@ -6,12 +6,13 @@ This folder is the maintained source for verifying what a user of the emulator s
 
 - Launch has run as `SKILL.md` describes, and `drive.sh doctor` prints no `FAIL` line.
 - `dos/msdos622.img` and `windows/wfw311.img` show as `ok` in the Doctor for every recipe that names the base `dos` or `windows`.
-- Each recipe uses a run name that does not exist yet under `firmware/build/verify`.
+- A run name can be used once. When a recipe's name exists under `firmware/build/verify`, add an ending such as `-2` to the name and to every path in the recipe that holds it.
+- A recipe with `drive.sh mac` needs the Mac process. The Doctor says whether it is built and current.
 - `B` holds the absolute path of the native build: `B="$PWD/firmware/build/native"`, set at the repository root.
 
 ## Driving conventions
 
-- Run every recipe from the repository root through `.claude/skills/verify-esp386dx/drive.sh run`.
+- Run every recipe from the repository root through `.claude/skills/verify-esp386dx/drive.sh run` or `drive.sh mac`.
 - Treat every command as literal. Keep quoted text, `$'...'` strings and timings unchanged.
 - Each recipe starts from a fresh copy of its base image. Nothing carries over from another run.
 - In a text mode, trigger on screen text with `--after` or `--after-line`. In a graphics mode there is no text screen, so trigger with `--at-ms`.
@@ -21,7 +22,7 @@ This folder is the maintained source for verifying what a user of the emulator s
 ## Proof and skip reporting
 
 - A recipe is proven when `drive.sh` prints `verify-NAME passed` and every assertion listed in the recipe holds.
-- Text proof is a line in a `*.ppm.txt` file or in `guest.log`.
+- Text proof is a line in a `*.ppm.txt` file or in `guest.log`. For a `drive.sh mac` run it is a line in a file the recipe saved from the Service interface.
 - Graphics proof is a frame that matches its pinned hash. The recipes give the `shasum` command.
 - Sound proof is the `Speaker:` line and the recorded WAV.
 - Record the run name and the `Proof:` path with every result.
@@ -44,10 +45,23 @@ Keep implementation details out of the map.
 - [MS-DOS](./ms-dos.md) covers booting MS-DOS 6.22 from the hard disk, commands, the German keyboard and memory.
 - [Windows](./windows.md) covers starting Windows for Workgroups 3.11, the mouse and the Datei menu.
 - [Alley Cat](./alley-cat.md) covers starting the game, CGA graphics, keys and PC speaker sound.
-- [Media change](./media-change.md) covers changing a floppy and a CD-ROM while the Guest runs.
+- [Soko-Ban](./soko-ban.md) covers starting the game, the lobby, level 1 and pushing a crate.
+- [Media change](./media-change.md) covers changing and taking out a floppy and a CD-ROM while the Guest runs.
+- [Guest network](./guest-network.md) covers the DHCP lease and the ping to 1.1.1.1 from Windows.
+- [Pre-boot screen](./pre-boot-screen.md) covers the countdown, the choice of Processor and Clock and the start of the Guest.
+- [Service interface](./service-interface.md) covers the status, the screen, keys, files and the Guest reset over HTTP.
 
 ## Not mapped yet
 
-- Soko-Ban, because the owner has not supplied it.
-- The Guest network and the ping from Windows, because the native build has no packet backend.
-- Everything on the Device: display, USB input, storage, Wi-Fi setup and the Service interface.
+Each of these has a Gate under `firmware/tools`. Run the Gate.
+
+- Maniac Mansion: `check-maniac.sh`.
+- Monkey Island: `check-monkey.sh`.
+- The chat program on Windows 3.11: `check-claude.sh`.
+- Sound Blaster and AdLib sound: `check-sound.sh`. It runs test programs of its own, not the front end.
+- Video modes and the placement on the panel and on HDMI: `check-display.sh`.
+- The Exchange disc under MS-DOS: `check-exchange.sh`.
+- The Disk image view: `check-diskview.sh` and `check-desktop.sh`.
+- The pages of the Virtual console in a browser, with the Wi-Fi setup and the File explorer: `check-service.sh`, `check-desktop.sh` and `check-startup.sh`. They need Chrome.
+
+Only the Device can show these: the panel and HDMI, real USB and Bluetooth devices, the Wi-Fi radio, the Ethernet socket, the SD card and the user LED.

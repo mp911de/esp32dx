@@ -70,7 +70,7 @@ When upstream code has to change, the change is a patch file.
 * One patch per concern. A second concern is a second file, never a longer patch.
 * The file name carries the order and the concern: `0001-<what-it-fixes>.patch`. The build applies the patches in that order to a fresh copy of the archive, for the firmware and for the native Mac build alike.
 * A patch is in the mail format of `git format-patch`. Its message says what is wrong upstream, why, and how the fix was verified. It can be sent upstream as it is.
-* Each patch has a Gate that fails without it.
+* Each patch names the Gate that verifies what the patch gives.
 * Every patch is meant to go upstream. When upstream has it, the pin moves forward and the patch is deleted.
 * A patch that no longer applies after a pin change fails the build. It is rebased or dropped, never applied loosely.
 

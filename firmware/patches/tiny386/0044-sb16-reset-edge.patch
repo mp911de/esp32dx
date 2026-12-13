@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 18:00:00 +0100
+Subject: [PATCH] sb16: reset the DSP on the falling edge of bit zero
+
+Comparing entire reset bytes misses edges with high bits set.
+Track bit zero alone and release the IRQ without pulsing it when
+reset stops auto-init DMA.
+
+The sound-card reset row expects AA after 81 then 80. The
+sound-stress auto-init reset checks that no interrupt fires.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -104,7 +104,7 @@
+     int highspeed;
+     int can_write;
+ 
+-    int v2x6;
++    int reset_asserted;
+ 
+     uint8_t csp_regs[256];
+     uint8_t csp_reg83[4];
+@@ -711,11 +711,6 @@
+ static void reset (SB16State *s)
+ {
+     s->set_irq(s->pic, s->irq, 0);
+-    if (s->dma_auto) {
+-        s->set_irq(s->pic, s->irq, 1);
+-        s->set_irq(s->pic, s->irq, 0);
+-    }
+-
+     timer_del(&s->aux_ts);
+     s->mixer_regs[0x82] = 0;
+     s->dma_auto = 0;
+@@ -725,7 +720,6 @@
+     s->block_size = -1;
+     s->nzero = 0;
+     s->highspeed = 0;
+-    s->v2x6 = 0;
+     s->cmd = -1;
+ 
+     s->e2_valadd = 0xaa;
+@@ -748,37 +742,9 @@
+     ldebug ("write %#x <- %#x\n", nport, val);
+     switch (iport) {
+     case 0x06:
+-        switch (val) {
+-        case 0x00:
+-            if (s->v2x6 == 1) {
+-                reset (s);
+-            }
+-            s->v2x6 = 0;
+-            break;
+-
+-        case 0x01:
+-        case 0x03:              /* FreeBSD kludge */
+-            s->v2x6 = 1;
+-            break;
+-
+-        case 0xc6:
+-            s->v2x6 = 0;        /* Prince of Persia, csp.sys, diagnose.exe */
+-            break;
+-
+-        case 0xb8:              /* Panic */
+-            reset (s);
+-            break;
+-
+-        case 0x39:
+-            dsp_out_data (s, 0x38);
+-            reset (s);
+-            s->v2x6 = 0x39;
+-            break;
+-
+-        default:
+-            s->v2x6 = val;
+-            break;
+-        }
++        if (s->reset_asserted && !(val & 1))
++            reset(s);
++        s->reset_asserted = val & 1;
+         break;
+ 
+     case 0x0c:

@@ -2,13 +2,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "pc.h"
-#include "platform.h"
+#include "machine.h"
 
 typedef struct {
 	FILE* text;
 	int post;
 } Monitor;
+
+typedef struct {
+	CPUI386* cpu;
+	int steps;
+} Slice;
+
+static void run(void* argument) {
+	Slice* slice = argument;
+	cpui386_step(slice->cpu, slice->steps);
+}
 
 static u8 read8(void* opaque, int port) {
 	(void)opaque;
@@ -68,12 +77,13 @@ int main(int argc, char** argv) {
 	callbacks->io_write16 = write16;
 	callbacks->io_write32 = write32;
 	int halted = 0;
+	int stopped = 0;
 	int trace_post = argc == 4 ? (int)strtol(argv[3], NULL, 0) : -1;
 	CPUI386_State history[32];
 	unsigned int recorded = 0;
-	int work = 0;
-	while (guest_time_us() < 60000000) {
-		long previous = cpui386_get_cycle(cpu);
+	const long* cycles = cpui386_cycle_counter(cpu);
+	while (*cycles < 600000000) {
+		long previous = *cycles;
 		int steps = trace_post >= 0 ? 1 : 10240;
 		if (trace_post >= 0 && monitor.post == trace_post) {
 			cpui386_get_state(cpu, &history[recorded++ % 32]);
@@ -88,13 +98,12 @@ int main(int argc, char** argv) {
 				}
 			}
 		}
-		cpui386_step(cpu, steps);
-		work += steps;
-		if (work >= 10240) {
-			guest_clock_step();
-			work -= 10240;
+		Slice slice = {cpu, steps};
+		if (machine_guard(run, &slice)) {
+			stopped = 1;
+			break;
 		}
-		if (cpui386_get_cycle(cpu) == previous) {
+		if (*cycles == previous) {
 			halted = 1;
 			break;
 		}
@@ -108,16 +117,20 @@ int main(int argc, char** argv) {
 	}
 	CPUI386_State state;
 	cpui386_get_state(cpu, &state);
+	if (stopped) {
+		printf("STOP CPU core abort cs=0x%04X ip=0x%08X\n", state.seg[1],
+			   state.ip);
+	}
 	printf(
 		"FINAL post=0x%02X halted=%d cs=0x%04X ip=0x%08X exception=%d "
 		"guest_us=%llu\n",
 		monitor.post, halted, state.seg[1], state.ip, cpui386_get_excno(cpu),
-		(unsigned long long)guest_time_us());
+		(unsigned long long)*cycles / 10);
 	if (fclose(monitor.text) != 0) {
 		perror(argv[2]);
 		return 2;
 	}
 	cpui386_delete(cpu);
 	free(memory);
-	return halted ? 0 : 1;
+	return stopped ? 3 : halted ? 0 : 1;
 }

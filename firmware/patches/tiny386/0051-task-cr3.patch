@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 16:00:00 +0100
+Subject: [PATCH] i386: retain translations when tasks share CR3
+
+An unconditional flush discards cached translations on a switch
+within one address space. Intel 230985-003 page 5-22 specifies a
+flush when the incoming CR3 differs.
+
+Verify with test386 POST 22 on both CPU cores.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -4670,8 +4670,11 @@
+ 	}
+ 	if (wide) {
+ 		TRY(translate_laddr(cpu, &mem, 1, tr.base + 0x1c, 4, 0));
+-		cpu->cr3 = load32(cpu, &mem);
+-		tlb_clear(cpu);
++		uword cr3 = load32(cpu, &mem);
++		if (cpu->cr3 != cr3) {
++			cpu->cr3 = cr3;
++			tlb_clear(cpu);
++		}
+ 	} else {
+ 		cpu->seg[SEG_FS] = cpu->seg[SEG_GS] = (struct I386Segment){ 0 };
+ 	}

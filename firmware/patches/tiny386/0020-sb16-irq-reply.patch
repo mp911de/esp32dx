@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 10:30:00 +0100
+Subject: [PATCH] sb16: interrupt requests do not enqueue a DSP response
+
+Windows requests an 8-bit interrupt ten times during sound replay.
+Each F2h leaves what looks like a reset reply in the DSP. command
+pushes AAh before asserting either software interrupt, so a driver
+that checks status after acknowledgement sees data ready and can
+take a stale byte for the answer to its next command.
+
+Neither DOSBox-X sblaster.cpp:2531-2544 nor 86Box snd_sb_dsp.c:2326-2336
+queues data for F2h or F3h. Remove that reply. The probe checks mixer
+82h for source 1 or 2 and reads 7Fh at 22Eh after each command.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -612,7 +612,6 @@
+ 
+         case 0xf2:
+         case 0xf3:
+-            dsp_out_data (s, 0xaa);
+             s->mixer_regs[0x82] |= (cmd == 0xf2) ? 1 : 2;
+             s->set_irq(s->pic, s->irq, 1);
+             break;

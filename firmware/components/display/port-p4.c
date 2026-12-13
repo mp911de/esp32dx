@@ -1,0 +1,741 @@
+#include <inttypes.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "board-display.h"
+#include "board-i2c.h"
+#include "board-lt8912b.h"
+#include "board-panel.h"
+#include "display.h"
+#include "driver/i2c_master.h"
+#include "driver/ppa.h"
+#include "esp_cache.h"
+#include "esp_clk_tree.h"
+#include "esp_lcd_mipi_dsi.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_ldo_regulator.h"
+#include "esp_log.h"
+#include "esp_private/esp_clk_tree_common.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "overlay.h"
+#include "port-display.h"
+#include "priority.h"
+#include "psram.h"
+#include "soc/hp_sys_clkrst_struct.h"
+#include "soc/mipi_dsi_bridge_struct.h"
+#include "soc/mipi_dsi_host_struct.h"
+
+enum { IDLE_MS = 16, CONVERT_TIMEOUT_MS = 100, PANEL_BACKLIGHT_DUTY = 15 };
+
+static const char* const tag = "display";
+static const DisplayMode hdmi = {.name = "HDMI",
+								 .width = DISPLAY_HDMI_WIDTH,
+								 .height = DISPLAY_HDMI_HEIGHT,
+								 .hfp = DISPLAY_HDMI_HFP,
+								 .hsync = DISPLAY_HDMI_HSYNC,
+								 .hbp = DISPLAY_HDMI_HBP,
+								 .vfp = DISPLAY_HDMI_VFP,
+								 .vsync = DISPLAY_HDMI_VSYNC,
+								 .vbp = DISPLAY_HDMI_VBP,
+								 .clock_hz = DISPLAY_HDMI_CLOCK_HZ,
+								 .lanes = DISPLAY_DSI_LANES,
+								 .lane_mbps = DISPLAY_DSI_LANE_MBPS,
+								 .frames = DISPLAY_PORT_FRAMES,
+								 .rotation = DISPLAY_ROTATION_0};
+static const DisplayMode* mode;
+static const DisplayPanel* attached;
+static DisplaySize output;
+static size_t frame_bytes;
+static size_t claimed_bytes;
+static esp_lcd_panel_handle_t panel;
+static esp_lcd_dsi_bus_handle_t dsi;
+static esp_ldo_channel_handle_t phy_power;
+static i2c_master_bus_handle_t i2c;
+static bool own_apll;
+static ppa_client_handle_t converter;
+static uint16_t* frames[DISPLAY_PORT_FRAMES];
+static Picture* source;
+static SemaphoreHandle_t frame_done;
+static SemaphoreHandle_t published;
+static SemaphoreHandle_t converted;
+static bool converting;
+static TaskHandle_t display_task;
+static _Atomic uint32_t dma_frames;
+static _Atomic uint32_t presented;
+static _Atomic uint32_t render_time_us;
+
+static bool IRAM_ATTR frame_complete(esp_lcd_panel_handle_t completed_panel,
+									 esp_lcd_dpi_panel_event_data_t* event,
+									 void* context) {
+	(void)completed_panel;
+	(void)event;
+	(void)context;
+	atomic_fetch_add(&dma_frames, 1);
+	BaseType_t wake = pdFALSE;
+	xSemaphoreGiveFromISR(frame_done, &wake);
+	return wake == pdTRUE;
+}
+
+static void picture_published(void* context) {
+	(void)context;
+	xSemaphoreGive(published);
+}
+
+static bool IRAM_ATTR conversion_done(ppa_client_handle_t client,
+									  ppa_event_data_t* event, void* context) {
+	(void)client;
+	(void)event;
+	(void)context;
+	BaseType_t wake = pdFALSE;
+	xSemaphoreGiveFromISR(converted, &wake);
+	return wake == pdTRUE;
+}
+
+static bool conversion_finished(TickType_t wait) {
+	if (converting && xSemaphoreTake(converted, wait) == pdTRUE) {
+		converting = false;
+	}
+	return !converting;
+}
+
+static ppa_srm_rotation_angle_t ppa_angle(DisplayRotation rotation) {
+	return rotation == DISPLAY_ROTATION_90    ? PPA_SRM_ROTATION_ANGLE_270
+		   : rotation == DISPLAY_ROTATION_270 ? PPA_SRM_ROTATION_ANGLE_90
+											  : PPA_SRM_ROTATION_ANGLE_0;
+}
+
+static esp_err_t convert_native(const DisplayPlacement* placement,
+								const uint32_t* rows, unsigned int left,
+								size_t stride, uint16_t* frame) {
+	if (!display_clear_bars_rgb565(placement, frame, output.width)) {
+		return ESP_ERR_INVALID_SIZE;
+	}
+	esp_err_t result =
+		esp_cache_msync(frame, frame_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+	if (result != ESP_OK) {
+		return result;
+	}
+	const ppa_srm_oper_config_t operation = {
+		.in = {.buffer = rows,
+			   .pic_w = (uint32_t)stride,
+			   .pic_h = placement->picture.height,
+			   .block_w = placement->picture.width,
+			   .block_h = placement->picture.height,
+			   .block_offset_x = left,
+			   .srm_cm = PPA_SRM_COLOR_MODE_ARGB8888},
+		.out = {.buffer = frame,
+				.buffer_size = frame_bytes,
+				.pic_w = output.width,
+				.pic_h = output.height,
+				.block_offset_x = placement->x,
+				.block_offset_y = placement->y,
+				.srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+		.rotation_angle = ppa_angle(placement->rotation),
+		.scale_x = (float)placement->sixteenths / 16.0F,
+		.scale_y = (float)placement->sixteenths / 16.0F,
+		.mode = PPA_TRANS_MODE_NON_BLOCKING};
+	result = ppa_do_scale_rotate_mirror(converter, &operation);
+	if (result != ESP_OK) {
+		return result;
+	}
+	converting = true;
+	return conversion_finished(pdMS_TO_TICKS(CONVERT_TIMEOUT_MS))
+			   ? ESP_OK
+			   : ESP_ERR_TIMEOUT;
+}
+
+static esp_err_t check_converter(void) {
+	uint32_t* rows = (uint32_t*)frames[0];
+	const size_t stride = source->stride;
+	const bool turned = mode->rotation != DISPLAY_ROTATION_0;
+	const unsigned int across = turned ? output.height : output.width;
+	const unsigned int down = turned ? output.width : output.height;
+	unsigned int height_room =
+		(unsigned int)(frame_bytes / sizeof(*rows) / stride);
+	height_room = height_room < down ? height_room : down;
+	const unsigned int width_room =
+		stride < across ? (unsigned int)stride : across;
+	const DisplaySize sizes[] = {{720, 400},
+								 {width_room < 800 ? width_room : 800,
+								  height_room < 600 ? height_room : 600},
+								 {width_room, height_room}};
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		DisplayPlacement placement;
+		if (sizes[i].width > stride || sizes[i].height > height_room ||
+			!display_place(sizes[i], output, mode->rotation, &placement)) {
+			return ESP_ERR_INVALID_SIZE;
+		}
+		if (placement.sixteenths != 16) {
+			continue;
+		}
+		const unsigned int left = (unsigned int)(stride - sizes[i].width) / 2;
+		for (unsigned int y = 0; y < sizes[i].height; y++) {
+			for (unsigned int x = 0; x < sizes[i].width; x++) {
+				rows[(size_t)y * stride + left + x] =
+					UINT32_C(0xff000000) | ((x & 255U) << 16) |
+					((y & 255U) << 8) | ((x + y) & 255U);
+			}
+		}
+		esp_err_t result =
+			convert_native(&placement, rows, left, stride, frames[1]);
+		if (result != ESP_OK) {
+			return result;
+		}
+		unsigned int mismatches = 0;
+		for (unsigned int y = 0; y < output.height; y++) {
+			for (unsigned int x = 0; x < output.width; x++) {
+				const bool inside = x >= placement.x && y >= placement.y &&
+									x < placement.x + placement.width &&
+									y < placement.y + placement.height;
+				const unsigned int dx = x - placement.x;
+				const unsigned int dy = y - placement.y;
+				unsigned int px = dx;
+				unsigned int py = dy;
+				if (placement.rotation == DISPLAY_ROTATION_90) {
+					px = dy;
+					py = placement.picture.height - 1U - dx;
+				} else if (placement.rotation == DISPLAY_ROTATION_270) {
+					px = placement.picture.width - 1U - dy;
+					py = dx;
+				}
+				const uint16_t expected =
+					inside
+						? display_rgb565(rows[(size_t)py * stride + left + px])
+						: 0;
+				const uint16_t actual = frames[1][(size_t)y * output.width + x];
+				if (actual != expected) {
+					ESP_LOGE(tag,
+							 "PPA reference parity failed %ux%u at %u,%u: "
+							 "expected %04x from %u,%u, got %04x",
+							 sizes[i].width, sizes[i].height, x, y, expected,
+							 px, py, actual);
+					if (++mismatches >= 6) {
+						return ESP_ERR_INVALID_CRC;
+					}
+				}
+			}
+		}
+		if (mismatches != 0) {
+			return ESP_ERR_INVALID_CRC;
+		}
+		ESP_LOGI(tag, "PPA reference parity passed %ux%u", sizes[i].width,
+				 sizes[i].height);
+	}
+	for (unsigned int i = 0; i < mode->frames; i++) {
+		memset(frames[i], 0, frame_bytes);
+		esp_err_t result = esp_cache_msync(frames[i], frame_bytes,
+										   ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+		if (result != ESP_OK) {
+			return result;
+		}
+	}
+	return ESP_OK;
+}
+
+static esp_err_t render(const PictureView* view,
+						const DisplayPlacement* placement, uint16_t* frame) {
+	const unsigned int left =
+		(unsigned int)((size_t)(view->pixels - source->canvas) % view->stride);
+	return convert_native(placement, view->pixels - left, left, view->stride,
+						  frame);
+}
+
+static void run(void* context) {
+	(void)context;
+	unsigned int front = 0;
+	uint32_t rendered = 0;
+	uint32_t shown = 0;
+	uint32_t reusable = 0;
+	bool paused = false;
+	while (true) {
+		if (!conversion_finished(pdMS_TO_TICKS(IDLE_MS))) {
+			continue;
+		}
+		if (paused) {
+			ESP_LOGI(tag, "%s resumed: the late PPA conversion finished.",
+					 mode->name);
+			paused = false;
+		}
+		PictureView view;
+		if (!picture_read_begin(source, &view)) {
+			xSemaphoreTake(published, 1);
+			continue;
+		}
+		DisplayPlacement placement;
+		const DisplayStep step =
+			display_step(&view, shown, output, mode->rotation, &placement);
+		if (step == DISPLAY_KEEP) {
+			picture_read_end(source);
+			display_overlay_kept(frames[front], output, mode->rotation);
+			xSemaphoreTake(published, pdMS_TO_TICKS(IDLE_MS));
+			continue;
+		}
+		unsigned int back = mode->frames == 1 ? 0U : 1U - front;
+		while ((int32_t)(atomic_load(&dma_frames) - reusable) < 0) {
+			xSemaphoreTake(frame_done, portMAX_DELAY);
+		}
+		int64_t started = esp_timer_get_time();
+		esp_err_t result = ESP_OK;
+		if (step == DISPLAY_RENDER) {
+			result = render(&view, &placement, frames[back]);
+			picture_read_end(source);
+		} else {
+			picture_read_end(source);
+			memset(frames[back], 0, frame_bytes);
+			result = esp_cache_msync(frames[back], frame_bytes,
+									 ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+		}
+		if (result == ESP_ERR_TIMEOUT) {
+			ESP_LOGE(tag,
+					 "%s paused: a PPA conversion did not finish within %d "
+					 "ms. The output keeps the last picture until it does.",
+					 mode->name, CONVERT_TIMEOUT_MS);
+			paused = true;
+			continue;
+		}
+		shown = view.number;
+		if (result != ESP_OK) {
+			ESP_LOGE(tag, "Render failed: %s", esp_err_to_name(result));
+			continue;
+		}
+		int64_t render_us = esp_timer_get_time() - started;
+		display_overlay_drawn(frames[back], output, mode->rotation,
+							  (uint32_t)render_us);
+		result = esp_lcd_panel_draw_bitmap(panel, 0, 0, (int)output.width,
+										   (int)output.height, frames[back]);
+		if (result != ESP_OK) {
+			ESP_LOGE(tag, "Present failed: %s", esp_err_to_name(result));
+			continue;
+		}
+		reusable = atomic_load(&dma_frames) + 2U;
+		front = back;
+		rendered++;
+		atomic_store(&presented, rendered);
+		atomic_store(&render_time_us, (uint32_t)render_us);
+		if (rendered % 300U == 0) {
+			ESP_LOGI(tag,
+					 "Frames=%" PRIu32 " render=%" PRId64
+					 "us path=%s free PSRAM=%zu",
+					 rendered, render_us, display_path(step, &placement),
+					 psram_free());
+		}
+	}
+}
+
+static void close_port(void) {
+	if (!conversion_finished(pdMS_TO_TICKS(CONVERT_TIMEOUT_MS))) {
+		ESP_LOGE(tag,
+				 "Display off: a PPA conversion never finished, so its frames "
+				 "and converter stay reserved until the Device restarts.");
+		return;
+	}
+	if (panel) {
+		esp_lcd_panel_del(panel);
+		panel = NULL;
+	}
+	display_panel_close();
+	if (claimed_bytes) {
+		psram_release(PSRAM_HDMI, claimed_bytes);
+		claimed_bytes = 0;
+	}
+	if (converter) {
+		ppa_unregister_client(converter);
+		converter = NULL;
+	}
+	if (dsi) {
+		esp_lcd_del_dsi_bus(dsi);
+		dsi = NULL;
+	}
+	if (own_apll) {
+		esp_clk_tree_enable_src(SOC_MOD_CLK_APLL, false);
+		own_apll = false;
+	}
+	if (phy_power) {
+		esp_ldo_release_channel(phy_power);
+		phy_power = NULL;
+	}
+	display_bridge_close();
+	i2c = NULL;
+	attached = NULL;
+	mode = NULL;
+	if (frame_done) {
+		vSemaphoreDelete(frame_done);
+		frame_done = NULL;
+	}
+	if (published) {
+		if (source) {
+			picture_listen(source, NULL, NULL);
+		}
+		vSemaphoreDelete(published);
+		published = NULL;
+	}
+	if (converted) {
+		vSemaphoreDelete(converted);
+		converted = NULL;
+	}
+	source = NULL;
+}
+
+esp_err_t board_i2c_start(i2c_master_bus_handle_t* shared) {
+	static i2c_master_bus_handle_t bus;
+	if (bus == NULL) {
+		const i2c_master_bus_config_t config = {
+			.i2c_port = DISPLAY_I2C_PORT,
+			.sda_io_num = DISPLAY_I2C_SDA,
+			.scl_io_num = DISPLAY_I2C_SCL,
+			.clk_source = I2C_CLK_SRC_DEFAULT,
+			.glitch_ignore_cnt = 7,
+			.flags.enable_internal_pullup = true};
+		const esp_err_t result = i2c_new_master_bus(&config, &bus);
+		if (result != ESP_OK) {
+			return result;
+		}
+	}
+	*shared = bus;
+	return ESP_OK;
+}
+
+static void log_answers(const char* pins, i2c_master_bus_handle_t bus) {
+	char found[(0x78 - 0x08) * 5 + 1] = "";
+	size_t used = 0;
+	for (uint16_t address = 0x08; address < 0x78; address++) {
+		if (i2c_master_probe(bus, address, 20) == ESP_OK) {
+			used += (size_t)snprintf(found + used, sizeof(found) - used,
+									 " 0x%02x", address);
+		}
+	}
+	ESP_LOGI(tag, "I2C on %s answers at:%s", pins,
+			 used == 0 ? " nothing" : found);
+}
+
+static void log_buses(void) {
+	log_answers("GPIO7/GPIO8", i2c);
+	const i2c_master_bus_config_t config = {
+		.i2c_port = 1,
+		.sda_io_num = 22,
+		.scl_io_num = 23,
+		.clk_source = I2C_CLK_SRC_DEFAULT,
+		.glitch_ignore_cnt = 7,
+		.flags.enable_internal_pullup = true};
+	i2c_master_bus_handle_t second = NULL;
+	const esp_err_t result = i2c_new_master_bus(&config, &second);
+	if (result != ESP_OK) {
+		ESP_LOGI(tag, "I2C on GPIO22/GPIO23 did not start: %s",
+				 esp_err_to_name(result));
+		return;
+	}
+	log_answers("GPIO22/GPIO23", second);
+	(void)i2c_del_master_bus(second);
+}
+
+static esp_err_t choose_output(void) {
+	bool connected = false;
+	esp_err_t result = display_bridge_connected(i2c, &connected);
+	if (result != ESP_OK) {
+		return result;
+	}
+	if (connected) {
+		mode = &hdmi;
+		ESP_LOGI(tag, "Output: HDMI, the bridge reports a monitor");
+		return ESP_OK;
+	}
+	result = display_panel_detect(i2c, &attached);
+	if (result == ESP_ERR_NOT_FOUND) {
+		ESP_LOGI(tag, "No HDMI HPD or panel MCU at startup");
+		return result;
+	}
+	if (result != ESP_OK) {
+		return result;
+	}
+	mode = &attached->mode;
+	ESP_LOGI(tag, "Output: panel, %s", mode->name);
+	return ESP_OK;
+}
+
+static esp_err_t step(const char* name, esp_err_t result) {
+	if (result != ESP_OK) {
+		ESP_LOGE(tag, "%s %s failed: %s", mode ? mode->name : "Display", name,
+				 esp_err_to_name(result));
+	}
+	return result;
+}
+
+static esp_err_t open_port(void) {
+	esp_err_t result = board_i2c_start(&i2c);
+	if (result != ESP_OK) {
+		return result;
+	}
+	log_buses();
+	result = choose_output();
+	if (result != ESP_OK) {
+		return result;
+	}
+	output = (DisplaySize){mode->width, mode->height};
+	frame_bytes = (size_t)mode->width * mode->height * sizeof(uint16_t);
+	ESP_LOGI(tag,
+			 "%s mode %ux%u h %u/%u/%u v %u/%u/%u clock=%" PRIu32
+			 "Hz refresh=%" PRIu32 "mHz lanes=%u lane=%uMbps need=%" PRIu32
+			 "Mbps rotation=%d",
+			 mode->name, mode->width, mode->height, mode->hfp, mode->hsync,
+			 mode->hbp, mode->vfp, mode->vsync, mode->vbp, mode->clock_hz,
+			 display_mode_millihertz(mode), mode->lanes, mode->lane_mbps,
+			 display_mode_lane_need_mbps(mode), (int)mode->rotation);
+	const esp_ldo_channel_config_t power = {.chan_id = DISPLAY_DSI_LDO_CHANNEL,
+											.voltage_mv = DISPLAY_DSI_LDO_MV};
+	result = step("DSI PHY power", esp_ldo_acquire_channel(&power, &phy_power));
+	if (result != ESP_OK) {
+		return result;
+	}
+	uint32_t actual_clock = mode->clock_hz;
+	const bool apll = mode == &hdmi;
+	if (apll) {
+		result = esp_clk_tree_enable_src(SOC_MOD_CLK_APLL, true);
+		if (result != ESP_OK) {
+			return result;
+		}
+		own_apll = true;
+		result = esp_clk_tree_src_set_freq_hz(SOC_MOD_CLK_APLL, mode->clock_hz,
+											  &actual_clock);
+		if (result != ESP_OK) {
+			return result;
+		}
+		if (actual_clock < mode->clock_hz - 1000U ||
+			actual_clock > mode->clock_hz + 1000U) {
+			return ESP_ERR_INVALID_STATE;
+		}
+	}
+	const esp_lcd_dsi_bus_config_t bus = {
+		.bus_id = 0,
+		.num_data_lanes = (uint8_t)mode->lanes,
+		.lane_bit_rate_mbps = (float)mode->lane_mbps,
+		.flags.clock_lane_force_hs = apll};
+	result = step("DSI bus", esp_lcd_new_dsi_bus(&bus, &dsi));
+	if (result != ESP_OK) {
+		return result;
+	}
+	ESP_LOGI(tag, "%s DSI bus up: %u lanes at %u Mbps", mode->name, mode->lanes,
+			 mode->lane_mbps);
+	const size_t bytes = (size_t)mode->frames * frame_bytes;
+	if (!psram_claim(PSRAM_HDMI, bytes)) {
+		ESP_LOGE(tag,
+				 "%s off: its frames need %zu bytes of PSRAM and its budget "
+				 "beside the Guest has %zu left.",
+				 mode->name, bytes, psram_room(PSRAM_HDMI));
+		return ESP_ERR_NO_MEM;
+	}
+	claimed_bytes = bytes;
+	ESP_LOGI(tag, "%s frames claimed: %zu of %zu bytes, free PSRAM=%zu",
+			 mode->name, bytes, (size_t)DISPLAY_PORT_PSRAM_BYTES, psram_free());
+	if (attached) {
+		result = display_panel_init(dsi, attached);
+		if (result != ESP_OK) {
+			return result;
+		}
+	}
+	const esp_lcd_dpi_panel_config_t configuration = {
+		.dpi_clk_src =
+			apll ? MIPI_DSI_DPI_CLK_SRC_APLL : MIPI_DSI_DPI_CLK_SRC_DEFAULT,
+		.dpi_clock_freq_mhz = (float)actual_clock / 1000000.0F,
+		.in_color_format = LCD_COLOR_FMT_RGB565,
+		.out_color_format = LCD_COLOR_FMT_RGB565,
+		.num_fbs = mode->frames,
+		.video_burst_type = apll ? MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES
+								 : MIPI_DSI_VIDEO_BURST_WITH_SYNC_PULSES,
+		.video_timing = {.h_size = mode->width,
+						 .v_size = mode->height,
+						 .hsync_back_porch = mode->hbp,
+						 .hsync_pulse_width = mode->hsync,
+						 .hsync_front_porch = mode->hfp,
+						 .vsync_back_porch = mode->vbp,
+						 .vsync_pulse_width = mode->vsync,
+						 .vsync_front_porch = mode->vfp},
+		.flags.disable_lp = apll};
+	result =
+		step("DPI panel", esp_lcd_new_panel_dpi(dsi, &configuration, &panel));
+	if (result != ESP_OK) {
+		return result;
+	}
+	result = esp_lcd_dpi_panel_get_frame_buffer(
+		panel, mode->frames, (void**)&frames[0], (void**)&frames[1]);
+	if (result != ESP_OK) {
+		return result;
+	}
+	if (mode->frames == 1) {
+		frames[1] = frames[0];
+	}
+	published = xSemaphoreCreateBinary();
+	if (!published) {
+		return ESP_ERR_NO_MEM;
+	}
+	picture_listen(source, picture_published, NULL);
+	frame_done = xSemaphoreCreateBinary();
+	if (!frame_done) {
+		return ESP_ERR_NO_MEM;
+	}
+	converted = xSemaphoreCreateBinary();
+	if (!converted) {
+		return ESP_ERR_NO_MEM;
+	}
+	const ppa_client_config_t ppa = {.oper_type = PPA_OPERATION_SRM};
+	result = ppa_register_client(&ppa, &converter);
+	if (result != ESP_OK) {
+		return result;
+	}
+	const ppa_event_callbacks_t conversion = {.on_trans_done = conversion_done};
+	result = ppa_client_register_event_callbacks(converter, &conversion);
+	if (result != ESP_OK) {
+		return result;
+	}
+	if (mode->frames == 1) {
+		ESP_LOGW(tag,
+				 "%s PPA reference parity skipped: one frame leaves no room "
+				 "for a reference picture",
+				 mode->name);
+		memset(frames[0], 0, frame_bytes);
+		result = esp_cache_msync(frames[0], frame_bytes,
+								 ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+	} else {
+		result = step("PPA check", check_converter());
+	}
+	if (result != ESP_OK) {
+		return result;
+	}
+	const esp_lcd_dpi_panel_event_callbacks_t callbacks = {
+		.on_frame_buf_complete = frame_complete};
+	result =
+		esp_lcd_dpi_panel_register_event_callbacks(panel, &callbacks, NULL);
+	if (result != ESP_OK) {
+		return result;
+	}
+	if (!attached) {
+		result = display_bridge_init(i2c);
+		if (result != ESP_OK) {
+			return result;
+		}
+	}
+	result = step("DPI start", esp_lcd_panel_init(panel));
+	if (result != ESP_OK) {
+		return result;
+	}
+	ESP_LOGI(tag, "%s DPI started", mode->name);
+	if (attached) {
+		result = display_panel_on();
+		if (result == ESP_OK) {
+			result = display_panel_backlight(PANEL_BACKLIGHT_DUTY);
+		}
+		if (result != ESP_OK) {
+			return result;
+		}
+	}
+	if (xTaskCreatePinnedToCore(run, "display", 4096, NULL, PRIORITY_DISPLAY,
+								&display_task, CORE_DEVICES) != pdPASS) {
+		return ESP_ERR_NO_MEM;
+	}
+	ESP_LOGI(tag,
+			 "%s %ux%u clock=%" PRIu32 "Hz lanes=%u refresh=%" PRIu32
+			 "mHz Guest<=30Hz frames=%zu bytes "
+			 "free PSRAM=%zu",
+			 mode->name, mode->width, mode->height, actual_clock, mode->lanes,
+			 display_mode_millihertz(mode), bytes, psram_free());
+	return ESP_OK;
+}
+
+const char* display_port_name(void) { return mode ? mode->name : "none"; }
+
+DisplaySize display_port_size(void) { return output; }
+
+esp_err_t display_port_start(Picture* picture) {
+	if (display_task || !picture) {
+		return ESP_ERR_INVALID_STATE;
+	}
+	source = picture;
+	esp_err_t result = open_port();
+	if (result != ESP_OK) {
+		ESP_LOGE(tag, "Display start failed: %s, free PSRAM=%zu",
+				 esp_err_to_name(result), psram_free());
+		close_port();
+	}
+	return result;
+}
+
+size_t display_port_health(char* text, size_t capacity) {
+	unsigned int lowest = UINT_MAX;
+	unsigned int highest = 0;
+	const uint32_t before = atomic_load(&dma_frames);
+	for (int i = 0; i < 10; i++) {
+		const unsigned int depth =
+			MIPI_DSI_BRIDGE.fifo_flow_status.raw_buf_depth;
+		lowest = depth < lowest ? depth : lowest;
+		highest = depth > highest ? depth : highest;
+		vTaskDelay(pdMS_TO_TICKS(10));
+	}
+	const uint32_t after = atomic_load(&dma_frames);
+	const int length = snprintf(
+		text, capacity,
+		"Display frames sent by DMA %" PRIu32 " (%" PRIu32
+		" in the last 100 ms), drawn %" PRIu32 ", last drawn in %" PRIu32
+		" us. Bridge FIFO depth %u to %u, underrun flag %u, DPI shutdown %u.",
+		after, after - before, atomic_load(&presented),
+		atomic_load(&render_time_us), lowest, highest,
+		(unsigned)MIPI_DSI_BRIDGE.int_raw.underrun_int_raw,
+		(unsigned)MIPI_DSI_BRIDGE.dpi_lcd_ctl.dpishutdn);
+	return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
+}
+
+size_t display_port_registers(char* text, size_t capacity, unsigned int line) {
+	int length = 0;
+	if (line == 0) {
+		length = snprintf(
+			text, capacity,
+			"Host mode %08" PRIx32 " video %08" PRIx32 " errors %08" PRIx32
+			" %08" PRIx32 " PHY %08" PRIx32 " clock %08" PRIx32 ".",
+			MIPI_DSI_HOST.mode_cfg.val, MIPI_DSI_HOST.vid_mode_cfg.val,
+			MIPI_DSI_HOST.int_st0.val, MIPI_DSI_HOST.int_st1.val,
+			MIPI_DSI_HOST.phy_status.val, HP_SYS_CLKRST.peri_clk_ctrl03.val);
+	} else if (line == 1) {
+		length = snprintf(
+			text, capacity,
+			"Bridge enable %08" PRIx32 " raw %08" PRIx32 " credit %08" PRIx32
+			" DMA %08" PRIx32 " flow %08" PRIx32 " misc %08" PRIx32 ".",
+			MIPI_DSI_BRIDGE.en.val, MIPI_DSI_BRIDGE.raw_num_cfg.val,
+			MIPI_DSI_BRIDGE.raw_buf_credit_ctl.val,
+			MIPI_DSI_BRIDGE.dma_req_cfg.val, MIPI_DSI_BRIDGE.dma_flow_ctrl.val,
+			MIPI_DSI_BRIDGE.dpi_misc_config.val);
+	} else if (line == 2) {
+		length = snprintf(
+			text, capacity,
+			"Bridge DPI h %08" PRIx32 " %08" PRIx32 " v %08" PRIx32
+			" %08" PRIx32 " lcd %08" PRIx32 " update %08" PRIx32
+			" pixel %08" PRIx32 ".",
+			MIPI_DSI_BRIDGE.dpi_h_cfg0.val, MIPI_DSI_BRIDGE.dpi_h_cfg1.val,
+			MIPI_DSI_BRIDGE.dpi_v_cfg0.val, MIPI_DSI_BRIDGE.dpi_v_cfg1.val,
+			MIPI_DSI_BRIDGE.dpi_lcd_ctl.val,
+			MIPI_DSI_BRIDGE.dpi_config_update.val,
+			MIPI_DSI_BRIDGE.pixel_type.val);
+	} else if (line == 4) {
+		const uint16_t* shown = frames[0];
+		const size_t w = output.width;
+		const size_t h = output.height;
+		length = snprintf(text, capacity,
+						  "Frame 0 pixels: corner %04x, top middle %04x, "
+						  "center %04x, bottom middle %04x, %ux%u.",
+						  shown[0], shown[w / 2], shown[(h / 2) * w + w / 2],
+						  shown[(h - 1) * w + w / 2], (unsigned)w, (unsigned)h);
+	} else if (line == 3) {
+		length = snprintf(
+			text, capacity,
+			"Host packet %08" PRIx32 " hline %08" PRIx32 " hsa %08" PRIx32
+			" hbp %08" PRIx32 " vactive %08" PRIx32 " vfp %08" PRIx32
+			" command %08" PRIx32 ".",
+			MIPI_DSI_HOST.vid_pkt_size.val, MIPI_DSI_HOST.vid_hline_time.val,
+			MIPI_DSI_HOST.vid_hsa_time.val, MIPI_DSI_HOST.vid_hbp_time.val,
+			MIPI_DSI_HOST.vid_vactive_lines.val,
+			MIPI_DSI_HOST.vid_vfp_lines.val, MIPI_DSI_HOST.cmd_pkt_status.val);
+	}
+	return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
+}

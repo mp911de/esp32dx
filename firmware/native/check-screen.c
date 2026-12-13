@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "platform.h"
+#include "machine.h"
 #include "screen.h"
 
 static void redraw(void* opaque, int x, int y, int width, int height) {
@@ -25,7 +25,9 @@ static void check(PC* pc, uint32_t* pixels, TextScreen* screen,
 }
 
 static void check_cmos(long memory, unsigned int expected) {
-	CMOS* cmos = cmos_init(memory, 0, NULL, NULL);
+	GuestClock clock = {0};
+	CMOS* cmos = cmos_init(0, NULL, NULL, &clock);
+	cmos_memory(cmos, memory);
 	cmos_ioport_write(cmos, 0x70, 0x17);
 	unsigned int actual = cmos_ioport_read(cmos, 0x71);
 	cmos_ioport_write(cmos, 0x70, 0x18);
@@ -90,7 +92,8 @@ int main(void) {
 					   .height = HEIGHT,
 					   .cpu_gen = 3};
 	uint32_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
-	PC* pc = pc_new(redraw, NULL, (uint8_t*)pixels, &config);
+	GuestClock clock = {0};
+	PC* pc = pc_new(redraw, NULL, (uint8_t*)pixels, &config, &clock);
 	TextScreen screen = {0};
 	const char* text = "A:\\>";
 	for (int x = 0; text[x]; x++) {
@@ -118,9 +121,7 @@ int main(void) {
 		pc->vga_mem[x * 4 + 1] = (char)0x87;
 	}
 	check(pc, pixels, &screen, "blink on", 1);
-	for (int step = 0; step < 131; step++) {
-		guest_clock_step();
-	}
+	machine_clock_wait(machine_clock_us() + 131 * 1024);
 	check(pc, pixels, &screen, "blink off", 0);
 	return 0;
 }

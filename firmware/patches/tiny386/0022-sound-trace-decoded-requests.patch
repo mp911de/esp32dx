@@ -1,0 +1,398 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 10:30:00 +0100
+Subject: [PATCH] sound: trace decoded requests at their instruction address
+
+Unimplemented commands silently lose sound. command sends its warnings
+to compiled-out logging. Logging port writes instead confuses argument
+bytes with commands. Report the decoded argument count and failure at
+the command boundary. E2h and 42h have handlers in complete and must
+not report failure. Report empty data reads in sb16_dsp_read after a
+command or reset. Before either, there is no response to lose.
+X-Wing tests for C6h echo at 5862:5146 before its first reset.
+DOSBox-X sblaster.cpp:1354-1359 and 86Box snd_sb_dsp.c:2612-2624
+return the latch. Trace that initial read without reporting a
+missing answer.
+
+Observe mixer data, IRQ acknowledgements, DMA programming and FM writes
+where the controller or port dispatch knows their meaning. X-Wing
+writes zero to 22Ah once before identification. pc_io_write already
+ignored the write in its default branch. Decode this read-only port
+explicitly so it stays quiet (Creative Hardware Programming Guide,
+Table A-15 and 86Box snd_sb_dsp.c:2480-2495).
+
+Windows Setup reads 227h and 22Bh during discovery. Return the same
+open bus value as the default handler without flagging these probes.
+
+Real-mode IN and OUT bypass cpu_exec1 on the fast path. Publish
+the instruction start before invoking the device under TRACE_IO_IP,
+otherwise the observer reports the last slow instruction. The boot
+probe expects command FFh at 0000:00007d00.
+
+The boot probe expects E0h with one argument, AAh in reply to 55h,
+and version 04h 05h intact across an OUT to 22Ah. An empty IN and
+command FFh must both reach the observer. With no SOUND_EVENT defined
+the calls and diagnostic state compile out.
+
+Gate: check-sound.sh
+---
+diff --git a/i8257.c b/i8257.c
+--- a/i8257.c
++++ b/i8257.c
+@@ -24,6 +24,10 @@
+ #include "i8257.h"
+ #include <stdbool.h>
+ #include <stdio.h>
++
++#ifndef SOUND_EVENT
++#define SOUND_EVENT(...)
++#endif
+ #include <inttypes.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -79,6 +83,7 @@
+         return;
+     }
+     d->regs[ichan].page = data;
++    SOUND_EVENT("dma", d->page_base + nport, data, ichan + 4 * d->dshift, 0);
+ }
+ 
+ void i8257_write_pageh(void *opaque, uint32_t nport, uint32_t data)
+@@ -92,6 +97,7 @@
+         return;
+     }
+     d->regs[ichan].pageh = data;
++    SOUND_EVENT("dma", d->pageh_base + nport, data, ichan + 4 * d->dshift, 0);
+ }
+ 
+ uint32_t i8257_read_page(void *opaque, uint32_t nport)
+@@ -177,6 +183,7 @@
+     } else {
+         r->base[nreg] = (r->base[nreg] & 0xff00) | (data & 0xff);
+     }
++    SOUND_EVENT("dma", d->base + nport, data, ichan + 4 * d->dshift, 0);
+ }
+ 
+ void i8257_write_cont(void *opaque, hwaddr nport, uint64_t data,
+@@ -261,6 +268,8 @@
+         break;
+     }
+ 
++    SOUND_EVENT("dma", d->base + (8 << d->dshift) + nport, data,
++                iport >= 1 && iport <= 3 ? (data & 3) + 4 * d->dshift : 8, 0);
+ #ifdef DEBUG_DMA
+     if (0xc != iport) {
+         linfo ("write_cont: nport %#06x, ichan % 2d, val %#06x\n",
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -24,6 +24,7 @@
+ 
+ #include "sb16.h"
+ #include <stdio.h>
++
+ #include <stdlib.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -120,6 +121,9 @@
+     uint8_t out_data[50];
+     uint8_t test_reg;
+     uint8_t last_read_byte;
++#ifdef SOUND_EVENT
++    int dsp_active;
++#endif
+     int nzero;
+ 
+     int left_till_irq;
+@@ -364,6 +368,9 @@
+ 
+ static inline void dsp_out_data (SB16State *s, uint8_t val)
+ {
++#ifdef SOUND_EVENT
++    s->dsp_active = 1;
++#endif
+     ldebug ("outdata %#x\n", val);
+     if ((size_t) s->out_data_len < sizeof (s->out_data)) {
+         s->out_data[s->out_data_len++] = val;
+@@ -383,10 +390,19 @@
+ 
+ static void command (SB16State *s, uint8_t cmd)
+ {
++#ifdef SOUND_EVENT
++    int unsupported = 0;
++    s->dsp_active = 1;
++#define SOUND_UNSUPPORTED() (unsupported = 1)
++#else
++#define SOUND_EVENT(...)
++#define SOUND_UNSUPPORTED() ((void)0)
++#endif
+     ldebug ("command %#x\n", cmd);
+ 
+     if (cmd > 0xaf && cmd < 0xd0) {
+         if (cmd & 8) {
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "ADC not yet supported (command %#x)\n",
+                           cmd);
+         }
+@@ -450,6 +466,7 @@
+             goto warn;
+ 
+         case 0x35:
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "0x35 - MIDI command not implemented\n");
+             break;
+ 
+@@ -463,13 +480,14 @@
+ 
+         case 0x42:
+             s->needed_bytes = 2;
+-            goto warn;
++            break;
+ 
+         case 0x45:
+             dsp_out_data (s, 0xaa);
+             goto warn;
+ 
+         case 0x47:                /* Continue Auto-Initialize DMA 16bit */
++            SOUND_UNSUPPORTED();
+             break;
+ 
+         case 0x48:
+@@ -478,41 +496,48 @@
+ 
+         case 0x74:
+             s->needed_bytes = 2; /* DMA DAC, 4-bit ADPCM */
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "0x75 - DMA DAC, 4-bit ADPCM not"
+                           " implemented\n");
+             break;
+ 
+         case 0x75:              /* DMA DAC, 4-bit ADPCM Reference */
+             s->needed_bytes = 2;
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "0x74 - DMA DAC, 4-bit ADPCM Reference not"
+                           " implemented\n");
+             break;
+ 
+         case 0x76:              /* DMA DAC, 2.6-bit ADPCM */
+             s->needed_bytes = 2;
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "0x74 - DMA DAC, 2.6-bit ADPCM not"
+                           " implemented\n");
+             break;
+ 
+         case 0x77:              /* DMA DAC, 2.6-bit ADPCM Reference */
+             s->needed_bytes = 2;
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "0x74 - DMA DAC, 2.6-bit ADPCM Reference"
+                           " not implemented\n");
+             break;
+ 
+         case 0x7d:
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "0x7d - Autio-Initialize DMA DAC, 4-bit"
+                           " ADPCM Reference\n");
+             qemu_log_mask(LOG_UNIMP, "not implemented\n");
+             break;
+ 
+         case 0x7f:
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "0x7d - Autio-Initialize DMA DAC, 2.6-bit"
+                           " ADPCM Reference\n");
+             qemu_log_mask(LOG_UNIMP, "not implemented\n");
+             break;
+ 
+         case 0x80:
++            SOUND_UNSUPPORTED();
+             s->needed_bytes = 2;
+             break;
+ 
+@@ -566,7 +591,7 @@
+ 
+         case 0xe2:
+             s->needed_bytes = 1;
+-            goto warn;
++            break;
+ 
+         case 0xe3:
+             {
+@@ -581,6 +606,7 @@
+             break;
+ 
+         case 0xe7:
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "Attempt to probe for ESS (0xe7)?\n");
+             break;
+ 
+@@ -608,6 +634,7 @@
+             goto warn;
+ 
+         default:
++            SOUND_UNSUPPORTED();
+             qemu_log_mask(LOG_UNIMP, "Unrecognized command %#x\n", cmd);
+             break;
+         }
+@@ -618,6 +645,7 @@
+     }
+ 
+  exit:
++    SOUND_EVENT("dsp", s->port + 0x0c, cmd, s->needed_bytes, unsupported);
+     if (!s->needed_bytes) {
+         s->cmd = -1;
+     }
+@@ -627,6 +655,7 @@
+     return;
+ 
+  warn:
++    SOUND_UNSUPPORTED();
+     qemu_log_mask(LOG_UNIMP, "warning: command %#x,%d is not truly understood"
+                   " yet\n", cmd, s->needed_bytes);
+     goto exit;
+@@ -997,6 +1026,7 @@
+                 dolog ("empty output buffer for command %#x\n",
+                        s->cmd);
+             }
++            SOUND_EVENT("port", nport, s->last_read_byte, 0, s->dsp_active);
+             retval = s->last_read_byte;
+             /* goto error; */
+         }
+@@ -1033,7 +1063,9 @@
+         goto error;
+     }
+ 
+-    if (!ack) {
++    if (ack) {
++        SOUND_EVENT("irq", nport, iport == 0x0e ? 8 : 16, 0, 0);
++    } else {
+         ldebug ("read %#x -> %#x\n", nport, retval);
+     }
+ 
+@@ -1088,6 +1120,10 @@
+     (void) nport;
+     ldebug ("mixer_write [%#x] <- %#x\n", s->mixer_nreg, val);
+ 
++    SOUND_EVENT("mixer-write", nport, val, s->mixer_nreg,
++                (s->mixer_nreg == 0x80 && irq_of_magic(val) < 0) ||
++                (s->mixer_nreg == 0x81 && val != ((1u << s->dma) | (1u << s->hdma))) ||
++                s->mixer_nreg == 0x82);
+     switch (s->mixer_nreg) {
+     case 0x00:
+         reset_mixer (s);
+@@ -1139,6 +1175,7 @@
+     ldebug ("mixer_read[%#x] -> %#x\n",
+             s->mixer_nreg, s->mixer_regs[s->mixer_nreg]);
+ #endif
++    SOUND_EVENT("mixer-read", nport, s->mixer_regs[s->mixer_nreg], s->mixer_nreg, 0);
+     return s->mixer_regs[s->mixer_nreg];
+ }
+ 
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -1,5 +1,9 @@
+ #include "pc.h"
+ #include <stdio.h>
++
++#ifndef SOUND_EVENT
++#define SOUND_EVENT(...)
++#endif
+ #include <stdlib.h>
+ #include <string.h>
+ #include <assert.h>
+@@ -266,6 +270,8 @@
+ 	case 0x225:
+ 		val = sb16_mixer_read(pc->sb16, addr);
+ 		return val;
++	case 0x227: case 0x22b:
++		return 0xff;
+ 	case 0x226: case 0x22a: case 0x22c: case 0x22d: case 0x22e: case 0x22f:
+ 		val = sb16_dsp_read(pc->sb16, addr);
+ 		return val;
+@@ -274,6 +280,7 @@
+ 		emulink_data_read_string(pc->emulink, &val, 1, 1);
+ 		return val;
+ 	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
+ 		//fprintf(stderr, "in 0x%x <= 0x%x\n", addr, 0xff);
+ 		return 0xff;
+ 	}
+@@ -306,6 +313,7 @@
+ 	case 0x220:
+ 		return adlib_read(pc->adlib, addr);
+ 	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
+ 		fprintf(stderr, "inw 0x%x <= 0x%x\n", addr, 0xffff);
+ 		return 0xffff;
+ 	}
+@@ -334,6 +342,7 @@
+ 		val = emulink_status_read(pc->emulink);
+ 		return val;
+ 	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
+ 		fprintf(stderr, "ind 0x%x <= 0x%x\n", addr, 0xffffffff);
+ 	}
+ 	return 0xffffffff;
+@@ -426,6 +435,7 @@
+ 	case 0x220: case 0x221: case 0x222: case 0x223:
+ 	case 0x228: case 0x229:
+ 	case 0x388: case 0x389: case 0x38a: case 0x38b:
++		SOUND_EVENT("opl", addr, val, 0, 0);
+ 		adlib_write(pc->adlib, addr, val);
+ 		return;
+ 	case 0x8900:
+@@ -490,6 +500,8 @@
+ 	case 0x225:
+ 		sb16_mixer_write_datab(pc->sb16, addr, val);
+ 		return;
++	case 0x22a:
++		return;
+ 	case 0x226: case 0x22c:
+ 		sb16_dsp_write(pc->sb16, addr, val);
+ 		return;
+@@ -497,6 +509,7 @@
+ 		emulink_data_write_string(pc->emulink, &val, 1, 1);
+ 		return;
+ 	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
+ 		fprintf(stderr, "out 0x%x => 0x%x\n", val, addr);
+ 		return;
+ 	}
+@@ -534,6 +547,7 @@
+ 		ne2000_asic_ioport_write(pc->ne2000, addr, val);
+ 		return;
+ 	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
+ 		fprintf(stderr, "outw 0x%x => 0x%x\n", val, addr);
+ 		return;
+ 	}
+@@ -562,6 +576,7 @@
+ 		emulink_data_write(pc->emulink, val);
+ 		return;
+ 	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
+ 		fprintf(stderr, "outd 0x%x => 0x%x\n", val, addr);
+ 		return;
+ 	}
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -981,6 +981,9 @@
+ 	FV_SKIP;
+ 	if (PMODE) CLK(6 - 12);
+ 	COUNT_DONE;
++#ifdef TRACE_IO_IP
++	cpu->ip = EIP_OF(ins);
++#endif
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+ 	if (!(b & 1)) fw8(0, cpu->cb.io_read8(cpu->cb.io, port));
+@@ -992,6 +995,9 @@
+ 	FV_SKIP;
+ 	if (PMODE) CLK(4 - 10);
+ 	COUNT_DONE;
++#ifdef TRACE_IO_IP
++	cpu->ip = EIP_OF(ins);
++#endif
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+ 	if (!(b & 1)) cpu->cb.io_write8(cpu->cb.io, port, fr8(0));

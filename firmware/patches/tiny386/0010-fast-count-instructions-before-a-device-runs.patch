@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 10 Dec 2026 22:00:00 +0100
+Subject: [PATCH] fast: count instructions before a device runs
+
+fast_exec adds the instructions of its fast path to cpu->cycle only when
+it returns. A device called in between, by an instruction handed to
+tiny386 or by IN and OUT, which the fast path runs itself in real mode,
+reads a cycle count that misses every fast instruction of the current
+call. cpui386_get_cycle then stands still for a whole slice, so a device
+cannot place a port access inside the slice.
+
+Soko-Ban toggles the speaker data bit ten times inside one slice for each
+elevator panel click and each move. All edges got the same timestamp and
+cancelled each other in the mixer: the clicks were silent at the default
+speed, while the 16mhz mode, whose pulses straddle slices, played some.
+
+COUNT_DONE brings cpu->cycle up to date before the slow path, IN and OUT
+call a device.
+
+Gate: check-sokoban.sh
+---
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -416,6 +416,7 @@
+ 	const bool pd_on = stepcount > PD_MAX && pd_init(cpu);
+ 	pd_ep++;                      /* devices may have written code since */
+ #define PD_UNCALL do { if (pd_call) { pd_call = false; steps += pd_saved; } } while (0)
++#define PD_STEPS (pd_call ? pd_saved : 0)
+ #define PD_GO_ON (!cpu->halt && (cpu->flags & VM) == vm0 && !(cpu->intr && (cpu->flags & IF)))
+ #define PD_ENTER do { if (pd_on) goto pd_enter; } while (0)
+ #define PD_JUMPED do { if (pd_on) goto pd_jumped; } while (0)
+@@ -423,8 +424,17 @@
+ #define PD_ENTER do { } while (0)
+ #define PD_JUMPED do { } while (0)
+ #define PD_UNCALL do { } while (0)
++#define PD_STEPS 0
+ #endif
+ 
++/* devices read cpui386_get_cycle: count the instructions done so far before calling one */
++#define COUNT_DONE do { \
++		int done = stepcount - 1 - steps - PD_STEPS - nslow; \
++		if (done > 0) { \
++			cpu->cycle += done; \
++			nslow += done; \
++		} \
++	} while (0)
+ #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
+ 	/* each handler dispatches the next instruction itself */
+ #define DISPATCH do { ins = pc; pfx = PFX0; FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
+@@ -631,6 +641,7 @@
+ 	cpu->next_ip = eip;
+ 	cpu->ifetch.paddr = 0;
+ 	{
++		COUNT_DONE;
+ 		bool ok = cpu_exec1(cpu, 1);
+ 		cpu->ifetch.paddr = 0;
+ 		if (!ok) {
+@@ -665,6 +676,8 @@
+ #undef PD_ENTER
+ #undef PD_JUMPED
+ #undef PD_UNCALL
++#undef PD_STEPS
++#undef COUNT_DONE
+ #undef PD_GO_ON
+ }
+ #pragma pop_macro("THROW0")
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -967,6 +967,7 @@
+ FL(op_in_ib): FL(op_in_dx): {
+ 	if (!IO_ALLOWED) goto slow;
+ 	FV_SKIP;
++	COUNT_DONE;
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+ 	if (!(b & 1)) fw8(0, cpu->cb.io_read8(cpu->cb.io, port));
+@@ -976,6 +977,7 @@
+ FL(op_out_ib): FL(op_out_dx): {
+ 	if (!IO_ALLOWED) goto slow;
+ 	FV_SKIP;
++	COUNT_DONE;
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+ 	if (!(b & 1)) cpu->cb.io_write8(cpu->cb.io, port, fr8(0));

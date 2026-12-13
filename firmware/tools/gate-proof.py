@@ -7,6 +7,7 @@ from pathlib import Path
 
 COLUMNS = 3
 GAP = 4
+PREVIEW_EDGE = 1250
 
 
 def frame(path):
@@ -29,7 +30,7 @@ def png(width, rows):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
 
 
-def sheet(frames):
+def tiled(frames):
     cell_width = max(len(rows[0]) for rows in frames) // 3
     cell_height = max(len(rows) for rows in frames)
     columns = min(COLUMNS, len(frames))
@@ -42,7 +43,37 @@ def sheet(frames):
                 (cells[y] if y < len(cells) else b"").ljust(cell_width * 3, b"\x40") for cells in band)
             rows.append(row.ljust(width * 3, b"\x40"))
         rows.extend([b"\x40" * width * 3] * GAP)
-    return png(width, rows[:-GAP])
+    return width, rows[:-GAP]
+
+
+def sheet(frames):
+    return png(*tiled(frames))
+
+
+def mean(first, second):
+    mask = int.from_bytes(b"\x7f" * len(first), "big")
+    halves = ((int.from_bytes(first, "big") >> 1) & mask) + ((int.from_bytes(second, "big") >> 1) & mask)
+    return halves.to_bytes(len(first), "big")
+
+
+def halved(width, rows):
+    small = []
+    for upper, lower in zip(rows[::2], rows[1::2]):
+        row = mean(upper, lower)
+        row = mean(row, row[3:] + row[-3:])
+        pixels = bytearray((width + 1) // 2 * 3)
+        for channel in range(3):
+            pixels[channel::3] = row[channel::6]
+        small.append(bytes(pixels))
+    return (width + 1) // 2, small
+
+
+def preview(width, rows):
+    if max(width, len(rows)) <= PREVIEW_EDGE:
+        return None
+    while max(width, len(rows)) > PREVIEW_EDGE:
+        width, rows = halved(width, rows)
+    return png(width, rows)
 
 
 def main():
@@ -55,8 +86,15 @@ def main():
     if paths:
         output = Path(__file__).resolve().parent.parent / "build" / "proof" / f"{gate}.png"
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(sheet([frame(path) for path in paths]))
+        width, rows = tiled([frame(path) for path in paths])
+        output.write_bytes(png(width, rows))
         print(f"Proof: {output} ({len(paths)} frames)")
+        small = preview(width, rows)
+        if small:
+            glance = output.parent / "preview" / output.name
+            glance.parent.mkdir(exist_ok=True)
+            glance.write_bytes(small)
+            print(f"Preview: {glance}")
     else:
         print(f"Proof: none, {gate} captured no frames")
     for sound in inputs:

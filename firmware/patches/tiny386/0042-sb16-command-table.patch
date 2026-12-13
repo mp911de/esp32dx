@@ -1,0 +1,901 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 18:00:00 +0100
+Subject: [PATCH] sb16: collect DSP arguments before dispatch
+
+The switches treat missing arguments as commands and leave ADPCM
+bytes in the next frame. Give each command an argument count, a
+handler and an optional reply. Keep unsupported commands visible.
+Creative 6-23 and 6-24 require bit zero clear for PCM playback.
+
+The sound-card probe sends each frame followed by E1 and checks
+the version and the unsupported command trace.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -42,6 +42,10 @@
+ #define AUDIO_BUF_LEN 4096
+ #endif
+ 
++#ifndef SOUND_EVENT
++#define SOUND_EVENT(...)
++#endif
++
+ #ifdef SB16_LOG
+ #define dolog(...) fprintf(stderr, "sb16: " __VA_ARGS__)
+ #define qemu_log_mask(_, ...) fprintf(stderr, "sb16: " __VA_ARGS__)
+@@ -94,7 +98,6 @@
+     int speaker;
+     void (*dac_write)(void *, int);
+     void *dac_opaque;
+-    int needed_bytes;
+     int cmd;
+     int use_hdma;
+     int highspeed;
+@@ -102,22 +105,16 @@
+ 
+     int v2x6;
+ 
+-    uint8_t csp_param;
+-    uint8_t csp_value;
+-    uint8_t csp_mode;
+     uint8_t csp_regs[256];
+-    uint8_t csp_index;
+     uint8_t csp_reg83[4];
+-    int csp_reg83r;
+-    int csp_reg83w;
+-
+-    uint8_t in2_data[10];
++    unsigned csp_reg83r;
++    unsigned csp_reg83w;
++
++    uint8_t args[3];
+     uint8_t out_data[50];
+     uint8_t test_reg;
+     uint8_t last_read_byte;
+-#ifdef SOUND_EVENT
+-    int dsp_active;
+-#endif
++    uint8_t dsp_active;
+     int nzero;
+ 
+     int left_till_irq;
+@@ -187,21 +184,6 @@
+     }
+ }
+ 
+-#if 0
+-static void log_dsp (SB16State *dsp)
+-{
+-    ldebug ("%s:%s:%d:%s:dmasize=%d:freq=%d:rate=%d:speaker=%d\n",
+-            dsp->fmt_stereo ? "Stereo" : "Mono",
+-            dsp->fmt_signed ? "Signed" : "Unsigned",
+-            dsp->fmt_bits,
+-            dsp->dma_auto ? "Auto" : "Single",
+-            dsp->block_size,
+-            dsp->freq,
+-            dsp->sample_rate,
+-            dsp->speaker);
+-}
+-#endif
+-
+ void sb16_set_dac(SB16State *s, void (*write)(void *, int), void *opaque)
+ {
+     s->dac_write = write;
+@@ -416,484 +398,298 @@
+ 
+ static inline void dsp_out_data (SB16State *s, uint8_t val)
+ {
+-#ifdef SOUND_EVENT
+     s->dsp_active = 1;
+-#endif
+     ldebug ("outdata %#x\n", val);
+     if ((size_t) s->out_data_len < sizeof (s->out_data)) {
+         s->out_data[s->out_data_len++] = val;
+     }
+ }
+ 
+-static inline uint8_t dsp_get_data (SB16State *s)
+-{
+-    if (s->in_index) {
+-        return s->in2_data[--s->in_index];
+-    }
+-    else {
+-        dolog ("buffer underflow\n");
+-        return 0;
+-    }
+-}
+-
+-static void command (SB16State *s, uint8_t cmd)
+-{
+-#ifdef SOUND_EVENT
+-    int unsupported = 0;
+-    s->dsp_active = 1;
+-#define SOUND_UNSUPPORTED() (unsupported = 1)
+-#else
+-#define SOUND_EVENT(...)
+-#define SOUND_UNSUPPORTED() ((void)0)
+-#endif
+-    ldebug ("command %#x\n", cmd);
+-
+-    if (cmd > 0xaf && cmd < 0xd0) {
+-        if (cmd & 8) {
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "ADC not yet supported (command %#x)\n",
+-                          cmd);
+-        }
+-
+-        switch (cmd >> 4) {
+-        case 11:
+-        case 12:
+-            break;
+-        default:
+-            qemu_log_mask(LOG_GUEST_ERROR, "%#x wrong bits\n", cmd);
+-        }
+-        s->needed_bytes = 3;
+-    }
+-    else {
+-        s->needed_bytes = 0;
+-
+-        switch (cmd) {
+-        case 0x03:
+-            dsp_out_data (s, 0x10); /* s->csp_param); */
+-            goto warn;
+-
+-        case 0x04:
+-            s->needed_bytes = 1;
+-            goto warn;
+-
+-        case 0x05:
+-            s->needed_bytes = 2;
+-            goto warn;
+-
+-        case 0x08:
+-            /* __asm__ ("int3"); */
+-            goto warn;
+-
+-        case 0x0e:
+-            s->needed_bytes = 2;
+-            goto warn;
+-
+-        case 0x09:
+-            dsp_out_data (s, 0xf8);
+-            goto warn;
+-
+-        case 0x0f:
+-            s->needed_bytes = 1;
+-            goto warn;
+-
+-        case 0x10:
+-            s->needed_bytes = 1;
+-            break;
+-
+-        case 0x14:
+-            s->needed_bytes = 2;
+-            s->block_size = 0;
+-            break;
+-
+-        case 0x1c:              /* Auto-Initialize DMA DAC, 8-bit */
+-            dma_cmd8 (s, DMA8_AUTO, -1);
+-            break;
+-
+-        case 0x20:              /* Direct ADC, Juice/PL */
+-            dsp_out_data (s, 0xff);
+-            goto warn;
+-
+-        case 0x35:
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "0x35 - MIDI command not implemented\n");
+-            break;
+-
+-        case 0x40:
+-            s->needed_bytes = 1;
+-            break;
+-
+-        case 0x41:
+-            s->needed_bytes = 2;
+-            break;
+-
+-        case 0x42:
+-            s->needed_bytes = 2;
+-            break;
+-
+-        case 0x45:
+-            dsp_out_data (s, 0xaa);
+-            goto warn;
+-
+-        case 0x47:                /* Continue Auto-Initialize DMA 16bit */
+-            SOUND_UNSUPPORTED();
+-            break;
+-
+-        case 0x48:
+-            s->needed_bytes = 2;
+-            break;
+-
+-        case 0x74:
+-            s->needed_bytes = 2; /* DMA DAC, 4-bit ADPCM */
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "0x75 - DMA DAC, 4-bit ADPCM not"
+-                          " implemented\n");
+-            break;
+-
+-        case 0x75:              /* DMA DAC, 4-bit ADPCM Reference */
+-            s->needed_bytes = 2;
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "0x74 - DMA DAC, 4-bit ADPCM Reference not"
+-                          " implemented\n");
+-            break;
+-
+-        case 0x76:              /* DMA DAC, 2.6-bit ADPCM */
+-            s->needed_bytes = 2;
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "0x74 - DMA DAC, 2.6-bit ADPCM not"
+-                          " implemented\n");
+-            break;
+-
+-        case 0x77:              /* DMA DAC, 2.6-bit ADPCM Reference */
+-            s->needed_bytes = 2;
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "0x74 - DMA DAC, 2.6-bit ADPCM Reference"
+-                          " not implemented\n");
+-            break;
+-
+-        case 0x7d:
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "0x7d - Autio-Initialize DMA DAC, 4-bit"
+-                          " ADPCM Reference\n");
+-            qemu_log_mask(LOG_UNIMP, "not implemented\n");
+-            break;
+-
+-        case 0x7f:
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "0x7d - Autio-Initialize DMA DAC, 2.6-bit"
+-                          " ADPCM Reference\n");
+-            qemu_log_mask(LOG_UNIMP, "not implemented\n");
+-            break;
+-
+-        case 0x80:
+-            s->needed_bytes = 2;
+-            break;
+-
+-        case 0x90:
+-        case 0x91:
+-            dma_cmd8 (s, ((cmd & 1) == 0) | DMA8_HIGH, -1);
+-            break;
+-
+-        case 0xd0:              /* halt DMA operation. 8bit */
+-            control (s, 0);
+-            break;
+-
+-        case 0xd1:              /* speaker on */
+-            speaker (s, 1);
+-            break;
+-
+-        case 0xd3:              /* speaker off */
+-            speaker (s, 0);
+-            break;
+-
+-        case 0xd4:              /* continue DMA operation. 8bit */
+-            /* KQ6 (or maybe Sierras audblst.drv in general) resets
+-               the frequency between halt/continue */
+-            continue_dma8 (s);
+-            break;
+-
+-        case 0xd5:              /* halt DMA operation. 16bit */
+-            control (s, 0);
+-            break;
+-
+-        case 0xd6:              /* continue DMA operation. 16bit */
+-            control (s, 1);
+-            break;
+-
+-        case 0xd9:              /* exit auto-init DMA after this block. 16bit */
+-            s->dma_auto = 0;
+-            break;
+-
+-        case 0xda:              /* exit auto-init DMA after this block. 8bit */
+-            s->dma_auto = 0;
+-            break;
+-
+-        case 0xe0:              /* DSP identification */
+-            s->needed_bytes = 1;
+-            break;
+-
+-        case 0xe1:
+-            dsp_out_data (s, s->ver & 0xff);
+-            dsp_out_data (s, s->ver >> 8);
+-            break;
+-
+-        case 0xe2:
+-            s->needed_bytes = 1;
+-            break;
+-
+-        case 0xe3:
+-            {
+-                int i;
+-                for (i = sizeof (e3) - 1; i >= 0; --i)
+-                    dsp_out_data (s, e3[i]);
+-            }
+-            break;
+-
+-        case 0xe4:              /* write test reg */
+-            s->needed_bytes = 1;
+-            break;
+-
+-        case 0xe7:
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "Attempt to probe for ESS (0xe7)?\n");
+-            break;
+-
+-        case 0xe8:              /* read test reg */
+-            dsp_out_data (s, s->test_reg);
+-            break;
+-
+-        case 0xf2:
+-            timer_mod(&s->aux_ts, clock_now(s->aux_ts.clock) + 10000);
+-            break;
+-
+-        case 0xf3:
+-            s->mixer_regs[0x82] |= 2;
+-            s->set_irq(s->pic, s->irq, 1);
+-            break;
+-
+-        case 0xf9:
+-            s->needed_bytes = 1;
+-            goto warn;
+-
+-        case 0xfa:
+-            dsp_out_data (s, 0);
+-            goto warn;
+-
+-        case 0xfc:              /* FIXME */
+-        case 0xf8:
+-            dsp_out_data (s, 0);
+-            goto warn;
+-
+-        default:
+-            SOUND_UNSUPPORTED();
+-            qemu_log_mask(LOG_UNIMP, "Unrecognized command %#x\n", cmd);
+-            break;
+-        }
+-    }
+-
+-    if (!s->needed_bytes) {
+-        ldebug ("\n");
+-    }
+-
+- exit:
+-    SOUND_EVENT("dsp", s->port + 0x0c, cmd, s->needed_bytes, unsupported);
+-    if (!s->needed_bytes) {
+-        s->cmd = -1;
+-    }
+-    else {
+-        s->cmd = cmd;
+-    }
+-    return;
+-
+- warn:
+-    SOUND_UNSUPPORTED();
+-    qemu_log_mask(LOG_UNIMP, "warning: command %#x,%d is not truly understood"
+-                  " yet\n", cmd, s->needed_bytes);
+-    goto exit;
+-
+-}
+-
+-static uint16_t dsp_get_lohi (SB16State *s)
+-{
+-    uint8_t hi = dsp_get_data (s);
+-    uint8_t lo = dsp_get_data (s);
+-    return (hi << 8) | lo;
+-}
+-
+-static uint16_t dsp_get_hilo (SB16State *s)
+-{
+-    uint8_t lo = dsp_get_data (s);
+-    uint8_t hi = dsp_get_data (s);
+-    return (hi << 8) | lo;
+-}
+-
+-static void complete (SB16State *s)
+-{
+-    int d0, d1, d2;
+-    ldebug ("complete command %#x, in_index %d, needed_bytes %d\n",
+-            s->cmd, s->in_index, s->needed_bytes);
+-
+-    if (s->cmd > 0xaf && s->cmd < 0xd0) {
+-        d2 = dsp_get_data (s);
+-        d1 = dsp_get_data (s);
+-        d0 = dsp_get_data (s);
+-
+-        if (s->cmd & 8) {
+-            dolog ("ADC params cmd = %#x d0 = %d, d1 = %d, d2 = %d\n",
+-                   s->cmd, d0, d1, d2);
+-        }
+-        else {
+-            ldebug ("cmd = %#x d0 = %d, d1 = %d, d2 = %d\n",
+-                    s->cmd, d0, d1, d2);
+-            dma_cmd (s, s->cmd, d0, d1 + (d2 << 8));
+-        }
+-    }
+-    else {
+-        switch (s->cmd) {
+-        case 0x04:
+-            s->csp_mode = dsp_get_data (s);
+-            s->csp_reg83r = 0;
+-            s->csp_reg83w = 0;
+-            ldebug ("CSP command 0x04: mode=%#x\n", s->csp_mode);
+-            break;
+-
+-        case 0x05:
+-            s->csp_param = dsp_get_data (s);
+-            s->csp_value = dsp_get_data (s);
+-            ldebug ("CSP command 0x05: param=%#x value=%#x\n",
+-                    s->csp_param,
+-                    s->csp_value);
+-            break;
+-
+-        case 0x0e:
+-            d0 = dsp_get_data (s);
+-            d1 = dsp_get_data (s);
+-            ldebug ("write CSP register %d <- %#x\n", d1, d0);
+-            if (d1 == 0x83) {
+-                ldebug ("0x83[%d] <- %#x\n", s->csp_reg83r, d0);
+-                s->csp_reg83[s->csp_reg83r % 4] = d0;
+-                s->csp_reg83r += 1;
+-            }
+-            else {
+-                s->csp_regs[d1] = d0;
+-            }
+-            break;
+-
+-        case 0x0f:
+-            d0 = dsp_get_data (s);
+-            ldebug ("read CSP register %#x -> %#x, mode=%#x\n",
+-                    d0, s->csp_regs[d0], s->csp_mode);
+-            if (d0 == 0x83) {
+-                ldebug ("0x83[%d] -> %#x\n",
+-                        s->csp_reg83w,
+-                        s->csp_reg83[s->csp_reg83w % 4]);
+-                dsp_out_data (s, s->csp_reg83[s->csp_reg83w % 4]);
+-                s->csp_reg83w += 1;
+-            }
+-            else {
+-                dsp_out_data (s, s->csp_regs[d0]);
+-            }
+-            break;
+-
+-        case 0x10:
+-            d0 = dsp_get_data (s);
+-            if (s->dac_write) {
+-                s->dac_write(s->dac_opaque, (d0 - 128) * 256);
+-            }
+-            break;
+-
+-        case 0x14:
+-            dma_cmd8 (s, 0, dsp_get_lohi (s) + 1);
+-            break;
+-
+-        case 0x40:
+-            s->sample_rate = 1000000 / (256 - dsp_get_data (s));
+-            s->freq = s->sample_rate >> s->fmt_stereo;
+-            restart_samples(s);
+-            break;
+-
+-        case 0x41:
+-        case 0x42:
+-            /*
+-             * 0x41 is documented as setting the output sample rate,
+-             * and 0x42 the input sample rate, but in fact SB16 hardware
+-             * seems to have only a single sample rate under the hood,
+-             * and FT2 sets output freq with this (go figure).  Compare:
+-             * http://homepages.cae.wisc.edu/~brodskye/sb16doc/sb16doc.html#SamplingRate
+-             */
+-            s->freq = s->sample_rate = dsp_get_hilo (s);
+-            restart_samples(s);
+-            ldebug ("set freq %d\n", s->freq);
+-            break;
+-
+-        case 0x48:
+-            s->block_size = dsp_get_lohi (s) + 1;
+-            ldebug ("set dma block len %d\n", s->block_size);
+-            break;
+-
+-        case 0x74:
+-        case 0x75:
+-        case 0x76:
+-        case 0x77:
+-            /* ADPCM stuff, ignore */
+-            break;
+-
+-        case 0x80:
+-            {
+-                unsigned rate = s->sample_rate > 0 ? s->sample_rate : 11025;
+-                uint64_t samples = dsp_get_lohi (s) + 1;
+-                timer_mod(&s->aux_ts, clock_now(s->aux_ts.clock) +
+-                          (samples * 1000000000 + rate - 1) / rate);
+-            }
+-            break;
+-
+-        case 0xe0:
+-            d0 = dsp_get_data (s);
+-            s->out_data_len = 0;
+-            ldebug ("E0 data = %#x\n", d0);
+-            dsp_out_data (s, ~d0);
+-            break;
+-
+-        case 0xe2:
+-            d0 = dsp_get_data (s);
+-            s->e2_valadd += ((uint8_t) d0) ^ s->e2_valxor;
+-            s->e2_valxor = (s->e2_valxor >> 2) | (s->e2_valxor << 6);
+-            i8257_dma_write_next(s->isa_dma, s->dma, s->e2_valadd);
+-            break;
+-
+-        case 0xe4:
+-            s->test_reg = dsp_get_data (s);
+-            break;
+-
+-        case 0xf9:
+-            d0 = dsp_get_data (s);
+-            ldebug ("command 0xf9 with %#x\n", d0);
+-            switch (d0) {
+-            case 0x0e:
+-                dsp_out_data (s, 0xff);
+-                break;
+-
+-            case 0x0f:
+-                dsp_out_data (s, 0x07);
+-                break;
+-
+-            case 0x37:
+-                dsp_out_data (s, 0x38);
+-                break;
+-
+-            default:
+-                dsp_out_data (s, 0x00);
+-                break;
+-            }
+-            break;
+-
+-        default:
+-            qemu_log_mask(LOG_UNIMP, "complete: unrecognized command %#x\n",
+-                          s->cmd);
+-            return;
+-        }
+-    }
+-
+-    ldebug ("\n");
++static unsigned word_le(SB16State *s)
++{
++    return s->args[0] | (s->args[1] << 8);
++}
++
++static void direct_dac(SB16State *s)
++{
++    if (s->dac_write)
++        s->dac_write(s->dac_opaque, (s->args[0] - 128) * 256);
++}
++
++static void play_single(SB16State *s)
++{
++    dma_cmd8(s, 0, word_le(s) + 1);
++}
++
++static void play_auto(SB16State *s)
++{
++    dma_cmd8(s, DMA8_AUTO, -1);
++}
++
++static void play_fast(SB16State *s)
++{
++    dma_cmd8(s, ((s->cmd & 1) == 0) | DMA8_HIGH, -1);
++}
++
++static void play_pcm(SB16State *s)
++{
++    dma_cmd(s, s->cmd, s->args[0], s->args[1] | (s->args[2] << 8));
++}
++
++static void time_constant(SB16State *s)
++{
++    s->sample_rate = 1000000 / (256 - s->args[0]);
++    s->freq = s->sample_rate >> s->fmt_stereo;
++    restart_samples(s);
++}
++
++static void sample_rate(SB16State *s)
++{
++    s->freq = s->sample_rate = (s->args[0] << 8) | s->args[1];
++    restart_samples(s);
++}
++
++static void block_length(SB16State *s)
++{
++    s->block_size = word_le(s) + 1;
++}
++
++static void halt_dma(SB16State *s)
++{
++    control(s, 0);
++}
++
++static void resume_dma16(SB16State *s)
++{
++    control(s, 1);
++}
++
++static void exit_auto(SB16State *s)
++{
++    s->dma_auto = 0;
++}
++
++static void set_speaker(SB16State *s)
++{
++    speaker(s, s->cmd == 0xd1);
++}
++
++static void dma_identify(SB16State *s)
++{
++    s->e2_valadd += s->args[0] ^ s->e2_valxor;
++    s->e2_valxor = (s->e2_valxor >> 2) | (s->e2_valxor << 6);
++    i8257_dma_write_next(s->isa_dma, s->dma, s->e2_valadd);
++}
++
++static void set_test(SB16State *s)
++{
++    s->test_reg = s->args[0];
++}
++
++static void interrupt16(SB16State *s)
++{
++    s->mixer_regs[0x82] |= 2;
++    s->set_irq(s->pic, s->irq, 1);
++}
++
++static void asp_mode(SB16State *s)
++{
++    s->csp_reg83r = s->csp_reg83w = 0;
++}
++
++static void asp_write(SB16State *s)
++{
++    unsigned reg = s->args[0];
++    if (reg == 0x83)
++        s->csp_reg83[s->csp_reg83r++ % 4] = s->args[1];
++    else
++        s->csp_regs[reg] = s->args[1];
++}
++
++static void asp_read(SB16State *s)
++{
++    unsigned reg = s->args[0];
++    dsp_out_data(s, reg == 0x83 ? s->csp_reg83[s->csp_reg83w++ % 4] : s->csp_regs[reg]);
++}
++
++static void probe_asp(SB16State *s)
++{
++    if (s->args[0] == 3)
++        dsp_out_data(s, 0xff);
++}
++
++static void get_speaker(SB16State *s)
++{
++    dsp_out_data(s, s->speaker ? 0xff : 0);
++}
++
++static void identify(SB16State *s)
++{
++    s->out_data_len = 0;
++    dsp_out_data(s, ~s->args[0]);
++}
++
++static void version(SB16State *s)
++{
++    dsp_out_data(s, s->ver & 0xff);
++    dsp_out_data(s, s->ver >> 8);
++}
++
++static void copyright_string(SB16State *s)
++{
++    for (int i = sizeof(e3) - 1; i >= 0; --i)
++        dsp_out_data(s, e3[i]);
++}
++
++static void get_test(SB16State *s)
++{
++    dsp_out_data(s, s->test_reg);
++}
++
++static void read_internal(SB16State *s)
++{
++    static const uint8_t defaults[256] = { [0x0e] = 0xff, [0x0f] = 7, [0x37] = 0x38 };
++    dsp_out_data(s, defaults[s->args[0]]);
++}
++
++static void pause_samples(SB16State *s)
++{
++    unsigned rate = s->sample_rate > 0 ? s->sample_rate : 11025;
++    uint64_t samples = word_le(s) + 1;
++    timer_mod(&s->aux_ts, clock_now(s->aux_ts.clock) +
++              (samples * 1000000000 + rate - 1) / rate);
++}
++
++static void interrupt8(SB16State *s)
++{
++    timer_mod(&s->aux_ts, clock_now(s->aux_ts.clock) + 10000);
++}
++
++typedef struct {
++    uint8_t args;
++    uint8_t supported;
++    uint8_t has_reply;
++    uint8_t reply;
++    void (*handler)(SB16State *);
++} DspCommand;
++
++static const DspCommand commands[256] = {
++    [0x03] = { 0, 0, 0, 0, NULL },
++    [0x04] = { 1, 0, 0, 0, asp_mode },
++    [0x05] = { 2, 0, 0, 0, NULL },
++    [0x08] = { 1, 0, 0, 0, probe_asp },
++    [0x09] = { 0, 0, 0, 0, NULL },
++    [0x0e] = { 2, 0, 0, 0, asp_write },
++    [0x0f] = { 1, 0, 0, 0, asp_read },
++    [0x10] = { 1, 1, 0, 0, direct_dac },
++    [0x14] = { 2, 1, 0, 0, play_single },
++    [0x16] = { 2, 0, 0, 0, NULL },
++    [0x17] = { 2, 0, 0, 0, NULL },
++    [0x1c] = { 0, 1, 0, 0, play_auto },
++    [0x1f] = { 0, 0, 0, 0, NULL },
++    [0x20] = { 0, 0, 1, 0xff, NULL },
++    [0x24] = { 2, 0, 0, 0, NULL },
++    [0x2c] = { 0, 0, 0, 0, NULL },
++    [0x30] = { 0, 0, 0, 0, NULL },
++    [0x31] = { 0, 0, 0, 0, NULL },
++    [0x34] = { 0, 0, 0, 0, NULL },
++    [0x35] = { 0, 0, 0, 0, NULL },
++    [0x36] = { 0, 0, 0, 0, NULL },
++    [0x37] = { 0, 0, 0, 0, NULL },
++    [0x38] = { 1, 0, 0, 0, NULL },
++    [0x40] = { 1, 1, 0, 0, time_constant },
++    [0x41] = { 2, 1, 0, 0, sample_rate },
++    [0x42] = { 2, 1, 0, 0, sample_rate },
++    [0x45] = { 0, 0, 0, 0, NULL },
++    [0x47] = { 0, 0, 0, 0, NULL },
++    [0x48] = { 2, 1, 0, 0, block_length },
++    [0x74] = { 2, 0, 0, 0, NULL },
++    [0x75] = { 2, 0, 0, 0, NULL },
++    [0x76] = { 2, 0, 0, 0, NULL },
++    [0x77] = { 2, 0, 0, 0, NULL },
++    [0x7d] = { 0, 0, 0, 0, NULL },
++    [0x7f] = { 0, 0, 0, 0, NULL },
++    [0x80] = { 2, 1, 0, 0, pause_samples },
++    [0x90] = { 0, 1, 0, 0, play_fast },
++    [0x91] = { 0, 1, 0, 0, play_fast },
++    [0x98] = { 0, 0, 0, 0, NULL },
++    [0x99] = { 0, 0, 0, 0, NULL },
++    [0xb0] = { 3, 1, 0, 0, play_pcm },
++    [0xb1] = { 3, 0, 0, 0, NULL },
++    [0xb2] = { 3, 1, 0, 0, play_pcm },
++    [0xb3] = { 3, 0, 0, 0, NULL },
++    [0xb4] = { 3, 1, 0, 0, play_pcm },
++    [0xb5] = { 3, 0, 0, 0, NULL },
++    [0xb6] = { 3, 1, 0, 0, play_pcm },
++    [0xb7] = { 3, 0, 0, 0, NULL },
++    [0xb8] = { 3, 0, 0, 0, NULL },
++    [0xb9] = { 3, 0, 0, 0, NULL },
++    [0xba] = { 3, 0, 0, 0, NULL },
++    [0xbb] = { 3, 0, 0, 0, NULL },
++    [0xbc] = { 3, 0, 0, 0, NULL },
++    [0xbd] = { 3, 0, 0, 0, NULL },
++    [0xbe] = { 3, 0, 0, 0, NULL },
++    [0xbf] = { 3, 0, 0, 0, NULL },
++    [0xc0] = { 3, 1, 0, 0, play_pcm },
++    [0xc1] = { 3, 0, 0, 0, NULL },
++    [0xc2] = { 3, 1, 0, 0, play_pcm },
++    [0xc3] = { 3, 0, 0, 0, NULL },
++    [0xc4] = { 3, 1, 0, 0, play_pcm },
++    [0xc5] = { 3, 0, 0, 0, NULL },
++    [0xc6] = { 3, 1, 0, 0, play_pcm },
++    [0xc7] = { 3, 0, 0, 0, NULL },
++    [0xc8] = { 3, 0, 0, 0, NULL },
++    [0xc9] = { 3, 0, 0, 0, NULL },
++    [0xca] = { 3, 0, 0, 0, NULL },
++    [0xcb] = { 3, 0, 0, 0, NULL },
++    [0xcc] = { 3, 0, 0, 0, NULL },
++    [0xcd] = { 3, 0, 0, 0, NULL },
++    [0xce] = { 3, 0, 0, 0, NULL },
++    [0xcf] = { 3, 0, 0, 0, NULL },
++    [0xd0] = { 0, 1, 0, 0, halt_dma },
++    [0xd1] = { 0, 1, 0, 0, set_speaker },
++    [0xd3] = { 0, 1, 0, 0, set_speaker },
++    [0xd4] = { 0, 1, 0, 0, continue_dma8 },
++    [0xd5] = { 0, 1, 0, 0, halt_dma },
++    [0xd6] = { 0, 1, 0, 0, resume_dma16 },
++    [0xd8] = { 0, 1, 0, 0, get_speaker },
++    [0xd9] = { 0, 1, 0, 0, exit_auto },
++    [0xda] = { 0, 1, 0, 0, exit_auto },
++    [0xe0] = { 1, 1, 0, 0, identify },
++    [0xe1] = { 0, 1, 0, 0, version },
++    [0xe2] = { 1, 1, 0, 0, dma_identify },
++    [0xe3] = { 0, 1, 0, 0, copyright_string },
++    [0xe4] = { 1, 1, 0, 0, set_test },
++    [0xe7] = { 0, 0, 0, 0, NULL },
++    [0xe8] = { 0, 1, 0, 0, get_test },
++    [0xf2] = { 0, 1, 0, 0, interrupt8 },
++    [0xf3] = { 0, 1, 0, 0, interrupt16 },
++    [0xf8] = { 0, 0, 0, 0, NULL },
++    [0xf9] = { 1, 0, 0, 0, read_internal },
++    [0xfa] = { 2, 0, 0, 0, NULL },
++    [0xfc] = { 0, 0, 0, 0, NULL },
++};
++
++static void dsp_write_byte(SB16State *s, uint8_t value)
++{
++    if (s->cmd < 0) {
++        s->cmd = value;
++        s->in_index = 0;
++        s->dsp_active = 1;
++        SOUND_EVENT("dsp", s->port + 0x0c, value, commands[value].args,
++                    !commands[value].supported);
++    } else {
++        s->args[s->in_index++] = value;
++    }
++
++    const DspCommand *command = &commands[s->cmd];
++    if (s->in_index < command->args)
++        return;
++
++    if (command->handler)
++        command->handler(s);
++    if (command->has_reply)
++        dsp_out_data(s, command->reply);
+     s->cmd = -1;
+ }
+ 
+@@ -924,7 +720,6 @@
+     s->in_index = 0;
+     s->out_data_len = 0;
+     s->left_till_irq = 0;
+-    s->needed_bytes = 0;
+     s->block_size = -1;
+     s->nzero = 0;
+     s->highspeed = 0;
+@@ -984,33 +779,8 @@
+         }
+         break;
+ 
+-    case 0x0c:                  /* write data or command | write status */
+-/*         if (s->highspeed) */
+-/*             break; */
+-
+-        if (s->needed_bytes == 0) {
+-            command (s, val);
+-#if 0
+-            if (0 == s->needed_bytes) {
+-                log_dsp (s);
+-            }
+-#endif
+-        }
+-        else {
+-            if (s->in_index == sizeof (s->in2_data)) {
+-                dolog ("in data overrun\n");
+-            }
+-            else {
+-                s->in2_data[s->in_index++] = val;
+-                if (s->in_index == s->needed_bytes) {
+-                    s->needed_bytes = 0;
+-                    complete (s);
+-#if 0
+-                    log_dsp (s);
+-#endif
+-                }
+-            }
+-        }
++    case 0x0c:
++        dsp_write_byte(s, val);
+         break;
+ 
+     default:

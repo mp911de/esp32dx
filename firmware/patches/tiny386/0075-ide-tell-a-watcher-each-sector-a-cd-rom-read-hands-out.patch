@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 23:00:00 +0100
+Subject: [PATCH] ide: tell a watcher each sector a CD-ROM read hands out
+
+A READ in PIO mode fetches one sector at a time and hands it to the
+host. Nothing outside ide.c can tell which READ is in flight or how
+far it is. The status and interrupt reason registers show the same for
+every sector of every READ, and a host takes several sectors between
+two looks at them: MS-DOS with UDVD2 takes 30 in 14 ms of Guest time.
+
+ide_watch_cd_read() sets a function that the drive calls for each
+sector of a READ, after it has fetched the sector and before it
+announces it, with the first sector and the length of the READ and the
+sector fetched. The function may change the disc: the drive then hands
+out the sector it holds and ends the READ. A front end uses it to
+change the disc at a named sector of a named READ. No watcher is set
+unless a caller asks for one.
+
+Gate: check-exchange.sh
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -362,6 +362,10 @@
+     int io_buffer_index;
+     int lba;
+     int cd_sector_size;
++    int read_lba;
++    int read_sectors;
++    IDECDWatchFunc *cd_watch;
++    void *cd_watch_opaque;
+ 
+     int io_nb_sectors;
+     int req_nb_sectors;
+@@ -1096,6 +1100,9 @@
+             }
+             s->lba++;
+             s->io_buffer_index = 0;
++            if (s->cd_watch)
++                s->cd_watch(s->cd_watch_opaque, s->read_lba,
++                            s->read_sectors, s->lba - 1);
+         }
+         s->nsector = (s->nsector & ~7) | ATAPI_INT_REASON_IO;
+         byte_count_limit = s->lcyl | (s->hcyl << 8);
+@@ -1143,6 +1150,8 @@
+                                    int sector_size)
+ {
+     s->lba = lba;
++    s->read_lba = lba;
++    s->read_sectors = nb_sectors;
+     s->packet_transfer_size = nb_sectors * sector_size;
+     s->io_buffer_index = sector_size;
+     s->cd_sector_size = sector_size;
+@@ -2505,6 +2514,19 @@
+         return -1;
+     s->cdrom_changed = 1;
+     ide_set_irq(s);
++    return 0;
++}
++
++int ide_watch_cd_read(IDEIFState *sif, int drive, IDECDWatchFunc *watch,
++                      void *opaque)
++{
++    if (drive < 0 || drive > 1)
++        return -1;
++    IDEState *s = sif->drives[drive];
++    if (!s || s->drive_kind != IDE_CD)
++        return -1;
++    s->cd_watch = watch;
++    s->cd_watch_opaque = opaque;
+     return 0;
+ }
+ 
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -44,6 +44,10 @@
+ int ide_change_cd_reader(IDEIFState *sif, int drive, IDECDReadFunc *read,
+                          void *opaque, uint32_t sectors);
+ 
++typedef void IDECDWatchFunc(void *opaque, int lba, int sectors, int sector);
++int ide_watch_cd_read(IDEIFState *sif, int drive, IDECDWatchFunc *watch,
++                      void *opaque);
++
+ void ide_data_writew(void *opaque, uint32_t val);
+ uint32_t ide_data_readw(void *opaque);
+ 

@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 12:45:00 +0100
+Subject: [PATCH] i386: let OUT reschedule a running step
+
+A device can arm a timer sooner than the budget already in fast_exec.
+Use the existing slow return condition and check only the fast output
+path. Preserve elapsed clocks. The sound probe exercises IRQ delivery
+after F2 while the guest continues executing.
+
+Gate: check-sound.sh
+---
+diff --git a/i386.h b/i386.h
+--- a/i386.h
++++ b/i386.h
+@@ -68,6 +68,7 @@
+ void cpui386_remove_fpu(CPUI386 *cpu);
+ void cpui386_reset(CPUI386 *cpu);
+ void cpui386_reset_pm(CPUI386 *cpu, uint32_t start_addr);
++void cpui386_reschedule(CPUI386 *cpu, int clocks);
+ void cpui386_step(CPUI386 *cpu, int stepcount);
+ 
+ #define CPUI386_HAS_SHUTDOWN 1
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -46,7 +46,8 @@
+ 	int cpl;
+ 	bool code16;
+ 	uword sp_mask;
+-	bool halt;
++	enum { CPU_RUNNING, CPU_HALTED, CPU_RESCHEDULE } stop;
++	int limit;
+ 	bool shutdown;
+ 
+ 	FPU *fpu;
+@@ -2560,7 +2561,7 @@
+ 
+ #define HLT() \
+ 	if (cpu->cpl != 0) THROW(EX_GP, 0); \
+-	cpu->halt = true; return true;
++	cpu->stop = CPU_HALTED; return true;
+ #define NOP()
+ 
+ #define LAHF() \
+@@ -5371,14 +5372,14 @@
+ 		return;
+ 	if ((cpu->flags & IF) && cpu->intr) {
+ 		cpu->intr = false;
+-		cpu->halt = false;
++		cpu->stop = CPU_RUNNING;
+ 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
+ 		cpu->ip = cpu->next_ip;
+ 		if (!deliver(cpu, no, true))
+ 			return;
+ 	}
+ 
+-	if (cpu->halt) {
++	if (cpu->stop == CPU_HALTED) {
+ 		usleep(1);
+ 		return;
+ 	}
+@@ -5445,7 +5446,7 @@
+ 	cpu->cpl = 0;
+ 	cpu->code16 = true;
+ 	cpu->sp_mask = 0xffff;
+-	cpu->halt = false;
++	cpu->stop = CPU_RUNNING;
+ 	cpu->shutdown = false;
+ 
+ 	for (int i = 0; i < 8; i++) {
+@@ -5513,6 +5514,12 @@
+ void cpui386_set_gpr(CPUI386 *cpu, int i, u32 val)
+ {
+ 	sreg32(i, val);
++}
++
++void cpui386_reschedule(CPUI386 *cpu, int clocks)
++{
++	cpu->stop = CPU_RESCHEDULE;
++	cpu->limit = clocks;
+ }
+ 
+ long IRAM_ATTR cpui386_get_cycle(CPUI386 *cpu)
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -476,7 +476,7 @@
+ 	pd_ep++;                      /* devices may have written code since */
+ #define PD_UNCALL do { if (pd_call) { pd_call = false; steps += pd_saved; } } while (0)
+ #define PD_STEPS (pd_call ? pd_saved : 0)
+-#define PD_GO_ON (!cpu->halt && (cpu->flags & VM) == vm0 && !(cpu->intr && (cpu->flags & IF)))
++#define PD_GO_ON (!cpu->stop && (cpu->flags & VM) == vm0 && !(cpu->intr && (cpu->flags & IF)))
+ #define PD_ENTER do { if (pd_on) goto pd_enter; } while (0)
+ #define PD_JUMPED do { if (pd_on) goto pd_jumped; } while (0)
+ #else
+@@ -716,7 +716,7 @@
+ 		return false;
+ 	ftlb_check(cpu);
+ 	steps = (int)(deadline - cpu->cycle - PD_STEPS);
+-	if (cpu->halt || (cpu->flags & VM) != vm0 || (cpu->intr && (cpu->flags & IF)) || steps <= 0) {
++	if (cpu->stop || (cpu->flags & VM) != vm0 || (cpu->intr && (cpu->flags & IF)) || steps <= 0) {
+ #ifdef FAST_PD
+ 		if (pd_call) {   /* pd_classic's instruction, by tiny386 */
+ 			PD_UNCALL;
+@@ -763,7 +763,7 @@
+ 		return;
+ 	if ((cpu->flags & IF) && cpu->intr) {
+ 		cpu->intr = false;
+-		cpu->halt = false;
++		cpu->stop = CPU_RUNNING;
+ 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
+ 		cpu->ip = cpu->next_ip;
+ 		unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
+@@ -774,7 +774,7 @@
+ 			return;
+ 	}
+ 
+-	if (cpu->halt) {
++	if (cpu->stop == CPU_HALTED) {
+ 		usleep(1);
+ 		return;
+ 	}
+@@ -782,6 +782,8 @@
+ 	if (cpu != ftlb_cpu || cpu->phys_mem != ftlb_mem)
+ 		ftlb_cr0 = -1;   /* another CPU or RAM: flush */
+ 	int ret = fast_exec(cpu, stepcount);
++	if (cpu->stop == CPU_RESCHEDULE)
++		cpu->stop = CPU_RUNNING;
+ 	cpu->ifetch.paddr = 0;
+ 	if (!ret) {
+ 		cpu->next_ip = cpu->ip;
+diff --git a/fast/fast_verify.h b/fast/fast_verify.h
+--- a/fast/fast_verify.h
++++ b/fast/fast_verify.h
+@@ -100,7 +100,7 @@
+ 		if (f.seg[i].sel != cpu->seg[i].sel || f.seg[i].base != cpu->seg[i].base ||
+ 		    f.seg[i].limit != cpu->seg[i].limit || f.seg[i].flags != cpu->seg[i].flags)
+ 			diff = "segment";
+-	if (!diff && (f.cpl != cpu->cpl || f.code16 != cpu->code16 || f.sp_mask != cpu->sp_mask || f.halt != cpu->halt ||
++	if (!diff && (f.cpl != cpu->cpl || f.code16 != cpu->code16 || f.sp_mask != cpu->sp_mask || f.stop != cpu->stop ||
+ 		      f.cr0 != cpu->cr0))
+ 		diff = "mode";
+ 	newn = 0;
+@@ -135,7 +135,7 @@
+ 			fv_active = false; \
+ 			if (!fv_check(cpu, (fast_eip))) return false; \
+ 			eip = cpu->next_ip; \
+-			if (cpu->halt || (cpu->flags & VM) || (cpu->intr && (cpu->flags & IF)) || --steps < 0) \
++			if (cpu->stop || (cpu->flags & VM) || (cpu->intr && (cpu->flags & IF)) || --steps < 0) \
+ 				goto out_ip; \
+ 			goto reload; \
+ 		} \
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -1003,6 +1003,11 @@
+ 	if (!(b & 1)) cpu->cb.io_write8(cpu->cb.io, port, fr8(0));
+ 	else if (opsz16) cpu->cb.io_write16(cpu->cb.io, port, lreg16(0));
+ 	else cpu->cb.io_write32(cpu->cb.io, port, lreg32(0));
++	if (unlikely(cpu->stop == CPU_RESCHEDULE)) {
++		cpu->stop = CPU_RUNNING;
++		if (cpu->limit < steps)
++			SET_BUDGET(cpu->limit);
++	}
+ 	NEXT; }
+ 
+ 	// two-byte opcodes

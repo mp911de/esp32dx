@@ -1,0 +1,384 @@
+{
+ "probe": {"size": 5, "tolerance": 16, "settle": 2, "still_seconds": 20, "echo_seconds": 30, "press_seconds": 0.1},
+ "deadline": {"factor": 4, "minimum": 20},
+ "stress": {"seconds": 60, "lines": 4},
+ "pins": [
+  ["alleycat", "native/alleycat.sha256"],
+  ["sokoban", "native/sokoban.sha256"],
+  ["windows", "native/windows-frames.sha256"],
+  ["baseline", "native/baseline.sha256"],
+  ["winnet", "native/winnet-ping.sha256"],
+  ["device", "native/device-frames.sha256"]
+ ],
+ "conditions": {
+  "dos-prompt": {
+   "about": "MS-DOS 6.22 waits at the C:\\> prompt",
+   "picture": [720, 400],
+   "text": ["^C:\\\\>\\s*\\Z"],
+   "frames": ["dos/final.ppm", "dos/chkdsk.ppm", "dos/ver.ppm", "baseline/boot.ppm", "device/dos-unknown.ppm", "dos/autoexec.ppm", "dos/boot.ppm", "dos/config.ppm", "dos/default.ppm", "dos/mem.ppm", "dos/memory-boot.ppm", "dos/memory-config.ppm", "dos/scandisk.ppm", "windows/chkdsk.ppm", "windows/final.ppm", "windows/floppy-bios.ppm", "baseline/audio-midi.ppm", "baseline/cdrom.ppm", "baseline/checked.ppm", "baseline/devices.ppm", "baseline/windows-exited.ppm"]
+  },
+  "dos-booted": {
+   "about": "MS-DOS 6.22 has just booted and waits at the C:\\> prompt, no command typed yet",
+   "picture": [720, 400],
+   "text": ["Starten von MS-DOS", "^C:\\\\>\\s*\\Z"],
+   "no_text": ["^C:\\\\>\\S"],
+   "frames": ["baseline/boot.ppm", "dos/boot.ppm", "dos/memory-boot.ppm"]
+  },
+  "dos-ver": {
+   "about": "MS-DOS answered the VER command typed through the Service interface",
+   "picture": [720, 400],
+   "text": ["^C:\\\\>ver\\s*\\n\\s*MS-DOS Version 6\\.22\\s*\\n\\s*C:\\\\>\\s*\\Z"],
+   "frames": ["dos/ver.ppm"]
+  },
+  "windows-desktop": {
+   "about": "Windows for Workgroups 3.11 shows the Program Manager as it starts, groups cascaded",
+   "picture": [640, 480],
+   "no_text": ["\\S"],
+   "spots": [{"at": [518, 186], "colour": "#0000a8"}, {"at": [188, 188], "colour": "#0000a8"}, {"at": [4, 4], "colour": "#c0c7c8"}, {"at": [164, 4], "colour": "#c0c7c8"}, {"at": [324, 4], "colour": "#c0c7c8"}, {"at": [484, 4], "colour": "#c0c7c8"}],
+   "frames": ["baseline/windows-running.ppm", "baseline/baseline-desktop.ppm", "winnet/guest-desktop.ppm", "device/windows-desktop.ppm", "windows/logo.ppm", "winnet/unconfigured-desktop.ppm"]
+  },
+  "windows-tiled": {
+   "about": "The Program Manager groups are tiled after Shift+F4, no menu or dialog open",
+   "picture": [640, 480],
+   "no_text": ["\\S"],
+   "spots": [{"at": [104, 98], "colour": "#0000a8"}, {"at": [232, 184], "colour": "#ffffff"}, {"at": [170, 4], "colour": "#c0c7c8"}, {"at": [330, 4], "colour": "#c0c7c8"}, {"at": [490, 4], "colour": "#c0c7c8"}, {"at": [634, 20], "colour": "#c0c7c8"}],
+   "frames": ["device/windows-tiled.ppm", "windows/program-manager.ppm", "windows/mouse-moved.ppm", "windows/mouse-target.ppm"]
+  },
+  "windows-menu": {
+   "about": "The mouse opened the Datei menu of the Program Manager",
+   "picture": [640, 480],
+   "no_text": ["\\S"],
+   "spots": [{"at": [76, 76], "colour": "#0000a8"}, {"at": [282, 94], "colour": "#0000a8"}, {"at": [164, 4], "colour": "#c0c7c8"}, {"at": [352, 4], "colour": "#c0c7c8"}, {"at": [512, 4], "colour": "#c0c7c8"}, {"at": [634, 42], "colour": "#c0c7c8"}],
+   "frames": ["windows/mouse-menu.ppm"]
+  },
+  "windows-run-dialog": {
+   "about": "The Ausführen dialog of the Program Manager is open",
+   "picture": [640, 480],
+   "no_text": ["\\S"],
+   "spots": [{"at": [376, 108], "colour": "#0000a8"}, {"at": [244, 112], "colour": "#0000a8"}, {"at": [82, 4], "colour": "#c0c7c8"}, {"at": [296, 4], "colour": "#c0c7c8"}, {"at": [456, 4], "colour": "#c0c7c8"}, {"at": [616, 4], "colour": "#c0c7c8"}],
+   "frames": ["device/windows-run.ppm"]
+  },
+  "windows-exit-box": {
+   "about": "The Windows beenden box asks to end the session",
+   "picture": [640, 480],
+   "no_text": ["\\S"],
+   "spots": [{"at": [186, 200], "colour": "#0000a8"}, {"at": [392, 200], "colour": "#0000a8"}, {"at": [4, 4], "colour": "#c0c7c8"}, {"at": [164, 4], "colour": "#c0c7c8"}, {"at": [324, 4], "colour": "#c0c7c8"}, {"at": [484, 4], "colour": "#c0c7c8"}],
+   "frames": ["windows/exit.ppm", "device/windows-exit.ppm", "device/windows-final.ppm"]
+  },
+  "dos-box": {
+   "about": "A full-screen MS-DOS prompt runs inside Windows",
+   "picture": [720, 400],
+   "text": ["Microsoft\\(R\\) MS-DOS\\(R\\)", "^C:\\\\WINDOWS>\\s*\\Z"],
+   "frames": ["winnet/guest-dos-box.ppm", "baseline/baseline-dos-box.ppm", "winnet/guest-ping.ppm", "baseline/baseline-ping.ppm", "windows/dos-box.ppm", "windows/dos-dir.ppm", "baseline/baseline-final.ppm", "baseline/baseline-renewal.ppm", "winnet/guest-final.ppm", "winnet/guest-renewal.ppm", "winnet/silent-ping.ppm", "winnet/unconfigured-ping.ppm", "winnet/silent-dos-box.ppm", "winnet/silent-final.ppm", "winnet/silent-renewal.ppm", "winnet/unconfigured-dos-box.ppm", "winnet/unconfigured-final.ppm", "winnet/unconfigured-renewal.ppm"]
+  },
+  "ping-reply": {
+   "about": "PING 1.1.1.1 in the DOS box got replies and finished",
+   "picture": [720, 400],
+   "text": ["^Reply from 1\\.1\\.1\\.1: bytes=32", "^C:\\\\WINDOWS>\\s*\\Z"],
+   "frames": ["winnet/guest-ping.ppm", "baseline/baseline-ping.ppm", "baseline/baseline-final.ppm", "baseline/baseline-renewal.ppm", "winnet/guest-final.ppm", "winnet/guest-renewal.ppm"]
+  },
+  "alleycat-title": {
+   "about": "Alley Cat shows its title",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [4, 18], "colour": "#a800a8"}, {"at": [164, 18], "colour": "#a800a8"}, {"at": [324, 4], "colour": "#a800a8"}, {"at": [484, 4], "colour": "#a800a8"}, {"at": [634, 14], "colour": "#a800a8"}, {"at": [404, 84], "colour": "#a800a8"}],
+   "frames": ["alleycat/title.ppm"]
+  },
+  "alleycat-question": {
+   "about": "Alley Cat asks whether to use a joystick",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [288, 8], "area": [576, 16], "colour": "#2d002d"}, {"at": [250, 40], "area": [500, 16], "colour": "#000000"}],
+   "frames": ["device/alleycat-question.ppm"]
+  },
+  "alleycat-skill": {
+   "about": "Alley Cat asks for the skill level",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [250, 40], "area": [500, 16], "colour": "#2e002e"}, {"at": [320, 192], "area": [640, 96], "colour": "#000000"}],
+   "frames": ["device/alleycat-skill.ppm", "device/alleycat-final.ppm"]
+  },
+  "alleycat-instructions": {
+   "about": "Alley Cat shows its instructions after the skill level was chosen",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [34, 4], "colour": "#000000"}, {"at": [226, 4], "colour": "#000000"}, {"at": [466, 4], "colour": "#000000"}, {"at": [626, 4], "colour": "#000000"}, {"at": [340, 50], "colour": "#000000"}, {"at": [546, 84], "colour": "#000000"}, {"at": [185, 328], "area": [370, 16], "colour": "#2d002d"}],
+   "frames": ["alleycat/instructions.ppm"]
+  },
+  "alleycat-level": {
+   "about": "The first level of Alley Cat is on screen, in any phase of its animation",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [80, 52], "colour": "#00a8a8"}, {"at": [446, 50], "colour": "#a800a8"}, {"at": [634, 10], "colour": "#a800a8"}, {"at": [532, 56], "colour": "#00a8a8"}, {"at": [332, 116], "colour": "#a800a8"}],
+   "frames": ["alleycat/started.ppm", "alleycat/right.ppm", "alleycat/left.ppm", "alleycat/jump.ppm", "alleycat/final.ppm"]
+  },
+  "alleycat-cat-moved": {
+   "about": "The cat left its start place after the Right key",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [16, 368], "colour": "#a800a8"}, {"at": [80, 52], "colour": "#00a8a8"}, {"at": [446, 50], "colour": "#a800a8"}],
+   "frames": ["alleycat/right.ppm", "alleycat/left.ppm", "alleycat/jump.ppm", "alleycat/final.ppm"]
+  },
+  "sokoban-system": {
+   "about": "Soko-Ban asks for the system type",
+   "picture": [720, 400],
+   "text": ["ENTER YOUR SYSTEM"],
+   "frames": ["sokoban/system.ppm"]
+  },
+  "sokoban-keyboard": {
+   "about": "Soko-Ban asks for joystick or keyboard",
+   "picture": [720, 400],
+   "text": ["K <KEYBOARD>"]
+  },
+  "sokoban-title": {
+   "about": "Soko-Ban shows its title",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [4, 4], "colour": "#ffffff"}, {"at": [164, 4], "colour": "#ffffff"}, {"at": [464, 4], "colour": "#57ffff"}, {"at": [290, 38], "colour": "#57ffff"}, {"at": [582, 76], "colour": "#000000"}, {"at": [394, 94], "colour": "#57ffff"}],
+   "frames": ["sokoban/title.ppm"]
+  },
+  "sokoban-lobby": {
+   "about": "Soko-Ban shows the lobby with the lifts",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [252, 4], "colour": "#ffffff"}, {"at": [412, 4], "colour": "#ffffff"}, {"at": [28, 4], "colour": "#ffffff"}, {"at": [572, 4], "colour": "#ffffff"}, {"at": [134, 58], "colour": "#ffffff"}, {"at": [508, 100], "colour": "#ffffff"}],
+   "frames": ["sokoban/lobby.ppm"]
+  },
+  "sokoban-players": {
+   "about": "Soko-Ban asks for the players",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [68, 32], "colour": "#ff57ff"}, {"at": [468, 56], "colour": "#ff57ff"}, {"at": [618, 66], "colour": "#ff57ff"}, {"at": [260, 80], "colour": "#ff57ff"}, {"at": [130, 130], "colour": "#ffffff"}, {"at": [356, 144], "colour": "#000000"}],
+   "frames": ["sokoban/players.ppm"]
+  },
+  "sokoban-floor": {
+   "about": "Soko-Ban shows the lift panel to choose a floor",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [414, 26], "colour": "#ff57ff"}, {"at": [232, 28], "colour": "#ffffff"}, {"at": [6, 4], "colour": "#57ffff"}, {"at": [106, 64], "colour": "#57ffff"}, {"at": [492, 108], "colour": "#57ffff"}, {"at": [354, 130], "colour": "#57ffff"}],
+   "frames": ["sokoban/floor.ppm"]
+  },
+  "sokoban-level": {
+   "about": "The first level of Soko-Ban is on screen, in any phase of play",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [334, 96], "colour": "#57ffff"}, {"at": [186, 110], "colour": "#57ffff"}, {"at": [4, 4], "colour": "#57ffff"}, {"at": [240, 4], "colour": "#57ffff"}, {"at": [402, 4], "colour": "#57ffff"}, {"at": [562, 4], "colour": "#57ffff"}],
+   "frames": ["sokoban/level.ppm", "sokoban/crate1.ppm", "sokoban/crate2.ppm", "sokoban/crate3.ppm", "sokoban/crate4.ppm", "sokoban/crate5.ppm", "sokoban/crate6.ppm"]
+  },
+  "sokoban-moved": {
+   "about": "The man left his start place after the Up key",
+   "picture": [640, 400],
+   "no_text": ["\\S"],
+   "spots": [{"at": [376, 272], "colour": "#57ffff"}, {"at": [56, 4], "colour": "#57ffff"}, {"at": [402, 4], "colour": "#57ffff"}, {"at": [216, 4], "colour": "#57ffff"}],
+   "frames": ["sokoban/crate1.ppm", "sokoban/crate2.ppm", "sokoban/crate3.ppm", "sokoban/crate4.ppm", "sokoban/crate5.ppm", "sokoban/crate6.ppm"]
+  },
+  "no-boot-device": {
+   "bad": true,
+   "about": "The BIOS found no bootable disk",
+   "picture": [720, 400],
+   "text": ["No bootable device"],
+   "frames": ["device/no-boot.ppm", "device/no-boot-final.ppm"],
+   "final": true
+  },
+  "bios-screen": {
+   "bad": true,
+   "about": "The BIOS screen stays, nothing booted from the disk",
+   "picture": [720, 400],
+   "text": ["SeaBIOS \\(version", "Booting from"],
+   "no_text": ["Starten von MS-DOS", "No bootable device", "C:\\\\>"],
+   "frames": ["device/bios-stuck.ppm", "device/bios-stuck-final.ppm"]
+  },
+  "dos-error": {
+   "bad": true,
+   "about": "MS-DOS printed an error message",
+   "picture": [720, 400],
+   "text": ["Befehl oder Dateiname nicht gefunden|Nicht bereit beim Lesen|\\(A\\)bbrechen, \\(W\\)iederholen|Bad command or file name|Abort, Retry, Fail|Division durch Null|Divide overflow|Laufzeitfehler|Run-time error|Allgemeiner Fehler|General failure|Nicht gen.gend Arbeitsspeicher|Insufficient memory|Programm zu gro|Program too big"],
+   "frames": ["device/dos-unknown.ppm", "device/dos-not-ready.ppm", "device/dos-error-final.ppm"]
+  },
+  "windows-error": {
+   "bad": true,
+   "about": "Windows shows an error box with the exclamation icon",
+   "picture": [640, 480],
+   "no_text": ["\\S"],
+   "spots": [{"at": [144, 174], "colour": "#0000a8"}, {"at": [436, 174], "colour": "#0000a8"}, {"at": [4, 4], "colour": "#c0c7c8"}, {"at": [164, 4], "colour": "#c0c7c8"}, {"at": [324, 4], "colour": "#c0c7c8"}, {"at": [484, 4], "colour": "#c0c7c8"}],
+   "frames": ["device/windows-error.ppm"],
+   "final": true
+  },
+  "network-no-lease": {
+   "bad": true,
+   "about": "Windows got no DHCP lease: the network did not answer",
+   "picture": [720, 400],
+   "text": ["unable to obtain an IP network address"],
+   "frames": ["winnet/nolease-ping.ppm", "winnet/nolease-final.ppm"],
+   "final": true
+  },
+  "ping-timeout": {
+   "bad": true,
+   "about": "PING got no reply: the network is silent",
+   "picture": [720, 400],
+   "text": ["^Request timed out\\.", "^C:\\\\WINDOWS>\\s*\\Z"],
+   "frames": ["winnet/silent-ping.ppm", "winnet/silent-final.ppm", "winnet/silent-renewal.ppm"]
+  },
+  "ip-driver": {
+   "bad": true,
+   "about": "The TCP/IP driver of Windows is not loaded",
+   "picture": [720, 400],
+   "text": ["Unable to contact IP driver"],
+   "frames": ["winnet/unconfigured-ping.ppm", "winnet/unconfigured-final.ppm", "winnet/unconfigured-renewal.ppm"]
+  },
+  "black-picture": {
+   "bad": true,
+   "about": "The picture is black and the screen holds no text",
+   "no_text": ["\\S"],
+   "spots": [{"at": [32, 32], "area": [64, 64], "colour": "#000000", "tolerance": 4}, {"at": [608, 32], "area": [64, 64], "colour": "#000000", "tolerance": 4}, {"at": [320, 200], "area": [64, 64], "colour": "#000000", "tolerance": 4}, {"at": [32, 368], "area": [64, 64], "colour": "#000000", "tolerance": 4}, {"at": [608, 368], "area": [64, 64], "colour": "#000000", "tolerance": 4}]
+  },
+  "guest-stopped": {
+   "bad": true,
+   "about": "The CPU core of the Guest gave up",
+   "status": {"system.state": "stopped"},
+   "final": true
+  },
+  "dos-copied": {
+   "about": "MS-DOS copied one file and waits at the C:\\> prompt",
+   "picture": [720, 400],
+   "text": ["1 Datei\\(en\\) kopiert\\s*\\n\\s*C:\\\\>\\s*\\Z"]
+  },
+  "speed-default": {
+   "about": "The Guest runs at speed default, set on the Debug console",
+   "status": {"system.speed": "default"}
+  },
+  "speed-16mhz": {
+   "about": "The Guest runs at speed 16mhz, set on the Debug console",
+   "status": {"system.speed": "16mhz"}
+  },
+  "speed-33mhz": {
+   "about": "The Guest runs at speed 33mhz, set on the Debug console",
+   "status": {"system.speed": "33mhz"}
+  },
+  "speed-40mhz": {
+   "about": "The Guest runs at speed 40mhz, set on the Debug console",
+   "status": {"system.speed": "40mhz"}
+  },
+  "guest-off": {
+   "bad": true,
+   "final": true,
+   "about": "The Guest switched itself off",
+   "status": {"system.state": "off"}
+  },
+  "preboot": {
+   "about": "The Pre-boot screen waits for a key before the Guest starts",
+   "picture": [720, 400],
+   "text": ["Processor\\s+Clock\\s+Disk image", "Tab next list"],
+   "status": {"system.state": "preboot"}
+  },
+  "dos-disc-file": {
+   "about": "MS-DOS reads a file from the folder disc in drive D: after the reset",
+   "picture": [720, 400],
+   "text": ["^hallo von der CD\\s*\\n\\s*C:\\\\>\\s*\\Z"]
+  }
+ },
+ "other_frames": [
+  "dos/memory-startup.ppm",
+  "dos/modules.ppm",
+  "dos/setup.ppm",
+  "dos/startup.ppm",
+  "windows/about.ppm",
+  "windows/after-dos.ppm",
+  "windows/clock-220.ppm",
+  "windows/clock-225.ppm",
+  "windows/control-panel.ppm",
+  "windows/enhanced.ppm",
+  "windows/floppy-startup.ppm",
+  "windows/install.ppm",
+  "windows/notepad.ppm",
+  "windows/paintbrush.ppm",
+  "windows/solitaire.ppm",
+  "windows/startup.ppm",
+  "alleycat/boot.ppm",
+  "sokoban/level-two.ppm",
+  "winnet/silent-desktop.ppm"
+ ],
+ "parts": {
+  "setup": [
+   {"do": [{"upload": {"from": "baseline", "to": "/images/suite.img"}}, {"upload": {"from": "alleycat", "to": "/alleycat.img"}}, {"upload": {"from": "sokoban", "to": "/sokoban.img"}}, {"select image": "suite.img"}, {"floppy": ""}, {"reset": true}], "wait": "preboot", "took": 0.1},
+   {"do": [{"keys": "28,-28"}], "wait": "dos-prompt", "took": 21.3}
+  ],
+  "dos": [
+   {"do": [{"type": "ver\r"}], "wait": "dos-ver", "took": 0.7}
+  ],
+  "alleycat": [
+   {"do": [{"floppy": "/alleycat.img"}, {"type": "copy a:\\cat.exe c:\\cat.exe\r"}], "wait": "dos-copied", "took": 1.2},
+   {"do": [{"type": "cat\r"}], "wait": "alleycat-title", "took": 0.7},
+   {"do": [{"keys": "57,-57"}], "wait": "alleycat-question", "took": 0.4},
+   {"do": [{"keys": "49,-49"}], "wait": "alleycat-skill", "took": 0.4},
+   {"do": [{"keys": "37,-37"}], "wait": "alleycat-instructions", "took": 0.7},
+   {"do": [{"keys": "57,-57"}], "wait": "alleycat-level", "took": 0.4},
+   {"do": [{"keys": "106"}], "wait": "alleycat-cat-moved", "took": 0.7},
+   {"do": [{"keys": "-106"}, {"floppy": ""}, {"reset": true}], "wait": "preboot", "took": 0.1}
+  ],
+  "sokoban": [
+   {"do": [{"floppy": "/sokoban.img"}, {"type": "a:\rsokoban\r"}], "wait": "sokoban-system", "took": 0.7},
+   {"do": [{"type": "c\r"}], "wait": "sokoban-keyboard", "took": 0.4},
+   {"do": [{"type": "k\r"}], "wait": "sokoban-title", "took": 0.7},
+   {"do": [{"keys": "28,-28"}], "wait": "sokoban-lobby", "took": 3.7, "repeat": 4},
+   {"do": [{"keys": "28,-28"}], "wait": "sokoban-players", "took": 2.8},
+   {"do": [{"keys": "20,-20,18,-18,31,-31,20,-20,28,-28,28,-28"}], "wait": "sokoban-floor", "took": 0.4},
+   {"do": [{"keys": "2,-2,30,-30"}], "wait": "sokoban-level", "took": 1.6},
+   {"do": [{"keys": "103"}], "wait": "sokoban-moved", "took": 0.7},
+   {"do": [{"keys": "-103"}, {"floppy": ""}, {"reset": true}], "wait": "preboot", "took": 0.1}
+  ],
+  "windows": [
+   {"do": [{"type": "win\r"}], "wait": "windows-desktop", "took": 27.2},
+   {"do": [{"keys": "42,62,-62,-42"}], "wait": "windows-tiled", "took": 0.4},
+   {"do": [{"mouse": [20, 0, 0, 0]}, {"mouse": [-122, -68, 0, 0]}, {"mouse": [-14, -12, 0, 0]}], "wait": "windows-tiled", "took": 0.4},
+   {"do": [{"mouse": [0, 0, 0, 1]}, {"mouse": [0, 0, 0, 0]}], "wait": "windows-menu", "took": 0.7, "repeat": 3},
+   {"do": [{"keys": "1,-1"}], "wait": "windows-tiled", "took": 0.4},
+   {"do": [{"keys": "56,32,-32,-56,30,-30"}], "wait": "windows-run-dialog", "took": 0.7},
+   {"do": [{"type": "command\r"}], "wait": "dos-box", "took": 2.1},
+   {"do": [{"type": "c:\\tcpip\\ping.exe 1.1.1.1\r"}], "wait": "ping-reply", "took": 3.8},
+   {"do": [{"type": "exit\r"}], "wait": "windows-tiled", "took": 1.9},
+   {"do": [{"keys": "56,62,-62,-56"}], "wait": "windows-exit-box", "took": 0.7},
+   {"do": [{"keys": "28,-28"}], "wait": "dos-prompt", "took": 4.7},
+   {"do": [{"type": "ver\r"}], "wait": "dos-ver", "took": 0.4}
+  ],
+  "boot": [
+   {"do": [{"keys": "28,-28"}], "wait": "dos-prompt", "took": 21.3}
+  ],
+  "wrong-image": [
+   {"do": [{"make image": {"name": "empty.img", "size_mb": 64}}, {"select image": "empty.img"}, {"reset": true}], "wait": "preboot", "took": 0.1},
+   {"do": [{"keys": "28,-28"}], "wait": "dos-prompt", "took": 21.3}
+  ],
+  "hang": [
+   {"do": [{"type": "debug\ra\rcli\rjmp 101\r\rg\r"}, {"type": "ver\r"}], "wait": "dos-ver", "took": 1}
+  ],
+  "freeze": [
+   {"do": [{"pause firmware": true}, {"type": "ver\r"}], "wait": "dos-ver", "took": 1}
+  ],
+  "image": [
+   {"do": [{"request": {"method": "GET", "path": "image?image=/images/suite.img&path=/"}}, {"make image": {"name": "other.img", "size_mb": 64}}, {"select image": "other.img"}, {"reset": true}], "wait": "preboot", "took": 0.1},
+   {"do": [{"keys": "28,-28"}], "wait": "no-boot-device", "took": 5},
+   {"do": [{"make image": {"name": "gone.img", "size_mb": 64}}, {"select image": "gone.img"}, {"request": {"method": "DELETE", "path": "files?path=/images/gone.img"}}, {"reset": true}], "wait": "preboot", "took": 0.1},
+   {"do": [{"keys": "28,-28"}], "wait": "no-boot-device", "took": 5},
+   {"do": [{"request": {"method": "POST", "path": "files/folder?path=/discs/cd1"}}, {"request": {"method": "PUT", "path": "files/content?path=/discs/cd1/hallo.txt", "body": "hallo von der CD\r\n"}}, {"cdrom": "/discs/cd1"}, {"select image": "suite.img"}, {"reset": true}], "wait": "preboot", "took": 0.1},
+   {"do": [{"keys": "28,-28"}], "wait": "dos-booted", "took": 21.3},
+   {"do": [{"type": "type d:\\hallo.txt\r"}], "wait": "dos-disc-file", "took": 1}
+  ]
+ },
+ "mac": ["definition-of-done"],
+ "scenarios": {"definition-of-done": ["setup", "dos", "alleycat", "boot", "sokoban", "boot", "windows", "image"], "alleycat": ["setup", "dos", "alleycat", "boot"], "sokoban": ["setup", "sokoban", "boot"], "windows": ["setup", "windows"], "image": ["setup", "image"], "wrong-image": ["wrong-image"], "silent-network": ["setup", "windows"], "hung-guest": ["setup", "hang"], "stopped-firmware": ["setup", "freeze"]},
+ "controls": {
+  "wrong-image": {
+   "expect": "final bad state no-boot-device"
+  },
+  "silent-network": {
+   "environment": ["ESP386_PEER_SILENT=1"],
+   "expect": "final bad state network-no-lease"
+  },
+  "hung-guest": {
+   "expect": "guest-hung"
+  },
+  "stopped-firmware": {
+   "expect": "the Service interface does not answer"
+  }
+ }
+}

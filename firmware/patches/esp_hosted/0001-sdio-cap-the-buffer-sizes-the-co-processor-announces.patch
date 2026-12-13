@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 11 Dec 2026 23:00:00 +0000
+Subject: [PATCH] sdio: cap the buffer sizes the co-processor announces
+
+The co-processor announces its SDIO buffer sizes in the INIT event, and
+the host allocates staging and Tx scratch of that size from internal DMA
+memory. The announcement allows up to 130,560 bytes per buffer, so the
+host's memory use was set by the other side.
+
+ESP_HOSTED_HOST_SDIO_BUF_MAX refuses an announcement above the given
+size before anything of that size is allocated. 0 keeps the old
+behaviour.
+
+Verified on macOS by the radio build: main/budget.c asserts that the
+option equals the counted buffer size, so the build fails without it.
+Gate: check-build.sh
+
+---
+diff --git a/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio b/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio
+--- a/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio
++++ b/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio
+@@ -411,6 +411,14 @@
+ 		int "Host SDIO Rx queue size"
+ 		default 20
+ 
++	config ESP_HOSTED_HOST_SDIO_BUF_MAX
++		int "Largest SDIO buffer the host accepts (0: any)"
++		default 0
++		help
++			The co-processor announces its SDIO buffer sizes in its INIT
++			event. An announcement above this size fails the init with an
++			error before the host allocates a buffer of that size.
++
+ 	config ESP_HOSTED_HOST_SDIO_RX_STAGING_SLOTS
+ 		int "Host SDIO RX staging slots"
+ 		range 1 8
+diff --git a/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c b/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c
+--- a/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c
++++ b/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c
+@@ -377,6 +377,18 @@
+ 
+     /* Older CP firmware lacks the SDIO_MODE TLV; warn but don't abort. */
+ #if CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO
++#if CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX
++    if (s_sdio_buf_cfg_valid) {
++        uint32_t largest = (uint32_t)(s_sdio_buf_cfg.e2h_bufsz_512B > s_sdio_buf_cfg.h2e_bufsz_512B
++                                      ? s_sdio_buf_cfg.e2h_bufsz_512B
++                                      : s_sdio_buf_cfg.h2e_bufsz_512B) * EH_SDIO_CFG_BUF_BLOCK;
++        if (largest > CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX) {
++            ESP_LOGE(TAG, "co-processor announces %u B SDIO buffers, the host accepts %u B, refusing",
++                     (unsigned int)largest, (unsigned int)CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX);
++            return -1;
++        }
++    }
++#endif
+     if (eh_host_mcu_transport_sdio_sw_aggr_negotiated()) {
+         /* Fail-fast on unallocatable advertised sizes (decision: assert, no
+          * silent degrade) — probe the larger direction once. */
+@@ -417,6 +429,13 @@
+             ESP_LOGW(TAG, "SDIO RX staging buffers stay dynamic; a later alloc may fail");
+             target_size = 0;
+         }
++#if CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX
++        if (target_size > CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX) {
++            ESP_LOGE(TAG, "SDIO RX staging of %u B exceeds the %u B the host accepts — refusing",
++                     (unsigned int)target_size, (unsigned int)CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX);
++            return -1;
++        }
++#endif
+         eh_host_bus_sdio_set_rx_staging_target(target_size);
+     }
+ #endif

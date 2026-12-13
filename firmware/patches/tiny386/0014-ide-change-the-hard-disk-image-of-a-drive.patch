@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 11 Dec 2026 12:00:00 +0000
+Subject: [PATCH] ide: change the hard disk image of a drive
+
+A hard disk image is opened once, when the PC is built. An application
+that lets the user choose another image can apply the choice only by
+building a new PC, so a reset keeps the old disk.
+
+Add ide_change_hd to open another image on a hard disk drive, or to
+detach it. The file backend is measured again in place and the drive
+keeps its state; a detached drive is kept and reused on the next change,
+so changing images repeatedly allocates at most one drive. The previous
+image stays open when the new one cannot be opened.
+
+Verified on macOS by selecting another image and resetting the Guest
+through the Service interface: MS-DOS boots from the newly chosen
+image, an empty image reports no boot device, and choosing no image
+detaches the drive.
+Gate: check-device.sh
+
+---
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -31,6 +31,10 @@
+ IDEIFState *ide_allocate(int irq, void *pic, void (*set_irq)(void *pic, int irq, int level));
+ int ide_attach(IDEIFState *s, int drive, const char *filename);
+ int ide_attach_cd(IDEIFState *s, int drive, const char *filename);
++
++#define IDE_HAS_HD_CHANGE 1
++
++int ide_change_hd(IDEIFState *sif, int drive, const char *filename);
+ int ide_change_cd(IDEIFState *sif, int drive, const char *filename);
+ 
+ #define IDE_HAS_CD_READER 1
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -385,6 +385,7 @@
+ 
+     IDEState *cur_drive;
+     IDEState *drives[2];
++    IDEState *detached[2];
+     /* 0x3f6 command */
+     uint8_t cmd;
+ };
+@@ -1866,18 +1867,10 @@
+     return len1 / size;
+ }
+ 
+-static IDEState *ide_hddrive_init(IDEIFState *ide_if, BlockDevice *bs)
++static void ide_hddrive_measure(IDEState *s)
+ {
+-    IDEState *s;
+     uint32_t cylinders;
+     uint64_t nb_sectors;
+-
+-    s = pcmalloc(sizeof(*s));
+-    memset(s, 0, sizeof(*s));
+-
+-    s->ide_if = ide_if;
+-    s->bs = bs;
+-    s->drive_kind = IDE_HD;
+ 
+     nb_sectors = s->bs->get_sector_count(s->bs);
+     cylinders = nb_sectors / (16 * 63);
+@@ -1891,7 +1884,21 @@
+     s->nb_sectors = nb_sectors;
+     if (s->bs->get_chs)
+         s->bs->get_chs(s->bs, &s->cylinders, &s->heads, &s->sectors);
++}
+ 
++static IDEState *ide_hddrive_init(IDEIFState *ide_if, BlockDevice *bs)
++{
++    IDEState *s;
++
++    s = pcmalloc(sizeof(*s));
++    memset(s, 0, sizeof(*s));
++
++    s->ide_if = ide_if;
++    s->bs = bs;
++    s->drive_kind = IDE_HD;
++
++    ide_hddrive_measure(s);
++
+     s->mult_sectors = MAX_MULT_SECTORS;
+     /* ide regs */
+     s->feature = 0;
+@@ -2070,39 +2077,40 @@
+     return ret;
+ }
+ 
+-static BlockDevice *block_device_init(const char *filename,
+-                                      BlockDeviceModeEnum mode)
++static void bf_measure(BlockDevice *bs, BlockDeviceFile *bf, FILE *f)
+ {
+-    BlockDevice *bs;
+-    BlockDeviceFile *bf;
+     int64_t file_size = 0;
+-    FILE *f = NULL;
+-    const char *mode_str;
+-
+-    if (mode == BF_MODE_RW) {
+-        mode_str = "r+b";
+-    } else {
+-        mode_str = "rb";
+-    }
+-    
+-    int start_offset = 0;
+-    if (filename) {
+-        f = fopen(filename, mode_str);
+-        if (!f) {
+-            perror(filename);
+-            exit(1);
+-        }
++    int start_offset = 0;
++    if (f) {
+         char buf[8];
+-        if (mode == BF_MODE_RO || mode == BF_MODE_RW) {
++        if (bf->mode == BF_MODE_RO || bf->mode == BF_MODE_RW) {
+             fread(buf, 1, 8, f);
+             if (memcmp(buf, ide_magic, 8) == 0)
+                 start_offset = 1024;
+         }
+         fseeko(f, 0, SEEK_END);
+         file_size = ftello(f) - start_offset;
+-    } else {
+-        assert(mode == BF_MODE_RO);
+     }
++    bf->nb_sectors = file_size / 512;
++    bf->f = f;
++    bf->start_offset = start_offset;
++    bs->get_chs = NULL;
++    if (start_offset) {
++        fseeko(f, 512, SEEK_SET);
++        unsigned char buf[7 * 2];
++        fread(buf, 1, 7 * 2, f);
++        bf->cylinders = buf[2] | (buf[3] << 8);
++        bf->heads = buf[6] | (buf[7] << 8);
++        bf->sectors = buf[12] | (buf[13] << 8);
++        bs->get_chs = bf_get_chs;
++        fseeko(f, 0, SEEK_END);
++    }
++}
++
++static BlockDevice *block_device_file(FILE *f, BlockDeviceModeEnum mode)
++{
++    BlockDevice *bs;
++    BlockDeviceFile *bf;
+ 
+     bs = pcmalloc(sizeof(*bs));
+     bf = pcmalloc(sizeof(*bf));
+@@ -2110,9 +2118,7 @@
+     memset(bf, 0, sizeof(*bf));
+ 
+     bf->mode = mode;
+-    bf->nb_sectors = file_size / 512;
+-    bf->f = f;
+-    bf->start_offset = start_offset;
++    bf_measure(bs, bf, f);
+ 
+     if (mode == BF_MODE_SNAPSHOT) {
+         bf->sector_table = pcmalloc(sizeof(bf->sector_table[0]) *
+@@ -2123,22 +2129,35 @@
+     
+     bs->opaque = bf;
+     bs->get_sector_count = bf_get_sector_count;
+-    bs->get_chs = NULL;
+-    if (start_offset) {
+-        fseeko(f, 512, SEEK_SET);
+-        unsigned char buf[7 * 2];
+-        fread(buf, 1, 7 * 2, f);
+-        bf->cylinders = buf[2] | (buf[3] << 8);
+-        bf->heads = buf[6] | (buf[7] << 8);
+-        bf->sectors = buf[12] | (buf[13] << 8);
+-        bs->get_chs = bf_get_chs;
+-        fseeko(f, 0, SEEK_END);
+-    }
+     bs->read_async = bf_read_async;
+     bs->write_async = bf_write_async;
+     return bs;
+ }
+ 
++static BlockDevice *block_device_init(const char *filename,
++                                      BlockDeviceModeEnum mode)
++{
++    FILE *f = NULL;
++    const char *mode_str;
++
++    if (mode == BF_MODE_RW) {
++        mode_str = "r+b";
++    } else {
++        mode_str = "rb";
++    }
++    
++    if (filename) {
++        f = fopen(filename, mode_str);
++        if (!f) {
++            perror(filename);
++            exit(1);
++        }
++    } else {
++        assert(mode == BF_MODE_RO);
++    }
++    return block_device_file(f, mode);
++}
++
+ #ifdef BUILD_ESP32
+ #include "sdmmc_cmd.h"
+ typedef struct BlockDeviceESPSD {
+@@ -2392,6 +2411,33 @@
+     return 0;
+ }
+ 
++int ide_change_hd(IDEIFState *sif, int drive, const char *filename)
++{
++    IDEState *s = sif->drives[drive] ? sif->drives[drive] : sif->detached[drive];
++    if (s && (s->drive_kind != IDE_HD ||
++              s->bs->get_sector_count != bf_get_sector_count))
++        return -1;
++    FILE *f = NULL;
++    if (filename) {
++        f = fopen(filename, "r+b");
++        if (!f)
++            return -1;
++    }
++    if (!s && f) {
++        s = ide_hddrive_init(sif, block_device_file(f, BF_MODE_RW));
++    } else if (s) {
++        BlockDeviceFile *bf = s->bs->opaque;
++        if (bf->f)
++            fclose(bf->f);
++        bf_measure(s->bs, bf, f);
++        ide_hddrive_measure(s);
++    }
++    sif->detached[drive] = s;
++    sif->drives[drive] = f ? s : NULL;
++    sif->cur_drive = sif->drives[0];
++    return 0;
++}
++
+ int ide_attach_cd(IDEIFState *s, int drive, const char *filename)
+ {
+     assert(MAX_MULT_SECTORS >= 4);

@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 16:00:00 +0100
+Subject: [PATCH] i386: save and load each task in its own TSS format
+
+Fixed 386 offsets and dword stores corrupt 286 tasks and reserved
+selector halves. Select the layout from each descriptor and reject
+short TSS limits before saving. Dispatch both widths through pmcall.
+
+Intel 230985-003 section 7.1 gives the 386 layout. Section 13.2.5
+explains why loading a 286 task preserves CR3.
+Intel SDM 325462-090US (February 2026), vol. 3A section 10.6
+says the upper halves of general registers are modified on a
+16-bit TSS switch but specifies no value. Keep FFFFh pending
+an owner decision. test386 protected_tssh.asm:16-33 checks it.
+
+Verify with test386 POST 22 on both CPU cores.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -4537,39 +4537,48 @@
+ 	return true;
+ }
+ 
+-// XXX: incomplete
+ enum { TS_JMP, TS_CALL, TS_INT, TS_IRET };
++enum { TASK_IP, TASK_FLAGS, TASK_GPR, TASK_SEG = TASK_GPR + 8 };
++
++static bool save_task(CPUI386 *cpu, int sw_type)
++{
++	struct I386Segment *tr = &cpu->seg[SEG_TR];
++	bool wide = tr->flags & 8;
++	if ((tr->flags & 0x17) != 3 || tr->limit < (wide ? 0x67 : 0x2b))
++		THROW(EX_TS, tr->sel & ~3);
++	refresh_flags(cpu);
++	uword addr = tr->base + (wide ? 0x20 : 0x0e);
++	int size = wide ? 4 : 2;
++	int count = TASK_SEG + (wide ? SEG_LDT : SEG_FS);
++	for (int i = 0; i < count; i++, addr += size) {
++		OptAddr mem;
++		uword value;
++		if (i == TASK_IP) value = cpu->next_ip;
++		else if (i == TASK_FLAGS) value = sw_type == TS_IRET ? cpu->flags & ~NT : cpu->flags;
++		else if (i < TASK_SEG) value = REGi(i - TASK_GPR);
++		else value = cpu->seg[i - TASK_SEG].sel;
++		if (wide && i < TASK_SEG) {
++			TRY(translate_laddr(cpu, &mem, 2, addr, 4, 0));
++			store32(cpu, &mem, value);
++		} else {
++			TRY(translate_laddr(cpu, &mem, 2, addr, 2, 0));
++			store16(cpu, &mem, value);
++		}
++	}
++	return true;
++}
++
+ static bool task_switch(CPUI386 *cpu, int tss, int sw_type)
+ {
+-	OptAddr meml;
+ 	struct I386Segment tr;
+ 	int oldtss = cpu->seg[SEG_TR].sel;
+ 	bool nested = sw_type == TS_CALL || sw_type == TS_INT;
+ 	int fault = sw_type == TS_IRET || sw_type == TS_INT ? EX_TS : EX_GP;
+ 	TRY(read_tss(cpu, tss, sw_type == TS_IRET, fault, &tr));
+-	int tr_type = cpu->seg[SEG_TR].flags & 0xf;
+-	assert (tr_type == 9 || tr_type == 11);
+-
+-	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x20, 4, 0));
+-	store32(cpu, &meml, cpu->next_ip);
+-
+-	refresh_flags(cpu);
+-	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x24, 4, 0));
+-	if (sw_type == TS_IRET)
+-		store32(cpu, &meml, cpu->flags & ~NT);
+-	else
+-		store32(cpu, &meml, cpu->flags);
+-
+-	for (int i = 0; i < 8; i++) {
+-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x28 + 4 * i, 4, 0));
+-		store32(cpu, &meml, REGi(i));
+-	}
+-
+-	for (int i = 0; i < 6; i++) {
+-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x48 + 4 * i, 4, 0));
+-		store32(cpu, &meml, cpu->seg[i].sel);
+-	}
+-
++	bool wide = tr.flags & 8;
++	if (tr.limit < (wide ? 0x67 : 0x2b)) THROW(EX_TS, tss & ~3);
++
++	TRY(save_task(cpu, sw_type));
+ 	OptAddr mem;
+ 	if (nested) {
+ 		TRY(translate_laddr(cpu, &mem, 2, tr.base, 2, 0));
+@@ -4582,33 +4591,34 @@
+ 	cpu->seg[SEG_TR] = tr;
+ 	cpu->cr0 |= 8;
+ 
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x60, 4, 0));
+-	TRY1(set_seg(cpu, SEG_LDT, load32(cpu, &meml)));
+-
+-	for (int i = 0; i < 8; i++) {
+-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x28 + 4 * i, 4, 0));
+-		REGi(i) = load32(cpu, &meml);
+-	}
+-
+-	for (int i = 0; i < 6; i++) {
+-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x48 + 4 * i, 4, 0));
+-		TRY1(set_seg(cpu, i, load32(cpu, &meml)));
+-	}
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x20, 4, 0));
+-	cpu->next_ip = load32(cpu, &meml);
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x24, 4, 0));
+-	cpu->flags = load32(cpu, &meml);
+-	cpu->flags &= EFLAGS_MASK;
+-	cpu->flags |= 0x2;
+-	cpu->cc.mask = 0;	/* the new task's flags, not the old one's last operation's */
+-	if (nested) cpu->flags |= NT;
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x1c, 4, 0));
+-	cpu->cr3 = load32(cpu, &meml);
+-	tlb_clear(cpu);
+-
++	uword addr = tr.base + (wide ? 0x20 : 0x0e);
++	int size = wide ? 4 : 2;
++	int count = TASK_SEG + (wide ? SEG_LDT : SEG_FS);
++	for (int i = 0; i <= count; i++, addr += size) {
++		TRY(translate_laddr(cpu, &mem, 1, addr, i < TASK_SEG ? size : 2, 0));
++		uword value = wide && i < TASK_SEG ? load32(cpu, &mem) : load16(cpu, &mem);
++		if (i == TASK_IP) cpu->ip = cpu->next_ip = value;
++		else if (i == TASK_FLAGS) {
++			cpu->flags = (value & EFLAGS_MASK) | 2 | (nested ? NT : 0);
++			cpu->cc.mask = 0;
++		} else if (i < TASK_SEG) REGi(i - TASK_GPR) = wide ? value : value | 0xffff0000;
++		else {
++			int seg = i == count ? SEG_LDT : i - TASK_SEG;
++			cpu->seg[seg] = (struct I386Segment){ .sel = value };
++		}
++	}
++	if (wide) {
++		TRY(translate_laddr(cpu, &mem, 1, tr.base + 0x1c, 4, 0));
++		cpu->cr3 = load32(cpu, &mem);
++		tlb_clear(cpu);
++	} else {
++		cpu->seg[SEG_FS] = cpu->seg[SEG_GS] = (struct I386Segment){ 0 };
++	}
++	cpu->cpl = cpu->flags & VM ? 3 : cpu->seg[SEG_CS].sel & 3;
++	TRY(set_seg(cpu, SEG_LDT, cpu->seg[SEG_LDT].sel));
++	for (int i = SEG_ES; i <= SEG_GS; i++) {
++		TRY(set_seg(cpu, i, cpu->seg[i].sel));
++	}
+ 	return true;
+ }
+ 
+@@ -4683,21 +4693,8 @@
+ 		if (dpl < cpu->cpl || dpl < (sel & 3))
+ 			THROW(EX_GP, sel & ~0x3);
+ 
+-		// only 32bit TSS is supported now
+-		int tr_type = cpu->seg[SEG_TR].flags & 0xf;
+-		if (tr_type == 9 || tr_type == 11) {
+-			if (gt == 9) {
+-				// 32 bit TSS avail segs
+-				return task_switch(cpu, sel,
+-						   isjmp ? TS_JMP : TS_CALL);
+-			}
+-
+-			if (gt == 5) {
+-				// task gates
+-				return task_switch(cpu, newcs,
+-						   isjmp ? TS_JMP : TS_CALL);
+-			}
+-		}
++		if (gt == 1 || gt == 3 || gt == 9 || gt == 11 || gt == 5)
++			return task_switch(cpu, gt == 5 ? newcs : sel, isjmp ? TS_JMP : TS_CALL);
+ 
+ 		if (gt != 4 && gt != 12) {
+ 			fprintf(stderr, "gate type = %d\n", gt);

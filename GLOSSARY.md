@@ -10,9 +10,37 @@ Language of the 386 PC emulator on the ESP32-P4 and of the project around it.
 The board that runs the firmware.
 _Avoid_: Host, target, machine
 
+**Radio module**:
+The Olimex ESP32-POE-ISO that gives the Device Wi-Fi and Bluetooth Classic. Nothing else on that board is used.
+_Avoid_: Bridge, co-processor, Wi-Fi module
+
 **Guest**:
 The emulated 386 PC together with the software that runs on it.
 _Avoid_: VM, target, client
+
+**Processor**:
+The kind of CPU the Guest has: a 386, with or without a 387.
+_Avoid_: CPU mode, Guest mode
+
+**Clock**:
+The rate of the Processor in megahertz.
+_Avoid_: Speed, speed mode, turbo
+
+**Guest reset**:
+The Guest starts again from its power-on state. The Guest software or a person can ask for it.
+_Avoid_: Reboot, restart, warm boot
+
+**Splash screen**:
+The screen the Device shows from the moment the display is up until the Pre-boot screen appears. It says that startup is running.
+_Avoid_: Boot screen, boot logo, loading screen
+
+**Mouse lights**:
+The LEDs of a Razer Basilisk V3 mouse on USB. They show the bar of the Splash screen, then the colour of the picture.
+_Avoid_: RGB, Chroma, ambient light
+
+**Pre-boot screen**:
+The screen the Device shows before the Guest starts and after every Guest reset. A person at the keyboard chooses Processor, Clock and Active image there.
+_Avoid_: Boot menu, BIOS setup, setup screen
 
 **PS/2 bridge**:
 The part that turns keyboard and mouse input from any source into the PS/2 keyboard and mouse of the Guest.
@@ -23,7 +51,7 @@ A file that holds one complete hard disk of the Guest.
 _Avoid_: HDD file, volume, virtual disk
 
 **Active image**:
-The Disk image the Guest uses as its hard disk. A new choice takes effect when the Guest restarts.
+The Disk image the Guest uses as its hard disk. A new choice takes effect at the next Guest reset.
 _Avoid_: Mounted image, current disk
 
 **Exchange disc**:

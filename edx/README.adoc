@@ -1,0 +1,216 @@
+= edx
+
+ESP386DX command-line utility. Requires Python 3.9 or later.
+
+== Target
+
+Use the Pre-boot address or the Mac process address on a trusted network.
+`--target HOST[:PORT]` overrides `EDX_TARGET`.
+HTTP defaults to port 80.
+
+[source,sh]
+----
+export PATH="$PWD/edx:$PATH"
+export EDX_TARGET=HOST:PORT
+edx status
+edx hdd --help
+----
+
+== SD storage
+
+Paths start at the SD root. `Disk1.img` and `/Disk1.img` name the same file.
+Uploads require an existing parent directory. A trailing slash keeps the source filename.
+
+[source,sh]
+----
+edx storage upload Disk1.img
+edx storage list
+edx storage list /setup
+edx storage download /setup/Disk2.img saved.img
+----
+
+== Drive A
+
+Mount an image or a folder already on the SD card. Wait for DOS or the installer before inserting a data disk.
+
+[source,sh]
+----
+edx floppy mount Disk1.img
+edx floppy mount /setup/Disk2.img
+edx status
+edx floppy eject
+----
+
+The Guest can read the medium by default. Eject an image before changing its write access.
+A folder becomes a 1.44 MB snapshot. Use up to 224 files with unique ASCII DOS 8.3 names and no subfolders.
+Remount to refresh the snapshot.
+With `--read-write`, ejecting or replacing a folder saves Guest changes to the backing directory.
+
+[cols="3,2,1",options="header"]
+|===
+|Command |Backing file |Guest writes
+|`edx floppy mount disk.img` |disk.img |No
+|`edx floppy mount disk.img --read-write` |disk.img |Yes
+|`edx floppy mount disk.img --fork` |disk-fork.img |No
+|`edx floppy mount disk.img --fork --read-write` |disk-fork.img |Yes
+|===
+
+`--fork` replaces the previous fork with a fresh copy. A folder named `setup` becomes `setup-fork`.
+To keep earlier edits, mount the fork directly. Eject before downloading a consistent copy.
+
+edx waits for the Device to confirm each change. If confirmation fails, check `edx status` before retrying.
+Older firmware that cannot confirm changes needs an update.
+
+== Guest files
+
+Drive letters are case-insensitive. A trailing slash keeps the source filename.
+
+[source,sh]
+----
+edx ls C:/DOS
+edx cp c:/AUTOEXEC.BAT ./boot.txt
+edx cp hello.txt d:/
+edx cp -r ./drivers D:/
+edx ls D:/drivers
+edx cp D:/hello.txt -
+----
+
+Drive C:: The attached Disk image is read-only in edx.
+Use an inactive image for backups.
+
+Drive D:: Eject any ISO before writing.
+edx ejects the Exchange disc folder for writes and remounts it unless the disc changes.
+An empty drive uses `/discs/exchange`.
+
+`-r` copies a directory tree and rejects symbolic links.
+If a copy fails, edx keeps the copied files and reports their count.
+
+== Disk images
+
+Image names are relative to `/images`.
+`select` takes effect on the next Guest reset.
+
+[source,sh]
+----
+edx hdd list
+edx hdd create 128 --name blank.img
+edx hdd create 128 --name work.img --fat
+edx hdd upload backup.img
+edx hdd download work.img copy.img
+edx hdd select work.img
+----
+
+Blank images range from 1 to 2047 MiB.
+Experimental `--fat` creates nonbootable FAT16 images of 4 to 504 MiB.
+It requires macOS `/sbin/newfs_msdos`.
+Scripts require `--name`.
+
+=== Files inside an image
+
+Paths start at the image root.
+Uploads require an inactive image and report the stored DOS filename.
+
+[source,sh]
+----
+edx hdd file list work.img
+edx hdd file upload work.img hello.txt /HELLO.TXT
+edx hdd file download work.img /HELLO.TXT ./copy.txt
+----
+
+== CD-ROM
+
+Paths are relative to `/discs`. Mount an ISO or an Exchange disc folder.
+Eject the disc before changing its files.
+`delete` removes one file or empty folder after confirmation. `--yes` skips the prompt.
+
+[source,sh]
+----
+edx cdrom list
+edx cdrom upload demo.iso
+edx cdrom mount demo.iso
+edx cdrom eject
+edx cdrom download demo.iso copy.iso
+edx cdrom delete demo.iso
+----
+
+== KVM
+
+[source,sh]
+----
+edx kvm screenshot
+edx kvm screenshot -o boot.jpg
+edx kvm script pause.json
+----
+
+The default screenshot is `screen.jpg`.
+`pause.json` presses Tab and waits for the Pre-boot countdown to stop.
+
+[source,json]
+----
+{
+	"conditions": {
+		"paused": {"status": {"system.state": "preboot", "system.counting": false}}
+	},
+	"steps": [
+		{"do": [{"keys": "15,-15"}], "wait": "paused", "timeout": 5}
+	]
+}
+----
+
+edx validates all steps before sending input.
+Scripts that send input have exclusive remote control.
+Each step can run actions with `do`, wait for a condition with `wait`, or do both in that order.
+
+[cols="1,4",options="header"]
+|===
+|Field |Value
+|`timeout` |Seconds per step. Default 20.
+|`settle` |Consecutive matches. Default 2.
+|`keys` |Comma-separated key codes. Negative codes release keys.
+|`mouse` |`[dx, dy, wheel, buttons]`. Button mask 0 to 7.
+|`type` |Text. Set `"layout": "de"` or `"layout": "us"` at the script root.
+|`status` |Dotted field names and expected values.
+|`text`, `no_text` |Arrays of multiline regular expressions to match or exclude.
+|`picture` |`[width, height]` in pixels.
+|`spots` |Up to 16 mean RGB checks on one frame.
+|===
+
+All checks must match. edx reads status, text, and picture separately.
+The spot below uses the default area and tolerance per channel.
+
+[source,json]
+----
+{"at": [50, 20], "colour": "#ffffff", "area": [5, 5], "tolerance": 16}
+----
+
+== Output and exit codes
+
+Transfers keep the source filename by default and never overwrite files.
+Use `-` to send a download or screenshot to stdout.
+Use `./-` for a file named `-`.
+
+`--json` writes one object with `target` and either `result` or `error`.
+It disables prompts and progress and rejects binary output on stdout.
+If `outcome_unknown` is true, check the target before retrying.
+
+[cols="1,4",options="header"]
+|===
+|Exit |Meaning
+|0 |Success
+|1 |Unexpected failure
+|2 |Invalid command or script
+|3 |Refusal or conflict
+|4 |Connection or transfer failure
+|5 |Timeout
+|130 |Interrupted
+|===
+
+== Local verification
+
+The Mac check uses disposable storage and `djpeg` to verify the Pre-boot screenshot.
+
+[source,sh]
+----
+cmake --workflow --preset mac
+firmware/tools/check-edx.sh
+----

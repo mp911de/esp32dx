@@ -6,20 +6,16 @@ BUILD="$ROOT/build/native"
 DOS="$BUILD/dos"
 PROOF_SINCE="$(date +%s)"
 trap 'python3 "$ROOT/tools/gate-proof.py" check-dos $? "$PROOF_SINCE" "$DOS"' EXIT
+trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-dos.sh'; exit 2; }
 cd "$ROOT"
 mkdir -p build
-if ! cmake --workflow --preset native > build/dos-build.log 2>&1; then
-  tail -n 25 build/dos-build.log
-  exit 1
-fi
-cmake --build --preset native --target dos-image
-grep -q 'MATCH: MS-DOS 6.22 ist nun auf Ihrem Computer installiert.' "$DOS/setup.log"
-cp "$DOS/msdos622.img" "$DOS/default-run.img"
+grep -q 'MATCH: BASE_DOS_READY' "$DOS/setup.log"
+install -m 644 "$DOS/msdos622.img" "$DOS/default-run.img"
 rc=0
 "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" \
-  --disk "$DOS/default-run.img" --keyboard de \
+  --wav "$DOS/default.wav" --sound-trace "$DOS/default.csv" --disk "$DOS/default-run.img" --keyboard de \
   --after 'MODE Codeseite Ausw' --capture "$DOS/startup.ppm" \
   --after-line 'C:\>' --capture "$DOS/boot.ppm" \
   --after-line 'C:\>' --type $'cls\rtype c:\\config.sys\recho CONFIG_OK\r' \
@@ -47,7 +43,7 @@ grep -Fqx 'KEYBOARD=yz\:-' "$DOS/default.log"
 grep -qx DOS_CHECKED "$DOS/default.log"
 grep -Fqx 'DEVICE=C:\DOS\HIMEM.SYS' "$DOS/default.log"
 grep -Fqx 'DOS=HIGH' "$DOS/default.log"
-cp "$DOS/msdos622.img" "$DOS/memory-run.img"
+install -m 644 "$DOS/msdos622.img" "$DOS/memory-run.img"
 rc=0
 "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" \
   --disk "$DOS/memory-run.img" --keyboard de \
@@ -63,8 +59,9 @@ rc=0
   --disk "$DOS/memory-run.img" --keyboard de \
   --after 'MODE Codeseite Ausw' --capture "$DOS/memory-startup.ppm" \
   --after-line 'C:\>' --capture "$DOS/memory-boot.ppm" \
-  --after-line 'C:\>' --type $'cls\rmem /c\r' \
-  --after 'High Memory Area' --capture "$DOS/modules.ppm" \
+  --after-line 'C:\>' --type $'cls\rmem /c /p\r' \
+  --after 'EMM386 ' --capture "$DOS/modules.ppm" \
+  --after 'EMM386 ' --key-events 57,-57 \
   --after 'High Memory Area' --type $'echo MEMORY_OK\r' --delay-ms 1000 \
   --expect-line MEMORY_OK --timeout 180 --screenshot "$DOS/final.ppm" \
   > "$DOS/memory.log" 2>&1 || rc=$?

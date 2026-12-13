@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 20:45:00 +0100
+Subject: [PATCH] i386: copy enclosing frames on successive ENTER pushes
+
+Nested ENTER reused the initial stack pointer and stored the frame
+addresses themselves. Read the enclosing slots through SS, push each
+value in order and commit the registers after the final push. Exercise
+mixed stack and operand sizes with test386 POST 1A on both cores.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -3405,54 +3405,30 @@
+ 			 int level, int allocsz)
+ {
+ 	assert(level != 0);
+-	uword temp;
+-	OptAddr meml1;
+-
++	int width = opsz16 ? 2 : 4;
+ 	uword sp = lreg32(4);
++	uword frame = ((sp - width) & sp_mask) | (sp & ~sp_mask);
++	uword bp = lreg32(5);
++	for (int i = 0; i <= level; i++) {
++		OptAddr slot;
++		uword value = i == level ? frame : bp;
++		if (i && i < level) {
++			TRY(translate(cpu, &slot, 1, SEG_SS, (bp - i * width) & sp_mask, width, cpu->cpl));
++			value = opsz16 ? laddr16(&slot) : laddr32(&slot);
++		}
++		sp -= width;
++		TRY(translate(cpu, &slot, 2, SEG_SS, sp & sp_mask, width, cpu->cpl));
++		if (opsz16) {
++			saddr16(&slot, value);
++		} else {
++			saddr32(&slot, value);
++		}
++	}
++	set_sp(sp - allocsz, sp_mask);
+ 	if (opsz16) {
+-		TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask));
+-		set_sp(sp - 2, sp_mask);
+-		saddr16(&meml1, lreg16(5));
+-		temp = lreg16(4);
++		sreg16(5, frame);
+ 	} else {
+-		TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask));
+-		set_sp(sp - 4, sp_mask);
+-		saddr32(&meml1, lreg32(5));
+-		temp = lreg32(4);
+-	}
+-
+-	for (int i = 0; i < level - 1; i++) {
+-		if (opsz16) {
+-			if (sp_mask == 0xffff) {
+-				sreg16(5, lreg16(5) - 2);
+-			} else {
+-				sreg32(5, lreg32(5) - 2);
+-			}
+-			TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask));
+-			set_sp(sp - 2, sp_mask);
+-			saddr16(&meml1, lreg16(5));
+-		} else {
+-			if (sp_mask == 0xffff) {
+-				sreg16(5, lreg16(5) - 4);
+-			} else {
+-				sreg32(5, lreg32(5) - 4);
+-			}
+-			TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask));
+-			set_sp(sp - 4, sp_mask);
+-			saddr32(&meml1, lreg32(5));
+-		}
+-	}
+-
+-	if (opsz16) {
+-		TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask));
+-		set_sp(sp - 2 - allocsz, sp_mask);
+-		saddr16(&meml1, temp);
+-		sreg16(5, temp);
+-	} else {
+-		TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask));
+-		set_sp(sp - 4 - allocsz, sp_mask);
+-		saddr32(&meml1, temp);
+-		sreg32(5, temp);
++		sreg32(5, frame);
+ 	}
+ 	return true;
+ }
