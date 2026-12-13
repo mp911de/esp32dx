@@ -332,18 +332,28 @@ static esp_err_t receive_file(httpd_req_t* request, bool create_only) {
 					  "The file cannot be created. Its folder must exist.");
 	}
 	size_t remaining = request->content_len;
+	size_t buffered = 0;
 	bool complete = true;
 	TickType_t progress = xTaskGetTickCount();
 	while (complete && remaining > 0) {
+		const size_t space = CHUNK - buffered;
 		const int received = httpd_req_recv(
-			request, chunk, remaining < CHUNK ? remaining : CHUNK);
+			request, chunk + buffered, remaining < space ? remaining : space);
 		if (received == HTTPD_SOCK_ERR_TIMEOUT) {
 			complete = xTaskGetTickCount() - progress <
 					   pdMS_TO_TICKS(STALL_SECONDS * 1000);
 			continue;
 		}
-		complete = received > 0 && write_all(file, chunk, (size_t)received);
-		remaining -= complete ? (size_t)received : 0;
+		if (received <= 0) {
+			complete = false;
+			break;
+		}
+		buffered += (size_t)received;
+		remaining -= (size_t)received;
+		if (buffered == CHUNK || remaining == 0) {
+			complete = write_all(file, chunk, buffered);
+			buffered = 0;
+		}
 		progress = xTaskGetTickCount();
 	}
 	free(chunk);

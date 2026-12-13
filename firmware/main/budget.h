@@ -6,8 +6,10 @@
 #include "port-display.h"
 #include "preboot.h"
 #include "psram.h"
-#include "sdkconfig.h"
 #include "service.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 #ifndef BUDGET_GUEST_MEMORY_MB
 #define BUDGET_GUEST_MEMORY_MB 16

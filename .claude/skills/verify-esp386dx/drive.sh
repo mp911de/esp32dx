@@ -108,9 +108,12 @@ mac() {
   trap 'mac_stop' EXIT
   mac_start "$PWD/device.log" ESP386_STORAGE="$PWD/storage" ESP386_SETTINGS="$PWD/settings" \
     ESP386_BIOS="$BUILD/bios.bin" ESP386_VGA_BIOS="$BUILD/vgabios.bin" "$medium=$PWD/guest.img"
-  mac_state '"state":"preboot"' 'the Pre-boot screen did not appear'
-  [ "$state" = preboot ] || mac_boot
-  MAC_BASE="$MAC_BASE" MAC_API="$HERE/api.sh" "$@" || rc=$?
+  if [ "$state" = preboot ]; then
+    mac_state '"state":"preboot"' 'the Pre-boot screen did not appear'
+  else
+    mac_boot
+  fi
+  MAC_BASE="$MAC_BASE" MAC_API="$ROOT/tools/api.sh" "$@" || rc=$?
   trap - EXIT
   mac_stop || rc=1
   echo "Run: $RUNS/$name"

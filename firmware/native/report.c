@@ -11,7 +11,10 @@ static void write_screen(FILE* file, const TextScreen* screen) {
 			length--;
 		}
 		if (length > 0) {
-			fprintf(file, "%.*s\n", length, screen->rows[y]);
+			char line[COLUMNS * 3];
+			const size_t size = screen_utf8(screen->rows[y], (size_t)length,
+											line, sizeof(line));
+			fprintf(file, "%.*s\n", (int)size, line);
 		}
 	}
 }

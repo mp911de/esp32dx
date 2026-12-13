@@ -43,6 +43,7 @@ def parser():
 
     top = group(root)
     top("status", "Show the Guest and storage state.", "edx status --json", run=lambda client, args: media.status(client))
+    top("reset", "Reset the Guest, like the reset button.", "edx reset", run=lambda client, args: client.reset())
     top("ls", "List an attached drive folder.", "edx ls C:/DOS", "PATH", run=list_drive)
     cp = top("cp", "Read C:/ or D:/, or write D:/ by ejecting and remounting its folder. Use - for stdout.",
              "edx cp foo.txt d:/", "SOURCE", "DEST", run=copy)
@@ -54,6 +55,9 @@ def parser():
     new.add_argument("--fat", action="store_true", help="Create a nonbootable FAT16 data disk.")
     hdd("select", "Choose the disk for the next Guest reset.", "edx hdd select work.img", "IMAGE",
         run=lambda client, args: client.select(media.image_name(args.image)))
+    gone = hdd("delete", "Delete one Disk image that is not attached.", "edx hdd delete old.img --yes", "IMAGE",
+               run=delete_image)
+    gone.add_argument("--yes", action="store_true", help="Confirm deletion without a prompt.")
     hdd("list", "Show available disks and the next boot choice.", "edx hdd list", run=lambda client, args: client.images())
     files = group(hdd("file", "Access files inside a named Disk image."))
     files("list", "List a Guest directory. Defaults to /.", "edx hdd file list work.img /DOS", "IMAGE", "[DIR]",
@@ -70,6 +74,8 @@ def parser():
     storage = group(top("storage", "Access public files on the SD card."))
     storage("list", "List an SD folder. Defaults to /.", "edx storage list /setup", "[PATH]",
             run=lambda client, args: client.listing(Remote.storage(args.path or "/")))
+    storage("mkdir", "Create one SD folder. Its parent must exist.", "edx storage mkdir /setup", "PATH",
+            run=lambda client, args: client.make_folder(Remote.storage(args.path).path))
     floppy = group(top("floppy", "Change the medium in Drive A."))
     insert = floppy("mount", "Insert an SD image or folder in Drive A. Read-only by default.",
                     "edx floppy mount /setup/Disk1.img --fork --read-write", "PATH", run=mount_floppy)
@@ -93,12 +99,15 @@ def parser():
                 help_text += " Use - for stdout."
             leaf = command(verb, help_text, sample, *args, "SOURCE", "[DEST]",
                            run=upload if verb == "upload" else download)
-            leaf.set_defaults(scope=scope, image=None)
+            leaf.set_defaults(scope=scope, image=None, binary=verb == "download")
     kvm = group(top("kvm", "Capture the screen and run input scripts."))
     shot = kvm("screenshot", "Save a JPEG without replacing an existing file.",
-               "edx kvm screenshot -o boot.jpg", run=screenshot)
+               "edx kvm screenshot -o boot.jpg", run=lambda client, args: client.screenshot(args.dest))
+    shot.set_defaults(binary=True)
     shot.add_argument("-o", "--output", dest="dest", metavar="OUTPUT", default="screen.jpg",
                       help="Default screen.jpg. Use - for stdout.")
+    kvm("text", "Print the Guest text screen.", "edx kvm text",
+        run=lambda client, args: {"text": client.screen_text(None)})
     kvm("script", "Run a validated JSON script.", "edx kvm script boot.json", "FILE", run=script)
     return root
 
@@ -122,6 +131,13 @@ def create(client, args):
         raise Error("Use a whole number of MiB.")
     name = args.name or confirm("Disk image name (.img)?", args)
     return media.create(client, name, int(args.size), args.fat)
+
+
+def delete_image(client, args):
+    path = Remote.disk(args.image).path
+    if not args.yes and confirm(f"Delete {args.target}{path}? [y/N]", args).lower() not in ("y", "yes"):
+        raise Error("Deletion cancelled.", 3)
+    return client.delete(path)
 
 
 def delete_disc_file(client, args):
@@ -149,7 +165,7 @@ def upload(client, args):
 def binary_output(args):
     if getattr(args, "dest", None) != "-":
         return False
-    return args.run in (download, screenshot) or (args.run is copy and media.drive(args.source) is not None)
+    return getattr(args, "binary", False) or (args.run is copy and media.drive(args.source) is not None)
 
 
 def download(client, args):
@@ -159,10 +175,6 @@ def download(client, args):
 
 def copy(client, args):
     return media.copy(client, args.source, args.dest, args.recursive)
-
-
-def screenshot(client, args):
-    return client.screenshot(args.dest)
 
 
 def script(client, args):
@@ -205,6 +217,10 @@ def display(result):
         display_floppy(system.get("floppy"))
         print(f"selected     {result['selected'] if result['selected'] is not None else 'unknown'}")
         print(f"uptime_ms    {result.get('uptime_ms', 'unknown')}")
+        print(f"reset        {result.get('reset', 'unknown')}")
+        return
+    if set(result) == {"text"}:
+        print(result["text"], end="" if result["text"].endswith("\n") else "\n")
         return
     if "images" in result or "entries" in result:
         if "selected" in result:

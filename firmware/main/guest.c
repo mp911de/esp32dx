@@ -30,6 +30,7 @@
 
 enum {
 	EVENTS = 128,
+	KEY_GAP_US = 10000,
 	PATH = 384,
 	STOPPED_POLL_MS = 20,
 	TEXT_WAIT_MS = 1000,
@@ -488,14 +489,19 @@ static void run(void* unused) {
 	}
 	leave_splash(false);
 	bool storage_lost = false;
+	uint64_t key_due_us = 0;
 	show(false);
 	for (;;) {
 		if (deferred) {
 			change_media(FLOPPY);
 		}
 		Event event;
-		while (xQueueReceive(events, &event, 0) == pdTRUE) {
+		while (machine_clock_us() >= key_due_us &&
+			   xQueueReceive(events, &event, 0) == pdTRUE) {
 			apply(&event);
+			if (event.kind == EVENT_KEY) {
+				key_due_us = machine_clock_us() + KEY_GAP_US;
+			}
 		}
 		if (ethernet != NULL) {
 			ethernet_guest_step(ethernet, receive_frame, network);
@@ -831,11 +837,11 @@ static bool text(void* context, char* rows, size_t capacity,
 		while (length > 0 && screen->rows[row][length - 1] == ' ') {
 			length--;
 		}
-		if (used + length + 1 >= capacity) {
+		if (used + 1 >= capacity) {
 			break;
 		}
-		memcpy(rows + used, screen->rows[row], length);
-		used += length;
+		used += screen_utf8(screen->rows[row], length, rows + used,
+							capacity - used - 1);
 		rows[used++] = '\n';
 	}
 	psram_give(PSRAM_TEXT, screen);

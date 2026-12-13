@@ -87,6 +87,5 @@ WarningsAsErrors: '*'
 CheckOptions:
   misc-const-correctness.AnalyzePointers: false
   misc-const-correctness.AllowedTypes: 'esp_err_t'
-  bugprone-signed-bitwise.IgnorePositiveIntegerLiterals: true
 HeaderFilterRegex: '/(main|components)/'
 ExcludeHeaderFilterRegex: '/build/|/managed_components/|/esp-idf/'

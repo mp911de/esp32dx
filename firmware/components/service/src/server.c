@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -250,17 +251,43 @@ static void closed(httpd_handle_t server, int socket) {
 	close(socket);
 }
 
+static const char* reset_reason(void) {
+	static const char* const names[] = {
+		[ESP_RST_UNKNOWN] = "unknown",
+		[ESP_RST_POWERON] = "power on",
+		[ESP_RST_EXT] = "external pin",
+		[ESP_RST_SW] = "software",
+		[ESP_RST_PANIC] = "panic",
+		[ESP_RST_INT_WDT] = "interrupt watchdog",
+		[ESP_RST_TASK_WDT] = "task watchdog",
+		[ESP_RST_WDT] = "watchdog",
+		[ESP_RST_DEEPSLEEP] = "deep sleep",
+		[ESP_RST_BROWNOUT] = "brownout",
+		[ESP_RST_SDIO] = "sdio",
+		[ESP_RST_USB] = "usb",
+		[ESP_RST_JTAG] = "jtag",
+		[ESP_RST_EFUSE] = "efuse",
+		[ESP_RST_PWR_GLITCH] = "power glitch",
+		[ESP_RST_CPU_LOCKUP] = "cpu lockup"};
+	const esp_reset_reason_t reason = esp_reset_reason();
+	return (size_t)reason < sizeof(names) / sizeof(names[0]) && names[reason]
+			   ? names[reason]
+			   : "unknown";
+}
+
 static esp_err_t status(httpd_req_t* request) {
 	char json[4096];
 	const size_t desktop = service_screen_bytes();
-	int length = snprintf(json, sizeof(json),
-						  "{\"uptime_ms\":%lld,\"storage\":{\"available\":%s,"
-						  "\"message\":\"%s\"},\"remote_desktop\":{\"on\":%s,"
-						  "\"bytes\":%zu},\"radio\":{\"present\":%s},",
-						  (long long)pdTICKS_TO_MS(xTaskGetTickCount()),
-						  storage_available() ? "true" : "false",
-						  storage_status(), desktop != 0 ? "true" : "false",
-						  desktop, radio_present() ? "true" : "false");
+	int length =
+		snprintf(json, sizeof(json),
+				 "{\"uptime_ms\":%lld,\"reset\":\"%s\","
+				 "\"storage\":{\"available\":%s,"
+				 "\"message\":\"%s\"},\"remote_desktop\":{\"on\":%s,"
+				 "\"bytes\":%zu},\"radio\":{\"present\":%s},",
+				 (long long)pdTICKS_TO_MS(xTaskGetTickCount()), reset_reason(),
+				 storage_available() ? "true" : "false", storage_status(),
+				 desktop != 0 ? "true" : "false", desktop,
+				 radio_present() ? "true" : "false");
 	if (service_config->device_status != NULL) {
 		length += snprintf(json + length, sizeof(json) - (size_t)length,
 						   "\"device\":");

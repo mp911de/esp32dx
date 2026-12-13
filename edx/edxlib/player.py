@@ -9,6 +9,7 @@ ROWS = (("1234567890", 2), ("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44
 GERMAN = {"y": 44, "z": 21, "\\": 524, ":": 308, "-": 53, "/": 264, "=": 267,
           ">": 342, "<": 86, "_": 309, "?": 268}
 US = {"\\": 43, ":": 295, "-": 12, "/": 53, "=": 13, ">": 308, "<": 307, "_": 268, "?": 309}
+KEYS_PER_REQUEST = 64
 PLAIN = {"\r": 28, "\n": 28, " ": 57, ".": 52, ",": 51}
 
 
@@ -51,7 +52,8 @@ def action(item, layout):
         require(re.fullmatch(r"-?[0-9]{1,3}(,-?[0-9]{1,3})*", value), "Invalid key sequence.")
         codes = [int(n) for n in value.split(",")]
         require(all(1 <= abs(n) <= 255 for n in codes), "Key codes must be 1..255 or their negatives.")
-    return [("keys", {"codes": str(n)}) for n in codes]
+    return [("keys", {"codes": ",".join(map(str, codes[i:i + KEYS_PER_REQUEST]))})
+            for i in range(0, len(codes), KEYS_PER_REQUEST)]
 
 
 def rectangle(spot):
@@ -187,8 +189,6 @@ class Player:
             self.check(deadline)
             self.attempted = {kind: params}
             self.client.send_input(self.owner, kind, params, deadline)
-            if kind == "keys":
-                time.sleep(min(0.05, remaining(deadline)))
         remaining(deadline)
         if wait is None:
             return

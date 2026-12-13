@@ -13,7 +13,12 @@ enum { LINE = 256, PATH = 768 };
 
 static const char* const AT_GUEST_RESET = "at the next Guest reset";
 
-typedef void Command(const char* argument);
+typedef struct {
+	const char* name;
+	const char* arguments;
+	void (*run)(void);
+	bool (*apply)(const char* argument);
+} Command;
 
 static const ConsoleSettings defaults = {.speed = "default",
 										 .countdown_s = CONSOLE_COUNTDOWN_S};
@@ -55,11 +60,7 @@ static void show_settings(void) {
 	service_console_printf("  Countdown: %u s", settings.countdown_s);
 }
 
-static void status(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: status");
-		return;
-	}
+static void status(void) {
 	service_console_printf("Version %s.", configuration.version != NULL
 											  ? configuration.version
 											  : "unknown");
@@ -74,60 +75,42 @@ static void status(const char* argument) {
 	show_settings();
 }
 
-static void radio(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: radio");
-		return;
-	}
-	service_radio_describe();
-}
-
-static void display(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: display");
-	} else if (configuration.display != NULL) {
+static void display(void) {
+	if (configuration.display != NULL) {
 		configuration.display(configuration.context);
 	} else {
 		service_console_printf("Display unavailable.");
 	}
 }
 
-static void uptime(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: uptime");
-		return;
-	}
+static void uptime(void) {
 	service_console_printf(
 		"Up for %llu s.",
 		(unsigned long long)((xTaskGetTickCount() - boot_tick) /
 							 configTICK_RATE_HZ));
 }
 
-static void reboot(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: reboot");
-		return;
-	}
+static void reboot(void) {
 	service_console_printf("Device rebooting.");
 	if (configuration.reboot != NULL) {
 		configuration.reboot(configuration.context);
 	}
 }
 
-static void speed(const char* argument) {
+static bool speed(const char* argument) {
 	ConsoleSettings value = settings;
 	if (*argument == '\0') {
 		show_settings();
-		return;
+		return true;
 	}
 	const int length =
 		snprintf(value.speed, sizeof(value.speed), "%s", argument);
 	if (length < 0 || (size_t)length >= sizeof(value.speed) ||
 		!console_settings_valid(&value)) {
-		service_console_printf("Usage: speed default|16mhz|33mhz|40mhz");
-		return;
+		return false;
 	}
 	save(value, AT_GUEST_RESET);
+	return true;
 }
 
 static bool toggle(const char* argument, bool* value) {
@@ -138,29 +121,31 @@ static bool toggle(const char* argument, bool* value) {
 	return false;
 }
 
-static void fpu(const char* argument) {
+static bool fpu(const char* argument) {
 	ConsoleSettings value = settings;
 	if (*argument == '\0') {
 		show_settings();
 	} else if (toggle(argument, &value.fpu)) {
 		save(value, AT_GUEST_RESET);
 	} else {
-		service_console_printf("Usage: 387 on|off");
+		return false;
 	}
+	return true;
 }
 
-static void safe(const char* argument) {
+static bool safe(const char* argument) {
 	ConsoleSettings value = settings;
 	if (*argument == '\0') {
 		show_settings();
 	} else if (toggle(argument, &value.safe)) {
 		save(value, "after Device reboot");
 	} else {
-		service_console_printf("Usage: safe on|off");
+		return false;
 	}
+	return true;
 }
 
-static void preboot(const char* argument) {
+static bool preboot(const char* argument) {
 	ConsoleSettings value = settings;
 	bool shown = !value.skip_preboot;
 	if (*argument == '\0') {
@@ -169,11 +154,12 @@ static void preboot(const char* argument) {
 		value.skip_preboot = !shown;
 		save(value, AT_GUEST_RESET);
 	} else {
-		service_console_printf("Usage: preboot on|off");
+		return false;
 	}
+	return true;
 }
 
-static void countdown(const char* argument) {
+static bool countdown(const char* argument) {
 	ConsoleSettings value = settings;
 	char* end = NULL;
 	const unsigned long seconds = strtoul(argument, &end, 10);
@@ -187,13 +173,10 @@ static void countdown(const char* argument) {
 		service_console_printf("Usage: countdown 1..%d",
 							   CONSOLE_COUNTDOWN_MAX_S);
 	}
+	return true;
 }
 
-static void forget(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: forget");
-		return;
-	}
+static void forget(void) {
 	const esp_err_t result =
 		console_settings_forget(configuration.settings_path);
 	if (result == ESP_OK) {
@@ -206,10 +189,8 @@ static void forget(const char* argument) {
 	}
 }
 
-static void reset(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: reset");
-	} else if (guest != NULL && guest->reset != NULL) {
+static void reset(void) {
+	if (guest != NULL && guest->reset != NULL) {
 		guest->reset(guest->context);
 	}
 }
@@ -236,41 +217,45 @@ static void media(ServiceDrive drive, const char* argument) {
 	}
 }
 
-static void floppy(const char* argument) {
+static bool floppy(const char* argument) {
 	media(SERVICE_DRIVE_FLOPPY, argument);
+	return true;
 }
-static void cdrom(const char* argument) {
+
+static bool cdrom(const char* argument) {
 	media(SERVICE_DRIVE_CDROM, *argument != '\0' ? argument : "-");
+	return true;
 }
-static void help(const char* argument);
 
-static const struct {
-	const char* name;
-	const char* usage;
-	Command* run;
-} commands[] = {{"help", "help", help},
-				{"status", "status", status},
-				{"radio", "radio", radio},
-				{"display", "display", display},
-				{"uptime", "uptime", uptime},
-				{"reboot", "reboot", reboot},
-				{"speed", "speed default|16mhz|33mhz|40mhz", speed},
-				{"387", "387 on|off", fpu},
-				{"safe", "safe on|off", safe},
-				{"preboot", "preboot on|off", preboot},
-				{"countdown", "countdown SECONDS", countdown},
-				{"forget", "forget", forget},
-				{"reset", "reset", reset},
-				{"floppy", "floppy PATH|-", floppy},
-				{"cdrom", "cdrom [PATH|-]", cdrom}};
+static void help(void);
 
-static void help(const char* argument) {
-	if (*argument != '\0') {
-		service_console_printf("Usage: help");
-		return;
-	}
+static const Command commands[] = {
+	{"help", .run = help},
+	{"status", .run = status},
+	{"radio", .run = service_radio_describe},
+	{"display", .run = display},
+	{"uptime", .run = uptime},
+	{"reboot", .run = reboot},
+	{"speed", "default|16mhz|33mhz|40mhz", .apply = speed},
+	{"387", "on|off", .apply = fpu},
+	{"safe", "on|off", .apply = safe},
+	{"preboot", "on|off", .apply = preboot},
+	{"countdown", "SECONDS", .apply = countdown},
+	{"forget", .run = forget},
+	{"reset", .run = reset},
+	{"floppy", "PATH|-", .apply = floppy},
+	{"cdrom", "[PATH|-]", .apply = cdrom},
+};
+
+static void usage(const Command* command, const char* prefix) {
+	service_console_printf("%s%s%s%s", prefix, command->name,
+						   command->arguments ? " " : "",
+						   command->arguments ? command->arguments : "");
+}
+
+static void help(void) {
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		service_console_printf("%s", commands[i].usage);
+		usage(&commands[i], "");
 	}
 }
 
@@ -297,9 +282,15 @@ void console_execute(const char* line) {
 	bool found = *name == '\0';
 	for (size_t i = 0; !found && i < sizeof(commands) / sizeof(commands[0]);
 		 i++) {
-		if (strcmp(name, commands[i].name) == 0) {
-			commands[i].run(argument);
-			found = true;
+		const Command* command = &commands[i];
+		if (strcmp(name, command->name) != 0) {
+			continue;
+		}
+		found = true;
+		if (command->run != NULL && *argument == '\0') {
+			command->run();
+		} else if (command->apply == NULL || !command->apply(argument)) {
+			usage(command, "Usage: ");
 		}
 	}
 	if (!found) {

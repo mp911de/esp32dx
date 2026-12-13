@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -91,16 +91,15 @@ class Commands(unittest.TestCase):
             fork, writable = "--fork" in flags, "--read-write" in flags
             final = floppy("b2", source="/setup", backing="/setup-fork" if fork else "/setup",
                            fork=fork, read_write=writable)
-            with patch.object(Client, "_request", side_effect=[floppy("a1"), {"ok": True, "revision": "b2"},
-                                                               floppy("b2", pending=True), final]) as request, \
+            with patch.object(Client, "status", side_effect=[floppy("a1"), floppy("b2", pending=True), final]), \
+                    patch.object(Client, "_request", return_value={"ok": True, "revision": "b2"}) as request, \
                     patch("time.sleep"):
                 code, data = self.invoke("--json", "floppy", "mount", "setup", *flags)
                 self.assertEqual(code, 0, data)
                 self.assertEqual(json.loads(data)["result"], {"floppy": final["system"]["floppy"]})
-                put = request.call_args_list[1]
-                self.assertEqual(put.args, ("guest/media", "PUT"))
-                self.assertEqual(put.kwargs["query"], {"drive": "floppy", "expected": "a1", "path": "/setup",
-                                                       "read_write": int(writable), "fork": int(fork)})
+                request.assert_called_once_with("guest/media", "PUT", deadline=ANY, query={
+                    "drive": "floppy", "expected": "a1", "path": "/setup", "read_write": int(writable), "fork": int(fork)
+                })
 
     def test_floppy_eject(self):
         with patch.object(Client, "_request", side_effect=[floppy("a1"), {"ok": True, "revision": "b2"},
@@ -261,10 +260,9 @@ class Transfer(unittest.TestCase):
             client.status.return_value = {"system": {"attached": "work.img"}}
             self.assertEqual(media.resolve(client, ref), media.Remote.guest("work.img", "/Foo.Txt"))
 
-    def test_c_destination_cannot_write_after_reset(self):
+    def test_c_destination_is_read_only(self):
         client = Mock()
-        client.status.return_value = {"system": {"attached": "old.img"}}
-        with self.assertRaises(Error):
+        with self.assertRaisesRegex(Error, "C:/ is read-only"):
             media.copy(client, __file__, "C:/", False)
         client.upload.assert_not_called()
 
@@ -341,7 +339,12 @@ class Scripts(unittest.TestCase):
             player.Player(client).play({"steps": [{"do": [{"keys": "42,-42"}]}]})
         self.assertEqual(caught.exception.details["step"], 1)
         self.assertEqual([call.args[:2] for call in client.session.call_args_list], [("acquire", None), ("release", "abc")])
-        self.assertEqual(client.send_input.call_args.args[:3], ("abc", "keys", {"codes": "42"}))
+        self.assertEqual(caught.exception.code, 3)
+        client.send_input.assert_called_once_with("abc", "keys", ANY, ANY)
+
+    def test_keys_go_in_requests_of_at_most_64_codes(self):
+        self.assertEqual([len(params["codes"].split(",")) for _, params in player.action({"type": "a" * 40}, "us")],
+                         [64, 16])
 
     def test_session_renews_before_expiry(self):
         client = Mock()
@@ -355,8 +358,12 @@ class Scripts(unittest.TestCase):
 
     def test_no_late_success(self):
         client = Mock()
-        client.status.return_value = {"ready": True}
-        with patch("time.monotonic", side_effect=[0, 0, 2]), self.assertRaises(Error) as caught:
+        with patch("time.monotonic", return_value=0) as clock, self.assertRaises(Error) as caught:
+            def late_status(deadline):
+                clock.return_value = deadline + 1
+                return {"ready": True}
+
+            client.status.side_effect = late_status
             player.Player(client).step({"ready": {"status": {"ready": True}}}, [], "ready", 1, 1)
         self.assertEqual(caught.exception.code, 5)
 

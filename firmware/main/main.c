@@ -110,15 +110,6 @@ static void keyboard_leds(unsigned ps2_leds) {
 static void display(void* context) {
 	(void)context;
 	service_console_printf("%s", display_state);
-	char line[192];
-	if (display_on && display_port_health(line, sizeof(line)) != 0) {
-		service_console_printf("%s", line);
-	}
-	for (unsigned int i = 0;
-		 display_on && display_port_registers(line, sizeof(line), i) != 0;
-		 i++) {
-		service_console_printf("%s", line);
-	}
 }
 
 static void status(void* context) {

@@ -117,6 +117,23 @@ int main(void) {
 	vga_ioport_write(pc->vga, 0x3c0, 0x20);
 	vga_ioport_write(pc->vga, 0x3c0, 0);
 	check(pc, pixels, &screen, "unblanked", 1);
+	const char cp437[] = "f\x81r \xc4\x10";
+	for (int x = 0; cp437[x]; x++) {
+		pc->vga_mem[320 + x * 4] = cp437[x];
+		pc->vga_mem[320 + x * 4 + 1] = 0x07;
+	}
+	capture_text(pc, pixels, &screen);
+	char utf8[32];
+	const size_t size =
+		screen_utf8(screen.rows[1], strlen(cp437), utf8, sizeof(utf8));
+	const char expected[] = "f\xc3\xbcr \xe2\x94\x80\xe2\x96\xba";
+	const int same =
+		size == strlen(expected) && memcmp(utf8, expected, size) == 0;
+	printf("%s code page 437 text as UTF-8: %.*s\n", same ? "ok  " : "FAIL",
+		   (int)size, utf8);
+	if (!same) {
+		return 1;
+	}
 	for (int x = 0; text[x]; x++) {
 		pc->vga_mem[x * 4 + 1] = (char)0x87;
 	}

@@ -122,6 +122,10 @@ class Client:
         data = self._request("images")
         return {"selected": data["active"], "images": data["images"]}
 
+    def reset(self):
+        self._request("guest/reset", "POST")
+        return {"reset": True}
+
     def select(self, name):
         self._request("images/active", "POST", query={"name": name})
         return {"selected": name, "applies": "next Guest reset"}

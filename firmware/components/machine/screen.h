@@ -16,5 +16,6 @@ void capture_text_sized(PC* pc, const uint32_t* pixels, int canvas_width,
 						int canvas_height, TextScreen* screen);
 int contains(const TextScreen* screen, const char* text);
 int contains_line(const TextScreen* screen, const char* text);
+size_t screen_utf8(const char* row, size_t length, char* out, size_t capacity);
 
 #endif

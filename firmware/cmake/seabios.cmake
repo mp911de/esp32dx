@@ -1,6 +1,5 @@
 function(esp386_seabios tiny386_dir out_var)
     find_program(MAKE_EXECUTABLE NAMES gmake make REQUIRED)
-    find_program(PATCH_EXECUTABLE patch REQUIRED)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(recipe "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/build-seabios.cmake")
     set(inputs "${tiny386_dir}/seabios/patch" "${tiny386_dir}/seabios/config" "${recipe}")
@@ -31,7 +30,7 @@ function(esp386_seabios tiny386_dir out_var)
     set(out "${ESP386_CACHE}/seabios/${key}")
     add_custom_command(OUTPUT "${out}/bios.bin" "${out}/vgabios.bin"
             COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${seabios_SOURCE_DIR}" "-DTINY386=${tiny386_dir}" "-DOUT=${out}"
-                    "-DMAKE=${MAKE_EXECUTABLE}" "-DPATCH=${PATCH_EXECUTABLE}" "-DPYTHON=${Python3_EXECUTABLE}"
+                    "-DMAKE=${MAKE_EXECUTABLE}" "-DPYTHON=${Python3_EXECUTABLE}"
                     "-DTOOLS=${tools}" -P "${recipe}"
             COMMENT "Building SeaBIOS" VERBATIM)
     add_custom_target(seabios DEPENDS "${out}/bios.bin" "${out}/vgabios.bin")

@@ -168,16 +168,13 @@ static int fat_set(diskview* v, uint32_t entry, uint32_t value) {
 	for (uint32_t copy = 0; copy < v->fats; copy++) {
 		const uint64_t offset = v->fat + (uint64_t)copy * v->fat_bytes + at;
 		uint8_t pair[2];
-		if (get(v, offset, pair, sizeof pair) != 0) {
-			return -1;
-		}
-		uint32_t merged = le16(pair);
-		if (v->bits == 16) {
-			merged = value;
-		} else if (entry & 1U) {
-			merged = (merged & 0x000FU) | (value << 4);
-		} else {
-			merged = (merged & 0xF000U) | value;
+		uint32_t merged = value;
+		if (v->bits == 12) {
+			if (get(v, offset, pair, sizeof pair) != 0) {
+				return -1;
+			}
+			merged = entry & 1U ? (le16(pair) & 0x000FU) | (value << 4)
+								: (le16(pair) & 0xF000U) | value;
 		}
 		put16(pair, merged);
 		if (set(v, offset, pair, sizeof pair) != 0) {
@@ -280,6 +277,7 @@ static size_t dos_name(const char* name, size_t length, char* to) {
 		for (unsigned i = 0; code >= 0x80U && i < 128; i++) {
 			if (CP850[i] == code) {
 				byte = (char)(0x80U + i);
+				break;
 			}
 		}
 		to[written++] = byte;
@@ -471,14 +469,13 @@ static int walk(diskview* v, const char* path, size_t length, found* f) {
 	return 0;
 }
 
-static int start(diskview* v, char* error, size_t error_size) {
+static void start(diskview* v, char* error, size_t error_size) {
 	v->error = error;
 	v->error_size = error != NULL ? error_size : 0;
 	if (v->error_size > 0) {
 		error[0] = '\0';
 	}
 	v->window_length = 0;
-	return 0;
 }
 
 static int writable(diskview* v) {
@@ -823,7 +820,7 @@ diskview* diskview_open(diskview_read_at read_at, diskview_write_at write_at,
 	v->read_at = read_at;
 	v->write_at = write_at;
 	v->context = context;
-	(void)start(v, error, error_size);
+	start(v, error, error_size);
 	uint64_t base = 0;
 	uint64_t length = 0;
 	if (locate(v, size, &base, &length) != 0 ||
@@ -873,7 +870,7 @@ static int list_entry(diskview* v, const slot* s, void* context) {
 int diskview_list(diskview* view, const char* folder, diskview_each each,
 				  void* context, char* error, size_t error_size) {
 	diskview* v = view;
-	(void)start(v, error, error_size);
+	start(v, error, error_size);
 	found f;
 	if (walk(v, folder, strlen(folder), &f) != 0) {
 		return -1;
@@ -892,7 +889,7 @@ int diskview_read(diskview* view, const char* file, uint64_t offset,
 				  diskview_sink sink, void* context, char* error,
 				  size_t error_size) {
 	diskview* v = view;
-	(void)start(v, error, error_size);
+	start(v, error, error_size);
 	found f;
 	if (walk(v, file, strlen(file), &f) != 0) {
 		return -1;
@@ -1000,7 +997,7 @@ int diskview_write(diskview* view, const char* file, time_t modified,
 				   diskview_source source, void* context, char* stored,
 				   char* error, size_t error_size) {
 	diskview* v = view;
-	(void)start(v, error, error_size);
+	start(v, error, error_size);
 	found parent;
 	const char* name = NULL;
 	size_t length = 0;
@@ -1032,7 +1029,7 @@ int diskview_write(diskview* view, const char* file, time_t modified,
 int diskview_make_folder(diskview* view, const char* folder, time_t modified,
 						 char* stored, char* error, size_t error_size) {
 	diskview* v = view;
-	(void)start(v, error, error_size);
+	start(v, error, error_size);
 	found parent;
 	const char* name = NULL;
 	size_t length = 0;
@@ -1085,7 +1082,7 @@ static int changeable(diskview* v, const char* path, const found* f) {
 int diskview_delete(diskview* view, const char* path, char* error,
 					size_t error_size) {
 	diskview* v = view;
-	(void)start(v, error, error_size);
+	start(v, error, error_size);
 	found f;
 	if (writable(v) != 0 || walk(v, path, strlen(path), &f) != 0 ||
 		changeable(v, path, &f) != 0) {
@@ -1109,7 +1106,7 @@ int diskview_delete(diskview* view, const char* path, char* error,
 int diskview_rename(diskview* view, const char* path, const char* name,
 					char* stored, char* error, size_t error_size) {
 	diskview* v = view;
-	(void)start(v, error, error_size);
+	start(v, error, error_size);
 	found f;
 	uint8_t key[KEY];
 	const size_t length = strlen(name);

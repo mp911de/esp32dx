@@ -1,4 +1,5 @@
 #!/bin/bash
+. "$(dirname "${BASH_SOURCE[0]}")/api.sh"
 MAC_PID=''
 MAC_BASE=''
 
@@ -52,7 +53,7 @@ mac_stop() {
 mac_state() {
   local status
   for _ in $(seq 200); do
-    status="$(curl -fsS --max-time 2 "${MAC_BASE}api/v1/status" 2>/dev/null || true)"
+    status="$(mac_api 2 GET status 2>/dev/null || true)"
     case "$status" in *"$1"*) return 0 ;; esac
     sleep 0.05
   done
@@ -62,9 +63,9 @@ mac_state() {
 
 mac_boot() {
   mac_state '"state":"preboot"' 'the Pre-boot screen did not appear'
-  curl -fsS --max-time 2 -X POST "${MAC_BASE}api/v1/input/keys?codes=15,-15" > /dev/null
+  mac_api 2 POST "input/keys?codes=15,-15" > /dev/null
   mac_state '"counting":false' 'Tab did not stop the countdown'
-  curl -fsS --max-time 2 -X POST "${MAC_BASE}api/v1/input/keys?codes=28,-28" > /dev/null
+  mac_api 2 POST "input/keys?codes=28,-28" > /dev/null
   mac_state '"state":"running"' 'Enter did not start the Guest'
   echo 'ok   Enter on the Pre-boot screen started the Guest'
 }

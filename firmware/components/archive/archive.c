@@ -22,11 +22,19 @@
 #if defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_LINUX)
 #include "psram.h"
 
-static void* take(size_t size) { return psram_take(PSRAM_ARCHIVE, size); }
+static void* take(size_t size, bool* over_limit) {
+	void* memory = psram_take(PSRAM_ARCHIVE, size);
+	*over_limit =
+		memory == NULL && psram_room(PSRAM_ARCHIVE) < size + PSRAM_HEADER;
+	return memory;
+}
 
 static void give(void* memory) { psram_give(PSRAM_ARCHIVE, memory); }
 #else
-static void* take(size_t size) { return malloc(size); }
+static void* take(size_t size, bool* over_limit) {
+	*over_limit = false;
+	return malloc(size);
+}
 
 static void give(void* memory) { free(memory); }
 #endif
@@ -57,19 +65,22 @@ typedef struct {
 	size_t root_length;
 	uint8_t* copy;
 	size_t held;
+	bool over_limit;
 	char path[PATH_LENGTH];
 } job;
 
 static void* work_take(void* opaque, size_t items, size_t size) {
 	job* j = opaque;
 	if (size != 0 && items > (SIZE_MAX - HEADER) / size) {
+		j->over_limit = true;
 		return NULL;
 	}
 	const size_t bytes = items * size + HEADER;
 	if (bytes > ARCHIVE_WORK_BYTES - j->held) {
+		j->over_limit = true;
 		return NULL;
 	}
-	size_t* block = take(bytes);
+	size_t* block = take(bytes, &j->over_limit);
 	if (block == NULL) {
 		return NULL;
 	}
@@ -100,29 +111,34 @@ static void* work_resize(void* opaque, void* memory, size_t items,
 	return grown;
 }
 
-static const char* reason(job* j) {
-	return mz_zip_peek_last_error(&j->zip) == MZ_ZIP_ALLOC_FAILED
-			   ? "it needs more than the 640 KiB the Device sets aside for "
-				 "archive work"
-			   : mz_zip_get_error_string(mz_zip_peek_last_error(&j->zip));
+static const char* memory_error(bool over_limit) {
+	return over_limit ? "it needs more memory than the Device sets aside for "
+						"archive work"
+					  : "not enough memory for the archive";
 }
 
-static job* start(char* error, size_t error_size) {
+static const char* reason(job* j) {
+	const mz_zip_error code = mz_zip_peek_last_error(&j->zip);
+	return code == MZ_ZIP_ALLOC_FAILED ? memory_error(j->over_limit)
+									   : mz_zip_get_error_string(code);
+}
+
+static job* start(char* error, size_t error_size, bool extracting) {
 	if (error != NULL && error_size > 0) {
 		error[0] = '\0';
 	}
 	job* j = calloc(1, sizeof *j);
-	uint8_t* copy = take(COPY_SIZE);
-	if (j == NULL || copy == NULL) {
-		free(j);
-		give(copy);
+	if (j != NULL && extracting) {
+		j->copy = take(COPY_SIZE, &j->over_limit);
+	}
+	if (j == NULL || (extracting && j->copy == NULL)) {
 		if (error != NULL && error_size > 0) {
-			(void)snprintf(error, error_size,
-						   "Not enough memory for the archive.");
+			(void)snprintf(error, error_size, "Cannot start archive work: %s.",
+						   memory_error(j != NULL && j->over_limit));
 		}
+		free(j);
 		return NULL;
 	}
-	j->copy = copy;
 	j->zip.m_pAlloc = work_take;
 	j->zip.m_pFree = work_give;
 	j->zip.m_pRealloc = work_resize;
@@ -260,7 +276,7 @@ static int zip(job* j, const char* source, const char* zip_path) {
 
 int archive_zip(const char* folder_or_file, const char* zip_path, char* error,
 				size_t error_size) {
-	job* j = start(error, error_size);
+	job* j = start(error, error_size, false);
 	if (j == NULL) {
 		return -1;
 	}
@@ -482,7 +498,7 @@ static int unzip(job* j, const char* zip_path, const char* target) {
 
 int archive_unzip(const char* zip_path, const char* target_folder, char* error,
 				  size_t error_size) {
-	job* j = start(error, error_size);
+	job* j = start(error, error_size, true);
 	if (j == NULL) {
 		return -1;
 	}

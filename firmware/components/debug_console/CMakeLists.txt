@@ -1,5 +1,5 @@
 if(IDF_TARGET STREQUAL "linux")
-    idf_component_register(SRCS "debug-console.c" "settings-file.c" "usb-host.c"
+    idf_component_register(SRCS "debug-console.c" "settings-file.c"
             INCLUDE_DIRS "." REQUIRES service PRIV_REQUIRES freertos storage)
 else()
     idf_component_register(SRCS "debug-console.c" "settings-nvs.c" "usb-device.c"

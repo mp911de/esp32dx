@@ -160,6 +160,10 @@ def commands(base, work, storage):
         assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout)["error" if expected else "result"]
 
+    def assert_listed(name, *args):
+        entries = edx(*args)["entries"]
+        assert any(entry["name"] == name for entry in entries), (name, entries)
+
     script = work / "pause.json"
     script.write_text(json.dumps({
         "conditions": {"paused": {"status": {"system.state": "preboot", "system.counting": False}}},
@@ -180,7 +184,7 @@ def commands(base, work, storage):
     file = work / "Payload.txt"
     file.write_bytes(b"edx test\r\n")
     edx("hdd", "file", "upload", "dos.img", file, "/TEST.TXT")
-    edx("hdd", "file", "list", "dos.img")
+    assert_listed("TEST.TXT", "hdd", "file", "list", "dos.img")
     edx("hdd", "file", "download", "dos.img", "/TEST.TXT", "FromImage.txt")
     assert (work / "FromImage.txt").read_bytes() == file.read_bytes()
     edx("hdd", "select", "dos.img")
@@ -190,12 +194,12 @@ def commands(base, work, storage):
     edx("hdd", "select", "other.img")
     assert edx("hdd", "list")["selected"] == "other.img"
     assert edx("status")["system"]["attached"] == "dos.img"
-    edx("ls", "C:/")
+    assert_listed("TEST.TXT", "ls", "C:/")
     edx("cp", "c:/TEST.TXT", "FromGuest.txt")
     assert (work / "FromGuest.txt").read_bytes() == file.read_bytes()
     edx("hdd", "file", "upload", "dos.img", file, "/BUSY.TXT", expected=3)
     edx("cp", file, "d:/")
-    edx("ls", "D:/")
+    assert_listed(file.name, "ls", "D:/")
     edx("cp", "D:/Payload.txt", "FromDisc.txt")
     assert (work / "FromDisc.txt").read_bytes() == file.read_bytes()
     edx("cp", file, "D:/again.txt")
@@ -207,7 +211,7 @@ def commands(base, work, storage):
     edx("cdrom", "delete", "exchange/again.txt", "--yes")
     assert not (storage / "discs/exchange/again.txt").exists()
     edx("cdrom", "upload", file, "exchange/upload.txt")
-    edx("cdrom", "list", "exchange")
+    assert_listed("upload.txt", "cdrom", "list", "exchange")
     edx("cdrom", "download", "exchange/upload.txt", "FromFolder.txt")
     assert (work / "FromFolder.txt").read_bytes() == file.read_bytes()
     edx("cdrom", "mount", "exchange")
