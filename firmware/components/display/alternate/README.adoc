@@ -1,0 +1,16 @@
+= Touch Display 2 alternative
+
+The original driver remains the default. Set `CONFIG_ESP386_DISPLAY_ALTERNATE_PANEL=y` in the board's sdkconfig defaults to build this driver instead.
+
+The implementer worked in a separate directory with the public interface, host tests, mode timings and a description of the bus protocol and packet formats. The implementer had no original driver or initialization tables in that directory. The test and integration work used the original sources.
+
+Run both host tests from `firmware` on macOS.
+
+[source,sh]
+----
+cmake -S tests/host -B build/host -G Ninja
+cmake --build build/host --target panel-original panel-alternate
+ctest --test-dir build/host -R '^panel[.]' --output-on-failure
+----
+
+The three SHA-256 values in link:../../../native/panel-test/commands.sha256[commands.sha256] cover the original 5, 7 and 10.1 inch DSI transmissions through display-on, in that order. Each packet starts with a one-byte count of the opcode and parameter bytes. The simulated buses check control writes, minimum delays and error handling. Physical display output requires separate verification.

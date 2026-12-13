@@ -1,5 +1,4 @@
 #include <inttypes.h>
-#include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,9 +25,6 @@
 #include "port-display.h"
 #include "priority.h"
 #include "psram.h"
-#include "soc/hp_sys_clkrst_struct.h"
-#include "soc/mipi_dsi_bridge_struct.h"
-#include "soc/mipi_dsi_host_struct.h"
 
 enum { IDLE_MS = 16, CONVERT_TIMEOUT_MS = 100, PANEL_BACKLIGHT_DUTY = 15 };
 
@@ -66,8 +62,6 @@ static SemaphoreHandle_t converted;
 static bool converting;
 static TaskHandle_t display_task;
 static _Atomic uint32_t dma_frames;
-static _Atomic uint32_t presented;
-static _Atomic uint32_t render_time_us;
 
 static bool IRAM_ATTR frame_complete(esp_lcd_panel_handle_t completed_panel,
 									 esp_lcd_dpi_panel_event_data_t* event,
@@ -315,8 +309,6 @@ static void run(void* context) {
 		reusable = atomic_load(&dma_frames) + 2U;
 		front = back;
 		rendered++;
-		atomic_store(&presented, rendered);
-		atomic_store(&render_time_us, (uint32_t)render_us);
 		if (rendered % 300U == 0) {
 			ESP_LOGI(tag,
 					 "Frames=%" PRIu32 " render=%" PRId64
@@ -661,81 +653,4 @@ esp_err_t display_port_start(Picture* picture) {
 		close_port();
 	}
 	return result;
-}
-
-size_t display_port_health(char* text, size_t capacity) {
-	unsigned int lowest = UINT_MAX;
-	unsigned int highest = 0;
-	const uint32_t before = atomic_load(&dma_frames);
-	for (int i = 0; i < 10; i++) {
-		const unsigned int depth =
-			MIPI_DSI_BRIDGE.fifo_flow_status.raw_buf_depth;
-		lowest = depth < lowest ? depth : lowest;
-		highest = depth > highest ? depth : highest;
-		vTaskDelay(pdMS_TO_TICKS(10));
-	}
-	const uint32_t after = atomic_load(&dma_frames);
-	const int length = snprintf(
-		text, capacity,
-		"Display frames sent by DMA %" PRIu32 " (%" PRIu32
-		" in the last 100 ms), drawn %" PRIu32 ", last drawn in %" PRIu32
-		" us. Bridge FIFO depth %u to %u, underrun flag %u, DPI shutdown %u.",
-		after, after - before, atomic_load(&presented),
-		atomic_load(&render_time_us), lowest, highest,
-		(unsigned)MIPI_DSI_BRIDGE.int_raw.underrun_int_raw,
-		(unsigned)MIPI_DSI_BRIDGE.dpi_lcd_ctl.dpishutdn);
-	return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
-}
-
-size_t display_port_registers(char* text, size_t capacity, unsigned int line) {
-	int length = 0;
-	if (line == 0) {
-		length = snprintf(
-			text, capacity,
-			"Host mode %08" PRIx32 " video %08" PRIx32 " errors %08" PRIx32
-			" %08" PRIx32 " PHY %08" PRIx32 " clock %08" PRIx32 ".",
-			MIPI_DSI_HOST.mode_cfg.val, MIPI_DSI_HOST.vid_mode_cfg.val,
-			MIPI_DSI_HOST.int_st0.val, MIPI_DSI_HOST.int_st1.val,
-			MIPI_DSI_HOST.phy_status.val, HP_SYS_CLKRST.peri_clk_ctrl03.val);
-	} else if (line == 1) {
-		length = snprintf(
-			text, capacity,
-			"Bridge enable %08" PRIx32 " raw %08" PRIx32 " credit %08" PRIx32
-			" DMA %08" PRIx32 " flow %08" PRIx32 " misc %08" PRIx32 ".",
-			MIPI_DSI_BRIDGE.en.val, MIPI_DSI_BRIDGE.raw_num_cfg.val,
-			MIPI_DSI_BRIDGE.raw_buf_credit_ctl.val,
-			MIPI_DSI_BRIDGE.dma_req_cfg.val, MIPI_DSI_BRIDGE.dma_flow_ctrl.val,
-			MIPI_DSI_BRIDGE.dpi_misc_config.val);
-	} else if (line == 2) {
-		length = snprintf(
-			text, capacity,
-			"Bridge DPI h %08" PRIx32 " %08" PRIx32 " v %08" PRIx32
-			" %08" PRIx32 " lcd %08" PRIx32 " update %08" PRIx32
-			" pixel %08" PRIx32 ".",
-			MIPI_DSI_BRIDGE.dpi_h_cfg0.val, MIPI_DSI_BRIDGE.dpi_h_cfg1.val,
-			MIPI_DSI_BRIDGE.dpi_v_cfg0.val, MIPI_DSI_BRIDGE.dpi_v_cfg1.val,
-			MIPI_DSI_BRIDGE.dpi_lcd_ctl.val,
-			MIPI_DSI_BRIDGE.dpi_config_update.val,
-			MIPI_DSI_BRIDGE.pixel_type.val);
-	} else if (line == 4) {
-		const uint16_t* shown = frames[0];
-		const size_t w = output.width;
-		const size_t h = output.height;
-		length = snprintf(text, capacity,
-						  "Frame 0 pixels: corner %04x, top middle %04x, "
-						  "center %04x, bottom middle %04x, %ux%u.",
-						  shown[0], shown[w / 2], shown[(h / 2) * w + w / 2],
-						  shown[(h - 1) * w + w / 2], (unsigned)w, (unsigned)h);
-	} else if (line == 3) {
-		length = snprintf(
-			text, capacity,
-			"Host packet %08" PRIx32 " hline %08" PRIx32 " hsa %08" PRIx32
-			" hbp %08" PRIx32 " vactive %08" PRIx32 " vfp %08" PRIx32
-			" command %08" PRIx32 ".",
-			MIPI_DSI_HOST.vid_pkt_size.val, MIPI_DSI_HOST.vid_hline_time.val,
-			MIPI_DSI_HOST.vid_hsa_time.val, MIPI_DSI_HOST.vid_hbp_time.val,
-			MIPI_DSI_HOST.vid_vactive_lines.val,
-			MIPI_DSI_HOST.vid_vfp_lines.val, MIPI_DSI_HOST.cmd_pkt_status.val);
-	}
-	return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
 }

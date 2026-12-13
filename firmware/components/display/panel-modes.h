@@ -1,10 +1,3 @@
-/* SPDX-License-Identifier: GPL-2.0
- * Panel rows for the Raspberry Pi Touch Display 2. Timing from the Raspberry
- * Pi Linux drivers/gpu/drm/panel/panel-ilitek-ili9881c.c and
- * panel-ilitek-ili79600a.c, branch rpi-6.18.y at commit
- * 7b0090ac2e6e, and the 5 inch row from the
- * airgrep firmware rpi_touch_display_2.cpp.
- */
 #pragma once
 
 #include <stddef.h>

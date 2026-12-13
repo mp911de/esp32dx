@@ -1,12 +1,3 @@
-/* SPDX-License-Identifier: GPL-2.0
- * Panel rows for the Raspberry Pi Touch Display 2. Init tables and timing
- * from the Raspberry Pi Linux drivers/gpu/drm/panel/panel-ilitek-ili9881c.c
- * (rpi_7inch_init, rpi_7inch_default_mode) and panel-ilitek-ili79600a.c
- * (rpi_10_1_inch_init, rpi_10_1_inch_default_mode), branch rpi-6.18.y at
- * commit 7b0090ac2e6e. The 5 inch row and its
- * table ili9881-5inch.inc are taken unchanged from the airgrep firmware
- * rpi_touch_display_2.cpp, which took the table from rpi_5inch_init.
- */
 #include "panel-modes.h"
 
 static const uint8_t five_inch[][2] = {

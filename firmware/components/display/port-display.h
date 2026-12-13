@@ -5,7 +5,7 @@
 
 #include "board-display.h"
 #include "esp_err.h"
-#include "panel-modes.h"
+#include "panel-selection.h"
 #include "picture.h"
 
 enum { DISPLAY_PORT_FRAMES = 2 };
@@ -23,5 +23,3 @@ enum { DISPLAY_PORT_FRAMES = 2 };
 esp_err_t display_port_start(Picture* picture);
 const char* display_port_name(void);
 DisplaySize display_port_size(void);
-size_t display_port_health(char* text, size_t capacity);
-size_t display_port_registers(char* text, size_t capacity, unsigned int line);
