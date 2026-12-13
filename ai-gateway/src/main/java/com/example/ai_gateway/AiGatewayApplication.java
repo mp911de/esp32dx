@@ -1,12 +1,11 @@
 package com.example.ai_gateway;
 
 import org.springframework.ai.chat.client.ChatClientBuilderCustomizer;
-import org.springframework.ai.model.anthropic.autoconfigure.AnthropicChatAutoConfiguration;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 
-@SpringBootApplication(exclude = AnthropicChatAutoConfiguration.class)
+@SpringBootApplication
 public class AiGatewayApplication {
 
 	static final String SYSTEM = """
@@ -29,9 +28,7 @@ public class AiGatewayApplication {
 
 	@Bean
 	public ChatClientBuilderCustomizer chatClientBuilderCustomizer() {
-		return chatClientBuilder -> {
-			chatClientBuilder.defaultSystem(SYSTEM);
-		};
+		return builder -> builder.defaultSystem(SYSTEM);
 	}
 
 }

@@ -2,7 +2,7 @@ package com.example.ai_gateway;
 
 import java.nio.charset.Charset;
 import java.util.List;
-import java.util.Optional;
+import java.util.Objects;
 
 import com.anthropic.errors.AnthropicIoException;
 import com.anthropic.errors.AnthropicServiceException;
@@ -16,16 +16,19 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.model.anthropic.autoconfigure.AnthropicConnectionProperties;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.retry.NonTransientAiException;
+import org.springframework.ai.retry.TransientAiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.util.Assert;
 
 @RestController
 class ChatCompletionsController {
@@ -40,7 +43,6 @@ class ChatCompletionsController {
 
 	private final JsonMapper jsonMapper;
 
-
 	ChatCompletionsController(ChatClient.Builder builder, JsonMapper jsonMapper) {
 		this.chatClient = builder.build();
 		this.jsonMapper = jsonMapper;
@@ -51,7 +53,11 @@ class ChatCompletionsController {
 
 		List<Message> conversation = request.messages().stream().map(ChatMessage::toMessage).toList();
 		ChatResponse response = chatClient.prompt().messages(conversation).call().chatResponse();
-		String content = Optional.ofNullable(response.getResult()).map(g -> g.getOutput().getText()).orElse("");
+		Generation result = response != null ? response.getResult() : null;
+		String content = result != null ? result.getOutput().getText() : null;
+		if (content == null || content.isBlank()) {
+			return error(HttpStatus.BAD_GATEWAY, "provider", "The AI provider returned an empty reply.");
+		}
 		ChatCompletion completion = new ChatCompletion(response.getMetadata().getId(), "chat.completion",
 				response.getMetadata().getModel(),
 				List.of(new Choice(0, new ChatMessage(Role.ASSISTANT, content), "stop")));
@@ -63,14 +69,14 @@ class ChatCompletionsController {
 		return error(HttpStatus.BAD_REQUEST, "request", "The gateway could not read the request.");
 	}
 
-	@ExceptionHandler
-	ResponseEntity<byte[]> refused(AnthropicServiceException ex) {
+	@ExceptionHandler({ NonTransientAiException.class, TransientAiException.class, AnthropicServiceException.class })
+	ResponseEntity<byte[]> refused(RuntimeException ex) {
 		logger.warn("Provider refused the request: " + ex.getMessage());
 		return error(HttpStatus.BAD_GATEWAY, "provider", "The AI provider refused the request.");
 	}
 
-	@ExceptionHandler
-	ResponseEntity<byte[]> unreachable(AnthropicIoException ex) {
+	@ExceptionHandler({ ResourceAccessException.class, AnthropicIoException.class })
+	ResponseEntity<byte[]> unreachable(RuntimeException ex) {
 		logger.warn("Provider unreachable: " + ex.getMessage(), ex);
 		return error(HttpStatus.GATEWAY_TIMEOUT, "network", "The AI provider cannot be reached.");
 	}
@@ -97,9 +103,7 @@ class ChatCompletionsController {
 	record ChatRequest(List<ChatMessage> messages) {
 
 		ChatRequest {
-			if (messages == null || messages.isEmpty()) {
-				throw new IllegalArgumentException("messages must not be empty");
-			}
+			Assert.notEmpty(messages, "messages must not be empty");
 		}
 
 	}
@@ -107,9 +111,8 @@ class ChatCompletionsController {
 	record ChatMessage(Role role, String content) {
 
 		ChatMessage {
-			if (role == null || content == null) {
-				throw new IllegalArgumentException("role and content are required");
-			}
+			Assert.notNull(role, "role must not be null");
+			Assert.notNull(content, "content must not be null");
 		}
 
 		Message toMessage() {
