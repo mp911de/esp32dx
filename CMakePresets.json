@@ -1,0 +1,50 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {"name": "root", "generator": "Ninja", "binaryDir": "${sourceDir}/firmware/build/root"}
+  ],
+  "buildPresets": [
+    {"name": "format", "configurePreset": "root", "targets": ["format"]},
+    {"name": "check-deps", "configurePreset": "root", "targets": ["check-deps"]},
+    {"name": "build-deps", "configurePreset": "root", "targets": ["build-deps"]},
+    {"name": "native", "configurePreset": "root", "targets": ["native"]},
+    {"name": "baseline", "configurePreset": "root", "targets": ["baseline"]},
+    {"name": "seabios", "configurePreset": "root", "targets": ["seabios"]},
+    {"name": "window", "configurePreset": "root", "targets": ["window"]},
+    {"name": "mac", "configurePreset": "root", "targets": ["mac"]},
+    {"name": "p4pc", "configurePreset": "root", "targets": ["p4pc"]},
+    {"name": "p4pc-flash", "configurePreset": "root", "targets": ["p4pc-flash"]},
+    {"name": "p4pc+debug", "configurePreset": "root", "targets": ["p4pc+debug"]},
+    {"name": "p4pc+debug-flash", "configurePreset": "root", "targets": ["p4pc+debug-flash"]},
+    {"name": "p4pc+test", "configurePreset": "root", "targets": ["p4pc+test"]},
+    {"name": "p4pc+test-flash", "configurePreset": "root", "targets": ["p4pc+test-flash"]},
+    {"name": "p4pc+radio", "configurePreset": "root", "targets": ["p4pc+radio"]},
+    {"name": "p4pc+radio-flash", "configurePreset": "root", "targets": ["p4pc+radio-flash"]},
+    {"name": "gates", "configurePreset": "root", "targets": ["gates"]},
+    {"name": "poe-iso", "configurePreset": "root", "targets": ["poe-iso"]},
+    {"name": "poe-iso-flash", "configurePreset": "root", "targets": ["poe-iso-flash"]},
+    {"name": "claude-win311", "configurePreset": "root", "targets": ["claude-win311"]}
+  ],
+  "workflowPresets": [
+    {"name": "format", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "format"}]},
+    {"name": "check-deps", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "check-deps"}]},
+    {"name": "build-deps", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "build-deps"}]},
+    {"name": "native", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "native"}]},
+    {"name": "baseline", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "baseline"}]},
+    {"name": "seabios", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "seabios"}]},
+    {"name": "window", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "window"}]},
+    {"name": "mac", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "mac"}]},
+    {"name": "p4pc", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc"}]},
+    {"name": "p4pc-flash", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc-flash"}]},
+    {"name": "p4pc+debug", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc+debug"}]},
+    {"name": "p4pc+debug-flash", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc+debug-flash"}]},
+    {"name": "p4pc+test", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc+test"}]},
+    {"name": "p4pc+test-flash", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc+test-flash"}]},
+    {"name": "p4pc+radio", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc+radio"}]},
+    {"name": "p4pc+radio-flash", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "p4pc+radio-flash"}]},
+    {"name": "gates", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "gates"}]},
+    {"name": "poe-iso", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "poe-iso"}]},
+    {"name": "poe-iso-flash", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "poe-iso-flash"}]},
+    {"name": "claude-win311", "steps": [{"type": "configure", "name": "root"}, {"type": "build", "name": "claude-win311"}]}
+  ]
+}

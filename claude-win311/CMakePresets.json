@@ -1,0 +1,12 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {"name": "claude-win311", "generator": "Ninja", "binaryDir": "${sourceDir}/build"}
+  ],
+  "buildPresets": [
+    {"name": "claude-win311", "configurePreset": "claude-win311"}
+  ],
+  "workflowPresets": [
+    {"name": "claude-win311", "steps": [{"type": "configure", "name": "claude-win311"}, {"type": "build", "name": "claude-win311"}]}
+  ]
+}
