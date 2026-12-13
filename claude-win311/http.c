@@ -95,7 +95,9 @@ void chat_reply(Reply* reply, const char* response, unsigned length) {
 		reply->kind = REPLY_INCOMPLETE;
 		return;
 	}
-	chat_decode(reply, line, (unsigned)(end - line));
+	if (end - line == content_length) {
+		chat_decode(reply, line, (unsigned)content_length);
+	}
 }
 
 int chat_address(const char* text, unsigned char address[4]) {

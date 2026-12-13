@@ -64,12 +64,19 @@ static void show_title(void) {
 	SetWindowText(frame, title);
 }
 
-static void list_insert(unsigned number, const Chat* source, int index) {
+static int list_insert(unsigned number, const Chat* source, int index) {
 	char title[TITLE_MAX + 1];
 	chat_title(source, title);
 	index =
 		(int)SendMessage(list, LB_INSERTSTRING, index, (LPARAM)(LPSTR)title);
-	SendMessage(list, LB_SETITEMDATA, index, number);
+	if (index < 0) {
+		return 0;
+	}
+	if (SendMessage(list, LB_SETITEMDATA, index, number) == LB_ERR) {
+		SendMessage(list, LB_DELETESTRING, index, 0);
+		return 0;
+	}
+	return 1;
 }
 
 static void list_append(unsigned number, const Chat* source) {
@@ -101,11 +108,39 @@ LRESULT CALLBACK __export entry_proc(HWND window, UINT message, WPARAM w,
 	return CallWindowProc(entry_default, window, message, w, l);
 }
 
+static char FAR* clipboard_buffer(HGLOBAL* memory, DWORD size) {
+	char FAR* out;
+	*memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, size);
+	if (!*memory) {
+		return NULL;
+	}
+	out = GlobalLock(*memory);
+	if (!out) {
+		GlobalFree(*memory);
+	}
+	return out;
+}
+
+static int clipboard_publish(HGLOBAL memory) {
+	int copied = 0;
+	GlobalUnlock(memory);
+	if (OpenClipboard(frame)) {
+		copied = EmptyClipboard() && SetClipboardData(CF_TEXT, memory);
+		CloseClipboard();
+	}
+	if (!copied) {
+		GlobalFree(memory);
+	}
+	return copied;
+}
+
 static void restore_pending(void) {
 	static char text[2 * MESSAGE_MAX + 3];
 	unsigned length = 0;
 	unsigned i;
-	if (session_cancel(typed)) {
+	int visible = session_cancel(typed);
+	unsigned existing = GetWindowTextLength(entry);
+	if (visible) {
 		talk_show(&session_current()->chat);
 	}
 	for (i = 0; typed[i]; i++) {
@@ -114,7 +149,28 @@ static void restore_pending(void) {
 		}
 		text[length++] = typed[i];
 	}
-	if (GetWindowTextLength(entry) != 0) {
+	if (!visible || length + (existing ? existing + 2 : 0) > MESSAGE_MAX) {
+		const char* question =
+			"Entwurf in die Zwischenablage kopieren?\n"
+			"Nein verwirft den Entwurf.";
+		text[length] = '\0';
+		while (MessageBox(frame, question, "Claude",
+						  MB_YESNO | MB_ICONQUESTION) == IDYES) {
+			HGLOBAL memory;
+			char FAR* out = clipboard_buffer(&memory, length + 1);
+			if (out) {
+				lstrcpy(out, text);
+				if (clipboard_publish(memory)) {
+					break;
+				}
+			}
+			question =
+				"Kopieren fehlgeschlagen. Noch einmal versuchen?\n"
+				"Nein verwirft den Entwurf.";
+		}
+		return;
+	}
+	if (existing) {
 		text[length++] = '\r';
 		text[length++] = '\n';
 	}
@@ -125,23 +181,43 @@ static void restore_pending(void) {
 
 static void reply_store(const Reply* reply) {
 	int created;
-	const Conversation* done =
+	int result;
+	Conversation* done =
 		session_complete(reply->content, reply->length, &created);
 	if (!done) {
 		restore_pending();
-		set_status("Die Antwort passt nicht mehr in diesen Chat.");
+		set_status(created ? "Keine freie Chatnummer."
+						   : "Die Antwort passt nicht mehr in diesen Chat.");
 		return;
 	}
+	while ((result = store_save(done->number, &done->chat, created)) != 0) {
+		if (result == -2 ||
+			MessageBox(frame,
+					   "Speichern fehlgeschlagen. Abbrechen verwirft "
+					   "die Antwort und stellt die Eingabe wieder her.",
+					   "Claude",
+					   MB_RETRYCANCEL | MB_ICONEXCLAMATION) != IDRETRY) {
+			session_unsaved(done, created);
+			restore_pending();
+			set_status(result == -2 ? "Alter Chat als .BAK gesichert."
+									: "Chat nicht gespeichert.");
+			return;
+		}
+		if (created) {
+			done->number = store_next();
+		}
+	}
+	set_status("Bereit");
 	if (created) {
-		list_insert(done->number, &done->chat, 0);
+		int listed = list_insert(done->number, &done->chat, 0);
+		if (!listed) {
+			set_status("Chat gespeichert, aber nicht aufgelistet.");
+		}
 		if (done == session_current()) {
-			SendMessage(list, LB_SETCURSEL, 0, 0);
+			SendMessage(list, LB_SETCURSEL, listed ? 0 : (WPARAM)-1, 0);
 			show_title();
 		}
 	}
-	set_status(store_save(done->number, &done->chat) != 0
-				   ? "Der Chat l\xe4sst sich nicht speichern."
-				   : "Bereit");
 	if (reply->model[0]) {
 		lstrcpy(model, reply->model);
 		store_model(model);
@@ -243,6 +319,10 @@ static void send_typed(void) {
 	gateway_start(frame, &session_current()->chat, gateway_update);
 }
 
+static const char* speaker(Role role) {
+	return role == ROLE_USER ? "Du:\r\n" : "Claude:\r\n";
+}
+
 static void copy_chat(void) {
 	const Chat* chat = &session_current()->chat;
 	long size = 1;
@@ -250,24 +330,28 @@ static void copy_chat(void) {
 	HGLOBAL memory;
 	char FAR* out;
 	for (i = 0; i < chat->count; i++) {
-		size += 12 + 2L * chat->message[i].length;
+		const Message* message = &chat->message[i];
+		const char* text = chat_text(chat, i);
+		unsigned k;
+		size += lstrlen(speaker(message->role)) + 4L + message->length;
+		for (k = 0; k < message->length; k++) {
+			size += text[k] == '\n';
+		}
 	}
 	if (chat->count == 0 || size > 65000L) {
 		set_status(chat->count ? "Der Chat ist zu lang zum Kopieren."
 							   : "Der Chat ist leer.");
 		return;
 	}
-	memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, (DWORD)size);
-	if (!memory) {
+	out = clipboard_buffer(&memory, (DWORD)size);
+	if (!out) {
 		set_status("Zu wenig Speicher zum Kopieren.");
 		return;
 	}
-	out = GlobalLock(memory);
 	for (i = 0; i < chat->count; i++) {
 		const char* text = chat_text(chat, i);
 		unsigned k;
-		lstrcpy(out,
-				chat->message[i].role == ROLE_USER ? "Du:\r\n" : "Claude:\r\n");
+		lstrcpy(out, speaker(chat->message[i].role));
 		out += lstrlen(out);
 		for (k = 0; k < chat->message[i].length; k++) {
 			if (text[k] == '\n') {
@@ -279,20 +363,13 @@ static void copy_chat(void) {
 		out += 4;
 	}
 	*out = '\0';
-	GlobalUnlock(memory);
-	if (OpenClipboard(frame)) {
-		EmptyClipboard();
-		SetClipboardData(CF_TEXT, memory);
-		CloseClipboard();
-		set_status("Chat kopiert.");
-	} else {
-		GlobalFree(memory);
-	}
+	set_status(clipboard_publish(memory) ? "Chat kopiert."
+										 : "Kopieren fehlgeschlagen.");
 }
 
 static void focus_next(HWND from, int backwards) {
 	HWND order[5];
-	int count = 5;
+	int count = sizeof order / sizeof order[0];
 	int at = 0;
 	int step;
 	order[0] = new_button;
@@ -338,6 +415,16 @@ static void sunken(HDC dc, const RECT* box) {
 	SelectObject(dc, pen);
 }
 
+static void status_pane(HDC dc, int left, int right, int bottom,
+						const char* text) {
+	RECT pane;
+	SetRect(&pane, left, bottom - STATUS_HEIGHT + 3, right, bottom - 2);
+	sunken(dc, &pane);
+	InflateRect(&pane, -6, 0);
+	DrawText(dc, text, -1, &pane,
+			 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
 static void paint_frame(HWND window) {
 	PAINTSTRUCT paint;
 	RECT area;
@@ -361,18 +448,13 @@ static void paint_frame(HWND window) {
 	if (model_width < 100) {
 		model_width = 100;
 	}
-	SetRect(&pane, area.right - GAP - model_width,
-			area.bottom - STATUS_HEIGHT + 3, area.right - GAP, area.bottom - 2);
-	sunken(dc, &pane);
-	InflateRect(&pane, -6, 0);
-	DrawText(dc, shown_model, -1, &pane,
-			 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-	SetRect(&pane, GAP, area.bottom - STATUS_HEIGHT + 3,
-			area.right - 2 * GAP - model_width, area.bottom - 2);
-	sunken(dc, &pane);
-	InflateRect(&pane, -6, 0);
-	DrawText(dc, status_text, -1, &pane,
-			 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+	if (model_width > area.right / 2) {
+		model_width = area.right / 2;
+	}
+	status_pane(dc, area.right - GAP - model_width, area.right - GAP,
+				area.bottom, shown_model);
+	status_pane(dc, GAP, area.right - 2 * GAP - model_width, area.bottom,
+				status_text);
 	EndPaint(window, &paint);
 }
 
@@ -420,9 +502,12 @@ static void command(WPARAM id, LPARAM l) {
 			break;
 		case ID_ENTRY:
 			if (HIWORD(l) == EN_MAXTEXT) {
-				set_status(
-					"Eine Nachricht hat h\xf6"
-					"chstens 4000 Zeichen.");
+				char sentence[64];
+				wsprintf(sentence,
+						 "Eine Nachricht hat h\xf6"
+						 "chstens %d Zeichen.",
+						 MESSAGE_MAX);
+				set_status(sentence);
 			} else if (HIWORD(l) == EN_CHANGE &&
 					   (GetWindowTextLength(entry) == 0) != entry_empty) {
 				entry_empty = !entry_empty;
@@ -453,8 +538,6 @@ static void command(WPARAM id, LPARAM l) {
 			break;
 		case ID_EXIT:
 			DestroyWindow(frame);
-			break;
-		default:
 			break;
 	}
 }
@@ -502,8 +585,6 @@ LRESULT CALLBACK __export frame_proc(HWND window, UINT message, WPARAM w,
 			gateway_close();
 			PostQuitMessage(0);
 			return 0;
-		default:
-			break;
 	}
 	return DefWindowProc(window, message, w, l);
 }
@@ -518,7 +599,11 @@ int PASCAL WinMain(HINSTANCE current, HINSTANCE previous, LPSTR line,
 	if (previous) {
 		return 0;
 	}
-	store_init((unsigned)current, model);
+	if (store_init((unsigned)current, model)) {
+		MessageBox(0, "Ung\xfcltiger Programmpfad.", "Claude",
+				   MB_OK | MB_ICONSTOP);
+		return 1;
+	}
 	memset(&kind, 0, sizeof kind);
 	kind.lpfnWndProc = frame_proc;
 	kind.hInstance = current;

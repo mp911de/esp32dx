@@ -10,25 +10,57 @@ typedef struct {
 	unsigned depth;
 } Cursor;
 
+static const char chat_open[] = "{\"messages\":[";
+static const char chat_close[] = "]}";
 static const char user_open[] = "{\"role\":\"user\",\"content\":\"";
 static const char assistant_open[] = "{\"role\":\"assistant\",\"content\":\"";
 static const char message_close[] = "\"}";
 
-static unsigned escaped_size(unsigned char byte) {
-	if (byte == '"' || byte == '\\' || byte == '\n' || byte == '\r' ||
-		byte == '\t') {
+static unsigned escape(char* out, unsigned char byte) {
+	static const char hex[] = "0123456789abcdef";
+	char code = 0;
+	switch (byte) {
+		case '"':
+		case '\\':
+			code = (char)byte;
+			break;
+		case '\n':
+			code = 'n';
+			break;
+		case '\r':
+			code = 'r';
+			break;
+		case '\t':
+			code = 't';
+			break;
+	}
+	if (code) {
+		if (out) {
+			out[0] = '\\';
+			out[1] = code;
+		}
 		return 2;
 	}
-	return byte < 0x20 ? 6 : 1;
+	if (byte < 0x20) {
+		if (out) {
+			memcpy(out, "\\u00", 4);
+			out[4] = hex[byte >> 4];
+			out[5] = hex[byte & 15];
+		}
+		return 6;
+	}
+	if (out) {
+		out[0] = (char)byte;
+	}
+	return 1;
 }
 
-static unsigned message_size(Role role, const char* text, unsigned length) {
-	unsigned size = (unsigned)(role == ROLE_USER ? sizeof user_open
-												 : sizeof assistant_open) -
-					1 + (unsigned)sizeof message_close - 1;
+static long message_size(Role role, const char* text, unsigned length) {
+	long size = (role == ROLE_USER ? sizeof user_open : sizeof assistant_open) -
+				1 + sizeof message_close - 1;
 	unsigned i;
 	for (i = 0; i < length; i++) {
-		size += escaped_size((unsigned char)text[i]);
+		size += escape(NULL, (unsigned char)text[i]);
 	}
 	return size;
 }
@@ -36,13 +68,13 @@ static unsigned message_size(Role role, const char* text, unsigned length) {
 void chat_clear(Chat* chat) {
 	chat->count = 0;
 	chat->used = 0;
-	chat->encoded = (unsigned)strlen("{\"messages\":[]}");
+	chat->encoded = sizeof chat_open - 1 + sizeof chat_close - 1;
 }
 
 static long grown_size(const Chat* chat, Role role, const char* text,
 					   unsigned length) {
 	return (long)chat->encoded + (chat->count ? 1 : 0) +
-		   (long)message_size(role, text, length);
+		   message_size(role, text, length);
 }
 
 int chat_room(const Chat* chat, const char* text, unsigned length) {
@@ -82,8 +114,8 @@ void chat_undo(Chat* chat) {
 		return;
 	}
 	last = &chat->message[--chat->count];
-	chat->encoded -= message_size(last->role, chat->text + last->offset,
-								  last->length) +
+	chat->encoded -= (unsigned)message_size(
+						 last->role, chat->text + last->offset, last->length) +
 					 (chat->count ? 1 : 0);
 	chat->used = last->offset;
 }
@@ -98,45 +130,23 @@ static char* put(char* out, const char* text) {
 	return out + length;
 }
 
-static char* escape(char* out, const char* text, unsigned length) {
-	static const char hex[] = "0123456789abcdef";
-	unsigned i;
-	for (i = 0; i < length; i++) {
-		unsigned char byte = (unsigned char)text[i];
-		if (byte == '"' || byte == '\\') {
-			*out++ = '\\';
-			*out++ = (char)byte;
-		} else if (byte == '\n') {
-			out = put(out, "\\n");
-		} else if (byte == '\r') {
-			out = put(out, "\\r");
-		} else if (byte == '\t') {
-			out = put(out, "\\t");
-		} else if (byte < 0x20) {
-			out = put(out, "\\u00");
-			*out++ = hex[byte >> 4];
-			*out++ = hex[byte & 15];
-		} else {
-			*out++ = (char)byte;
-		}
-	}
-	return out;
-}
-
 unsigned chat_write(const Chat* chat, char* out) {
 	char* start = out;
 	unsigned i;
-	out = put(out, "{\"messages\":[");
+	out = put(out, chat_open);
 	for (i = 0; i < chat->count; i++) {
 		const Message* message = &chat->message[i];
+		unsigned j;
 		if (i) {
 			*out++ = ',';
 		}
 		out = put(out, message->role == ROLE_USER ? user_open : assistant_open);
-		out = escape(out, chat->text + message->offset, message->length);
+		for (j = 0; j < message->length; j++) {
+			out += escape(out, (unsigned char)chat->text[message->offset + j]);
+		}
 		out = put(out, message_close);
 	}
-	out = put(out, "]}");
+	out = put(out, chat_close);
 	return (unsigned)(out - start);
 }
 
@@ -147,13 +157,17 @@ static void space(Cursor* c) {
 	}
 }
 
-static int take(Cursor* c, char expected) {
-	space(c);
+static int consume(Cursor* c, char expected) {
 	if (c->p < c->end && *c->p == expected) {
 		c->p++;
 		return 1;
 	}
 	return 0;
+}
+
+static int take(Cursor* c, char expected) {
+	space(c);
+	return consume(c, expected);
 }
 
 static int hex_digit(char digit) {
@@ -171,6 +185,7 @@ static int hex_digit(char digit) {
 
 static int string(Cursor* c, char* out, unsigned capacity, unsigned* length) {
 	unsigned size = 0;
+	int result = 0;
 	if (!take(c, '"')) {
 		return -1;
 	}
@@ -232,20 +247,20 @@ static int string(Cursor* c, char* out, unsigned capacity, unsigned* length) {
 			}
 		}
 		if (out) {
-			if (size + 1 >= capacity) {
-				return -2;
+			if (size + 1 < capacity) {
+				out[size++] = byte;
+			} else {
+				result = -2;
 			}
-			out[size] = byte;
 		}
-		size++;
 	}
-	if (out) {
+	if (out && capacity) {
 		out[size] = '\0';
 	}
 	if (length) {
 		*length = size;
 	}
-	return 0;
+	return result;
 }
 
 static int skip(Cursor* c);
@@ -269,25 +284,58 @@ static int skip_items(Cursor* c, char close, int keyed) {
 	return 0;
 }
 
+static int literal(Cursor* c, const char* text) {
+	while (*text) {
+		if (!consume(c, *text++)) {
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static int digits(Cursor* c) {
+	const char* start = c->p;
+	while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+		c->p++;
+	}
+	return c->p != start;
+}
+
 static int skip(Cursor* c) {
 	space(c);
 	if (c->p == c->end) {
 		return -1;
 	}
-	if (*c->p == '"') {
-		return string(c, NULL, 0, NULL);
+	switch (*c->p) {
+		case '"':
+			return string(c, NULL, 0, NULL);
+		case '{':
+			c->p++;
+			return skip_items(c, '}', 1);
+		case '[':
+			c->p++;
+			return skip_items(c, ']', 0);
+		case 't':
+			return literal(c, "true");
+		case 'f':
+			return literal(c, "false");
+		case 'n':
+			return literal(c, "null");
 	}
-	if (take(c, '{')) {
-		return skip_items(c, '}', 1);
-	}
-	if (take(c, '[')) {
-		return skip_items(c, ']', 0);
-	}
-	if (!strchr("-0123456789tfn", *c->p)) {
+	consume(c, '-');
+	if (!consume(c, '0') && !digits(c)) {
 		return -1;
 	}
-	while (c->p < c->end && strchr("+-.0123456789eEtruefalsn", *c->p)) {
-		c->p++;
+	if (consume(c, '.') && !digits(c)) {
+		return -1;
+	}
+	if (consume(c, 'e') || consume(c, 'E')) {
+		if (!consume(c, '+')) {
+			consume(c, '-');
+		}
+		if (!digits(c)) {
+			return -1;
+		}
 	}
 	return 0;
 }
@@ -370,18 +418,22 @@ static int messages_member(Cursor* c, const char* key, void* context) {
 	return take(c, ']') ? 0 : -1;
 }
 
-int chat_read(Chat* chat, const char* json, unsigned length) {
+static int document(const char* json, unsigned length, Member member,
+					void* context) {
 	Cursor c;
 	c.p = json;
 	c.end = json + length;
 	c.depth = 0;
-	chat_clear(chat);
-	if (object(&c, messages_member, chat)) {
-		chat_clear(chat);
+	if (object(&c, member, context)) {
 		return -1;
 	}
 	space(&c);
-	if (c.p != c.end) {
+	return c.p == c.end ? 0 : -1;
+}
+
+int chat_read(Chat* chat, const char* json, unsigned length) {
+	chat_clear(chat);
+	if (document(json, length, messages_member, chat)) {
 		chat_clear(chat);
 		return -1;
 	}
@@ -442,22 +494,12 @@ static int reply_member(Cursor* c, const char* key, void* context) {
 }
 
 void chat_decode(Reply* reply, const char* body, unsigned length) {
-	Cursor c;
-	c.p = body;
-	c.end = body + length;
-	c.depth = 0;
-	if (object(&c, reply_member, reply)) {
+	if (document(body, length, reply_member, reply)) {
 		reply->kind = REPLY_GARBLED;
 		reply->length = 0;
 		reply->content[0] = '\0';
 	}
 	if (reply->status != 200) {
 		reply->kind = REPLY_ERROR;
-	} else if (reply->kind == REPLY_OK) {
-		space(&c);
-		if (c.p != c.end) {
-			reply->kind = REPLY_GARBLED;
-		}
 	}
-	return;
 }

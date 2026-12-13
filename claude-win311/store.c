@@ -1,23 +1,32 @@
 #include "store.h"
 
 #include <dos.h>
+#include <stdio.h>
 #include <string.h>
 #include <windows.h>
 
-enum { CHATS_MAX = 500 };
+enum { LIST_LIMIT = 500, LAST_ID = 9999 };
 
 static unsigned highest;
 static char folder[144];
 static char settings[160];
 static char file_buffer[CHAT_JSON_MAX + 1];
 
-void store_init(unsigned instance, char* model) {
+int store_init(unsigned instance, char* model) {
 	char* slash;
-	GetModuleFileName((HINSTANCE)instance, folder, sizeof folder);
+	int length = GetModuleFileName((HINSTANCE)instance, folder, sizeof folder);
+	if (length <= 0 || length >= (int)sizeof folder - 1) {
+		return -1;
+	}
+	folder[length] = '\0';
 	slash = strrchr(folder, '\\');
+	if (!slash || !slash[1]) {
+		return -1;
+	}
 	slash[1] = '\0';
 	wsprintf(settings, "%sCLAUDE.INI", (LPSTR)folder);
 	GetPrivateProfileString("Status", "Model", "", model, MODEL_MAX, settings);
+	return 0;
 }
 
 void store_model(const char* model) {
@@ -29,17 +38,41 @@ unsigned store_gateway(char* host, unsigned capacity) {
 	return GetPrivateProfileInt("Gateway", "Port", 8080, settings);
 }
 
-unsigned store_next(void) { return ++highest; }
+static void chat_path(char* path, unsigned number, const char* extension) {
+	wsprintf(path, "%sCHAT%04u.%s", (LPSTR)folder, number, (LPSTR)extension);
+}
 
-static void chat_path(char* path, unsigned number) {
-	wsprintf(path, "%sCHAT%04u.TXT", (LPSTR)folder, number);
+static int unused(const char* path) {
+	unsigned attributes;
+	return _dos_getfileattr(path, &attributes) == 2;
+}
+
+unsigned store_next(void) {
+	char path[160];
+	unsigned i;
+	for (i = 0; i < LAST_ID; i++) {
+		highest = highest % LAST_ID + 1;
+		chat_path(path, highest, "TXT");
+		if (!unused(path)) {
+			continue;
+		}
+		chat_path(path, highest, "BAK");
+		if (unused(path)) {
+			return highest;
+		}
+	}
+	return STORE_NO_ID;
 }
 
 int store_load(unsigned number, Chat* target) {
 	char path[160];
 	HFILE file;
 	UINT length;
-	chat_path(path, number);
+	if (!number || number > LAST_ID) {
+		chat_clear(target);
+		return -1;
+	}
+	chat_path(path, number, "TXT");
 	file = _lopen(path, READ);
 	if (file == HFILE_ERROR) {
 		chat_clear(target);
@@ -55,26 +88,50 @@ int store_load(unsigned number, Chat* target) {
 	return 0;
 }
 
-int store_save(unsigned number, const Chat* source) {
+int store_save(unsigned number, const Chat* source, int created) {
 	char path[160];
-	unsigned length = chat_write(source, file_buffer);
-	HFILE file;
-	UINT written;
-	chat_path(path, number);
-	file = _lcreat(path, 0);
-	if (file == HFILE_ERROR) {
+	char stage[160];
+	char backup[160];
+	unsigned length, written, result;
+	int file;
+	if (!number || number > LAST_ID) {
 		return -1;
 	}
-	written = _lwrite(file, file_buffer, length);
-	return _lclose(file) == HFILE_ERROR || written != length ? -1 : 0;
+	chat_path(path, number, "TXT");
+	chat_path(stage, number, "TMP");
+	chat_path(backup, number, "BAK");
+	if ((created && !unused(path)) || !unused(backup) ||
+		_dos_creatnew(stage, _A_NORMAL, &file)) {
+		return -1;
+	}
+	length = chat_write(source, file_buffer);
+	result = _dos_write(file, file_buffer, length, &written);
+	if (_dos_close(file) || result || written != length ||
+		(!created && rename(path, backup))) {
+		remove(stage);
+		return -1;
+	}
+	if (rename(stage, path)) {
+		remove(stage);
+		if (!created && rename(backup, path)) {
+			return -2;
+		}
+		return -1;
+	}
+	if (!created) {
+		remove(backup);
+	}
+	return 0;
 }
 
 void store_list(void (*visit)(unsigned, const Chat*), Chat* scratch) {
-	static unsigned numbers[CHATS_MAX];
+	static unsigned char found_ids[LAST_ID / 8 + 1];
 	unsigned count = 0;
 	unsigned i;
 	char pattern[160];
 	struct find_t found;
+	highest = 0;
+	memset(found_ids, 0, sizeof found_ids);
 	wsprintf(pattern, "%sCHAT????.TXT", (LPSTR)folder);
 	if (_dos_findfirst(pattern, _A_NORMAL, &found) == 0) {
 		do {
@@ -83,19 +140,18 @@ void store_list(void (*visit)(unsigned, const Chat*), Chat* scratch) {
 				 i++) {
 				number = number * 10 + (unsigned)(found.name[i] - '0');
 			}
-			if (i == 8 && number != 0 && count < CHATS_MAX) {
-				unsigned at = count++;
-				while (at > 0 && numbers[at - 1] < number) {
-					numbers[at] = numbers[at - 1];
-					at--;
+			if (i == 8 && number != 0 && found.name[i] == '.') {
+				found_ids[number / 8] |= 1U << (number % 8);
+				if (number > highest) {
+					highest = number;
 				}
-				numbers[at] = number;
 			}
 		} while (_dos_findnext(&found) == 0);
 	}
-	for (i = 0; i < count; i++) {
-		store_load(numbers[i], scratch);
-		visit(numbers[i], scratch);
+	for (i = highest; i > 0 && count < LIST_LIMIT; i--) {
+		if ((found_ids[i / 8] & (1U << (i % 8))) && !store_load(i, scratch)) {
+			visit(i, scratch);
+			count++;
+		}
 	}
-	highest = count ? numbers[0] : 0;
 }

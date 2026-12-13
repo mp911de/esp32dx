@@ -16,6 +16,21 @@ static int scroll_top;
 static HWND talk;
 static const Chat* transcript;
 
+static void draw_star(HDC dc, int x, int y, int inner, int outer) {
+	POINT points[16];
+	int k;
+	HPEN pen = SelectObject(dc, CreatePen(PS_SOLID, 1, MAROON));
+	HBRUSH brush = SelectObject(dc, CreateSolidBrush(MAROON));
+	for (k = 0; k < 16; k++) {
+		int radius = k & 1 ? inner : outer;
+		points[k].x = x + star_x[k] * radius / 100;
+		points[k].y = y + star_y[k] * radius / 100;
+	}
+	Polygon(dc, points, 16);
+	DeleteObject(SelectObject(dc, brush));
+	DeleteObject(SelectObject(dc, pen));
+}
+
 static int talk_layout(HDC dc, int width, int top, int paint) {
 	int y = top + 10;
 	unsigned i;
@@ -43,19 +58,8 @@ static int talk_layout(HDC dc, int width, int top, int paint) {
 			y = box.bottom + 3 + TALK_MARGIN;
 		} else {
 			if (paint) {
-				POINT points[16];
-				int k;
-				HPEN pen = SelectObject(dc, CreatePen(PS_SOLID, 1, MAROON));
-				HBRUSH brush = SelectObject(dc, CreateSolidBrush(MAROON));
-				for (k = 0; k < 16; k++) {
-					int radius = k & 1 ? line / 5 : line / 2 - 1;
-					points[k].x =
-						TALK_MARGIN + line / 2 + star_x[k] * radius / 100;
-					points[k].y = y + line / 2 + star_y[k] * radius / 100;
-				}
-				Polygon(dc, points, 16);
-				DeleteObject(SelectObject(dc, brush));
-				DeleteObject(SelectObject(dc, pen));
+				draw_star(dc, TALK_MARGIN + line / 2, y + line / 2, line / 5,
+						  line / 2 - 1);
 				SetTextColor(dc, MAROON);
 				TextOut(dc, TALK_MARGIN + line + 2, y, "Claude", 6);
 			}
@@ -76,22 +80,11 @@ static int talk_layout(HDC dc, int width, int top, int paint) {
 
 static void draw_greeting(HDC dc, const RECT* area) {
 	static const char greeting[] = "Abendgedanken";
-	POINT points[16];
 	RECT text;
-	int k;
 	int center = (area->left + area->right) / 2;
 	int middle = (area->top + area->bottom) / 2;
-	HPEN pen = SelectObject(dc, CreatePen(PS_SOLID, 1, MAROON));
-	HBRUSH brush = SelectObject(dc, CreateSolidBrush(MAROON));
 	HFONT font = SelectObject(dc, greeting_font);
-	for (k = 0; k < 16; k++) {
-		int radius = k & 1 ? 4 : 11;
-		points[k].x = center + star_x[k] * radius / 100;
-		points[k].y = middle - 18 + star_y[k] * radius / 100;
-	}
-	Polygon(dc, points, 16);
-	DeleteObject(SelectObject(dc, brush));
-	DeleteObject(SelectObject(dc, pen));
+	draw_star(dc, center, middle - 18, 4, 11);
 	SetRect(&text, area->left, middle - 4, area->right, middle + 26);
 	SetBkMode(dc, TRANSPARENT);
 	SetTextColor(dc, RGB(0, 0, 0));
@@ -111,8 +104,7 @@ static void talk_scroll(int bottom) {
 	ReleaseDC(talk, dc);
 	range = height > area.bottom ? height - area.bottom : 0;
 	if (bottom || scroll_top > range) {
-		scroll_top = bottom ? range : scroll_top;
-		scroll_top = scroll_top > range ? range : scroll_top;
+		scroll_top = range;
 	}
 	if (scroll_top < 0) {
 		scroll_top = 0;
@@ -123,8 +115,24 @@ static void talk_scroll(int bottom) {
 	InvalidateRect(talk, NULL, TRUE);
 }
 
-static void talk_move(int delta) {
-	scroll_top += delta;
+static void talk_move(WPARAM action, int height) {
+	enum { STEP = 16 };
+	switch (action) {
+		case SB_LINEUP:
+			scroll_top -= STEP;
+			break;
+		case SB_LINEDOWN:
+			scroll_top += STEP;
+			break;
+		case SB_PAGEUP:
+			scroll_top -= height - STEP;
+			break;
+		case SB_PAGEDOWN:
+			scroll_top += height - STEP;
+			break;
+		default:
+			return;
+	}
 	talk_scroll(0);
 }
 
@@ -169,41 +177,26 @@ LRESULT CALLBACK __export talk_proc(HWND window, UINT message, WPARAM w,
 			SetFocus(window);
 			return 0;
 		case WM_VSCROLL:
-			switch (w) {
-				case SB_LINEUP:
-					talk_move(-16);
-					break;
-				case SB_LINEDOWN:
-					talk_move(16);
-					break;
-				case SB_PAGEUP:
-					talk_move(-area.bottom + 16);
-					break;
-				case SB_PAGEDOWN:
-					talk_move(area.bottom - 16);
-					break;
-				case SB_THUMBPOSITION:
-				case SB_THUMBTRACK:
-					scroll_top = (int)LOWORD(l);
-					talk_scroll(0);
-					break;
-				default:
-					break;
+			if (w == SB_THUMBPOSITION || w == SB_THUMBTRACK) {
+				scroll_top = (int)LOWORD(l);
+				talk_scroll(0);
+			} else {
+				talk_move(w, area.bottom);
 			}
 			return 0;
 		case WM_KEYDOWN:
 			switch (w) {
 				case VK_UP:
-					talk_move(-16);
+					talk_move(SB_LINEUP, area.bottom);
 					return 0;
 				case VK_DOWN:
-					talk_move(16);
+					talk_move(SB_LINEDOWN, area.bottom);
 					return 0;
 				case VK_PRIOR:
-					talk_move(-area.bottom + 16);
+					talk_move(SB_PAGEUP, area.bottom);
 					return 0;
 				case VK_NEXT:
-					talk_move(area.bottom - 16);
+					talk_move(SB_PAGEDOWN, area.bottom);
 					return 0;
 				case VK_HOME:
 					scroll_top = 0;
@@ -212,11 +205,7 @@ LRESULT CALLBACK __export talk_proc(HWND window, UINT message, WPARAM w,
 				case VK_END:
 					talk_scroll(1);
 					return 0;
-				default:
-					break;
 			}
-			break;
-		default:
 			break;
 	}
 	return DefWindowProc(window, message, w, l);
@@ -232,9 +221,7 @@ void talk_register(HINSTANCE instance) {
 	kind.hInstance = instance;
 	kind.hCursor = LoadCursor(NULL, IDC_ARROW);
 	kind.lpfnWndProc = talk_proc;
-	kind.hIcon = NULL;
 	kind.hbrBackground = GetStockObject(WHITE_BRUSH);
-	kind.lpszMenuName = NULL;
 	kind.lpszClassName = "ClaudeTalk";
 	RegisterClass(&kind);
 }

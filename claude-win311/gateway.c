@@ -125,7 +125,10 @@ void gateway_start(HWND window, const Chat* chat,
 	net.received = 0;
 	net.seconds = 0;
 	net.state = NET_CONNECTING;
-	SetTimer(window, TIMER_NET, 1000, NULL);
+	if (!SetTimer(window, TIMER_NET, 1000, NULL)) {
+		net_fail("Windows kann den Timer nicht starten.");
+		return;
+	}
 	notify(GATEWAY_PROGRESS, "Verbinde...", NULL);
 	memset(&gateway, 0, sizeof gateway);
 	gateway.sin_family = AF_INET;
@@ -214,8 +217,6 @@ void gateway_event(WPARAM socket, LPARAM l) {
 		case FD_CLOSE:
 			net_finish();
 			break;
-		default:
-			break;
 	}
 }
 
@@ -224,7 +225,7 @@ void gateway_tick(void) {
 	if (net.state == NET_CONNECTING && net.seconds >= CONNECT_SECONDS) {
 		net_fail("Gateway nicht erreichbar.");
 	} else if (net.state != NET_IDLE && net.seconds >= REPLY_SECONDS) {
-		net_fail("Keine Antwort vom Gateway (Zeit\xfcberschreitung).");
+		net_fail("Keine Antwort vom Gateway (Zeit\xfc" "berschreitung).");
 	}
 }
 

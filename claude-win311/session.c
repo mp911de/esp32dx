@@ -43,18 +43,30 @@ int session_begin(const char* text, unsigned length) {
 	return 0;
 }
 
-const Conversation* session_complete(const char* text, unsigned length,
-									 int* created) {
+Conversation* session_complete(const char* text, unsigned length, int* created) {
 	Conversation* done = pending;
+	*created = 0;
 	if (!done || chat_add(&done->chat, ROLE_ASSISTANT, text, length)) {
 		return NULL;
 	}
-	pending = NULL;
 	*created = !done->number;
 	if (*created) {
 		done->number = store_next();
+		if (done->number == STORE_NO_ID) {
+			chat_undo(&done->chat);
+			return NULL;
+		}
 	}
+	pending = NULL;
 	return done;
+}
+
+void session_unsaved(Conversation* done, int created) {
+	chat_undo(&done->chat);
+	if (created) {
+		done->number = 0;
+	}
+	pending = done;
 }
 
 int session_cancel(char* draft) {
