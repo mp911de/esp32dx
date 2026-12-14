@@ -346,6 +346,10 @@ class Scripts(unittest.TestCase):
         self.assertEqual([len(params["codes"].split(",")) for _, params in player.action({"type": "a" * 40}, "us")],
                          [64, 16])
 
+    def test_wildcards_type_on_both_layouts(self):
+        self.assertEqual(player.key_codes("*+", "de"), [42, 27, -27, -42, 27, -27])
+        self.assertEqual(player.key_codes("*+", "us"), [42, 9, -9, -42, 42, 13, -13, -42])
+
     def test_session_renews_before_expiry(self):
         client = Mock()
         client.session.return_value = {"owner": "abc", "ttl_ms": 10000}

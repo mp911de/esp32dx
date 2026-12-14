@@ -17,6 +17,7 @@ EDX = HERE / "edx"
 SOFTWARE = ROOT / "software"
 WORK = ROOT / "firmware" / "build" / "bootstrap"
 FREEDOS = ROOT / "firmware" / "build" / "native" / "freedos-cdrom.img"
+BASELINE = ROOT / "firmware" / "native" / "baseline.json"
 DISK = "baseline.img"
 DISK_MIB = 512
 
@@ -134,12 +135,20 @@ def fat_file(path):
     return import_module("net-fat").Fat(FREEDOS.read_bytes()).read(path)
 
 
+def answer_file():
+    layers = json.loads(BASELINE.read_text())["layers"]
+    steps = next(layer["steps"] for layer in layers if layer["name"] == "windows")
+    text = next(step["write"]["text"] for step in steps if step.get("write", {}).get("path") == "BASE.SHH")
+    return text.replace("\n", "\r\n")
+
+
 def stage():
     media = WORK / "media"
     folders = {
         "drivers": {
             "CTMOUSE.EXE": zipfile.ZipFile(io.BytesIO(fat_file("PACKAGES/BASE/CTMOUSE.ZIP"))).read("BIN/CTMOUSE.EXE"),
             "UDVD2.SYS": fat_file("FREEDOS/BIN/UDVD2.SYS"),
+            "BASE.SHH": answer_file().encode("ascii"),
         },
         "monkey1": {name.upper(): (SOFTWARE / "monkey" / name).read_bytes()
                     for name in ("install.bat", "_install.bat", "monkey.exe", "000.lfl", "901.lfl", "902.lfl",
@@ -255,6 +264,38 @@ def drivers():
     reboot()
 
 
+def windows():
+    prompt()
+    floppy("/setup/drivers")
+    dos_command("COPY /Y A:\\BASE.SHH C:\\")
+    dos_command("IF EXIST C:\\WINDOWS\\NUL DELTREE /Y C:\\WINDOWS", timeout=300)
+    dos_command("IF NOT EXIST C:\\WFWSRCE\\NUL MD C:\\WFWSRCE")
+    for disk in range(1, 10):
+        floppy(f"/setup/win/WIN{disk}.IMG")
+        dos_command("COPY /Y A:\\*.* C:\\WFWSRCE", timeout=600)
+    floppy(None)
+    dos_command("C:\\WFWSRCE\\SETUP /H:C:\\BASE.SHH /S:C:\\WFWSRCE /C", wait=r"C:\\WINDOWS>$", timeout=7200)
+    reboot()
+
+
+def games():
+    prompt()
+    for folder in ("SOKOBAN", "ALLEYCAT"):
+        floppy(f"/setup/{folder.lower()}")
+        dos_command(f"IF NOT EXIST C:\\{folder}\\NUL MD C:\\{folder}")
+        dos_command(f"COPY /Y A:\\*.* C:\\{folder}", timeout=300)
+    floppy("/setup/monkey1")
+    dos_command("A:", wait=r"A:\\>$")
+    step("INSTALL C:", text="INSTALL C:\r", timeout=30)
+    pause = r"beliebige[^\n]*\s*$"
+    react("monkey", [
+        *((rf'"Disk {disk}" in Drive\s*\n[^\n]*\n[^\n]*{pause}', insert(f"/setup/monkey{disk}")) for disk in (2, 3, 4)),
+        (pause, press(ENTER)),
+    ], r"successfully installed[\s\S]*C:\\[^\n]*>\s*$", timeout=1800)
+    floppy(None)
+    dos_command("CD \\")
+
+
 def reboot():
     edx("reset")
     step("restart", wait="Starten von MS-DOS", timeout=120)
@@ -276,7 +317,7 @@ def main():
     return 0
 
 
-PHASES = [disk, media, dos, drivers]
+PHASES = [disk, media, dos, drivers, windows, games]
 
 
 if __name__ == "__main__":

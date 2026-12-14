@@ -85,10 +85,15 @@ def floppy(edx, request, work, storage):
     assert snapshot() == b"original"
     mount("/discs/setup")
     assert snapshot() == b"changed"
-    for name, size in (("too long a name.txt", 1), ("FULL.BIN", 1457664)):
+    for name, size, message in (
+        ("too long a name.txt", 1, "Expected unique DOS 8.3 files. Check too long a name.txt."),
+        ("FULL.BIN", 1457664, "Folder exceeds 224 entries or 1.44 MB floppy capacity."),
+    ):
         with (setup / name).open("xb") as file:
             file.truncate(size)
         edx("floppy", "mount", "/discs/setup", expected=3)
+        failed = state()
+        assert failed["outcome"] == "failed" and failed["error"] == message, failed
         assert snapshot() == b"changed"
         (setup / name).unlink()
     (setup / local.name).write_bytes(local.read_bytes())
