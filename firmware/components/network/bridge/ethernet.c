@@ -12,6 +12,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "network-time.h"
 #include "priority.h"
 #include "sdkconfig.h"
 #include "task-stacks.h"
@@ -123,6 +124,11 @@ static void ip_event(void* context, esp_event_base_t base, int32_t event,
 	address.addr = event == IP_EVENT_ETH_GOT_IP ? got->ip_info.ip.addr : 0;
 	portEXIT_CRITICAL(&status_lock);
 	log_ethernet_status();
+#if !CONFIG_ESP_HOSTED
+	if (event == IP_EVENT_ETH_GOT_IP) {
+		network_time_connected();
+	}
+#endif
 }
 
 static esp_err_t receive_frame(esp_eth_handle_t handle, uint8_t* frame,

@@ -1,10 +1,12 @@
 #include "device-status.h"
 
 #include <stdio.h>
+#include <sys/time.h>
 
 #include "esp_heap_caps.h"
 #include "ethernet.h"
 #include "input_usb.h"
+#include "network-time.h"
 #include "port-display.h"
 #include "psram.h"
 #include "service.h"
@@ -46,12 +48,17 @@ void device_console_status(void* context) {
 
 size_t device_status(char* json, size_t capacity) {
 	const DisplayStatus* display = display_port_status();
+	struct timeval now;
+	gettimeofday(&now, NULL);
 	const int length = snprintf(
 		json, capacity,
 		"{\"psram_free\":%zu,\"psram_largest\":%zu,\"internal_free\":%zu,"
+		"\"utc_ms\":%lld,\"sntp_sync_s\":%lu,"
 		"\"display\":{\"on\":%s,\"message\":\"%s\"}}",
 		psram_free(), psram_largest(),
 		heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-		display->on ? "true" : "false", display->message);
+		(long long)now.tv_sec * 1000 + now.tv_usec / 1000,
+		(unsigned long)network_time_last_sync(), display->on ? "true" : "false",
+		display->message);
 	return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
 }

@@ -15,6 +15,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "network-time.h"
 #include "priority.h"
 #include "radio.h"
 
@@ -117,6 +118,7 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 		xSemaphoreGive(lock);
 		atomic_store(&state, WIFI_JOINED);
 		ask(DO_JOINED);
+		network_time_connected();
 	} else if (base == ESP_HOSTED_EVENT &&
 			   (id == ESP_HOSTED_EVENT_TRANSPORT_FAILURE ||
 				id == ESP_HOSTED_EVENT_TRANSPORT_DOWN)) {

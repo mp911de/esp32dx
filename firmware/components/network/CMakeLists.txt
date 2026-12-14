@@ -5,7 +5,7 @@ if(IDF_TARGET STREQUAL "linux")
     list(APPEND sources bluetooth/bluetooth.c ${native}/link-simulated.c ${native}/wifi-simulated.c
             ${native}/peer.c ${native}/tcp.c ${native}/forward.c)
 else()
-    list(APPEND sources bridge/ethernet.c)
+    list(APPEND sources bridge/ethernet.c network-time.c)
     list(APPEND dependencies esp_eth esp_event esp_hw_support esp_netif esp_timer log)
     idf_build_get_property(radio ESP386_RADIO)
     if(radio)
