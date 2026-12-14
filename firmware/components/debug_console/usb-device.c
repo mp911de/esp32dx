@@ -7,6 +7,7 @@
 #include "freertos/task.h"
 #include "linenoise/linenoise.h"
 #include "priority.h"
+#include "task-stacks.h"
 
 static void run(void* context) {
 	(void)context;
@@ -38,8 +39,9 @@ esp_err_t console_usb_start(void) {
 	usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF);
 	usb_serial_jtag_vfs_use_driver();
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
-	return xTaskCreate(run, "debug console", 4096, NULL, PRIORITY_DEBUG_CONSOLE,
-					   NULL) == pdPASS
+	return xTaskCreatePinnedToCore(run, "debug console", STACK_DEBUG_CONSOLE,
+								   NULL, PRIORITY_DEBUG_CONSOLE, NULL,
+								   CORE_DEVICES) == pdPASS
 			   ? ESP_OK
 			   : ESP_ERR_NO_MEM;
 }

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 22:10:00 +0100
+Subject: [PATCH] ide: end a CD-ROM read when the disc changes
+
+A READ in PIO mode fetches one sector at a time, each when the host
+has taken the one before. ide_change_cd() and ide_change_cd_reader()
+replace the medium behind the drive and leave the transfer as it is.
+A change between two sectors of one READ therefore continued on the
+new disc: a READ (10) of sectors 20 to 27 with a change during sector
+22 returned 20 to 22 of the first disc, 23 to 27 of the second, and
+good status. After an eject the same READ ended with ILLEGAL REQUEST /
+LOGICAL BLOCK OUT OF RANGE. MS-DOS copied a file of 30 sectors with a
+change inside its one READ and reported one file copied.
+
+A drive that loses its disc during a READ ends the command with CHECK
+CONDITION, NOT READY / MEDIUM NOT PRESENT (SFF-8020i 2.6, 8.5 and
+table 87; MMC-3 table A.3). The command ends with DRQ clear and the
+sense key in the Error register (SFF-8020i 5.8, steps 10 and 11).
+
+cdrom_changed is set only by a change and a READ starts only while it
+is clear, so it tells a READ in flight that its disc is gone. Check it
+before the next sector is fetched. The sector in the buffer still goes
+to the host: the drive has announced it, and nothing beyond it.
+
+Sense data in the order the host gets it: the Error register of the
+ended READ holds NOT READY. The change stays pending as a unit
+attention (10.6). The next command other than INQUIRY and REQUEST
+SENSE is not performed and reports UNIT ATTENTION once. REQUEST SENSE
+reports 06h/28h and clears it, also directly after the ended READ:
+10.6 lets a drive report the unit attention and discard pending sense
+data, and this drive does so since "ide: report a CD-ROM media change
+once", because the FreeDOS drivers take the sense key from the Error
+register and never send REQUEST SENSE. The additional sense code 3Ah
+of the ended READ is therefore not returned.
+
+Gate: check-exchange.sh
+---
+diff --git a/ide.c b/ide.c
+index 34ec888..e8fffcd 100644
+--- a/ide.c
++++ b/ide.c
+@@ -1086,6 +1086,12 @@ static void ide_atapi_cmd_reply_end(IDEState *s)
+     } else {
+         /* see if a new sector must be read */
+         if (s->lba != -1 && s->io_buffer_index >= s->cd_sector_size) {
++            if (s->cdrom_changed) {
++                ide_transfer_stop2(s);
++                ide_atapi_cmd_error(s, SENSE_NOT_READY,
++                                    ASC_MEDIUM_NOT_PRESENT);
++                return;
++            }
+             ret = cd_read_sector(s->bs, s->lba, s->io_buffer, s->cd_sector_size);
+             if (ret < 0) {
+                 ide_transfer_stop2(s);

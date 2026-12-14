@@ -9,8 +9,10 @@
 enum {
 	SERVICE_REVISION = 17,
 	SERVICE_SOUND_RATE = 44100,
-	SERVICE_SOUND_PENDING_BYTES = SERVICE_SOUND_RATE / 25 * 4 * 8,
-	SERVICE_TEXT_BYTES = 16384
+	SERVICE_SOUND_FRAME_BYTES = 2 * sizeof(int16_t),
+	SERVICE_SOUND_CHUNK_BYTES =
+		SERVICE_SOUND_RATE / 25 * SERVICE_SOUND_FRAME_BYTES,
+	SERVICE_SOUND_PENDING_BYTES = 8 * SERVICE_SOUND_CHUNK_BYTES
 };
 
 #define SERVICE_SCREEN_PICTURE_BYTES(width, height) \
@@ -29,6 +31,8 @@ typedef struct {
 
 typedef enum { SERVICE_DRIVE_FLOPPY, SERVICE_DRIVE_CDROM } ServiceDrive;
 
+typedef bool (*ServiceTextSink)(void* context, const char* data, size_t length);
+
 typedef struct {
 	void* context;
 	void (*key)(void* context, int code, bool down);
@@ -38,7 +42,7 @@ typedef struct {
 	bool (*frame_acquire)(void* context, ServiceFrame* frame);
 	void (*frame_release)(void* context);
 	size_t (*status)(void* context, char* json, size_t capacity);
-	bool (*text)(void* context, char* text, size_t capacity, size_t* length);
+	bool (*text)(void* context, ServiceTextSink send, void* sink);
 	bool (*insert)(void* context, ServiceDrive drive, const char* file,
 				   const char* expected);
 	bool (*floppy)(void* context, const char* file, const char* expected,

@@ -34,19 +34,12 @@ static const char* const DISCS = "/discs";
 static const char PART[] = "ESP386.TMP";
 static const char KEPT[] = "ESP386.BAK";
 
-static void lock(void) { storage_lock(); }
-
-static void unlock(void) { storage_unlock(); }
-
-static esp_err_t refuse(httpd_req_t* request, const char* status,
-						const char* sentence) {
-	return httpd_resp_send_custom_err(request, status, sentence);
-}
-
 static esp_err_t failed(httpd_req_t* request, int reason, const char* status,
 						const char* sentence) {
-	return reason == EBUSY ? refuse(request, CONFLICT, "In use by the Guest.")
-						   : refuse(request, status, sentence);
+	return reason == EBUSY
+			   ? httpd_resp_send_custom_err(request, CONFLICT,
+											"In use by the Guest.")
+			   : httpd_resp_send_custom_err(request, status, sentence);
 }
 
 static bool storage_path(char* resolved, const char* folder, const char* name) {
@@ -80,9 +73,10 @@ bool service_storage_target(httpd_req_t* request, const char* key, char* path,
 
 esp_err_t service_storage_bad_path(httpd_req_t* request) {
 	if (!storage_available()) {
-		return refuse(request, "503 Service Unavailable", storage_status());
+		return httpd_resp_send_custom_err(request, "503 Service Unavailable",
+										  storage_status());
 	}
-	return refuse(
+	return httpd_resp_send_custom_err(
 		request, BAD_REQUEST,
 		"Give a public storage path as path=/folder/name, percent-encoded.");
 }
@@ -177,7 +171,8 @@ static esp_err_t list(httpd_req_t* request) {
 	}
 	struct stat details;
 	if (stat(resolved, &details) != 0 || !S_ISDIR(details.st_mode)) {
-		return refuse(request, NOT_FOUND, "No folder has this path.");
+		return httpd_resp_send_custom_err(request, NOT_FOUND,
+										  "No folder has this path.");
 	}
 	httpd_resp_set_type(request, "application/json");
 	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
@@ -214,18 +209,20 @@ static esp_err_t download(httpd_req_t* request) {
 	if (!service_storage_target(request, "path", path, resolved)) {
 		return service_storage_bad_path(request);
 	}
-	lock();
+	storage_lock();
 	const int file = stat(resolved, &details) == 0 && S_ISREG(details.st_mode)
 						 ? open(resolved, O_RDONLY)
 						 : -1;
-	unlock();
+	storage_unlock();
 	char* chunk = file >= 0 ? malloc(CHUNK) : NULL;
 	if (chunk == NULL) {
 		if (file >= 0) {
 			(void)close(file);
-			return refuse(request, FAILED, "Out of memory.");
+			return httpd_resp_send_custom_err(request, FAILED,
+											  "Out of memory.");
 		}
-		return refuse(request, NOT_FOUND, "No file has this path.");
+		return httpd_resp_send_custom_err(request, NOT_FOUND,
+										  "No file has this path.");
 	}
 	disposition(resolved, header, sizeof(header));
 	httpd_resp_set_type(request, "application/octet-stream");
@@ -233,9 +230,9 @@ static esp_err_t download(httpd_req_t* request) {
 	esp_err_t result = ESP_OK;
 	ssize_t length = 0;
 	do {
-		lock();
+		storage_lock();
 		length = read(file, chunk, CHUNK);
-		unlock();
+		storage_unlock();
 		if (length > 0) {
 			result = httpd_resp_send_chunk(request, chunk, length);
 		}
@@ -250,9 +247,9 @@ static esp_err_t download(httpd_req_t* request) {
 
 static bool write_all(int file, const char* bytes, size_t length) {
 	while (length > 0) {
-		lock();
+		storage_lock();
 		const ssize_t written = write(file, bytes, length);
-		unlock();
+		storage_unlock();
 		if (written <= 0) {
 			return false;
 		}
@@ -262,12 +259,13 @@ static bool write_all(int file, const char* bytes, size_t length) {
 	return true;
 }
 
-static void sibling(char* path, const char* resolved, const char* name) {
+static void sibling_path(char* path, const char* resolved, const char* name) {
 	const int prefix = (int)(strrchr(resolved, '/') + 1 - resolved);
 	(void)snprintf(path, PATH, "%.*s%s", prefix, resolved, name);
 }
 
-static int publish(const char* part, const char* resolved, bool create_only) {
+static int commit_upload(const char* part, const char* resolved,
+						 bool create_only) {
 	if (create_only) {
 		struct stat details;
 		if (stat(resolved, &details) == 0) {
@@ -278,7 +276,7 @@ static int publish(const char* part, const char* resolved, bool create_only) {
 		}
 	}
 	char kept[PATH];
-	sibling(kept, resolved, KEPT);
+	sibling_path(kept, resolved, KEPT);
 	int reason = rename(part, resolved) == 0 ? 0 : errno;
 	if (reason == EEXIST && !create_only) {
 		if (rename(resolved, kept) != 0) {
@@ -305,22 +303,22 @@ static esp_err_t receive_file(httpd_req_t* request, bool create_only) {
 		path[strspn(path, "/")] == '\0') {
 		return service_storage_bad_path(request);
 	}
-	sibling(part, resolved, PART);
-	lock();
+	sibling_path(part, resolved, PART);
+	storage_lock();
 	const bool folder =
 		stat(resolved, &details) == 0 && S_ISDIR(details.st_mode);
 	const int file =
 		folder ? -1 : open(part, O_WRONLY | O_CREAT | O_EXCL, FILE_MODE);
 	const int reason = errno;
-	unlock();
+	storage_unlock();
 	if (folder) {
-		return refuse(
+		return httpd_resp_send_custom_err(
 			request, CONFLICT,
 			"A folder has this path. Upload to a file name inside it.");
 	}
 	if (file < 0 && reason == EEXIST) {
-		return refuse(request, CONFLICT,
-					  "The temporary upload file already exists.");
+		return httpd_resp_send_custom_err(
+			request, CONFLICT, "The temporary upload file already exists.");
 	}
 	char* chunk = file >= 0 ? malloc(CHUNK) : NULL;
 	if (chunk == NULL) {
@@ -357,21 +355,24 @@ static esp_err_t receive_file(httpd_req_t* request, bool create_only) {
 		progress = xTaskGetTickCount();
 	}
 	free(chunk);
-	lock();
+	storage_lock();
 	complete = close(file) == 0 && complete;
-	const int result = complete ? publish(part, resolved, create_only) : EIO;
+	const int result =
+		complete ? commit_upload(part, resolved, create_only) : EIO;
 	if (result != 0) {
 		(void)unlink(part);
 	}
-	unlock();
+	storage_unlock();
 	if (result != 0) {
 		if (create_only && result == EEXIST) {
-			return refuse(request, CONFLICT, "This path exists already.");
+			return httpd_resp_send_custom_err(request, CONFLICT,
+											  "This path exists already.");
 		}
 		if (result == RESTORE_FAILED) {
-			return refuse(request, FAILED,
-						  "The upload failed and the original file could not "
-						  "be restored.");
+			return httpd_resp_send_custom_err(
+				request, FAILED,
+				"The upload failed and the original file could not "
+				"be restored.");
 		}
 		return failed(request, result, FAILED,
 					  "The upload did not complete. The file is unchanged.");
@@ -396,13 +397,14 @@ static esp_err_t make_folder(httpd_req_t* request) {
 	if (!service_storage_target(request, "path", path, resolved)) {
 		return service_storage_bad_path(request);
 	}
-	lock();
+	storage_lock();
 	const int made = mkdir(resolved, FOLDER_MODE);
 	const int reason = errno;
-	unlock();
+	storage_unlock();
 	if (made != 0) {
 		return reason == EEXIST
-				   ? refuse(request, CONFLICT, "This path exists already.")
+				   ? httpd_resp_send_custom_err(request, CONFLICT,
+												"This path exists already.")
 				   : failed(request, reason, NOT_FOUND,
 							"The folder cannot be created. Its parent must "
 							"exist.");
@@ -419,22 +421,23 @@ static esp_err_t move(httpd_req_t* request) {
 		path[strspn(path, "/")] == '\0' ||
 		!service_storage_target(request, "to", path, to) ||
 		path[strspn(path, "/")] == '\0') {
-		return refuse(request, BAD_REQUEST,
-					  "Give from=/old and to=/new, percent-encoded, without "
-					  "'..' and without a backslash.");
+		return httpd_resp_send_custom_err(
+			request, BAD_REQUEST,
+			"Give from=/old and to=/new, percent-encoded, without "
+			"'..' and without a backslash.");
 	}
-	lock();
+	storage_lock();
 	const bool missing = stat(from, &details) != 0;
 	const bool taken = stat(to, &details) == 0;
 	const bool moved = !missing && !taken && rename(from, to) == 0;
 	const int reason = errno;
-	unlock();
+	storage_unlock();
 	if (missing) {
-		return refuse(request, NOT_FOUND,
-					  "Nothing has the path given as from.");
+		return httpd_resp_send_custom_err(
+			request, NOT_FOUND, "Nothing has the path given as from.");
 	}
 	if (taken) {
-		return refuse(
+		return httpd_resp_send_custom_err(
 			request, CONFLICT,
 			"The path given as to exists already. Nothing is overwritten.");
 	}
@@ -446,7 +449,7 @@ static esp_err_t move(httpd_req_t* request) {
 	return service_reply_json(request, "{\"ok\":true}");
 }
 
-static bool empty(const char* resolved) {
+static bool directory_empty(const char* resolved) {
 	DIR* folder = opendir(resolved);
 	if (folder == NULL) {
 		return false;
@@ -469,20 +472,22 @@ static esp_err_t delete(httpd_req_t* request) {
 		path[strspn(path, "/")] == '\0') {
 		return service_storage_bad_path(request);
 	}
-	lock();
+	storage_lock();
 	const bool found = stat(resolved, &details) == 0;
 	const bool folder = found && S_ISDIR(details.st_mode);
-	const bool full = folder && !empty(resolved);
+	const bool full = folder && !directory_empty(resolved);
 	const bool removed =
 		found && !full && (folder ? rmdir(resolved) : unlink(resolved)) == 0;
 	const int reason = errno;
-	unlock();
+	storage_unlock();
 	if (!found) {
-		return refuse(request, NOT_FOUND, "Nothing has this path.");
+		return httpd_resp_send_custom_err(request, NOT_FOUND,
+										  "Nothing has this path.");
 	}
 	if (full) {
-		return refuse(request, CONFLICT,
-					  "The folder is not empty. Delete its contents first.");
+		return httpd_resp_send_custom_err(
+			request, CONFLICT,
+			"The folder is not empty. Delete its contents first.");
 	}
 	return removed ? service_reply_json(request, "{\"ok\":true}")
 				   : failed(request, reason, FAILED, "The delete failed.");
@@ -496,8 +501,6 @@ static bool image_name(const char* name) {
 				  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567"
 				  "89._-") == length;
 }
-
-static void active_image(char* name) { (void)storage_active(name, IMAGE_NAME); }
 
 static int send_image(httpd_req_t* request, bool first, const char* name,
 					  const struct stat* details) {
@@ -521,9 +524,10 @@ static esp_err_t images(httpd_req_t* request) {
 	}
 	struct stat details;
 	if (stat(resolved, &details) != 0 || !S_ISDIR(details.st_mode)) {
-		return refuse(request, FAILED, "The images folder cannot be read.");
+		return httpd_resp_send_custom_err(request, FAILED,
+										  "The images folder cannot be read.");
 	}
-	active_image(active);
+	(void)storage_active(active, sizeof(active));
 	httpd_resp_set_type(request, "application/json");
 	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
 	bool sent = send_text(request, "{\"active\":\"") &&
@@ -546,22 +550,25 @@ static esp_err_t create_image(httpd_req_t* request) {
 		!image_name(name) ||
 		!service_query_int(request, "size_mb", &megabytes) || megabytes < 1 ||
 		megabytes > IMAGE_MB_MAX) {
-		return refuse(request, BAD_REQUEST,
-					  "Give name=NAME.img with letters, digits, '.', '_' and "
-					  "'-' only, and size_mb=1..2047.");
+		return httpd_resp_send_custom_err(
+			request, BAD_REQUEST,
+			"Give name=NAME.img with letters, digits, '.', '_' and "
+			"'-' only, and size_mb=1..2047.");
 	}
 	if (!storage_path(resolved, IMAGES, name)) {
 		return service_storage_bad_path(request);
 	}
-	lock();
+	storage_lock();
 	const int file = open(resolved, O_WRONLY | O_CREAT | O_EXCL, FILE_MODE);
 	const int reason = errno;
-	unlock();
+	storage_unlock();
 	if (file < 0) {
-		return reason == EEXIST ? refuse(request, CONFLICT,
-										 "A Disk image has this name already.")
-								: refuse(request, FAILED,
-										 "The Disk image cannot be created.");
+		return reason == EEXIST
+				   ? httpd_resp_send_custom_err(
+						 request, CONFLICT,
+						 "A Disk image has this name already.")
+				   : httpd_resp_send_custom_err(
+						 request, FAILED, "The Disk image cannot be created.");
 	}
 	char* zeros = calloc(1, CHUNK);
 	bool complete = zeros != NULL;
@@ -570,14 +577,14 @@ static esp_err_t create_image(httpd_req_t* request) {
 		complete = write_all(file, zeros, CHUNK);
 	}
 	free(zeros);
-	lock();
+	storage_lock();
 	complete = close(file) == 0 && complete;
 	if (!complete) {
 		(void)unlink(resolved);
 	}
-	unlock();
+	storage_unlock();
 	if (!complete) {
-		return refuse(
+		return httpd_resp_send_custom_err(
 			request, FAILED,
 			"The Disk image could not be written in full. It was removed.");
 	}
@@ -597,24 +604,25 @@ static esp_err_t select_image(httpd_req_t* request) {
 	struct stat details;
 	if (!service_query_text(request, "name", name, IMAGE_NAME) ||
 		!image_name(name)) {
-		return refuse(
+		return httpd_resp_send_custom_err(
 			request, BAD_REQUEST,
 			"Give name=NAME.img, the name of an existing Disk image.");
 	}
 	if (!storage_path(resolved, IMAGES, name)) {
 		return service_storage_bad_path(request);
 	}
-	lock();
+	storage_lock();
 	const bool found =
 		stat(resolved, &details) == 0 && S_ISREG(details.st_mode);
-	unlock();
+	storage_unlock();
 	const bool recorded = found && storage_choose(name) == 0;
 	if (!found) {
-		return refuse(request, NOT_FOUND, "No Disk image has this name.");
+		return httpd_resp_send_custom_err(request, NOT_FOUND,
+										  "No Disk image has this name.");
 	}
-	return recorded
-			   ? service_reply_json(request, "{\"ok\":true}")
-			   : refuse(request, FAILED, "The choice could not be recorded.");
+	return recorded ? service_reply_json(request, "{\"ok\":true}")
+					: httpd_resp_send_custom_err(
+						  request, FAILED, "The choice could not be recorded.");
 }
 
 esp_err_t service_files_register(void) {
@@ -628,11 +636,7 @@ esp_err_t service_files_register(void) {
 	if (storage_path(resolved, DISCS, "")) {
 		(void)mkdir(resolved, FOLDER_MODE);
 	}
-	const struct {
-		const char* uri;
-		httpd_method_t method;
-		esp_err_t (*handler)(httpd_req_t*);
-	} routes[] = {
+	static const ServiceRoute routes[] = {
 		{"/api/v1/files", HTTP_GET, list},
 		{"/api/v1/files", HTTP_DELETE, delete},
 		{"/api/v1/files/content", HTTP_GET, download},
@@ -644,12 +648,5 @@ esp_err_t service_files_register(void) {
 		{"/api/v1/images", HTTP_POST, create_image},
 		{"/api/v1/images/active", HTTP_POST, select_image},
 	};
-	esp_err_t result = ESP_OK;
-	for (size_t index = 0;
-		 result == ESP_OK && index < sizeof(routes) / sizeof(routes[0]);
-		 index++) {
-		result = service_register(routes[index].uri, routes[index].method,
-								  routes[index].handler);
-	}
-	return result;
+	return service_register_routes(routes, sizeof(routes) / sizeof(routes[0]));
 }

@@ -10,7 +10,7 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-sound.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build "$OUTPUT"
+mkdir -p "$OUTPUT"
 "$BUILD/sound-test" > "$OUTPUT/clock.log"
 cat "$OUTPUT/clock.log"
 install -m 644 "$BUILD/sound-card.img" "$OUTPUT/"
@@ -37,16 +37,14 @@ for kind in sb adlib sb8000 sb22000; do
   install -m 644 "$BUILD/sound-$kind.img" "$OUTPUT/sound-$kind.img"
 done
 
-for mode in resets ahead 80 95; do
+for mode in frame-wrap resets ahead 80 95; do
   "$BUILD/sound-device" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$OUTPUT/sound-sb.img" - 128 64 default "$mode"
 done
 
 probe() {
   local kind="$1" block="$2" slice="$3" speed="$4" name="$5" mode="$6"
-  local result=0
   "$BUILD/sound-machine" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$OUTPUT/sound-$kind.img" \
-    "$OUTPUT/$name.wav" "$block" "$slice" "$speed" "$mode" "$OUTPUT/$name.csv" > "$OUTPUT/$name.log" 2>&1 || result=$?
-  return "$result"
+    "$OUTPUT/$name.wav" "$block" "$slice" "$speed" "$mode" "$OUTPUT/$name.csv" > "$OUTPUT/$name.log" 2>&1
 }
 for kind in sb adlib; do
   probe "$kind" 128 64 default "$kind" "$kind"

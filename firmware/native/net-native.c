@@ -12,13 +12,10 @@ int net_native_options(NativeNetwork* network, int* argc, char** argv) {
 	}
 	int output = 1;
 	for (int i = 1; i < *argc; i += 2) {
-		if (strcmp(argv[i], "--network") == 0 ||
-			strcmp(argv[i], "--pcap") == 0) {
-			if (strcmp(argv[i], "--network") == 0) {
-				network->mode = argv[i + 1];
-			} else {
-				network->path = argv[i + 1];
-			}
+		if (strcmp(argv[i], "--network") == 0) {
+			network->mode = argv[i + 1];
+		} else if (strcmp(argv[i], "--pcap") == 0) {
+			network->path = argv[i + 1];
 		} else {
 			argv[output++] = argv[i];
 			argv[output++] = argv[i + 1];
@@ -47,14 +44,14 @@ int net_native_options(NativeNetwork* network, int* argc, char** argv) {
 static int wire_receive(void* context, const uint8_t* frame, size_t size,
 						uint64_t time_us) {
 	NativeNetwork* network = context;
-	(void)ethernet_wire_receive(&network->ethernet, frame, size, time_us);
+	(void)bridge_wire_receive(&network->ethernet, frame, size, time_us);
 	return 0;
 }
 
 static int guest_receive(void* context, const uint8_t* frame, size_t size,
 						 uint64_t time_us) {
 	NativeNetwork* network = context;
-	return guestnet_receive(network->network, frame, size, time_us);
+	return guest_port_receive(network->network, frame, size, time_us);
 }
 
 void net_native_attach(NativeNetwork* network, Machine* machine) {
@@ -62,12 +59,12 @@ void net_native_attach(NativeNetwork* network, Machine* machine) {
 		return;
 	}
 	const uint8_t base[6] = {0x24, 0x6f, 0x28, 0, 0, 1};
-	network->multiplexed = strncmp(network->mode, "ethernet", 8) == 0;
+	network->multiplexed = strcmp(network->mode, "ethernet") == 0;
 	if (network->multiplexed) {
-		ethernet_init(&network->ethernet, base);
-		network->network = machine_network_port(machine, ethernet_guest_send,
+		bridge_init(&network->ethernet, base);
+		network->network = machine_network_port(machine, bridge_guest_send,
 												&network->ethernet, base);
-		network->wire = (GuestNet){.receive = wire_receive, .guest = network};
+		network->wire = (GuestPort){.receive = wire_receive, .guest = network};
 		memcpy(network->wire.mac, network->network->mac, 6);
 	} else {
 		network->network = machine_network_port(machine, guestnet_peer_send,
@@ -92,13 +89,13 @@ void net_native_attach(NativeNetwork* network, Machine* machine) {
 int net_native_step(NativeNetwork* network) {
 	if (network->mode) {
 		if (network->multiplexed) {
-			(void)ethernet_wire_step(&network->ethernet, guestnet_peer_send,
+			(void)bridge_transmit_to_wire(&network->ethernet, guestnet_peer_send,
 									 &network->peer);
 		}
 		network->failed |=
 			guestnet_peer_step(&network->peer, machine_clock_us());
 		if (network->multiplexed) {
-			(void)ethernet_guest_step(&network->ethernet, guest_receive,
+			(void)bridge_deliver_to_guest(&network->ethernet, guest_receive,
 									  network);
 		}
 	}

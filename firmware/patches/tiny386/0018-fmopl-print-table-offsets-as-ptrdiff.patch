@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 14 Dec 2026 19:12:00 +0100
+Subject: [PATCH] fmopl: print table offsets as ptrdiff_t
+
+The generator passes a pointer difference to printf with %d. On LP64
+the argument is a long and the format expects an int. Use %td to
+match ptrdiff_t on both 32-bit and 64-bit hosts.
+
+Built with -DGENTABLE -Werror=format on macOS and compared the
+generated tables byte for byte with the previous output.
+
+Gate: check-sound.sh
+---
+diff --git a/fmopl.c b/fmopl.c
+--- a/fmopl.c
++++ b/fmopl.c
+@@ -1250,7 +1250,7 @@
+ 	printf("\n};\n\n")
+ #define PX(TAB, LEN) \
+ 	printf("static const int32_t * const " #TAB "[] = {\n"); \
+-	for (int i = 0; i < (LEN); i++) printf("&TL_TABLE[%d],", TAB[i] - TL_TABLE); \
++	for (int i = 0; i < (LEN); i++) printf("&TL_TABLE[%td],", TAB[i] - TL_TABLE); \
+ 	printf("\n};\n\n")
+ 	P(TL_TABLE, 2 * TL_MAX);
+ 	PX(SIN_TABLE, 4 * SIN_ENT);

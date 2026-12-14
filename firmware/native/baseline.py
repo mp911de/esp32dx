@@ -121,9 +121,9 @@ class Builder:
                     raise ValueError('Unattended installer needs an answer file')
                 if value.get('log'):
                     self.output_path(value['log'])
-        if self.settings['games']:
+        if self.settings.get('games'):
             raise ValueError('Games are separate media, Baseline games must be false')
-        if self.settings['windows_display'] != '640x480x16':
+        if self.settings.get('windows_display', '640x480x16') != '640x480x16':
             raise ValueError('Only the supplied VGA profile is verified')
         if self.settings['address_mode'] not in ('static', 'dhcp'):
             raise ValueError('address_mode must be static or dhcp')
@@ -190,9 +190,10 @@ class Builder:
         self.files.add(path.upper())
 
     def blank_disk(self, value):
-        if value['size'] != 64 * 1024 * 1024:
+        size = 64 * 1024 * 1024
+        if value.get('size', size) != size:
             raise ValueError('Only the verified 64 MiB disk geometry is supported')
-        disk = bytearray(value['size'])
+        disk = bytearray(size)
         start, sectors, fat_sectors = 63, 129969, 127
         struct.pack_into('<BBBBBBBBII', disk, 446, 128, 1, 1, 0, 6, 15, 63, 128, start, sectors)
         disk[510:512] = b'\x55\xaa'
@@ -209,15 +210,15 @@ class Builder:
         fat = net_fat.Fat(disk)
         for name in ('IO.SYS', 'MSDOS.SYS', 'COMMAND.COM'):
             fat.add(name, source.read(name))
+            self.files.add(name)
         self.image.write_bytes(fat.data)
-        self.files.update(('IO.SYS', 'MSDOS.SYS', 'COMMAND.COM'))
 
     def write(self, value):
         if 'disk' in value:
             self.blank_disk(value['disk'])
         elif 'msdos' in value:
             distribution = value['msdos']
-            if distribution['version'] != '6.22':
+            if distribution.get('version', '6.22') != '6.22':
                 raise ValueError('Only MS-DOS 6.22 is supported')
             disks = [self.members(name) for name in distribution['disks']]
             ini = disks[0]['DOSSETUP.INI']
@@ -259,9 +260,10 @@ class Builder:
             changes = {section: {key: self.ini_value(child) for key, child in values.items()} for section, values in value['ini'].items()}
             self.write_file(value['path'], patch_ini(text, changes).encode('cp850'))
         elif 'lines' in value:
-            text = self.diskview('read', value['path'], read=True).decode('cp850')
-            extra = [self.render(line) for line in value['lines'] if self.render(line) and self.render(line).lower() not in {line.lower() for line in text.splitlines()}]
-            lines = extra + text.splitlines() if value.get('position') == 'prepend' else text.splitlines() + extra
+            lines = self.diskview('read', value['path'], read=True).decode('cp850').splitlines()
+            existing = {line.lower() for line in lines}
+            extra = [line for line in map(self.render, value['lines']) if line and line.lower() not in existing]
+            lines = extra + lines if value.get('position') == 'prepend' else lines + extra
             self.write_file(value['path'], ('\r\n'.join(lines) + '\r\n').encode('cp850'))
         elif 'delete' in value:
             for pattern in value['delete']:
@@ -358,8 +360,7 @@ class Builder:
             if layer['name'] == through:
                 break
         else:
-            if through != self.data['layers'][-1]['name']:
-                raise ValueError('Unknown Baseline layer: ' + through)
+            raise ValueError('Unknown Baseline layer: ' + through)
         for i in range(1, 10):
             name = f'mswfw_disk{i}'
             if name in self.sources:
@@ -404,11 +405,11 @@ class Builder:
         subprocess.run([sys.executable, '-I', str(HERE / 'winnet-check.py'), str(self.folder / 'baseline.pcap')], check=True)
         self.image = self.folder / 'windows-exit.img'
         shutil.copyfile(self.folder / 'baseline.img', self.image)
-        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--disk', str(self.image), '--keyboard', 'de', '--network', 'peer', '--slice-us', '512', '--wav', str(self.folder / 'windows-sound.wav'), '--after-line', 'C:\\>', '--type', 'WIN\r', '--at-ms', '58000', '--capture', str(self.folder / 'windows-running.ppm'), '--at-ms', '60000', '--key-events', '42,62,-62,-42', '--at-ms', '62000', '--key-events', '56,62,-62,-56', '--at-ms', '64000', '--key-events', '28,-28', '--after-line', 'C:\\>', '--type', 'echo WINDOWS_EXITED\r', '--expect-line', 'WINDOWS_EXITED', '--timeout', '100', '--screenshot', str(self.folder / 'windows-exited.ppm')]
+        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--disk', str(self.image), '--keyboard', 'de', '--network', 'peer', '--slice-us', '512', '--wav', str(self.folder / 'windows-sound.wav')]
+        if not self.settings['windows_autostart']:
+            args.extend(['--after-line', 'C:\\>', '--type', 'WIN\r'])
+        args.extend(['--at-ms', '58000', '--capture', str(self.folder / 'windows-running.ppm'), '--at-ms', '60000', '--key-events', '42,62,-62,-42', '--at-ms', '62000', '--key-events', '56,62,-62,-56', '--at-ms', '64000', '--key-events', '28,-28', '--after-line', 'C:\\>', '--type', 'echo WINDOWS_EXITED\r', '--expect-line', 'WINDOWS_EXITED', '--timeout', '100', '--screenshot', str(self.folder / 'windows-exited.ppm')])
         args.extend(['--sound-trace', str(self.folder / 'windows-sound.csv')])
-        if self.settings['windows_autostart']:
-            start = args.index('--after-line')
-            del args[start:start + 4]
         with (self.folder / 'windows-exit.log').open('wb') as log:
             subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True)
         print('Windows started and exited:', self.folder / 'windows-exit.log')

@@ -2,10 +2,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 static int sent;
-static uint8_t received[GUESTNET_FRAME_MAX];
+static uint8_t received[BRIDGE_FRAME_MAX];
 static uint64_t sent_at;
 
 static int send_frame(void* context, const uint8_t* frame, size_t size,
@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
 	if (argc != 3) {
 		return 2;
 	}
-	MachineConfig config = {.pc = {.bios = argv[1],
+	MachineConfig config = {.hardware = {.bios = argv[1],
 								   .vga_bios = argv[2],
 								   .mem_size = 16 * 1024 * 1024,
 								   .vga_mem_size = 2 * 1024 * 1024,
@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
 	Machine* machine = machine_new(&config, NULL, NULL, pixels);
 	assert(machine != NULL);
 	const uint8_t base[6] = {0x24, 0x6f, 0x28, 0, 0, 1};
-	GuestNet* network = machine_network_port(machine, send_frame, &sent, base);
+	GuestPort* network = machine_network_port(machine, send_frame, &sent, base);
 	const uint8_t mac[6] = {0x26, 0x6f, 0x28, 0, 0, 1};
 	assert(memcmp(network->mac, mac, 6) == 0);
 	NE2000State* card = machine_pc(machine)->ne2000;
@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
 	frame[12] = 8;
 	frame[59] = 0xa5;
 	ne2000_ioport_write(card, 0, 0x21);
-	assert(guestnet_receive(network, frame, sizeof(frame), 0) == 1);
+	assert(guest_port_receive(network, frame, sizeof(frame), 0) == 1);
 	ne2000_ioport_write(card, 1, 0x40);
 	ne2000_ioport_write(card, 2, 0x80);
 	ne2000_ioport_write(card, 3, 0x40);
@@ -68,10 +68,10 @@ int main(int argc, char** argv) {
 	}
 	ne2000_ioport_write(card, 7, 0x41);
 	ne2000_ioport_write(card, 0, 0x22);
-	assert(guestnet_receive(network, frame, sizeof(frame), 0) == 0);
+	assert(guest_port_receive(network, frame, sizeof(frame), 0) == 0);
 	assert(ne2000_ioport_read(card, 7) & 1);
 	ne2000_ioport_write(card, 3, 0x43);
-	assert(guestnet_receive(network, frame, sizeof(frame), 0) == 1);
+	assert(guest_port_receive(network, frame, sizeof(frame), 0) == 1);
 	ne2000_ioport_write(card, 3, 0x40);
 	dma(card, 0x4104, sizeof(frame), 0x0a);
 	for (size_t i = 0; i < sizeof(frame); i++) {

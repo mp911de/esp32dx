@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 14 Dec 2026 15:00:00 +0000
+Subject: [PATCH] i386: video memory takes a bus cycle
+
+Root cause: video memory at A0000-BFFFF cost what board memory costs,
+because the iomem paths charged no bus cycle. On a 386 board video
+memory sits on the 8 MHz ISA bus, so every access waits for the ISA
+cycle: a word store into B800 cost 3 clocks at 40 MHz where the 82374EB
+table 5-2 gives 2 + 13. TopBench's VidMem test ran at 42 us where the
+386DX-40 boards in its database take 160 to 412 us.
+
+cpui386_set_vram_wait sets the wait a 16-bit video memory access takes
+in place of the board memory wait, a dword two of them. It is 0 until
+set. The interpreter charges it in the iomem paths and REP MOVS to video
+memory. The fast core keeps its own count, so fast_io_read and
+fast_io_write charge it there and drop what the interpreter path added
+to cpu->cycle.
+
+Gate: check-timing.sh
+
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -107,19 +107,29 @@
+ 	return !direct_page(cpu, paddr) ? paddr : (uword) -1;
+ }
+ 
+-static inline u32 fast_io_read(CPUI386 *cpu, uword paddr, int size)
++static inline u32 fast_io_load(CPUI386 *cpu, uword paddr, int size)
+ {
+ 	OptAddr addr = { ADDR_OK1, paddr, 0 };
+-	return size == 1 ? raw_load8(cpu, &addr) : size == 2 ? raw_load16(cpu, &addr) : raw_load32(cpu, &addr);
++	long cycle = cpu->cycle;
++	u32 v = size == 1 ? raw_load8(cpu, &addr) : size == 2 ? raw_load16(cpu, &addr) : raw_load32(cpu, &addr);
++	cpu->cycle = cycle;
++	return v;
+ }
+ 
+-static inline void fast_io_write(CPUI386 *cpu, uword paddr, int size, u32 v)
++static inline void fast_io_store(CPUI386 *cpu, uword paddr, int size, u32 v)
+ {
+ 	OptAddr addr = { ADDR_OK1, paddr, 0 };
++	long cycle = cpu->cycle;
+ 	if (size == 1) raw_store8(cpu, &addr, v);
+ 	else if (size == 2) raw_store16(cpu, &addr, v);
+ 	else raw_store32(cpu, &addr, v);
++	cpu->cycle = cycle;
+ }
++
++#define fast_io_read(cpu, paddr, size) \
++	(CLK(vram_clocks((cpu), (paddr), (size) == 4 ? 2 : 1, (cpu)->mem_clocks.read)), fast_io_load((cpu), (paddr), (size)))
++#define fast_io_write(cpu, paddr, size, v) \
++	(CLK(vram_clocks((cpu), (paddr), (size) == 4 ? 2 : 1, (cpu)->mem_clocks.write)), fast_io_store((cpu), (paddr), (size), (v)))
+ 
+ /* where an access goes: 1 RAM (*host), 2 MMIO (*paddr), 0 tiny386 */
+ static noinline int fast_where(CPUI386 *cpu, uword lin, int size, int write, u8 **host, uword *paddr)
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -103,7 +103,7 @@
+ 	long cycle;
+ 	struct {
+ 		int read, write;
+-		int movs, stos, ins, outs;
++		int movs, stos, ins, outs, vram;
+ 		int op[256];
+ 		int load[2], store[2], ea[2], rmw[2], mov[2], push[2], pop[2];
+ 	} mem_clocks;
+@@ -575,6 +575,11 @@
+ };
+ #pragma GCC diagnostic pop
+ 
++void cpui386_set_vram_wait(CPUI386 *cpu, int wait)
++{
++	cpu->mem_clocks.vram = wait;
++}
++
+ void cpui386_boot(CPUI386 *cpu, unsigned read_wait, unsigned write_wait)
+ {
+ 	for (int op = 0; op < 256; op++)
+@@ -977,6 +982,11 @@
+ 	return (addr >= 0xa0000 && addr < 0xc0000) || addr >= 0xe0000000;
+ }
+ 
++static inline int vram_clocks(CPUI386 *cpu, uword addr, int transfers, int board)
++{
++	return addr < 0xc0000 ? transfers * cpu->mem_clocks.vram - board : 0;
++}
++
+ static inline bool direct_page(CPUI386 *cpu, uword addr)
+ {
+ 	return !in_iomem(addr) && !rom_hole(cpu, addr & ~4095u, 4096);
+@@ -1001,8 +1011,10 @@
+ 	uword addr = res->addr1;
+ 	if (rom_hole(cpu, addr, 1))
+ 		return 0xff;
+-	if (in_iomem(addr) && cpu->cb.iomem_read8)
++	if (in_iomem(addr) && cpu->cb.iomem_read8) {
++		CLK(vram_clocks(cpu, addr, 1, cpu->mem_clocks.read));
+ 		return cpu->cb.iomem_read8(cpu->cb.iomem, addr);
++	}
+ 	if (unlikely(addr >= cpu->phys_mem_size)) {
+ 		return 0;
+ 	}
+@@ -1019,8 +1031,10 @@
+ 		}
+ 		return val;
+ 	}
+-	if (in_iomem(res->addr1) && cpu->cb.iomem_read16)
++	if (in_iomem(res->addr1) && cpu->cb.iomem_read16) {
++		CLK(vram_clocks(cpu, res->addr1, 1, cpu->mem_clocks.read));
+ 		return cpu->cb.iomem_read16(cpu->cb.iomem, res->addr1);
++	}
+ 	if (unlikely(res->addr1 >= cpu->phys_mem_size)) {
+ 		return 0;
+ 	}
+@@ -1040,8 +1054,10 @@
+ 		}
+ 		return val;
+ 	}
+-	if (in_iomem(res->addr1) && cpu->cb.iomem_read32)
++	if (in_iomem(res->addr1) && cpu->cb.iomem_read32) {
++		CLK(vram_clocks(cpu, res->addr1, 2, cpu->mem_clocks.read));
+ 		return cpu->cb.iomem_read32(cpu->cb.iomem, res->addr1);
++	}
+ 	if (unlikely(res->addr1 >= cpu->phys_mem_size)) {
+ 		return 0;
+ 	}
+@@ -1068,6 +1084,7 @@
+ 	if (rom_hole(cpu, addr, 1))
+ 		return;
+ 	if (in_iomem(addr) && cpu->cb.iomem_write8) {
++		CLK(vram_clocks(cpu, addr, 1, cpu->mem_clocks.write));
+ 		cpu->cb.iomem_write8(cpu->cb.iomem, addr, val);
+ 		return;
+ 	}
+@@ -1087,6 +1104,7 @@
+ 		return;
+ 	}
+ 	if (in_iomem(res->addr1) && cpu->cb.iomem_write16) {
++		CLK(vram_clocks(cpu, res->addr1, 1, cpu->mem_clocks.write));
+ 		cpu->cb.iomem_write16(cpu->cb.iomem, res->addr1, val);
+ 		return;
+ 	}
+@@ -1111,6 +1129,7 @@
+ 		return;
+ 	}
+ 	if (in_iomem(res->addr1) && cpu->cb.iomem_write32) {
++		CLK(vram_clocks(cpu, res->addr1, 2, cpu->mem_clocks.write));
+ 		cpu->cb.iomem_write32(cpu->cb.iomem, res->addr1, val);
+ 		return;
+ 	}
+@@ -3245,6 +3264,7 @@
+ 			if (cpu->cb.iomem_write_string( \
+ 				    cpu->cb.iomem, memld.addr1, \
+ 				    cpu->phys_mem + memls.addr1, count * dir)) { \
++				CLK(vram_clocks(cpu, memld.addr1, count * ((BIT + 15) / 16), count * cpu->mem_clocks.write)); \
+ 				sreg ## ABIT(6, lreg ## ABIT(6) + count * dir); \
+ 				sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
+ 				CLK(count * iteration); \
+diff --git a/i386.h b/i386.h
+--- a/i386.h
++++ b/i386.h
+@@ -68,6 +68,7 @@
+ void cpui386_enable_fpu(CPUI386 *cpu);
+ void cpui386_remove_fpu(CPUI386 *cpu);
+ void cpui386_boot(CPUI386 *cpu, unsigned read_wait, unsigned write_wait);
++void cpui386_set_vram_wait(CPUI386 *cpu, int wait);
+ void cpui386_reset(CPUI386 *cpu);
+ void cpui386_reset_pm(CPUI386 *cpu, uint32_t start_addr);
+ void cpui386_reschedule(CPUI386 *cpu, int clocks);

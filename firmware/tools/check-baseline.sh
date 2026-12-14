@@ -10,6 +10,6 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-baseline.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build "$OUTPUT"
+mkdir -p "$OUTPUT"
 python3 -I "$ROOT/native/baseline.py" "$BUILD" --verify
 (cd "$OUTPUT" && shasum -a 256 -c "$ROOT/native/baseline.sha256")

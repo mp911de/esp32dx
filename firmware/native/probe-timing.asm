@@ -8,9 +8,9 @@ jmp main
 times 510-($-$$) db 0
 dw 0aa55h
 
-TICKS equ 18
-WINDOWS equ 64
-DIVISOR equ 2521
+%define TICKS 18
+%define WINDOWS 64
+%define DIVISOR 2521
 
 main:
 cld
@@ -114,6 +114,50 @@ port 'out-word',3c4h,out dx,ax
 port 'ins-word',1ceh,insw
 port 'outs-word',3c4h,outsw
 
+%macro vram 2+
+push word 0b800h
+pop es
+call window
+%%loop:
+mov si,2000h
+mov di,2000h
+%rep 8
+%2
+%endrep
+inc ebp
+cmp bx,[46ch]
+jne %%loop
+push ds
+pop es
+mov si,%%label
+call report
+jmp short %%end
+%%label db 13,10,'TIMING ',%1,' ',0
+%%end:
+%endmacro
+
+vram 'vram-store-byte',mov [es:di],al
+vram 'vram-store-word',mov [es:di],ax
+vram 'vram-store-dword',mov [es:di],eax
+vram 'vram-load-byte',mov al,[es:di]
+vram 'vram-load-word',mov ax,[es:di]
+vram 'vram-load-dword',mov eax,[es:di]
+push word 0b800h
+pop es
+call window
+vram_string_loop:
+mov cx,64
+mov si,1000h
+mov di,2000h
+rep movsw
+inc ebp
+cmp bx,[46ch]
+jne vram_string_loop
+push ds
+pop es
+mov si,vram_string_label
+call report
+
 cli
 push word [8*4]
 push word [8*4+2]
@@ -207,12 +251,13 @@ flag dw 0
 most dw 0
 least dw 0ffffh
 sum dd 0
-head db 13,10,'TIMING ticks 18 windows 64 divisor 2521',0
+head db 13,10,'TIMING ticks ',%str(TICKS),' windows ',%str(WINDOWS),' divisor ',%str(DIVISOR),0
 reg_label db 13,10,'TIMING register ',0
 mem_label db 13,10,'TIMING memory ',0
 jump_label db 13,10,'TIMING jumps ',0
 muldiv_label db 13,10,'TIMING muldiv ',0
 string_label db 13,10,'TIMING string ',0
+vram_string_label db 13,10,'TIMING vram-string ',0
 align 2
 words times 8 dw 0300h
 monkey_label db 13,10,'TIMING monkey ',0

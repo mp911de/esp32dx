@@ -19,9 +19,9 @@ PATCH_NAME = re.compile(r"(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.patch")
 GATE = re.compile(r"^Gate: (\S+)$", re.MULTILINE)
 FIXED_TIME = re.compile(r"--(?:at-ms|pause)\b")
 FIXED_TIME_BUDGET = 135
-PSRAM_ALLOCATOR = "components/psram/psram.c"
-PSRAM_ITEMS = "components/psram/psram.h"
-PSRAM_BUDGET = "main/budget.c"
+PSRAM_ALLOCATOR = "components/runtime/psram.c"
+PSRAM_ITEMS = "components/runtime/psram.h"
+PSRAM_BUDGET = "main/memory-budget.c"
 PSRAM_TOKEN = re.compile(r"\bMALLOC_CAP_SPIRAM\b|\bxStreamBufferCreateWithCaps\b|\bxTaskCreateWithCaps\b")
 PSRAM_FOREIGN = re.compile(r"\bjpeg_alloc_encoder_mem\s*\(|\.num_fbs\s*=")
 
@@ -47,8 +47,10 @@ def fail(kind, path, number, message):
 
 def gates():
     findings = 0
+    fixed = 0
     for script in sorted((FIRMWARE / "tools").glob("check-*.sh")):
         for number, line in enumerate(lines(script), 1):
+            fixed += len(FIXED_TIME.findall(line))
             if INLINE.search(line):
                 findings += fail("gates", script, number, "inline interpreter program: move it into its own .py file beside the recipe it checks and call that file")
             if AWK.search(line) and not FIELD_PRINT.search(line):
@@ -59,7 +61,6 @@ def gates():
                 findings += fail("gates", script, number, f"URL: downloads are declared in {MANIFEST} and fetched by a CMake target")
             if SOFTWARE.search(line):
                 findings += fail("gates", script, number, f"path into the software folder: declare the media as a local input in {MANIFEST} and build it through a CMake target")
-    fixed = sum(len(FIXED_TIME.findall(line)) for script in (FIRMWARE / "tools").glob("check-*.sh") for line in lines(script))
     if fixed > FIXED_TIME_BUDGET:
         findings += fail("gates", FIRMWARE / "tools", 0, f"{fixed} steps at a fixed time, {FIXED_TIME_BUDGET} allowed: wait on what the Guest shows with --after, --after-line, --after-pixel or --wait")
     if fixed < FIXED_TIME_BUDGET:
@@ -98,7 +99,7 @@ def patches():
             text = patch.read_text()
             head, _, _ = text.partition("\n---\n")
             subject = re.search(r"^Subject: .+$", head, re.MULTILINE)
-            if not all(re.search(rf"^{field}: ", head, re.MULTILINE) for field in ("From", "Date", "Subject")) or not subject:
+            if not subject or not all(re.search(rf"^{field}: ", head, re.MULTILINE) for field in ("From", "Date")):
                 findings += fail("patches", patch, 0, "missing From, Date or Subject header: create it with git format-patch")
             elif not head[subject.end():].strip():
                 findings += fail("patches", patch, 0, "empty message: say what is wrong upstream and why this is the fix")
@@ -174,7 +175,7 @@ def baseline():
     scan(data, "$")
     if not fields(data, {"settings", "layers"}, "$"):
         return findings
-    layers = data.get("layers") if isinstance(data, dict) else None
+    layers = data.get("layers")
     if not isinstance(layers, list) or not layers:
         reject("$.layers", "Baseline needs an ordered nonempty list of layers")
         return findings
@@ -182,7 +183,7 @@ def baseline():
         where = f"$.layers[{index}]"
         if not fields(layer, {"name", "output", "inputs", "settings", "steps", "control"}, where):
             continue
-        steps = layer.get("steps") if isinstance(layer, dict) else None
+        steps = layer.get("steps")
         if not isinstance(steps, list) or not steps:
             reject(where, "layer needs a nonempty list of steps")
             continue

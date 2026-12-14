@@ -519,8 +519,9 @@ class MacDevice:
     def start(self):
         self.process, log, base = self.mac.start(self.binary, self.environment, self.log)
         log.close()
-        self.target = urllib.parse.urlparse(base).netloc
-        self.environment["ESP386_PORT"] = str(urllib.parse.urlparse(base).port)
+        address = urllib.parse.urlparse(base)
+        self.target = address.netloc
+        self.environment["ESP386_PORT"] = str(address.port)
 
     def rebooted(self):
         try:
@@ -598,10 +599,12 @@ def frame_observation(conditions, path, names):
     width, height, pixels = ppm(path)
     text_path = Path(str(path) + ".txt")
     observed = {"text": text_path.read_text(errors="replace") if text_path.exists() else "", "spots": {}}
+    rows = frame_rows(width, height, pixels)
     sizes = {}
     for name in names:
         size = tuple(conditions.all[name].get("picture", SMALLEST_PICTURE))
-        sizes[name] = size
+        if conditions.all[name].get("picture") and size not in sizes:
+            sizes[size] = frame_size(rows, size)
         left, top = (width - size[0]) // 2, (height - size[1]) // 2
         means = []
         for x, y, w, h in conditions.rectangles(name):
@@ -616,7 +619,7 @@ def frame_observation(conditions, path, names):
     return observed, sizes
 
 
-def table(arguments):
+def table(arguments, by_frame=None):
     data = load_data()
     conditions = Conditions(data)
     build = arguments.build
@@ -633,9 +636,11 @@ def table(arguments):
         if frame in missing:
             continue
         observed, sizes = frame_observation(conditions, build / frame, conditions.all)
+        start = len(findings)
         matched = []
         for name in conditions.all:
-            observed["size"] = sizes[name] if (conditions.all[name].get("picture") and frame_size(build / frame, sizes[name])) else None
+            size = tuple(conditions.all[name].get("picture", ()))
+            observed["size"] = size if sizes.get(size) else None
             results = [result for result in conditions.check(name, observed) if not result[0].startswith("status")]
             if passed(results):
                 matched.append(name)
@@ -645,14 +650,19 @@ def table(arguments):
         for name in matched:
             if name not in owners:
                 findings.append(f"FAIL condition {name} wrongly matches {frame} of {', '.join(owners) or 'no condition'}")
+        if by_frame is not None:
+            by_frame[frame] = findings[start:]
         rows.append(f"{frame:40} {', '.join(owners) or '-':30} matched: {', '.join(matched) or '-'}")
     return rows, findings, missing
 
 
-def frame_size(path, size):
-    width, height, pixels = ppm(path)
+def frame_rows(width, height, pixels):
+    return [pixels[y * width * 3:(y + 1) * width * 3] for y in range(height)]
+
+
+def frame_size(rows, size):
+    width, height = len(rows[0]) // 3, len(rows)
     left, top = (width - size[0]) // 2, (height - size[1]) // 2
-    rows = [pixels[y * width * 3:(y + 1) * width * 3] for y in range(height)]
     outside_rows = rows[:top] + rows[top + size[1]:]
     if any(row.strip(b"\0") for row in outside_rows):
         return False
@@ -691,21 +701,26 @@ def check(arguments):
     findings = []
     if recorded.get("device-conditions.json") != sha256(DATA):
         findings.append("FAIL device-conditions.json changed since its table was proven: run device-suite.py record")
-    for frame in sorted(set(users) | set(data.get("other_frames", []))):
+    frames = set(users) | set(data.get("other_frames", []))
+    by_frame = None
+    for frame in sorted(frames):
         if frame not in recorded:
             findings.append(f"FAIL {frame} has no proven hash in device-probes.sha256: run device-suite.py record")
         elif frame in current and current[frame] != recorded[frame]:
             path = arguments.build / frame
             names = ", ".join(users.get(frame, ["(no condition, other frame)"]))
             if path.exists() and sha256(path) == current[frame]:
-                _, findings_now, _ = table(arguments)
-                hits = [finding for finding in findings_now if frame in finding]
+                if by_frame is None:
+                    by_frame = {}
+                    table(arguments, by_frame)
+                hits = by_frame.get(frame, [])
                 findings += hits or [f"FAIL pin of {frame} changed and {names} still hold on it: run device-suite.py record"]
             else:
                 findings.append(f"FAIL pin of {frame} changed, the probe set of {names} is unproven on it: run its Gate, then device-suite.py record")
     for finding in findings:
         print(finding)
-    print(f"device probes: {len(recorded) - 1} frames tied to their pins, {len(findings)} findings")
+    verified = sum(frame in current and current[frame] == recorded.get(frame) for frame in frames)
+    print(f"device probes: {verified} of {len(frames)} frames tied to their pins, {len(findings)} findings")
     return 1 if findings else 0
 
 
@@ -782,7 +797,7 @@ def propose(arguments):
     mine = [crop(frame) for frame in own["frames"]]
     others = sorted({frame for name, condition in data["conditions"].items() if condition.get("picture") == picture
                      for frame in condition.get("frames", []) if frame not in own["frames"]}
-                    | {frame for frame in data.get("other_frames", []) if frame_size(arguments.build / frame, picture)})
+                    | {frame for frame in data.get("other_frames", []) if frame_size(frame_rows(*ppm(arguments.build / frame)), picture)})
     other_pixels = [crop(frame) for frame in others]
     avoid = [tuple(int(value) for value in box.split(",")) for box in arguments.avoid]
     margin = conditions.size // 2 + arguments.margin

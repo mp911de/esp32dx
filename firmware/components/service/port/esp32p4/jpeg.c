@@ -5,7 +5,7 @@
 #include "internal.h"
 #include "psram.h"
 
-enum { QUALITY = 80, TIMEOUT_MS = 100 };
+enum { QUALITY = 95, TIMEOUT_MS = 100 };
 
 static jpeg_encoder_handle_t encoder;
 static size_t last_length;
@@ -27,7 +27,7 @@ ServiceJpeg service_port_jpeg(const uint16_t* rgb565, int width, int height,
 	const jpeg_encode_cfg_t picture = {.height = (uint32_t)height,
 									   .width = (uint32_t)width,
 									   .src_type = JPEG_ENCODE_IN_FORMAT_RGB565,
-									   .sub_sample = JPEG_DOWN_SAMPLING_YUV420,
+									   .sub_sample = JPEG_DOWN_SAMPLING_YUV444,
 									   .image_quality = QUALITY};
 	const jpeg_encode_memory_alloc_cfg_t output_memory = {
 		.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER};

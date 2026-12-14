@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 enum { MEMORY = 1048576, VGA_ADDRESS = 0xC0000 };
 

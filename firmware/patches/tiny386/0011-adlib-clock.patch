@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 13:00:00 +0100
+Subject: [PATCH] adlib: deliver YM3812 overflow on the virtual clock
+
+A status read immediately after start already reports overflow. The
+port handler forces both timers to expire and discards their periods.
+Run OPLTimerOver at the counter deadline so the existing FM core also
+reloads the timer. Its counters use four and sixteen ticks per unit,
+respectively, giving the nominal 80 and 320 us of YM3812 page 5.
+
+Probe FFh on registers 02h and 03h and observe the first status change.
+The 100-read sound check also needs ISA port timing at higher clocks.
+
+Gate: check-sound.sh
+---
+diff --git a/adlib.c b/adlib.c
+index 661d40d..3984c76 100644
+--- a/adlib.c
++++ b/adlib.c
+@@ -28,24 +28,6 @@
+ #include <stdlib.h>
+ #include "adlib.h"
+ 
+-#define MIN(a, b) ((a) < (b) ? (a) : (b))
+-
+-//#define DEBUG
+-
+-#define ADLIB_KILL_TIMERS 1
+-
+-#define ADLIB_DESC "Yamaha YM3812 (OPL2)"
+-
+-#ifdef DEBUG
+-#include "qemu/timer.h"
+-#endif
+-
+-#ifdef DEBUG
+-#define ldebug(...) dolog (__VA_ARGS__)
+-#else
+-#define ldebug(...)
+-#endif
+-
+ #if defined(USE_FMOPL) || defined(USE_NUKED_OPL3)
+ #ifdef USE_FMOPL
+ #include "fmopl.h"
+@@ -60,31 +42,20 @@
+ struct AdlibState {
+     uint32_t freq;
+     uint32_t port;
+-    int ticking[2];
++    GuestTimer timers[2];
+     int enabled;
+     int active;
+-#ifdef DEBUG
+-    int64_t exp[2];
+-#endif
+-    void *voice;
+     FM_OPL *opl;
+ };
+ 
+-static void adlib_stop_opl_timer (AdlibState *s, size_t n)
++static void overflow1(void *opaque)
+ {
+-    OPLTimerOver (s->opl, n);
+-    s->ticking[n] = 0;
++    OPLTimerOver(opaque, 0);
+ }
+ 
+-static void adlib_kill_timers (AdlibState *s)
++static void overflow2(void *opaque)
+ {
+-    size_t i;
+-
+-    for (i = 0; i < 2; ++i) {
+-        if (s->ticking[i]) {
+-            adlib_stop_opl_timer (s, i);
+-        }
+-    }
++    OPLTimerOver(opaque, 1);
+ }
+ 
+ void adlib_write(void *opaque, uint32_t nport, uint32_t val)
+@@ -93,10 +64,6 @@ void adlib_write(void *opaque, uint32_t nport, uint32_t val)
+     int a = nport & 3;
+ 
+     s->active = 1;
+-//    AUD_set_active_out (s->voice, 1);
+-
+-    adlib_kill_timers (s);
+-
+     OPLWrite (s->opl, a, val);
+ }
+ 
+@@ -105,32 +72,23 @@ uint32_t adlib_read(void *opaque, uint32_t nport)
+     AdlibState *s = opaque;
+     int a = nport & 3;
+ 
+-    adlib_kill_timers (s);
+     return OPLRead (s->opl, a);
+ }
+ 
+ static void timer_handler (void *opaque, int c, FLOAT interval_Sec)
+ {
+     AdlibState *s = opaque;
+-    unsigned n = c & 1;
+-#ifdef DEBUG
+-    double interval;
+-    int64_t exp;
+-#endif
+-
+-    if (interval_Sec == 0.0) {
+-        s->ticking[n] = 0;
++    GuestTimer *timer = &s->timers[c];
++    if (interval_Sec == 0) {
++        timer_del(timer);
+         return;
+     }
+-
+-    s->ticking[n] = 1;
+-#ifdef DEBUG
+-    interval = NANOSECONDS_PER_SECOND * interval_Sec;
+-    exp = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + interval;
+-    s->exp[n] = exp;
++#ifdef USE_FMOPL
++    uint64_t ns = s->opl->T[c] * 20000;
++#else
++    uint64_t ns = interval_Sec * 1000000000;
+ #endif
+-
+-//    AUD_init_time_stamp_out (s->voice, &s->ats);
++    timer_mod(timer, clock_now(timer->clock) + ns);
+ }
+ 
+ void adlib_callback (void *opaque, uint8_t *stream, int free)
+@@ -148,6 +106,8 @@ void adlib_callback (void *opaque, uint8_t *stream, int free)
+ void adlib_free(AdlibState *s)
+ {
+     if (s->opl) {
++        timer_del(&s->timers[0]);
++        timer_del(&s->timers[1]);
+         OPLDestroy (s->opl);
+         s->opl = NULL;
+     }
+@@ -157,7 +117,7 @@ void adlib_free(AdlibState *s)
+     free(s);
+ }
+ 
+-AdlibState *adlib_new()
++AdlibState *adlib_new(GuestClock *clock)
+ {
+     AdlibState *s = malloc(sizeof(AdlibState));
+     memset(s, 0, sizeof(AdlibState));
+@@ -168,6 +128,8 @@ AdlibState *adlib_new()
+         return NULL;
+     }
+     else {
++        timer_init(&s->timers[0], clock, overflow1, s->opl);
++        timer_init(&s->timers[1], clock, overflow2, s->opl);
+         OPLSetTimerHandler(s->opl, timer_handler, s);
+         s->enabled = 1;
+     }
+@@ -195,7 +157,7 @@ void adlib_free(AdlibState *s)
+ {
+ }
+ 
+-AdlibState *adlib_new()
++AdlibState *adlib_new(GuestClock *clock)
+ {
+     AdlibState *s = malloc(sizeof(AdlibState));
+     memset(s, 0, sizeof(AdlibState));
+diff --git a/adlib.h b/adlib.h
+index 598ea68..4c11ce4 100644
+--- a/adlib.h
++++ b/adlib.h
+@@ -2,12 +2,13 @@
+ #define ADLIB_H
+ 
+ #include <stdint.h>
++#include "guest-timer.h"
+ typedef struct AdlibState AdlibState;
+ 
+ void adlib_write(void *opaque, uint32_t nport, uint32_t val);
+ uint32_t adlib_read(void *opaque, uint32_t nport);
+ void adlib_callback (void *opaque, uint8_t *stream, int free);
+ void adlib_free(AdlibState *s);
+-AdlibState *adlib_new();
++AdlibState *adlib_new(GuestClock *clock);
+ 
+ #endif /* ADLIB_H */
+diff --git a/pc.c b/pc.c
+index 9aa7026..95af7ea 100644
+--- a/pc.c
++++ b/pc.c
+@@ -926,7 +926,7 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void *redraw_data,
+ 	pc->i8042 = i8042_init(&(pc->kbd), &(pc->mouse),
+ 			       1, 12, pc->pic, set_irq,
+ 			       pc, pc_reset_request);
+-	pc->adlib = adlib_new();
++	pc->adlib = adlib_new(clock);
+ 	pc->ne2000 = isa_ne2000_init(0x300, 9, pc->pic, set_irq);
+ 	pc->isa_dma = i8257_new(pc->phys_mem, pc->phys_mem_size,
+ 				0x00, 0x80, 0x480, 0);

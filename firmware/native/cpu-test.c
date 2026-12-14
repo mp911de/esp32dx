@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 enum {
 	CODE = 0x08,

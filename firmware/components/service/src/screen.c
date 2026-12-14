@@ -9,6 +9,7 @@
 #include "internal.h"
 #include "priority.h"
 #include "psram.h"
+#include "task-stacks.h"
 
 _Static_assert(SERVICE_SCREEN_PSRAM_BYTES(1, 1) ==
 					   2 * SERVICE_SCREEN_PICTURE_BYTES(1, 1) +
@@ -19,12 +20,7 @@ _Static_assert(SERVICE_SCREEN_PSRAM_BYTES(1, 1) ==
 			   "header, one JPEG of raw size with its encoder header and "
 			   "cache-line rounding");
 
-enum {
-	STREAM_INTERVAL_MS = 66,
-	TAKE_WAIT_MS = 100,
-	TEXT = SERVICE_TEXT_BYTES,
-	SPOTS = 16
-};
+enum { STREAM_INTERVAL_MS = 100, TAKE_WAIT_MS = 100, SPOTS = 16 };
 
 typedef struct {
 	uint16_t* rgb565;
@@ -46,7 +42,7 @@ static Latest latest;
 static atomic_size_t held;
 static bool refused;
 
-static void forget(void) {
+static void free_rgb_buffer(void) {
 	psram_give(PSRAM_DESKTOP, desktop.rgb565);
 	desktop = (Desktop){0};
 	atomic_store(&held, 0);
@@ -60,19 +56,18 @@ static void drop_latest(void) {
 static void close_when_unwatched(void) {
 	if (latest.senders == 0 && !service_clients_any(&clients)) {
 		drop_latest();
-		forget();
+		free_rgb_buffer();
 		refused = false;
 	}
 }
 
-static size_t room(void) { return psram_room(PSRAM_DESKTOP); }
-
 static bool refuse(const char* sentence, int width, int height, size_t bytes) {
 	if (!refused) {
-		service_console_printf(sentence, width, height, bytes, room());
+		service_console_printf(sentence, width, height, bytes,
+							   psram_room(PSRAM_DESKTOP));
 	}
 	refused = true;
-	forget();
+	free_rgb_buffer();
 	return false;
 }
 
@@ -93,13 +88,13 @@ static void convert(const ServiceFrame* frame) {
 	}
 }
 
-static bool fits(const ServiceFrame* frame) {
+static bool ensure_rgb_buffer(const ServiceFrame* frame) {
 	const size_t bytes =
 		SERVICE_SCREEN_PICTURE_BYTES(frame->width, frame->height);
 	if (bytes == desktop.bytes) {
 		return true;
 	}
-	forget();
+	free_rgb_buffer();
 	desktop.rgb565 = psram_take(PSRAM_DESKTOP, bytes);
 	if (desktop.rgb565 == NULL) {
 		return refuse(
@@ -122,12 +117,12 @@ static bool acquire(ServiceFrame* frame) {
 	return true;
 }
 
-static bool take(void) {
+static bool capture_frame(void) {
 	ServiceFrame frame;
 	if (!acquire(&frame)) {
 		return false;
 	}
-	const bool taken = fits(&frame);
+	const bool taken = ensure_rgb_buffer(&frame);
 	if (taken) {
 		convert(&frame);
 		desktop.width = frame.width;
@@ -161,12 +156,13 @@ static bool encode(void) {
 	}
 }
 
-static bool lend(bool share_while_sent, const uint8_t** jpeg, size_t* length) {
+static bool acquire_jpeg(bool share_while_sent, const uint8_t** jpeg,
+						 size_t* length) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	bool lent = share_while_sent;
 	if (latest.senders == 0) {
 		drop_latest();
-		lent = take() && encode();
+		lent = capture_frame() && encode();
 	}
 	if (lent) {
 		latest.senders++;
@@ -179,7 +175,7 @@ static bool lend(bool share_while_sent, const uint8_t** jpeg, size_t* length) {
 	return lent;
 }
 
-static void give_back(void) {
+static void release_jpeg(void) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	latest.senders--;
 	close_when_unwatched();
@@ -191,7 +187,7 @@ size_t service_screen_bytes(void) { return atomic_load(&held); }
 static esp_err_t capture(httpd_req_t* request) {
 	const uint8_t* jpeg = NULL;
 	size_t length = 0;
-	if (!lend(true, &jpeg, &length)) {
+	if (!acquire_jpeg(true, &jpeg, &length)) {
 		return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
 								   "The screen could not be encoded");
 	}
@@ -199,31 +195,35 @@ static esp_err_t capture(httpd_req_t* request) {
 	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
 	const esp_err_t result =
 		httpd_resp_send(request, (const char*)jpeg, (ssize_t)length);
-	give_back();
+	release_jpeg();
 	return result;
 }
 
+typedef struct {
+	httpd_req_t* request;
+	bool started;
+} TextReply;
+
+static bool send_text(void* context, const char* data, size_t length) {
+	TextReply* reply = context;
+	reply->started = true;
+	return httpd_resp_send_chunk(reply->request, data, (ssize_t)length) ==
+		   ESP_OK;
+}
+
 static esp_err_t text(httpd_req_t* request) {
-	char* screen = psram_take(PSRAM_TEXT, TEXT);
-	if (screen == NULL) {
-		return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
-								   "The screen text could not be read");
-	}
-	size_t length = 0;
-	if (!service_system->text(service_system->context, screen, TEXT, &length)) {
-		psram_give(PSRAM_TEXT, screen);
-		httpd_resp_set_status(request, "503 Service Unavailable");
-		return httpd_resp_send(
-			request,
-			"The screen text could not be read: a reader holds the picture "
-			"longer than the Guest waits.",
-			HTTPD_RESP_USE_STRLEN);
-	}
+	TextReply reply = {.request = request};
 	httpd_resp_set_type(request, "text/plain; charset=utf-8");
 	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-	const esp_err_t result = httpd_resp_send(request, screen, (ssize_t)length);
-	psram_give(PSRAM_TEXT, screen);
-	return result;
+	if (!service_system->text(service_system->context, send_text, &reply)) {
+		if (reply.started) {
+			return ESP_FAIL;
+		}
+		httpd_resp_set_status(request, "503 Service Unavailable");
+		return httpd_resp_send(request, "The screen text could not be read.",
+							   HTTPD_RESP_USE_STRLEN);
+	}
+	return httpd_resp_send_chunk(request, NULL, 0);
 }
 
 static size_t parse_spots(const char* text, int (*spots)[4]) {
@@ -305,7 +305,7 @@ static esp_err_t probe(httpd_req_t* request) {
 	return service_reply_json(request, json);
 }
 
-static void pump(void* unused) {
+static void stream_screen(void* unused) {
 	(void)unused;
 	for (;;) {
 		vTaskDelay(pdMS_TO_TICKS(STREAM_INTERVAL_MS));
@@ -319,9 +319,9 @@ static void pump(void* unused) {
 		}
 		const uint8_t* jpeg = NULL;
 		size_t length = 0;
-		if (lend(false, &jpeg, &length)) {
+		if (acquire_jpeg(false, &jpeg, &length)) {
 			service_clients_send(&clients, HTTPD_WS_TYPE_BINARY, jpeg, length);
-			give_back();
+			release_jpeg();
 		}
 	}
 }
@@ -331,19 +331,16 @@ static esp_err_t opened(httpd_req_t* request) {
 	return ESP_OK;
 }
 
-static esp_err_t stream(httpd_req_t* request) {
-	httpd_ws_frame_t frame = {0};
-	return httpd_ws_recv_frame(request, &frame, 0);
-}
-
 void service_screen_closed(int socket) {
 	service_clients_remove(&clients, socket);
 }
 
 esp_err_t service_screen_register(void) {
 	lock = xSemaphoreCreateMutex();
-	if (lock == NULL || xTaskCreate(pump, "service screen", 8192, NULL,
-									PRIORITY_SERVICE_SCREEN, NULL) != pdPASS) {
+	if (lock == NULL || xTaskCreatePinnedToCore(stream_screen, "service screen",
+												STACK_SERVICE_SCREEN, NULL,
+												PRIORITY_SERVICE_SCREEN, NULL,
+												CORE_DEVICES) != pdPASS) {
 		return ESP_ERR_NO_MEM;
 	}
 	esp_err_t result =
@@ -355,7 +352,7 @@ esp_err_t service_screen_register(void) {
 		result = service_register("/api/v1/screen/probe", HTTP_GET, probe);
 	}
 	if (result == ESP_OK) {
-		result = service_register_stream("/api/v1/screen", opened, stream);
+		result = service_register_stream("/api/v1/screen", opened, NULL);
 	}
 	return result;
 }

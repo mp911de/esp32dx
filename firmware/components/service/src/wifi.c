@@ -1,10 +1,12 @@
+#include "wifi.h"
+
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "internal.h"
 
-enum { NETWORKS = 16, ESCAPED = SERVICE_WIFI_SSID * 6, REPLY = 768 };
+enum { NETWORKS = 16, ESCAPED = WIFI_SSID * 6, REPLY = 768 };
 
 static const char* const STATES[] = {"absent", "setup", "joining", "joined",
 									 "failed"};
@@ -15,9 +17,9 @@ bool service_wifi_address(char* address, size_t capacity) {
 	if (!atomic_load(&started)) {
 		return false;
 	}
-	ServiceWifiStatus wifi = {0};
-	service_port_wifi_status(&wifi);
-	if (wifi.state != SERVICE_WIFI_JOINED || wifi.address[0] == '\0') {
+	WifiStatus wifi = {0};
+	wifi_status(&wifi);
+	if (wifi.state != WIFI_JOINED || wifi.address[0] == '\0') {
 		return false;
 	}
 	(void)snprintf(address, capacity, "%s", wifi.address);
@@ -25,8 +27,8 @@ bool service_wifi_address(char* address, size_t capacity) {
 }
 
 static esp_err_t status(httpd_req_t* request) {
-	ServiceWifiStatus wifi = {0};
-	service_port_wifi_status(&wifi);
+	WifiStatus wifi = {0};
+	wifi_status(&wifi);
 	char ssid[ESCAPED];
 	char setup[ESCAPED];
 	char error[ESCAPED];
@@ -43,8 +45,8 @@ static esp_err_t status(httpd_req_t* request) {
 }
 
 static esp_err_t networks(httpd_req_t* request) {
-	static ServiceWifiNetwork found[NETWORKS];
-	const size_t count = service_port_wifi_scan(found, NETWORKS);
+	static WifiNetwork found[NETWORKS];
+	const size_t count = wifi_scan(found, NETWORKS);
 	httpd_resp_set_type(request, "application/json");
 	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
 	esp_err_t result = httpd_resp_sendstr_chunk(request, "{\"networks\":[");
@@ -65,10 +67,10 @@ static esp_err_t networks(httpd_req_t* request) {
 }
 
 static esp_err_t join(httpd_req_t* request) {
-	char ssid[SERVICE_WIFI_SSID * 3];
-	char password[SERVICE_WIFI_PASSWORD] = {0};
+	char ssid[WIFI_SSID * 3];
+	char password[WIFI_PASSWORD] = {0};
 	if (!service_query_text(request, "ssid", ssid, sizeof(ssid)) ||
-		ssid[0] == '\0' || strlen(ssid) >= SERVICE_WIFI_SSID) {
+		ssid[0] == '\0' || strlen(ssid) >= WIFI_SSID) {
 		return httpd_resp_send_err(
 			request, HTTPD_400_BAD_REQUEST,
 			"Name the network with ssid=NAME, percent-encoded, 1 to 32 bytes.");
@@ -87,7 +89,7 @@ static esp_err_t join(httpd_req_t* request) {
 		}
 		received += (size_t)count;
 	}
-	const bool accepted = service_port_wifi_join(ssid, password);
+	const bool accepted = wifi_join(ssid, password);
 	memset(password, 0, sizeof(password));
 	if (!accepted) {
 		return httpd_resp_send_err(
@@ -98,14 +100,15 @@ static esp_err_t join(httpd_req_t* request) {
 }
 
 static esp_err_t forget(httpd_req_t* request) {
-	service_port_wifi_forget();
+	wifi_forget();
 	return service_reply_json(request, "{\"ok\":true}");
 }
 
-static esp_err_t missing(httpd_req_t* request, httpd_err_code_t code) {
+static esp_err_t redirect_to_setup_portal(httpd_req_t* request,
+										  httpd_err_code_t code) {
 	char portal[32];
-	if (!service_port_wifi_portal(httpd_req_to_sockfd(request), portal,
-								  sizeof(portal))) {
+	if (!wifi_setup_redirect_url(httpd_req_to_sockfd(request), portal,
+								 sizeof(portal))) {
 		return httpd_resp_send_err(request, code, NULL);
 	}
 	httpd_resp_set_status(request, "302 Found");
@@ -114,22 +117,20 @@ static esp_err_t missing(httpd_req_t* request, httpd_err_code_t code) {
 }
 
 esp_err_t service_wifi_register(void) {
-	esp_err_t result = service_register("/api/v1/wifi", HTTP_GET, status);
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/wifi/networks", HTTP_GET, networks);
-	}
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/wifi", HTTP_POST, join);
-	}
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/wifi", HTTP_DELETE, forget);
-	}
+	static const ServiceRoute routes[] = {
+		{"/api/v1/wifi", HTTP_GET, status},
+		{"/api/v1/wifi/networks", HTTP_GET, networks},
+		{"/api/v1/wifi", HTTP_POST, join},
+		{"/api/v1/wifi", HTTP_DELETE, forget},
+	};
+	esp_err_t result =
+		service_register_routes(routes, sizeof(routes) / sizeof(routes[0]));
 	if (result == ESP_OK) {
 		result = httpd_register_err_handler(service_server, HTTPD_404_NOT_FOUND,
-											missing);
+											redirect_to_setup_portal);
 	}
 	if (result == ESP_OK) {
-		service_port_wifi_start();
+		wifi_start();
 		atomic_store(&started, true);
 	}
 	return result;

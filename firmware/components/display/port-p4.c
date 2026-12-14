@@ -25,6 +25,7 @@
 #include "port-display.h"
 #include "priority.h"
 #include "psram.h"
+#include "task-stacks.h"
 
 enum { IDLE_MS = 16, CONVERT_TIMEOUT_MS = 100, PANEL_BACKLIGHT_DUTY = 15 };
 
@@ -55,7 +56,7 @@ static i2c_master_bus_handle_t i2c;
 static bool own_apll;
 static ppa_client_handle_t converter;
 static uint16_t* frames[DISPLAY_PORT_FRAMES];
-static Picture* source;
+static Framebuffer* source;
 static SemaphoreHandle_t frame_done;
 static SemaphoreHandle_t published;
 static SemaphoreHandle_t converted;
@@ -75,7 +76,7 @@ static bool IRAM_ATTR frame_complete(esp_lcd_panel_handle_t completed_panel,
 	return wake == pdTRUE;
 }
 
-static void picture_published(void* context) {
+static void framebuffer_published(void* context) {
 	(void)context;
 	xSemaphoreGive(published);
 }
@@ -231,7 +232,7 @@ static esp_err_t check_converter(void) {
 	return ESP_OK;
 }
 
-static esp_err_t render(const PictureView* view,
+static esp_err_t render(const FramebufferView* view,
 						const DisplayPlacement* placement, uint16_t* frame) {
 	const unsigned int left =
 		(unsigned int)((size_t)(view->pixels - source->canvas) % view->stride);
@@ -242,7 +243,9 @@ static esp_err_t render(const PictureView* view,
 static void run(void* context) {
 	(void)context;
 	unsigned int front = 0;
+#if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	uint32_t rendered = 0;
+#endif
 	uint32_t shown = 0;
 	uint32_t reusable = 0;
 	bool paused = false;
@@ -255,8 +258,8 @@ static void run(void* context) {
 					 mode->name);
 			paused = false;
 		}
-		PictureView view;
-		if (!picture_read_begin(source, &view)) {
+		FramebufferView view;
+		if (!framebuffer_read_begin(source, &view)) {
 			xSemaphoreTake(published, 1);
 			continue;
 		}
@@ -264,8 +267,10 @@ static void run(void* context) {
 		const DisplayStep step =
 			display_step(&view, shown, output, mode->rotation, &placement);
 		if (step == DISPLAY_KEEP) {
-			picture_read_end(source);
+			framebuffer_read_end(source);
+#if CONFIG_ESP386_DISPLAY_FPS
 			display_overlay_kept(frames[front], output, mode->rotation);
+#endif
 			xSemaphoreTake(published, pdMS_TO_TICKS(IDLE_MS));
 			continue;
 		}
@@ -273,13 +278,15 @@ static void run(void* context) {
 		while ((int32_t)(atomic_load(&dma_frames) - reusable) < 0) {
 			xSemaphoreTake(frame_done, portMAX_DELAY);
 		}
-		int64_t started = esp_timer_get_time();
+#if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
+		const int64_t started = esp_timer_get_time();
+#endif
 		esp_err_t result = ESP_OK;
 		if (step == DISPLAY_RENDER) {
 			result = render(&view, &placement, frames[back]);
-			picture_read_end(source);
+			framebuffer_read_end(source);
 		} else {
-			picture_read_end(source);
+			framebuffer_read_end(source);
 			memset(frames[back], 0, frame_bytes);
 			result = esp_cache_msync(frames[back], frame_bytes,
 									 ESP_CACHE_MSYNC_FLAG_DIR_C2M);
@@ -297,9 +304,13 @@ static void run(void* context) {
 			ESP_LOGE(tag, "Render failed: %s", esp_err_to_name(result));
 			continue;
 		}
-		int64_t render_us = esp_timer_get_time() - started;
+#if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
+		const int64_t render_us = esp_timer_get_time() - started;
+#endif
+#if CONFIG_ESP386_DISPLAY_FPS
 		display_overlay_drawn(frames[back], output, mode->rotation,
 							  (uint32_t)render_us);
+#endif
 		result = esp_lcd_panel_draw_bitmap(panel, 0, 0, (int)output.width,
 										   (int)output.height, frames[back]);
 		if (result != ESP_OK) {
@@ -308,14 +319,15 @@ static void run(void* context) {
 		}
 		reusable = atomic_load(&dma_frames) + 2U;
 		front = back;
+#if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		rendered++;
 		if (rendered % 300U == 0) {
 			ESP_LOGI(tag,
 					 "Frames=%" PRIu32 " render=%" PRId64
 					 "us path=%s free PSRAM=%zu",
-					 rendered, render_us, display_path(step, &placement),
-					 psram_free());
+					 rendered, render_us, display_path(step), psram_free());
 		}
+#endif
 	}
 }
 
@@ -332,7 +344,7 @@ static void close_port(void) {
 	}
 	display_panel_close();
 	if (claimed_bytes) {
-		psram_release(PSRAM_HDMI, claimed_bytes);
+		psram_release(PSRAM_DISPLAY, claimed_bytes);
 		claimed_bytes = 0;
 	}
 	if (converter) {
@@ -361,7 +373,7 @@ static void close_port(void) {
 	}
 	if (published) {
 		if (source) {
-			picture_listen(source, NULL, NULL);
+			framebuffer_listen(source, NULL, NULL);
 		}
 		vSemaphoreDelete(published);
 		published = NULL;
@@ -373,25 +385,7 @@ static void close_port(void) {
 	source = NULL;
 }
 
-esp_err_t board_i2c_start(i2c_master_bus_handle_t* shared) {
-	static i2c_master_bus_handle_t bus;
-	if (bus == NULL) {
-		const i2c_master_bus_config_t config = {
-			.i2c_port = DISPLAY_I2C_PORT,
-			.sda_io_num = DISPLAY_I2C_SDA,
-			.scl_io_num = DISPLAY_I2C_SCL,
-			.clk_source = I2C_CLK_SRC_DEFAULT,
-			.glitch_ignore_cnt = 7,
-			.flags.enable_internal_pullup = true};
-		const esp_err_t result = i2c_new_master_bus(&config, &bus);
-		if (result != ESP_OK) {
-			return result;
-		}
-	}
-	*shared = bus;
-	return ESP_OK;
-}
-
+#if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 static void log_answers(const char* pins, i2c_master_bus_handle_t bus) {
 	char found[(0x78 - 0x08) * 5 + 1] = "";
 	size_t used = 0;
@@ -424,6 +418,7 @@ static void log_buses(void) {
 	log_answers("GPIO22/GPIO23", second);
 	(void)i2c_del_master_bus(second);
 }
+#endif
 
 static esp_err_t choose_output(void) {
 	bool connected = false;
@@ -462,21 +457,18 @@ static esp_err_t open_port(void) {
 	if (result != ESP_OK) {
 		return result;
 	}
+#if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	log_buses();
+#endif
 	result = choose_output();
 	if (result != ESP_OK) {
 		return result;
 	}
 	output = (DisplaySize){mode->width, mode->height};
 	frame_bytes = (size_t)mode->width * mode->height * sizeof(uint16_t);
-	ESP_LOGI(tag,
-			 "%s mode %ux%u h %u/%u/%u v %u/%u/%u clock=%" PRIu32
-			 "Hz refresh=%" PRIu32 "mHz lanes=%u lane=%uMbps need=%" PRIu32
-			 "Mbps rotation=%d",
-			 mode->name, mode->width, mode->height, mode->hfp, mode->hsync,
-			 mode->hbp, mode->vfp, mode->vsync, mode->vbp, mode->clock_hz,
-			 display_mode_millihertz(mode), mode->lanes, mode->lane_mbps,
-			 display_mode_lane_need_mbps(mode), (int)mode->rotation);
+	ESP_LOGD(tag, "%s timings h %u/%u/%u v %u/%u/%u rotation=%d", mode->name,
+			 mode->hfp, mode->hsync, mode->hbp, mode->vfp, mode->vsync,
+			 mode->vbp, (int)mode->rotation);
 	const esp_ldo_channel_config_t power = {.chan_id = DISPLAY_DSI_LDO_CHANNEL,
 											.voltage_mv = DISPLAY_DSI_LDO_MV};
 	result = step("DSI PHY power", esp_ldo_acquire_channel(&power, &phy_power));
@@ -510,14 +502,12 @@ static esp_err_t open_port(void) {
 	if (result != ESP_OK) {
 		return result;
 	}
-	ESP_LOGI(tag, "%s DSI bus up: %u lanes at %u Mbps", mode->name, mode->lanes,
-			 mode->lane_mbps);
 	const size_t bytes = (size_t)mode->frames * frame_bytes;
-	if (!psram_claim(PSRAM_HDMI, bytes)) {
+	if (!psram_claim(PSRAM_DISPLAY, bytes)) {
 		ESP_LOGE(tag,
 				 "%s off: its frames need %zu bytes of PSRAM and its budget "
 				 "beside the Guest has %zu left.",
-				 mode->name, bytes, psram_room(PSRAM_HDMI));
+				 mode->name, bytes, psram_room(PSRAM_DISPLAY));
 		return ESP_ERR_NO_MEM;
 	}
 	claimed_bytes = bytes;
@@ -557,14 +547,11 @@ static esp_err_t open_port(void) {
 	if (result != ESP_OK) {
 		return result;
 	}
-	if (mode->frames == 1) {
-		frames[1] = frames[0];
-	}
 	published = xSemaphoreCreateBinary();
 	if (!published) {
 		return ESP_ERR_NO_MEM;
 	}
-	picture_listen(source, picture_published, NULL);
+	framebuffer_listen(source, framebuffer_published, NULL);
 	frame_done = xSemaphoreCreateBinary();
 	if (!frame_done) {
 		return ESP_ERR_NO_MEM;
@@ -624,28 +611,27 @@ static esp_err_t open_port(void) {
 			return result;
 		}
 	}
-	if (xTaskCreatePinnedToCore(run, "display", 4096, NULL, PRIORITY_DISPLAY,
-								&display_task, CORE_DEVICES) != pdPASS) {
+	if (xTaskCreatePinnedToCore(run, "display", STACK_DISPLAY, NULL,
+								PRIORITY_DISPLAY, &display_task,
+								CORE_DEVICES) != pdPASS) {
 		return ESP_ERR_NO_MEM;
 	}
 	ESP_LOGI(tag,
-			 "%s %ux%u clock=%" PRIu32 "Hz lanes=%u refresh=%" PRIu32
+			 "%s %ux%u clock=%" PRIu32
+			 "Hz lanes=%u at %uMbps nominal refresh=%" PRIu32
 			 "mHz Guest<=30Hz frames=%zu bytes "
 			 "free PSRAM=%zu",
 			 mode->name, mode->width, mode->height, actual_clock, mode->lanes,
-			 display_mode_millihertz(mode), bytes, psram_free());
+			 mode->lane_mbps, display_mode_millihertz(mode), bytes,
+			 psram_free());
 	return ESP_OK;
 }
 
-const char* display_port_name(void) { return mode ? mode->name : "none"; }
-
-DisplaySize display_port_size(void) { return output; }
-
-esp_err_t display_port_start(Picture* picture) {
-	if (display_task || !picture) {
+static esp_err_t start_port(Framebuffer* framebuffer) {
+	if (display_task) {
 		return ESP_ERR_INVALID_STATE;
 	}
-	source = picture;
+	source = framebuffer;
 	esp_err_t result = open_port();
 	if (result != ESP_OK) {
 		ESP_LOGE(tag, "Display start failed: %s, free PSRAM=%zu",
@@ -653,4 +639,48 @@ esp_err_t display_port_start(Picture* picture) {
 		close_port();
 	}
 	return result;
+}
+
+static const DisplayStatus inactive = {
+	.message = "Display off: the Guest has not started."};
+static _Atomic(const DisplayStatus*) current_status = &inactive;
+
+const DisplayStatus* display_port_status(void) {
+	return atomic_load(&current_status);
+}
+
+static void describe_start(DisplayStatus* status, Framebuffer* framebuffer) {
+	if (framebuffer == NULL) {
+		(void)snprintf(status->message, sizeof(status->message),
+					   "Display off: there is no memory for the picture.");
+		return;
+	}
+	const size_t largest = psram_largest();
+	const esp_err_t result = start_port(framebuffer);
+	status->on = result == ESP_OK;
+	if (status->on) {
+		(void)snprintf(status->message, sizeof(status->message),
+					   "Display on: %s %ux%u, %zu bytes of PSRAM.", mode->name,
+					   output.width, output.height,
+					   (size_t)DISPLAY_PORT_PSRAM_BYTES);
+	} else if (result == ESP_ERR_NOT_FOUND) {
+		(void)snprintf(status->message, sizeof(status->message),
+					   "Display off: no monitor was connected at start.");
+	} else if (result == ESP_ERR_NO_MEM) {
+		(void)snprintf(
+			status->message, sizeof(status->message),
+			"Display off: the display frames need %zu bytes of PSRAM "
+			"and the largest free block had %zu.",
+			(size_t)DISPLAY_PORT_PSRAM_BYTES, largest);
+	} else {
+		(void)snprintf(status->message, sizeof(status->message),
+					   "Display off: %s.", esp_err_to_name(result));
+	}
+}
+
+bool display_port_start(Framebuffer* framebuffer) {
+	static DisplayStatus status;
+	describe_start(&status, framebuffer);
+	atomic_store(&current_status, &status);
+	return status.on;
 }

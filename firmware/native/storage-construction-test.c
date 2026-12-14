@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
 	require(fopen(missing, "rb") == NULL, "missing file exists");
 	uint32_t* pixels = calloc((size_t)WIDTH * HEIGHT, sizeof(*pixels));
 	require(pixels != NULL, "allocate framebuffer");
-	MachineConfig config = {.pc = {.mem_size = 4 * 1024 * 1024,
+	MachineConfig config = {.hardware = {.mem_size = 4 * 1024 * 1024,
 								   .vga_mem_size = 2 * 1024 * 1024,
 								   .width = WIDTH,
 								   .height = HEIGHT,
@@ -61,13 +61,13 @@ int main(int argc, char** argv) {
 	if (strcmp(argv[1], "disk") == 0) {
 		config.boot.disk = missing;
 	} else if (strcmp(argv[1], "floppy") == 0) {
-		config.pc.fdd[0] = missing;
+		config.hardware.floppy = missing;
 	} else if (strcmp(argv[1], "empty-floppy") == 0) {
-		config.pc.fdd[0] = empty;
+		config.hardware.floppy = empty;
 	} else if (strcmp(argv[1], "bios") == 0) {
-		config.pc.bios = missing;
+		config.hardware.bios = missing;
 	} else if (strcmp(argv[1], "empty-bios") == 0) {
-		config.pc.bios = empty;
+		config.hardware.bios = empty;
 	} else {
 		require(false, "unknown mode");
 	}

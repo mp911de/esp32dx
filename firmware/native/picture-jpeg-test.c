@@ -17,15 +17,13 @@ static void series(size_t raw, size_t last) {
 	require(capacity > IDF_HEADER_BYTES,
 			"the first output has no room for the encoder header");
 	size_t tries = 1;
-	size_t most = capacity;
 	for (size_t next = service_jpeg_next_capacity(raw, capacity); next != 0;
 		 next = service_jpeg_next_capacity(raw, capacity)) {
 		require(next > capacity, "a retry did not grow the output");
 		capacity = next;
-		most = capacity;
 		tries++;
 	}
-	require(most == raw + SERVICE_JPEG_HEADER_BYTES,
+	require(capacity == raw + SERVICE_JPEG_HEADER_BYTES,
 			"the last try is not a raw-sized payload plus the header");
 	require(tries <= 6, "growth needs more than six tries");
 }

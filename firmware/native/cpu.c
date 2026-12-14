@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 typedef struct {
 	FILE* text;
@@ -65,10 +65,11 @@ int main(int argc, char** argv) {
 		perror("CPU text buffering");
 		return 2;
 	}
-	char* memory = bigmalloc(16 * 1024 * 1024);
+	const int memory_size = 16 * 1024 * 1024;
+	char* memory = bigmalloc(memory_size);
 	load_rom(memory, argv[1], 0x100000, 1);
 	CPU_CB* callbacks = NULL;
-	CPUI386* cpu = cpui386_new(3, memory, 16 * 1024 * 1024, &callbacks);
+	CPUI386* cpu = cpui386_new(3, memory, memory_size, &callbacks);
 	callbacks->io = &monitor;
 	callbacks->io_read8 = read8;
 	callbacks->io_read16 = read16;

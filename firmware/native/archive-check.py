@@ -28,8 +28,8 @@ def report(ok, text):
     failures += 0 if ok else 1
 
 
-def run(*command, cwd=None):
-    return subprocess.run([str(part) for part in command], capture_output=True, text=True, errors="replace", cwd=cwd)
+def run(*command):
+    return subprocess.run([str(part) for part in command], capture_output=True, text=True, errors="replace")
 
 
 def fresh(path):
@@ -53,7 +53,7 @@ def wanted():
     folders = set(EMPTY_FOLDERS)
     for name in SOURCE:
         folders.update(parent.as_posix() for parent in Path(name).parents if parent.as_posix() != ".")
-    return dict(SOURCE), folders
+    return SOURCE, folders
 
 
 def same(root, text, ascii_only=False):
@@ -79,7 +79,6 @@ def make_source(work):
 
 def check_ours_read_by_others(tool, work, source):
     ours = work / "ours.zip"
-    ours.unlink(missing_ok=True)
     result = run(tool, "zip", source / "Games", ours)
     report(result.returncode == 0, f"zips a folder {result.stderr.strip()}")
     tested = run("/usr/bin/unzip", "-tq", ours)
@@ -95,7 +94,6 @@ def check_ours_read_by_others(tool, work, source):
     run("bsdtar", "-xf", ours, "-C", target)
     same(target, "bsdtar reads ours")
     single = work / "single.zip"
-    single.unlink(missing_ok=True)
     run(tool, "zip", source / "Games" / "readme.txt", single)
     listing = run("/usr/bin/unzip", "-Z1", single).stdout.split()
     report(listing == ["readme.txt"], f"zips a single file under its own name: {listing}")
@@ -116,7 +114,6 @@ def check_others_read_by_ours(tool, work, source):
         report(result.returncode == 0, f"unzips the archive of {name} {result.stderr.strip()}")
         same(target, f"ours reads {name}")
     archive = work / "ditto.zip"
-    archive.unlink(missing_ok=True)
     subprocess.run(["/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent",
                     str(source / "Games"), str(archive)], check=True)
     target = fresh(work / "from-ditto")
@@ -124,7 +121,6 @@ def check_others_read_by_ours(tool, work, source):
     report(result.returncode == 0, f"unzips the archive of ditto {result.stderr.strip()}")
     same(target, "ours reads ditto")
     archive = work / "bsdtar.zip"
-    archive.unlink(missing_ok=True)
     subprocess.run(["bsdtar", "--format", "zip", "-cf", str(archive), "-C", str(source), "Games"], check=True)
     target = fresh(work / "from-bsdtar")
     result = run(tool, "unzip", archive, target)
@@ -198,6 +194,31 @@ def peak(command):
     return result.returncode, memory
 
 
+def check_traversal(tool, work):
+    root = fresh(work / "deep")
+    folder = root
+    expected = {}
+    for level in range(120):
+        folder = folder / "d"
+        folder.mkdir()
+        sibling = folder / "file"
+        data = str(level).encode()
+        sibling.write_bytes(data)
+        expected[sibling.relative_to(work).as_posix()] = data
+    archive = work / "deep.zip"
+    result = run(tool, "zip", root, archive)
+    report(result.returncode == 0, f"zips 120 nested directories {result.stderr.strip()}")
+    if result.returncode == 0:
+        with zipfile.ZipFile(archive) as zipped:
+            files = {entry.filename: zipped.read(entry) for entry in zipped.infolist() if not entry.is_dir()}
+            report(files == expected, "restores parent paths across nested directories")
+    os.mkfifo(folder / "unsupported")
+    partial = work / "partial.zip"
+    result = run(tool, "zip", root, partial)
+    report(result.returncode == 1 and "neither a file nor a folder" in result.stderr and not partial.exists(),
+           "removes the partial archive after a deeply nested failure")
+
+
 def check_memory(tool, work):
     large = fresh(work / "large")
     with open(large / "disk.img", "wb") as image:
@@ -205,7 +226,6 @@ def check_memory(tool, work):
         for block in range(64):
             image.write(generator.randbytes(1 << 19) + bytes(1 << 19))
     archive = work / "large.zip"
-    archive.unlink(missing_ok=True)
     zipped, zip_memory = peak([tool, "zip", large / "disk.img", archive])
     target = fresh(work / "large-out")
     unzipped, unzip_memory = peak([tool, "unzip", archive, target])
@@ -226,6 +246,7 @@ def main():
     check_ours_read_by_others(tool, work, source)
     check_others_read_by_ours(tool, work, source)
     check_refusals(tool, work, source)
+    check_traversal(tool, work)
     check_memory(tool, work)
     return 1 if failures else 0
 

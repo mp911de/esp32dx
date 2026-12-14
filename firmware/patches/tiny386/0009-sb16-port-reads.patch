@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 10:30:00 +0100
+Subject: [PATCH] sb16: return hardware values for status and unused ports
+
+sb16: keep unused read status bits high
+
+A driver that compares the entire DSP read status gets 00h or 80h.
+sb16_dsp_read synthesizes only the ready flag and drives the other
+seven bits low. Creative Hardware Programming Guide, Read-Buffer
+Status, defines bit 7. Both DOSBox-X sblaster.cpp:3238-3241 and
+86Box snd_sb_dsp.c:2695-2700 leave the other bits high.
+
+Return FFh with data waiting and 7Fh when empty. The probe checks
+FFh after reset, consumes AAh, checks 7Fh, then reads FFh again
+before taking the two version bytes, 04h and 05h.
+
+sb16: return open bus on reads at 22Dh
+
+Windows Setup scans 22Dh twice. sb16_dsp_read invents a timer
+clear register there and returns 00h, making an unused port
+look driven. Creative Hardware Programming Guide, Table A-15,
+lists no such register. DOSBox-X sblaster.cpp:3284-3290 returns
+FFh for unhandled reads. 86Box snd_sb_dsp.c:2719 defaults to zero.
+
+Match the PC open bus value. The command probe reads FFh at 22Dh.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+index bbb511b..be0f822 100644
+--- a/sb16.c
++++ b/sb16.c
+@@ -809,13 +809,11 @@ uint32_t sb16_dsp_read(void *opaque, uint32_t nport)
+         retval = s->can_write ? 0 : 0x80;
+         break;
+ 
+-    case 0x0d:                  /* timer interrupt clear */
+-        /* dolog ("timer interrupt clear\n"); */
+-        retval = 0;
+-        break;
++    case 0x0d:
++        return 0xff;
+ 
+     case 0x0e:                  /* data available status | irq 8 ack */
+-        retval = (!s->out_data_len || s->highspeed) ? 0 : 0x80;
++        retval = (!s->out_data_len || s->highspeed) ? 0x7f : 0xff;
+         if (s->mixer_regs[0x82] & 1) {
+             ack = 1;
+             s->mixer_regs[0x82] &= ~1;

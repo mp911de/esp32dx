@@ -216,7 +216,10 @@ class Page:
         self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, **more)
 
     def step(self, name, value):
-        selector = json.dumps(value.split("=", 1)[0] if name in ("--expect", "--inside") else value)
+        target = value
+        if name in ("--select", "--expect", "--inside"):
+            target, value = value.split("=", 1)
+        selector = json.dumps(target)
         if name == "--wait":
             self.until(f"!!document.querySelector({selector})", f"Nothing matches {value}")
         elif name == "--click":
@@ -241,28 +244,27 @@ class Page:
             self.call("Input.dispatchKeyEvent", type="keyDown" if text else "rawKeyDown", code=value, key=value, **more)
             self.call("Input.dispatchKeyEvent", type="keyUp", code=value, key=value)
         elif name == "--select":
-            chosen = json.dumps(value.split("=", 1)[1])
-            selector = json.dumps(value.split("=", 1)[0])
+            chosen = json.dumps(value)
             self.until(
                 f"(() => {{ const e = document.querySelector({selector});"
                 f" if (!e || ![...e.options].some((o) => o.value === {chosen})) return false;"
                 f" e.value = {chosen}; e.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()",
-                f"{value.split('=', 1)[0]} never offered {chosen}")
+                f"{target} never offered {chosen}")
         elif name == "--text":
             self.call("Input.insertText", text=value)
         elif name == "--expect":
-            expected = json.dumps(value.split("=", 1)[1])
+            expected = json.dumps(value)
             self.until(f"(document.querySelector({selector})?.textContent ?? '').includes({expected})",
-                       f"{value.split('=', 1)[0]} never showed {expected}")
+                       f"{target} never showed {expected}")
         elif name == "--inside":
-            box = json.dumps(value.split("=", 1)[1])
+            box = json.dumps(value)
             self.until(
                 f"(() => {{ const b = document.querySelector({box})?.getBoundingClientRect();"
                 f" const all = [...document.querySelectorAll({selector})].filter((e) => e.getClientRects().length);"
                 " if (!b || !all.length) return false;"
                 " return all.every((e) => { const r = e.getBoundingClientRect();"
                 " return r.left >= b.left && r.right <= b.right; }); })()",
-                f"{value.split('=', 1)[0]} is not inside {value.split('=', 1)[1]}")
+                f"{target} is not inside {value}")
         elif name == "--screenshot":
             Path(value).write_bytes(base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"]))
             print(f"Screenshot: {Path(value).resolve()}")

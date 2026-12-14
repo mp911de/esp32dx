@@ -5,7 +5,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "machine.h"
-#include "pacing.h"
 
 _Noreturn void machine_core_abort(void);
 void pcmalloc_init(void* ptr, long len);
@@ -13,11 +12,10 @@ void pcmalloc_init(void* ptr, long len);
 uint64_t machine_clock_us(void) { return (uint64_t)esp_timer_get_time(); }
 
 void machine_clock_wait(uint64_t due_us) {
-	static MachinePacing pacing;
-	const uint64_t ticks = machine_pacing_wait(
-		&pacing, machine_clock_us(), due_us, 1000ULL * portTICK_PERIOD_MS);
-	if (ticks != 0) {
-		vTaskDelay((TickType_t)ticks);
+	const uint64_t now_us = machine_clock_us();
+	if (due_us >= now_us + 1000ULL * portTICK_PERIOD_MS) {
+		vTaskDelay(
+			(TickType_t)((due_us - now_us) / (1000ULL * portTICK_PERIOD_MS)));
 	}
 }
 

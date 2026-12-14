@@ -1,4 +1,6 @@
 #include "report.h"
+#include "cp437.h"
+#include "vga-text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,8 +14,8 @@ static void write_screen(FILE* file, const TextScreen* screen) {
 		}
 		if (length > 0) {
 			char line[COLUMNS * 3];
-			const size_t size = screen_utf8(screen->rows[y], (size_t)length,
-											line, sizeof(line));
+			const size_t size = cp437_to_utf8(screen->rows[y], (size_t)length,
+											  line, sizeof(line));
 			fprintf(file, "%.*s\n", (int)size, line);
 		}
 	}
@@ -24,7 +26,7 @@ void print_screen(const TextScreen* screen) {
 	write_screen(stdout, screen);
 }
 
-void print_frame(const PC* pc, const uint32_t* pixels) {
+CPUI386_State print_frame(const PC* pc, const uint32_t* pixels) {
 	CPUI386_State state;
 	cpui386_get_state(pc->cpu, &state);
 	printf("CPU at capture: CR0=%08X VM=%d\n", state.cr0,
@@ -46,19 +48,18 @@ void print_frame(const PC* pc, const uint32_t* pixels) {
 		printf("%s%06x", colour ? "," : "", colours[colour] & 0xffffff);
 	}
 	printf("\n");
+	return state;
 }
 
 int report_finish(const Options* options, PC* pc, uint32_t* pixels,
 				  TextScreen* screen, int matched, uint64_t elapsed,
 				  int virtual8086_seen, int paging_seen,
 				  int paged_virtual8086_seen, const SpeakerStats* speaker) {
-	CPUI386_State state;
-	cpui386_get_state(pc->cpu, &state);
 	if (options->run_for || !matched) {
 		capture_text(pc, pixels, screen);
 	}
 	print_screen(screen);
-	print_frame(pc, pixels);
+	const CPUI386_State state = print_frame(pc, pixels);
 	int result = save_screenshot(options->screenshot, pixels, screen);
 	if (result != 0) {
 		return result;
@@ -88,7 +89,6 @@ int report_finish(const Options* options, PC* pc, uint32_t* pixels,
 			return 2;
 		}
 	}
-	cpui386_get_state(pc->cpu, &state);
 	printf("Guest CPU: flags=%08X VM=%d VM_seen=%d\n", state.flags,
 		   (state.flags & 0x20000) != 0, virtual8086_seen);
 	printf("Guest paging: PG_seen=%d VM_PG_seen=%d\n", paging_seen,

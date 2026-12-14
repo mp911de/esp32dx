@@ -1,6 +1,6 @@
 #include <stdio.h>
 
-#include "exchange.h"
+#include "exchange-disc.h"
 
 int main(int argc, char** argv) {
 	if (argc != 3) {

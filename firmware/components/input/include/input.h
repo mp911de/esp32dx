@@ -70,16 +70,15 @@ typedef struct {
 
 extern const InputMouseLayout input_boot_mouse;
 
-void input_held_start(void);
-void input_held_key(unsigned source, InputKey* key, void* context, int code,
-					bool down);
+void input_key_state_init(void);
+void input_merge_key_event(unsigned source, InputKey* key, void* context,
+						   int code, bool down);
 
-int input_usage_code(uint8_t usage);
 void input_keyboard_start(InputKeyboard* keyboard, InputSink sink);
 void input_keyboard_protocol(InputKeyboard* keyboard, InputProtocol protocol);
 bool input_keyboard_report(InputKeyboard* keyboard, const uint8_t* report,
 						   size_t length, uint64_t now_us);
-void input_keyboard_poll(InputKeyboard* keyboard, uint64_t now_us);
+void input_keyboard_repeat(InputKeyboard* keyboard, uint64_t now_us);
 void input_keyboard_release(InputKeyboard* keyboard);
 uint8_t input_keyboard_leds(unsigned ps2_leds);
 

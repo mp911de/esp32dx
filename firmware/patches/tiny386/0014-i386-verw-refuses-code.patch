@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 12 Dec 2026 17:00:00 +0100
+Subject: [PATCH] i386: let VERW refuse a code segment
+
+VERW sets ZF for every code segment, because the code branch only
+rejects VERR on an execute-only segment. A code segment is never
+writable. Clear ZF for VERW on any code segment.
+
+Block 0x1C of test386 passes on the interpreter and the fast core.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+index 1d9314d..1f1b47a 100644
+--- a/i386.c
++++ b/i386.c
+@@ -4134,7 +4134,7 @@ static bool verrw_helper(CPUI386 *cpu, int sel, int wr, int *zf)
+ 		}
+ 	} else {
+ 		/* code */
+-		if (!wr && ((w2 >> 9) & 0x1) == 0) {
++		if (wr || ((w2 >> 9) & 0x1) == 0) {
+ 			*zf = 0;
+ 			return true;
+ 		}

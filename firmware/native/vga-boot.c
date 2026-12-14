@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 static void redraw(void* context, int x, int y, int width, int height) {
 	(void)context;
@@ -30,9 +30,9 @@ int main(int argc, char** argv) {
 		(strcmp(argv[4], "device") && strcmp(argv[4], "headless"))) {
 		return 2;
 	}
-	MachineConfig config = {.pc = {.bios = argv[1],
+	MachineConfig config = {.hardware = {.bios = argv[1],
 								   .vga_bios = argv[2],
-								   .fdd = {argv[3], NULL},
+								   .floppy = argv[3],
 								   .mem_size = 16 * 1024 * 1024,
 								   .vga_mem_size = 2 * 1024 * 1024,
 								   .width = 720,

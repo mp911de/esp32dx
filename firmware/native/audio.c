@@ -76,7 +76,7 @@ static int pull(Audio* audio, Machine* machine, unsigned int count) {
 }
 
 int audio_step(Audio* audio, Machine* machine, uint64_t elapsed) {
-	while (machine_sound_due(&audio->produced, elapsed)) {
+	while (machine_claim_audio_block(&audio->produced, elapsed)) {
 		if (pull(audio, machine, MACHINE_SOUND_FRAMES)) {
 			return 2;
 		}

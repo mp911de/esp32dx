@@ -389,12 +389,12 @@ async function status() {
 		const reply = await fetch("/api/v1/status");
 		const state = await reply.json();
 		const minutes = Math.floor(state.uptime_ms / 60000);
-		const name = state.system.name === "dummy" ? "Dummy system" : "Guest";
+		const name = ({ diagnostics: "Diagnostics", recovery: "Recovery" })[state.system.name] ?? "Guest";
 		for (const [id, value] of [["preboot", "checked"], ["countdown", "value"]]) {
 			const field = $(id);
 			field.disabled = !(id in state.system);
 			if (!field.disabled && document.activeElement !== field) {
-				field[value] = id === "preboot" ? state.system.preboot : state.system.countdown;
+				field[value] = state.system[id];
 			}
 		}
 		$("status-text").textContent = `${name}, up ${minutes < 1 ? "under a minute" : `${minutes} min`}`;

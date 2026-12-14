@@ -1,4 +1,4 @@
-#include "ethernet.h"
+#include "bridge.h"
 
 #include <assert.h>
 #include <pthread.h>
@@ -15,7 +15,7 @@ static const uint8_t guest_mac[6] = {0x26, 0x6f, 0x28, 0, 0, 1};
 
 typedef struct {
 	GuestNetPcap capture;
-	EthernetPacket packets[32];
+	BridgePacket packets[32];
 	unsigned count;
 } Station;
 
@@ -30,7 +30,7 @@ static int station_receive(void* context, const uint8_t* frame, size_t size,
 						   uint64_t time_us) {
 	Station* station = context;
 	assert(station->count < 32);
-	EthernetPacket* packet = &station->packets[station->count++];
+	BridgePacket* packet = &station->packets[station->count++];
 	memcpy(packet->bytes, frame, size);
 	packet->size = size;
 	packet->time_us = time_us;
@@ -50,15 +50,15 @@ static void make_frame(uint8_t* frame, const uint8_t destination[6],
 static void assert_packet(const Station* station, unsigned index,
 						  const uint8_t* frame, size_t size, uint64_t time_us) {
 	assert(index < station->count);
-	const EthernetPacket* packet = &station->packets[index];
+	const BridgePacket* packet = &station->packets[index];
 	assert(packet->size == size);
 	assert(packet->time_us == time_us);
 	assert(memcmp(packet->bytes, frame, size) == 0);
 }
 
 static void routing(const char* directory) {
-	Ethernet ethernet;
-	ethernet_init(&ethernet, base);
+	Bridge ethernet;
+	bridge_init(&ethernet, base);
 	Station wire = {0}, device = {0}, guest = {0}, output = {0};
 	open_station(&wire, directory, "routing-wire-input");
 	open_station(&device, directory, "routing-device");
@@ -69,51 +69,51 @@ static void routing(const char* directory) {
 		unsigned routes;
 		size_t size;
 	} cases[] = {
-		{{0x24, 0x6f, 0x28, 0, 0, 1}, ETHERNET_DEVICE, 60},
-		{{0x26, 0x6f, 0x28, 0, 0, 1}, ETHERNET_GUEST, 60},
-		{{255, 255, 255, 255, 255, 255}, ETHERNET_DEVICE | ETHERNET_GUEST, 60},
-		{{1, 0, 0x5e, 0, 0, 1}, ETHERNET_DEVICE | ETHERNET_GUEST, 60},
-		{{0x33, 0x33, 0, 0, 0, 1}, ETHERNET_DEVICE | ETHERNET_GUEST, 60},
+		{{0x24, 0x6f, 0x28, 0, 0, 1}, BRIDGE_DEVICE, 60},
+		{{0x26, 0x6f, 0x28, 0, 0, 1}, BRIDGE_GUEST, 60},
+		{{255, 255, 255, 255, 255, 255}, BRIDGE_DEVICE | BRIDGE_GUEST, 60},
+		{{1, 0, 0x5e, 0, 0, 1}, BRIDGE_DEVICE | BRIDGE_GUEST, 60},
+		{{0x33, 0x33, 0, 0, 0, 1}, BRIDGE_DEVICE | BRIDGE_GUEST, 60},
 		{{2, 0, 0, 0, 0, 9}, 0, 60},
-		{{0x26, 0x6f, 0x28, 0, 0, 1}, ETHERNET_GUEST, 14},
-		{{0x26, 0x6f, 0x28, 0, 0, 1}, ETHERNET_GUEST, GUESTNET_FRAME_MAX},
+		{{0x26, 0x6f, 0x28, 0, 0, 1}, BRIDGE_GUEST, 14},
+		{{0x26, 0x6f, 0x28, 0, 0, 1}, BRIDGE_GUEST, BRIDGE_FRAME_MAX},
 	};
 	for (unsigned index = 0; index < sizeof(cases) / sizeof(cases[0]);
 		 index++) {
-		uint8_t frame[GUESTNET_FRAME_MAX];
+		uint8_t frame[BRIDGE_FRAME_MAX];
 		make_frame(frame, cases[index].destination, cases[index].size,
 				   (uint8_t)(index + 1));
 		uint64_t time = 1000U * (index + 1);
 		assert(guestnet_pcap_write(&wire.capture, frame, cases[index].size,
 								   time) == 0);
 		unsigned routes =
-			ethernet_wire_receive(&ethernet, frame, cases[index].size, time);
+			bridge_wire_receive(&ethernet, frame, cases[index].size, time);
 		assert(routes == cases[index].routes);
 		unsigned device_before = device.count;
 		unsigned guest_before = guest.count;
-		if (routes & ETHERNET_DEVICE) {
+		if (routes & BRIDGE_DEVICE) {
 			assert(station_receive(&device, frame, cases[index].size, time) ==
 				   0);
 		}
 		assert(guest.count == guest_before);
-		assert(ethernet_guest_step(&ethernet, station_receive, &guest) ==
-			   ((routes & ETHERNET_GUEST) != 0));
-		if (routes & ETHERNET_GUEST) {
+		assert(bridge_deliver_to_guest(&ethernet, station_receive, &guest) ==
+			   ((routes & BRIDGE_GUEST) != 0));
+		if (routes & BRIDGE_GUEST) {
 			assert_packet(&guest, guest_before, frame, cases[index].size, time);
 		}
 		assert(device.count ==
-			   device_before + ((routes & ETHERNET_DEVICE) != 0));
-		assert(guest.count == guest_before + ((routes & ETHERNET_GUEST) != 0));
+			   device_before + ((routes & BRIDGE_DEVICE) != 0));
+		assert(guest.count == guest_before + ((routes & BRIDGE_GUEST) != 0));
 	}
 	assert(device.count == 4 && guest.count == 6);
-	uint8_t frame[GUESTNET_FRAME_MAX + 1];
+	uint8_t frame[BRIDGE_FRAME_MAX + 1];
 	make_frame(frame, guest_mac, sizeof(frame), 9);
-	assert(ethernet_wire_receive(&ethernet, NULL, 60, 9000) == 0);
-	assert(ethernet_wire_receive(&ethernet, frame, 13, 9000) == 0);
-	assert(ethernet_wire_receive(&ethernet, frame, sizeof(frame), 9000) == 0);
-	assert(ethernet_guest_send(&ethernet, NULL, 60, 9000) < 0);
-	assert(ethernet_guest_send(&ethernet, frame, 13, 9000) < 0);
-	assert(ethernet_guest_send(&ethernet, frame, sizeof(frame), 9000) < 0);
+	assert(bridge_wire_receive(&ethernet, NULL, 60, 9000) == 0);
+	assert(bridge_wire_receive(&ethernet, frame, 13, 9000) == 0);
+	assert(bridge_wire_receive(&ethernet, frame, sizeof(frame), 9000) == 0);
+	assert(bridge_guest_send(&ethernet, NULL, 60, 9000) < 0);
+	assert(bridge_guest_send(&ethernet, frame, 13, 9000) < 0);
+	assert(bridge_guest_send(&ethernet, frame, sizeof(frame), 9000) < 0);
 	assert(atomic_load(&ethernet.invalid) == 6);
 	assert(atomic_load(&ethernet.filtered) == 1);
 	for (unsigned index = 0; index < 3; index++) {
@@ -124,11 +124,11 @@ static void routing(const char* directory) {
 								: broadcast,
 				   60, (uint8_t)(index + 10));
 		memcpy(frame + 6, guest_mac, 6);
-		assert(ethernet_guest_send(&ethernet, frame, 60, 10000U + index) == 0);
+		assert(bridge_guest_send(&ethernet, frame, 60, 10000U + index) == 0);
 		assert(output.count == index);
-		assert(ethernet_wire_step(&ethernet, station_receive, &output) == 1);
+		assert(bridge_transmit_to_wire(&ethernet, station_receive, &output) == 1);
 		assert_packet(&output, index, frame, 60, 10000U + index);
-		assert(ethernet_guest_step(&ethernet, station_receive, &guest) == 0);
+		assert(bridge_deliver_to_guest(&ethernet, station_receive, &guest) == 0);
 		assert(device.count == 4 && guest.count == 6);
 	}
 	assert(guestnet_pcap_close(&wire.capture) == 0);
@@ -150,43 +150,43 @@ static int reject(void* context, const uint8_t* frame, size_t size,
 }
 
 static void load(const char* directory) {
-	Ethernet ethernet;
-	ethernet_init(&ethernet, base);
+	Bridge ethernet;
+	bridge_init(&ethernet, base);
 	Station guest = {0}, wire = {0};
 	open_station(&guest, directory, "load-guest");
 	open_station(&wire, directory, "load-wire");
 	uint8_t frame[60];
-	for (unsigned index = 0; index < ETHERNET_QUEUE + 3; index++) {
+	for (unsigned index = 0; index < BRIDGE_QUEUE + 3; index++) {
 		make_frame(frame, guest_mac, sizeof(frame), (uint8_t)index);
 		unsigned routes =
-			ethernet_wire_receive(&ethernet, frame, sizeof(frame), index);
-		assert(routes == (index < ETHERNET_QUEUE ? ETHERNET_GUEST : 0));
-		assert((ethernet_guest_send(&ethernet, frame, sizeof(frame), index) ==
-				0) == (index < ETHERNET_QUEUE));
+			bridge_wire_receive(&ethernet, frame, sizeof(frame), index);
+		assert(routes == (index < BRIDGE_QUEUE ? BRIDGE_GUEST : 0));
+		assert((bridge_guest_send(&ethernet, frame, sizeof(frame), index) ==
+				0) == (index < BRIDGE_QUEUE));
 	}
 	const uint8_t broadcast[6] = {255, 255, 255, 255, 255, 255};
 	make_frame(frame, broadcast, sizeof(frame), 15);
-	assert(ethernet_wire_receive(&ethernet, frame, sizeof(frame), 15) ==
-		   ETHERNET_DEVICE);
+	assert(bridge_wire_receive(&ethernet, frame, sizeof(frame), 15) ==
+		   BRIDGE_DEVICE);
 	assert(atomic_load(&ethernet.receive.dropped) == 4);
 	assert(atomic_load(&ethernet.transmit.dropped) == 3);
 	memset(frame, 0, sizeof(frame));
-	assert(ethernet_guest_step(&ethernet, station_receive, &guest) ==
-		   ETHERNET_QUEUE);
-	assert(ethernet_wire_step(&ethernet, station_receive, &wire) ==
-		   ETHERNET_QUEUE);
-	assert(ethernet_guest_step(&ethernet, station_receive, &guest) == 0);
-	for (unsigned index = 0; index < ETHERNET_QUEUE; index++) {
+	assert(bridge_deliver_to_guest(&ethernet, station_receive, &guest) ==
+		   BRIDGE_QUEUE);
+	assert(bridge_transmit_to_wire(&ethernet, station_receive, &wire) ==
+		   BRIDGE_QUEUE);
+	assert(bridge_deliver_to_guest(&ethernet, station_receive, &guest) == 0);
+	for (unsigned index = 0; index < BRIDGE_QUEUE; index++) {
 		make_frame(frame, guest_mac, sizeof(frame), (uint8_t)index);
 		assert_packet(&guest, index, frame, sizeof(frame), index);
 		assert_packet(&wire, index, frame, sizeof(frame), index);
 	}
 	make_frame(frame, guest_mac, sizeof(frame), 16);
-	assert(ethernet_wire_receive(&ethernet, frame, sizeof(frame), 16) ==
-		   ETHERNET_GUEST);
-	assert(ethernet_guest_send(&ethernet, frame, sizeof(frame), 16) == 0);
-	assert(ethernet_guest_step(&ethernet, reject, NULL) == 1);
-	assert(ethernet_wire_step(&ethernet, reject, NULL) == 1);
+	assert(bridge_wire_receive(&ethernet, frame, sizeof(frame), 16) ==
+		   BRIDGE_GUEST);
+	assert(bridge_guest_send(&ethernet, frame, sizeof(frame), 16) == 0);
+	assert(bridge_deliver_to_guest(&ethernet, reject, NULL) == 1);
+	assert(bridge_transmit_to_wire(&ethernet, reject, NULL) == 1);
 	assert(atomic_load(&ethernet.receive.failed) == 1);
 	assert(atomic_load(&ethernet.transmit.failed) == 1);
 	assert(guestnet_pcap_close(&guest.capture) == 0);
@@ -197,21 +197,21 @@ static void load(const char* directory) {
 }
 
 typedef struct {
-	Ethernet ethernet;
+	Bridge ethernet;
 	Station input;
 	Station output;
 	Station device;
 	Station guest;
 	GuestNetPeer remote;
-	GuestNet port;
+	GuestPort port;
 } PeerWire;
 
 static int peer_input(void* context, const uint8_t* frame, size_t size,
 					  uint64_t time_us) {
 	PeerWire* wire = context;
 	unsigned routes =
-		ethernet_wire_receive(&wire->ethernet, frame, size, time_us);
-	if (routes & ETHERNET_DEVICE) {
+		bridge_wire_receive(&wire->ethernet, frame, size, time_us);
+	if (routes & BRIDGE_DEVICE) {
 		return station_receive(&wire->device, frame, size, time_us);
 	}
 	return 0;
@@ -226,12 +226,12 @@ static int peer_output(void* context, const uint8_t* frame, size_t size,
 
 static void stations(const char* directory) {
 	PeerWire wire = {0};
-	ethernet_init(&wire.ethernet, base);
+	bridge_init(&wire.ethernet, base);
 	open_station(&wire.input, directory, "stations-wire-input");
 	open_station(&wire.output, directory, "stations-wire-output");
 	open_station(&wire.device, directory, "stations-device");
 	open_station(&wire.guest, directory, "stations-guest");
-	wire.port = (GuestNet){.receive = peer_input,
+	wire.port = (GuestPort){.receive = peer_input,
 						   .guest = &wire,
 						   .capture = guestnet_pcap_write,
 						   .capture_context = &wire.input.capture};
@@ -258,15 +258,15 @@ static void stations(const char* directory) {
 		if (index == 0) {
 			assert(peer_output(&wire, arp, sizeof(arp), time_us) == 0);
 		} else {
-			assert(ethernet_guest_send(&wire.ethernet, arp, sizeof(arp),
+			assert(bridge_guest_send(&wire.ethernet, arp, sizeof(arp),
 									   time_us) == 0);
-			assert(ethernet_wire_step(&wire.ethernet, peer_output, &wire) == 1);
+			assert(bridge_transmit_to_wire(&wire.ethernet, peer_output, &wire) == 1);
 		}
 		assert(guestnet_peer_step(&wire.remote, time_us + 999) == 0);
 		assert(wire.device.count == index && wire.guest.count == 0);
 		assert(guestnet_peer_step(&wire.remote, time_us + 1000) == 0);
 		assert(wire.device.count == 1 && wire.guest.count == 0);
-		assert(ethernet_guest_step(&wire.ethernet, station_receive,
+		assert(bridge_deliver_to_guest(&wire.ethernet, station_receive,
 								   &wire.guest) == index);
 	}
 	assert(wire.device.count == 1 && wire.guest.count == 1 &&
@@ -285,7 +285,7 @@ static void stations(const char* directory) {
 enum { CONCURRENT_FRAMES = 50000 };
 
 typedef struct {
-	Ethernet* ethernet;
+	Bridge* ethernet;
 	atomic_bool done;
 	bool transmit;
 	unsigned count;
@@ -298,10 +298,10 @@ static void* produce(void* context) {
 	for (unsigned index = 1; index <= CONCURRENT_FRAMES; index++) {
 		make_frame(frame, guest_mac, sizeof(frame), (uint8_t)index);
 		if (stream->transmit) {
-			(void)ethernet_guest_send(stream->ethernet, frame, sizeof(frame),
+			(void)bridge_guest_send(stream->ethernet, frame, sizeof(frame),
 									  index);
 		} else {
-			(void)ethernet_wire_receive(stream->ethernet, frame, sizeof(frame),
+			(void)bridge_wire_receive(stream->ethernet, frame, sizeof(frame),
 										index);
 		}
 	}
@@ -323,8 +323,8 @@ static int consume(void* context, const uint8_t* frame, size_t size,
 }
 
 static void concurrent(void) {
-	Ethernet ethernet;
-	ethernet_init(&ethernet, base);
+	Bridge ethernet;
+	bridge_init(&ethernet, base);
 	Concurrent rx = {.ethernet = &ethernet},
 			   tx = {.ethernet = &ethernet, .transmit = true};
 	atomic_init(&rx.done, false);
@@ -335,8 +335,8 @@ static void concurrent(void) {
 	for (;;) {
 		bool done = atomic_load_explicit(&rx.done, memory_order_acquire) &&
 					atomic_load_explicit(&tx.done, memory_order_acquire);
-		unsigned received = ethernet_guest_step(&ethernet, consume, &rx);
-		unsigned sent = ethernet_wire_step(&ethernet, consume, &tx);
+		unsigned received = bridge_deliver_to_guest(&ethernet, consume, &rx);
+		unsigned sent = bridge_transmit_to_wire(&ethernet, consume, &tx);
 		if (done && received == 0 && sent == 0) {
 			break;
 		}

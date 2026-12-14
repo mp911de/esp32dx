@@ -4,11 +4,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(dirname "$HERE")"
 OUT="$ROOT/build/preboot-gate"
 START="$(date +%s)"
-finish() {
-  status=$?
-  python3 "$HERE/gate-proof.py" check-preboot "$status" "$START" "$OUT"
-}
-trap finish EXIT
+trap 'python3 "$HERE/gate-proof.py" check-preboot $? "$START" "$OUT"' EXIT
 trap 'exit 143' TERM
 [ "$#" -eq 0 ] || { echo 'Usage: check-preboot.sh'; exit 2; }
 rm -rf "$OUT"

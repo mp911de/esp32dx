@@ -1,17 +1,13 @@
 if(IDF_TARGET STREQUAL "linux")
-    idf_component_register(SRCS "mac.c" "mac-starve.c" "budget.c" "dummy.c" "guest.c" "floppy.c" "floppy-volume.c" PRIV_REQUIRES archive debug_console diskview display exchange ethernet guestnet log input machine preboot priority psram radio service storage)
+    idf_component_register(SRCS "mac.c" "app-framebuffer.c" "../native/diagnostics/diagnostics.c" "memory-budget.c" PRIV_INCLUDE_DIRS "../native/diagnostics" "../native/network" PRIV_REQUIRES debug_console display framebuffer guest log input machine media network preboot runtime recovery service storage)
 else()
     idf_build_get_property(radio ESP386_RADIO)
-    set(radio_requires "")
-    if(radio)
-        set(radio_requires radio)
-    endif()
-    idf_component_register(SRCS "main.c" "lights.c" "budget.c" "dummy.c" "guest.c" "floppy.c" "floppy-volume.c"
-            PRIV_REQUIRES archive debug_console diskview display esp_app_format esp_driver_gpio esp_psram espcoredump ethernet exchange input log machine picture preboot priority psram razer service sound storage ${radio_requires})
+    idf_component_register(SRCS "main.c" "app-splash.c" "app-framebuffer.c" "device-status.c" "memory-budget.c"
+            PRIV_REQUIRES debug_console display esp_app_format esp_driver_gpio esp_psram espcoredump guest input log machine media network openrazer framebuffer preboot runtime recovery service sound storage)
     if(radio)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE BUDGET_RADIO_PRESENT=1)
     endif()
-    target_linker_script(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/budget.ld")
+    target_linker_script(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/memory-budget.ld")
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=budget_internal_bytes")
 endif()
 

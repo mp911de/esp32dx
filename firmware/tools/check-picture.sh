@@ -106,11 +106,10 @@ start DYLD_INSERT_LIBRARIES="$NATIVE/libpicture-refuse.dylib" PICTURE_REFUSE_BYT
 seen 'Do you want to proceed' 'the FreeDOS question with the 1152000-byte encoder memory refused'
 python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#status-text=Guest' --until-file "$OUT/refused" &
 browser=$!
-for _ in $(seq 50); do
-  grep -Fq 'Remote desktop off: the JPEG of the 720x400 picture needs 1152000 bytes of PSRAM' "$LOG" && break
-  sleep 0.1
-done
-grep -Fq 'Remote desktop off: the JPEG of the 720x400 picture needs 1152000 bytes of PSRAM' "$LOG" || { echo 'FAIL no sentence for the refused encoder memory'; exit 1; }
+mac_wait_log "$LOG" 'Remote desktop off: the JPEG of the 720x400 picture needs 1152000 bytes of PSRAM' || {
+  echo 'FAIL no sentence for the refused encoder memory'
+  exit 1
+}
 desktop '"on":false,"bytes":0' 'off while a browser watches and the encoder memory is refused'
 : > "$OUT/refused"
 process_ended "$browser" 60 'the browser'

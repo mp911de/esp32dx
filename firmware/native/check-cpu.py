@@ -57,9 +57,8 @@ def main():
         (cpu / f"{variant}-reference-comparison.json").write_text(json.dumps(comparison, indent=2) + "\n")
         if comparison["differences"] or text.read_bytes() != reference.read_bytes():
             raise ValueError(f"Arithmetic output differs: {text}")
-        for path in (log, text):
-            if digest(path) != pins[path.name]:
-                raise ValueError(f"CPU result changed: {path}")
+        if digest(log) != pins[log.name]:
+            raise ValueError(f"CPU result changed: {log}")
         print(f"PASS {variant}: POST {posts[-1]}, {comparison['actual_rows']} rows, "
               f"{len(comparison['groups'])} instruction groups, 0 differences")
     for disabled in expected["disabled_tests"]:

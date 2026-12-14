@@ -2,22 +2,24 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "internal.h"
 #include "priority.h"
+#include "task-stacks.h"
 
 enum { HISTORY = 4096, PENDING = 4096, CHUNK = 512, LINE = 256 };
 
 static ServiceClients clients;
 static StreamBufferHandle_t pending;
 static SemaphoreHandle_t lock;
-static char history[HISTORY];
+EXT_RAM_BSS_ATTR static char history[HISTORY];
 static size_t history_length;
 
-static bool ready(void) {
+static bool init_console_buffers(void) {
 	if (lock == NULL) {
 		lock = xSemaphoreCreateMutex();
 		pending = xStreamBufferCreate(PENDING, 1);
@@ -26,7 +28,7 @@ static bool ready(void) {
 }
 
 void service_console_write(const char* text, size_t length) {
-	if (!ready()) {
+	if (!init_console_buffers()) {
 		return;
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
@@ -64,7 +66,7 @@ void service_console_printf(const char* format, ...) {
 	service_console_write(line, used + 2);
 }
 
-static void pump(void* unused) {
+static void broadcast_console(void* unused) {
 	(void)unused;
 	static uint8_t chunk[CHUNK];
 	for (;;) {
@@ -77,7 +79,7 @@ static void pump(void* unused) {
 }
 
 static esp_err_t opened(httpd_req_t* request) {
-	static char copy[HISTORY];
+	EXT_RAM_BSS_ATTR static char copy[HISTORY];
 	xSemaphoreTake(lock, portMAX_DELAY);
 	const size_t length = history_length;
 	memcpy(copy, history, length);
@@ -107,8 +109,10 @@ void service_console_closed(int socket) {
 }
 
 esp_err_t service_console_register(void) {
-	if (!ready() || xTaskCreate(pump, "service console", 4096, NULL,
-								PRIORITY_SERVICE_CONSOLE, NULL) != pdPASS) {
+	if (!init_console_buffers() ||
+		xTaskCreatePinnedToCore(
+			broadcast_console, "service console", STACK_SERVICE_CONSOLE, NULL,
+			PRIORITY_SERVICE_CONSOLE, NULL, CORE_DEVICES) != pdPASS) {
 		return ESP_ERR_NO_MEM;
 	}
 	return service_register_stream("/api/v1/console", opened, stream);

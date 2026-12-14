@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Inputs and checks for check-bluetooth.sh: mouse reports for the simulated radio, the PS/2 packets the probe shows, PNG to PPM."""
 
 import importlib.util
 import json
@@ -67,9 +66,10 @@ def names(path, wanted):
         sys.exit(f"FAIL the Bluetooth status is not valid UTF-8 JSON: {problem}")
     shown = [device["name"] for device in reply["found"] + reply["paired"]]
     for name in wanted:
-        if cut(name) not in shown:
-            sys.exit(f"FAIL {cut(name)!r} is not among {shown}")
-        print(f"ok   {name!r} arrives as {cut(name)!r}, valid UTF-8, {len(cut(name).encode())} bytes")
+        expected = cut(name)
+        if expected not in shown:
+            sys.exit(f"FAIL {expected!r} is not among {shown}")
+        print(f"ok   {name!r} arrives as {expected!r}, valid UTF-8, {len(expected.encode())} bytes")
 
 
 def unpaired(path, address):
@@ -192,7 +192,8 @@ def main():
     else:
         sys.exit("Usage: bluetooth-check.py mouse-reports | mouse-descriptor | mouse-verify SCREEN.txt"
                  " | german-reports TEXT | caps-reports | a-key down|up | names STATUS.json NAME..."
-                 " | codes BASE SCREEN.txt CODE... | hold BASE CODE | unpaired STATUS.json ADDRESS | cut NAME | ppm IN.png OUT.ppm")
+                 " | codes BASE SCREEN.txt CODE... | lease BASE SCREEN.txt CODE MAKE [CODE...]"
+                 " | hold BASE CODE | unpaired STATUS.json ADDRESS | cut NAME | ppm IN.png OUT.ppm")
 
 
 if __name__ == "__main__":

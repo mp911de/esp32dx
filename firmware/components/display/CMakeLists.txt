@@ -1,5 +1,5 @@
 if(IDF_TARGET STREQUAL "linux")
-    idf_component_register(SRCS "display.c" INCLUDE_DIRS "." REQUIRES picture)
+    idf_component_register(SRCS "display.c" INCLUDE_DIRS "." REQUIRES framebuffer)
 else()
     set(sources "display.c" "port-p4.c" "board-lt8912b.c")
     if(CONFIG_ESP386_DISPLAY_ALTERNATE_PANEL)
@@ -10,6 +10,6 @@ else()
     if(CONFIG_ESP386_DISPLAY_FPS)
         list(APPEND sources "overlay.c")
     endif()
-    idf_component_register(SRCS ${sources} INCLUDE_DIRS "." REQUIRES picture
-            PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_ppa esp_mm esp_hw_support esp_timer priority psram)
+    idf_component_register(SRCS ${sources} INCLUDE_DIRS "." REQUIRES framebuffer
+            PRIV_REQUIRES esp_lcd i2c esp_driver_ppa esp_mm esp_hw_support esp_timer runtime)
 endif()

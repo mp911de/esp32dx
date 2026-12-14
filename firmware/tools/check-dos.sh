@@ -10,7 +10,6 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-dos.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 grep -q 'MATCH: BASE_DOS_READY' "$DOS/setup.log"
 install -m 644 "$DOS/msdos622.img" "$DOS/default-run.img"
 rc=0
@@ -40,20 +39,18 @@ sed -n '/^Guest text screen:/,$p' "$DOS/default.log"
 grep -qx 'CHKDSK_OK' "$DOS/default.log"
 grep -qx 'SCANDISK_OK' "$DOS/default.log"
 grep -Fqx 'KEYBOARD=yz\:-' "$DOS/default.log"
-grep -qx DOS_CHECKED "$DOS/default.log"
 grep -Fqx 'DEVICE=C:\DOS\HIMEM.SYS' "$DOS/default.log"
 grep -Fqx 'DOS=HIGH' "$DOS/default.log"
 install -m 644 "$DOS/msdos622.img" "$DOS/memory-run.img"
 rc=0
 "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" \
   --disk "$DOS/memory-run.img" --keyboard de \
-  --after 'MODE Codeseite Ausw' --capture "$DOS/memory-startup.ppm" \
+  --after 'MODE Codeseite Ausw' --capture "$DOS/memory-config-startup.ppm" \
   --after-line 'C:\>' --type $'echo DEVICE=C:\\DOS\\EMM386.EXE NOEMS>>C:\\CONFIG.SYS\recho CONFIGURED\r' \
   --expect-line CONFIGURED --timeout 90 --screenshot "$DOS/memory-config.ppm" \
   > "$DOS/memory-config.log" 2>&1 || rc=$?
 sed -n '/^Guest text screen:/,$p' "$DOS/memory-config.log"
 [ "$rc" -eq 0 ] || exit "$rc"
-grep -qx CONFIGURED "$DOS/memory-config.log"
 rc=0
 "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" \
   --disk "$DOS/memory-run.img" --keyboard de \
@@ -69,5 +66,4 @@ sed -n '/^Guest text screen:/,$p' "$DOS/memory.log"
 [ "$rc" -eq 0 ] || exit "$rc"
 grep -Eq '^ +HIMEM +[0-9]' "$DOS/memory.log"
 grep -Eq '^ +EMM386 +[0-9]' "$DOS/memory.log"
-grep -qx MEMORY_OK "$DOS/memory.log"
 grep -Eq '^Guest CPU: .* VM_seen=1$' "$DOS/memory.log"

@@ -1,9 +1,27 @@
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/tiny386.cmake")
+set(tiny386 "${tiny386_SOURCE_DIR}")
+set(core_sources ${TINY386_FAST_SOURCE} ${TINY386_DEVICE_SOURCES})
+list(REMOVE_ITEM core_sources vgafont.c)
+list(TRANSFORM core_sources PREPEND "${tiny386}/")
+
 if(IDF_TARGET STREQUAL "linux")
-    idf_component_register(SRCS machine.c guest-timer.c allocation.c platform.c platform-host.c screen.c INCLUDE_DIRS "." REQUIRES tiny386 guestnet picture PRIV_REQUIRES exchange freertos storage)
+    set(platform platform-host.c)
+    set(platform_requires freertos)
+    set(mixer_frames 1024)
+else()
+    set(platform platform-esp.c)
+    set(platform_requires esp_timer freertos runtime esp_hw_support esp_driver_uart sdmmc)
+    set(mixer_frames 64)
+endif()
+idf_component_register(SRCS machine.c audio.c cpu-clock.c core-guard.c drives.c ne2000-port.c ps2.c video.c guest-timer.c allocation.c platform.c ${platform} vga-text.c cp437.c ${core_sources}
+        INCLUDE_DIRS "." PRIV_INCLUDE_DIRS "${tiny386}" REQUIRES network framebuffer
+        PRIV_REQUIRES media ${platform_requires} storage vgafont)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC MACHINE_SLICE_US=512 TINY386_MIXER_FRAMES=${mixer_frames})
+include(tiny386.cmake)
+
+if(IDF_TARGET STREQUAL "linux")
     return()
 endif()
-idf_component_register(SRCS machine.c guest-timer.c allocation.c platform.c platform-esp.c screen.c INCLUDE_DIRS "."
-        REQUIRES tiny386 guestnet picture PRIV_REQUIRES exchange esp_timer freertos psram storage)
 foreach(entry machine_new machine_step machine_reset machine_sound machine_key machine_leds machine_mouse machine_floppy machine_cdrom machine_network_port)
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=${entry}")
 endforeach()

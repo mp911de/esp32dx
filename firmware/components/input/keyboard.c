@@ -22,18 +22,18 @@ static const uint8_t usage_codes[LAST_USAGE - FIRST_USAGE + 1] = {
 
 static const uint8_t modifier_codes[8] = {29, 42, 56, 125, 97, 54, 100, 126};
 
-int input_usage_code(uint8_t usage) {
+static int hid_usage_to_keycode(uint8_t usage) {
 	if (usage < FIRST_USAGE || usage > LAST_USAGE) {
 		return 0;
 	}
 	return usage_codes[usage - FIRST_USAGE];
 }
 
-static bool holds(const uint8_t* keys, uint8_t usage) {
+static bool report_contains_usage(const uint8_t* keys, uint8_t usage) {
 	return memchr(keys, usage, INPUT_BOOT_KEYS) != NULL;
 }
 
-static void send(InputKeyboard* keyboard, int code, bool down) {
+static void emit_key_event(InputKeyboard* keyboard, int code, bool down) {
 	if (code != 0) {
 		keyboard->sink.key(keyboard->sink.context, code, down);
 	}
@@ -47,8 +47,8 @@ void input_keyboard_protocol(InputKeyboard* keyboard, InputProtocol protocol) {
 	keyboard->protocol = protocol;
 }
 
-static void decode(InputKeyboard* keyboard, const uint8_t* report,
-				   uint64_t now_us) {
+static void decode_boot_report(InputKeyboard* keyboard, const uint8_t* report,
+							   uint64_t now_us) {
 	const uint8_t modifiers = report[0];
 	const uint8_t* keys = report + 2;
 	for (int slot = 0; slot < INPUT_BOOT_KEYS; slot++) {
@@ -58,9 +58,9 @@ static void decode(InputKeyboard* keyboard, const uint8_t* report,
 	}
 	for (int slot = 0; slot < INPUT_BOOT_KEYS; slot++) {
 		const uint8_t usage = keyboard->keys[slot];
-		if (usage != 0 && !holds(keys, usage)) {
-			const int code = input_usage_code(usage);
-			send(keyboard, code, false);
+		if (usage != 0 && !report_contains_usage(keys, usage)) {
+			const int code = hid_usage_to_keycode(usage);
+			emit_key_event(keyboard, code, false);
 			if (code == keyboard->repeat_code) {
 				keyboard->repeat_code = 0;
 			}
@@ -68,19 +68,19 @@ static void decode(InputKeyboard* keyboard, const uint8_t* report,
 	}
 	for (int bit = 0; bit < 8; bit++) {
 		if ((keyboard->modifiers & ~modifiers) & (1U << bit)) {
-			send(keyboard, modifier_codes[bit], false);
+			emit_key_event(keyboard, modifier_codes[bit], false);
 		}
 	}
 	for (int bit = 0; bit < 8; bit++) {
 		if ((modifiers & ~keyboard->modifiers) & (1U << bit)) {
-			send(keyboard, modifier_codes[bit], true);
+			emit_key_event(keyboard, modifier_codes[bit], true);
 		}
 	}
 	for (int slot = 0; slot < INPUT_BOOT_KEYS; slot++) {
 		const uint8_t usage = keys[slot];
-		if (usage != 0 && !holds(keyboard->keys, usage)) {
-			const int code = input_usage_code(usage);
-			send(keyboard, code, true);
+		if (usage != 0 && !report_contains_usage(keyboard->keys, usage)) {
+			const int code = hid_usage_to_keycode(usage);
+			emit_key_event(keyboard, code, true);
 			if (code != 0 && code != KEY_PAUSE) {
 				keyboard->repeat_code = code;
 				keyboard->repeat_at = now_us + INPUT_REPEAT_DELAY_US;
@@ -99,15 +99,15 @@ bool input_keyboard_report(InputKeyboard* keyboard, const uint8_t* report,
 	if (keyboard->protocol == INPUT_PROTOCOL_OTHER || length < BOOT_REPORT) {
 		return false;
 	}
-	decode(keyboard, report, now_us);
+	decode_boot_report(keyboard, report, now_us);
 	return true;
 }
 
-void input_keyboard_poll(InputKeyboard* keyboard, uint64_t now_us) {
+void input_keyboard_repeat(InputKeyboard* keyboard, uint64_t now_us) {
 	if (keyboard->repeat_code == 0 || now_us < keyboard->repeat_at) {
 		return;
 	}
-	send(keyboard, keyboard->repeat_code, true);
+	emit_key_event(keyboard, keyboard->repeat_code, true);
 	keyboard->repeat_at += INPUT_REPEAT_PERIOD_US;
 	if (keyboard->repeat_at <= now_us) {
 		keyboard->repeat_at = now_us + INPUT_REPEAT_PERIOD_US;
@@ -116,10 +116,9 @@ void input_keyboard_poll(InputKeyboard* keyboard, uint64_t now_us) {
 
 void input_keyboard_release(InputKeyboard* keyboard) {
 	static const uint8_t none[BOOT_REPORT] = {0};
-	decode(keyboard, none, 0);
+	decode_boot_report(keyboard, none, 0);
 }
 
 uint8_t input_keyboard_leds(unsigned ps2_leds) {
-	return (uint8_t)(((ps2_leds & 2U) >> 1) | ((ps2_leds & 4U) >> 1) |
-					 ((ps2_leds & 1U) << 2));
+	return (uint8_t)(((ps2_leds & 6U) >> 1) | ((ps2_leds & 1U) << 2));
 }

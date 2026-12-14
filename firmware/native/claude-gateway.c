@@ -65,10 +65,7 @@ static const char unreadable[] =
 static int open_slot(void* context, unsigned slot) {
 	ClaudeGateway* gateway = context;
 	ClaudeGatewaySlot* s = &gateway->slot[slot];
-	s->size = 0;
-	s->reply_size = 0;
-	s->offset = 0;
-	s->ready = 0;
+	s->size = s->reply_size = s->offset = 0;
 	return 0;
 }
 
@@ -83,7 +80,6 @@ static void answer(ClaudeGatewaySlot* s, const char* status, const char* body,
 	size_t sent = cut ? cut : length;
 	memcpy(s->reply + head, body, sent);
 	s->reply_size = (size_t)head + sent;
-	s->ready = 1;
 }
 
 static void complete(ClaudeGatewaySlot* s) {
@@ -128,7 +124,7 @@ static int write_slot(void* context, unsigned slot, const uint8_t* data,
 					  size_t size) {
 	ClaudeGateway* gateway = context;
 	ClaudeGatewaySlot* s = &gateway->slot[slot];
-	if (s->ready || size == 0) {
+	if (s->reply_size || size == 0) {
 		return 0;
 	}
 	if (size >= sizeof(s->request) - s->size) {
@@ -145,7 +141,7 @@ static long read_slot(void* context, unsigned slot, uint8_t* data, size_t size,
 	ClaudeGateway* gateway = context;
 	ClaudeGatewaySlot* s = &gateway->slot[slot];
 	(void)time_us;
-	if (!s->ready) {
+	if (!s->reply_size) {
 		return 0;
 	}
 	if (s->offset == s->reply_size) {

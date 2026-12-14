@@ -1,0 +1,66 @@
+#include "openrazer.h"
+
+#include <stdint.h>
+
+#include "lighting.h"
+#include "mood.h"
+#include "splash.h"
+
+enum {
+	EASE = 2,
+	BADGES = 2,
+	RING = RAZER_LEDS - BADGES,
+	FULL = 255,
+	SAMPLE_MS = 100,
+	SAMPLE_EVERY = SAMPLE_MS / RAZER_PERIOD_MS
+};
+
+static const uint8_t BAR[PICTURE_MOOD_CHANNELS] = {0x00, 0x00, 0xA8};
+static Framebuffer* source;
+static unsigned (*read_years)(void);
+
+static const uint8_t* mood(void) {
+	static uint8_t colour[PICTURE_MOOD_CHANNELS];
+	static unsigned calls;
+
+	FramebufferView view;
+	if (calls++ % SAMPLE_EVERY == 0 && source != NULL &&
+		framebuffer_read_begin(source, &view)) {
+		picture_mood(&view, colour);
+		framebuffer_read_end(source);
+	}
+	return colour;
+}
+
+static uint8_t eased(uint8_t shown, unsigned wanted) {
+	const int gap = (int)wanted - (int)shown;
+	return gap > -EASE && gap < EASE ? (uint8_t)wanted
+									 : (uint8_t)(shown + (gap / EASE));
+}
+
+void razer_render_frame(RazerColour leds[RAZER_LEDS]) {
+	static uint8_t shown[RAZER_LEDS][PICTURE_MOOD_CHANNELS];
+	const unsigned years = read_years();
+	const bool starting = years < SPLASH_YEARS;
+	const uint8_t* colour = starting ? BAR : mood();
+	const unsigned filled = (years * RING * FULL) / SPLASH_YEARS;
+	for (unsigned led = 0; led < RAZER_LEDS; led++) {
+		const unsigned before = (RAZER_LEDS - 1 - led) * FULL;
+		const unsigned level =
+			!starting || led < BADGES || filled >= before + FULL ? FULL
+			: filled > before ? filled - before
+							  : 0;
+		for (int channel = 0; channel < PICTURE_MOOD_CHANNELS; channel++) {
+			shown[led][channel] =
+				eased(shown[led][channel], (colour[channel] * level) / FULL);
+		}
+		leds[led] = (RazerColour){shown[led][0], shown[led][1], shown[led][2]};
+	}
+}
+
+void openrazer_start(Framebuffer* framebuffer,
+					 unsigned (*startup_years)(void)) {
+	source = framebuffer;
+	read_years = startup_years;
+	razer_usb_start();
+}

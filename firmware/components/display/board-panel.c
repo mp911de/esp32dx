@@ -39,6 +39,7 @@ static esp_err_t write_register(const char* step, uint8_t reg, uint8_t value) {
 				 step, value, reg, esp_err_to_name(result));
 		return result;
 	}
+#if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	uint8_t back = 0;
 	result = read_register(reg, &back);
 	if (result == ESP_OK) {
@@ -48,6 +49,7 @@ static esp_err_t write_register(const char* step, uint8_t reg, uint8_t value) {
 		ESP_LOGI(tag, "Panel %s: register %u wrote 0x%02x, read back: %s", step,
 				 reg, value, esp_err_to_name(result));
 	}
+#endif
 	return ESP_OK;
 }
 
@@ -79,12 +81,14 @@ esp_err_t display_panel_detect(i2c_master_bus_handle_t bus,
 				 esp_err_to_name(result));
 		return result;
 	}
+#if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	uint8_t power = 0;
 	uint8_t backlight = 0;
-	(void)read_register(REG_POWERON, &power);
-	(void)read_register(REG_PWM, &backlight);
-	ESP_LOGI(tag, "Panel ID 0x%02x, found with power 0x%02x, backlight 0x%02x",
-			 id, power, backlight);
+	if (read_register(REG_POWERON, &power) == ESP_OK &&
+		read_register(REG_PWM, &backlight) == ESP_OK) {
+		ESP_LOGI(tag, "Panel power 0x%02x, backlight 0x%02x", power, backlight);
+	}
+#endif
 	result = write_register("backlight off", REG_PWM, 0);
 	if (result == ESP_OK) {
 		result = write_register("reset assert", REG_POWERON, 0);
@@ -99,18 +103,20 @@ esp_err_t display_panel_detect(i2c_master_bus_handle_t bus,
 		return result;
 	}
 	sleep_ms(50);
+#if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	const bool gt911 =
 		i2c_master_probe(bus, DISPLAY_PANEL_TOUCH_GT911, 50) == ESP_OK;
+	ESP_LOGI(tag, "Panel touch: GT911 at 0x5d %s",
+			 gt911 ? "answers" : "silent");
+#endif
 	const bool ili =
 		i2c_master_probe(bus, DISPLAY_PANEL_TOUCH_ILI79600A, 50) == ESP_OK;
-	ESP_LOGI(tag, "Panel touch: GT911 at 0x5d %s, ILI79600A at 0x41 %s",
-			 gt911 ? "answers" : "silent", ili ? "answers" : "silent");
 	const unsigned int row = ili                                      ? 2U
 							 : ((id & 15U) == 8U || (id & 15U) == 9U) ? 0U
 																	  : 1U;
 	*found = &display_panels[row];
-	ESP_LOGI(tag, "Panel row: %s %ux%u", (*found)->mode.name,
-			 (*found)->mode.width, (*found)->mode.height);
+	ESP_LOGI(tag, "Panel ID 0x%02x, ILI79600A at 0x41 %s, row: %s", id,
+			 ili ? "answers" : "silent", (*found)->mode.name);
 	return ESP_OK;
 }
 
@@ -155,26 +161,18 @@ static esp_err_t send_pairs(const DisplayPanel* panel) {
 }
 
 static esp_err_t send_stream(const DisplayPanel* panel) {
-	size_t count = 0;
-	unsigned int pages = 0;
 	for (size_t at = 0; at < panel->stream_bytes;) {
 		const uint8_t length = panel->stream[at];
 		if (length == 0 || at + 1U + length > panel->stream_bytes) {
 			return ESP_ERR_INVALID_SIZE;
 		}
 		const uint8_t* bytes = panel->stream + at + 1;
-		if (bytes[0] == 0xff && length == 4) {
-			ESP_LOGI(tag, "Panel init page 0x%02x", bytes[3]);
-			pages++;
-		}
 		const esp_err_t result = send("init", bytes[0], bytes + 1, length - 1U);
 		if (result != ESP_OK) {
 			return result;
 		}
 		at += 1U + length;
-		count++;
 	}
-	ESP_LOGI(tag, "Panel init sent %zu commands on %u pages", count, pages);
 	return ESP_OK;
 }
 

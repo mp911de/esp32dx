@@ -18,7 +18,6 @@ typedef struct {
 	uint64_t dropped;
 	uint64_t silence;
 	uint64_t underruns;
-	uint64_t shortfall;
 	uint64_t overruns;
 	uint64_t output;
 	size_t peak;

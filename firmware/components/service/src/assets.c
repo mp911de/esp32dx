@@ -17,7 +17,7 @@ extern const uint8_t app_js_start[] asm("_binary_app_js_start");
 extern const uint32_t app_js_length asm("app_js_length");
 
 static esp_err_t asset(httpd_req_t* request) {
-	const Asset assets[] = {
+	static const Asset assets[] = {
 		{"/", "text/html; charset=utf-8", index_html_start, &index_html_length},
 		{"/app.css", "text/css; charset=utf-8", app_css_start, &app_css_length},
 		{"/app.js", "text/javascript; charset=utf-8", app_js_start,

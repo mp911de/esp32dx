@@ -1,9 +1,17 @@
-if(IDF_TARGET STREQUAL "linux")
-    idf_component_register(SRCS storage.c INCLUDE_DIRS "." PRIV_REQUIRES freertos)
-else()
-    idf_component_register(SRCS storage.c storage-idf.c INCLUDE_DIRS "."
-            PRIV_REQUIRES esp_driver_gpio esp_driver_sdmmc fatfs freertos sdmmc)
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    esp386_dependency(miniz)
+endif()
+set(sources storage.c staging.c archive.c "${miniz_SOURCE_DIR}/miniz.c")
+if(NOT IDF_TARGET STREQUAL "linux")
+    list(APPEND sources storage-idf.c)
+    set(platform_requires esp_driver_gpio esp_driver_sdmmc fatfs runtime sdmmc vfs)
+endif()
+idf_component_register(SRCS ${sources} INCLUDE_DIRS "." PRIV_INCLUDE_DIRS "${miniz_SOURCE_DIR}"
+        PRIV_REQUIRES freertos ${platform_requires})
+if(NOT IDF_TARGET STREQUAL "linux")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE STORAGE_DEVICE)
 endif()
-
 target_compile_definitions(${COMPONENT_LIB} PRIVATE STORAGE_FREERTOS)
+set_source_files_properties("${miniz_SOURCE_DIR}/miniz.c" PROPERTIES SKIP_LINTING ON COMPILE_OPTIONS -w)
+set_property(SOURCE archive.c "${miniz_SOURCE_DIR}/miniz.c" APPEND PROPERTY COMPILE_OPTIONS
+        -include "${CMAKE_CURRENT_LIST_DIR}/storage-io.h")

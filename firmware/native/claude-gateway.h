@@ -11,7 +11,6 @@ typedef struct {
 	char reply[CLAUDE_GATEWAY_MAX];
 	size_t reply_size;
 	size_t offset;
-	int ready;
 } ClaudeGatewaySlot;
 
 typedef struct {

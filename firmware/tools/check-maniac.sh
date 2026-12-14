@@ -10,7 +10,6 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-maniac.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 rm -f "$GAME"/*.ppm "$GAME"/*.wav
 
 CLICK='010000*3,000000'

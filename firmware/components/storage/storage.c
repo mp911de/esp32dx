@@ -27,6 +27,7 @@ typedef struct File {
 	int descriptor;
 	bool writable;
 	struct File* backend;
+	void* image;
 	off_t offset;
 	unsigned readers;
 	bool owner_closed;
@@ -63,6 +64,11 @@ bool storage_device_present(void);
 bool storage_device_inserted(void);
 bool storage_device_path(const char* relative);
 void storage_device_space(uint64_t* total_bytes, uint64_t* free_bytes);
+FILE* storage_device_fopen(const char* path, const char* relative,
+						   const char* mode, void** image);
+ssize_t storage_device_transfer(void* image, void* data, size_t size,
+								bool writing);
+off_t storage_device_seek(void* image, off_t offset, int whence);
 #else
 #include <sys/statvfs.h>
 #endif
@@ -164,7 +170,7 @@ static bool read_record(const char* path, char* name, size_t capacity) {
 	}
 	char record[RECORD_BYTES];
 	const size_t length = fread(record, 1, sizeof(record) - 1, file);
-	record[length < sizeof(record) ? length : sizeof(record) - 1] = '\0';
+	record[length] = '\0';
 	(void)fclose(file);
 	char* end = strpbrk(record, "\r\n");
 	if (end != NULL) {
@@ -395,6 +401,9 @@ bool storage_same_path(const char* a, const char* b) {
 }
 
 static int backend_stat(const File* backend, struct stat* details) {
+	if (backend->stream != NULL && fileno(backend->stream) < 0) {
+		return stat(backend->path, details);
+	}
 	return fstat(
 		backend->stream != NULL ? fileno(backend->stream) : backend->descriptor,
 		details);
@@ -669,6 +678,28 @@ static File* writable_backend(const char* path) {
 	return result;
 }
 
+static ssize_t stream_transfer(const File* file, void* data, size_t size,
+							   bool writing) {
+#ifdef STORAGE_DEVICE
+	if (file->image != NULL) {
+		return storage_device_transfer(file->image, data, size, writing);
+	}
+#endif
+	const size_t count = writing ? fwrite(data, 1, size, file->stream)
+								 : fread(data, 1, size, file->stream);
+	return count == 0 && ferror(file->stream) ? -1 : (ssize_t)count;
+}
+
+static off_t stream_seek(const File* file, off_t offset, int whence) {
+#ifdef STORAGE_DEVICE
+	if (file->image != NULL) {
+		return storage_device_seek(file->image, offset, whence);
+	}
+#endif
+	return fseeko(file->stream, offset, whence) == 0 ? ftello(file->stream)
+													 : -1;
+}
+
 static ssize_t shared_read(File* reader, void* data, size_t size) {
 	File* backend = reader->backend;
 	struct stat details;
@@ -683,31 +714,27 @@ static ssize_t shared_read(File* reader, void* data, size_t size) {
 		size = (size_t)remaining;
 	}
 	const off_t saved = backend->stream != NULL
-							? ftello(backend->stream)
+							? stream_seek(backend, 0, SEEK_CUR)
 							: lseek(backend->descriptor, 0, SEEK_CUR);
 	if (saved < 0) {
 		return -1;
 	}
 	const off_t positioned =
 		backend->stream != NULL
-			? (fseeko(backend->stream, reader->offset, SEEK_SET) == 0
-				   ? reader->offset
-				   : -1)
+			? stream_seek(backend, reader->offset, SEEK_SET)
 			: lseek(backend->descriptor, reader->offset, SEEK_SET);
 	if (positioned < 0) {
 		return -1;
 	}
 	ssize_t got = 0;
 	if (backend->stream != NULL) {
-		const size_t count = fread(data, 1, size, backend->stream);
-		got = count == 0 && ferror(backend->stream) ? -1 : (ssize_t)count;
+		got = stream_transfer(backend, data, size, false);
 	} else {
 		got = read(backend->descriptor, data, size);
 	}
-	const off_t restored =
-		backend->stream != NULL
-			? (fseeko(backend->stream, saved, SEEK_SET) == 0 ? saved : -1)
-			: lseek(backend->descriptor, saved, SEEK_SET);
+	const off_t restored = backend->stream != NULL
+							   ? stream_seek(backend, saved, SEEK_SET)
+							   : lseek(backend->descriptor, saved, SEEK_SET);
 	if (restored < 0) {
 		return -1;
 	}
@@ -838,7 +865,14 @@ static FILE* open_stream(const char* path, const char* mode,
 		return shared_stream(backend);
 	}
 	File* file = reserve(path, writable, owner);
+#ifdef STORAGE_DEVICE
+	FILE* stream = file != NULL
+					   ? storage_device_fopen(path, file->path + strlen(root),
+											  mode, &file->image)
+					   : NULL;
+#else
 	FILE* stream = file != NULL ? fopen(path, mode) : NULL;
+#endif
 	if (stream != NULL) {
 		(void)setvbuf(stream, NULL, _IONBF, 0);
 		file->stream = stream;
@@ -924,8 +958,10 @@ static size_t transfer(void* data, size_t size, size_t count, FILE* file,
 					got = result > 0 ? (size_t)result : 0;
 				}
 			} else {
-				got = writing ? fwrite((char*)data + done, 1, wanted, file)
-							  : fread((char*)data + done, 1, wanted, file);
+				const ssize_t result = stream_transfer(
+					reader != NULL ? reader : &(File){.stream = file},
+					(char*)data + done, wanted, writing);
+				got = result > 0 ? (size_t)result : 0;
 			}
 		}
 		record(reader != NULL, got);
@@ -961,7 +997,11 @@ int storage_fseeko(FILE* file, off_t offset, int whence) {
 				clearerr(file);
 			}
 		} else {
-			result = fseeko(file, offset, whence);
+			result =
+				stream_seek(reader != NULL ? reader : &(File){.stream = file},
+							offset, whence) < 0
+					? -1
+					: 0;
 		}
 	}
 	record(reader != NULL, 0);
@@ -977,7 +1017,8 @@ off_t storage_ftello(FILE* file) {
 	const off_t result = !ready() ? (off_t)-1
 						 : reader != NULL && reader->backend != NULL
 							 ? reader->offset
-							 : ftello(file);
+						 : reader != NULL ? stream_seek(reader, 0, SEEK_CUR)
+										  : ftello(file);
 	record(reader != NULL, 0);
 	storage_unlock();
 	return result;

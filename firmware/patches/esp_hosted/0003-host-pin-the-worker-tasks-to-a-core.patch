@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 14 Dec 2026 14:00:00 +0000
+Subject: [PATCH] host: pin the worker tasks to a core
+
+The IDF host port created every Hosted task with xTaskCreate, so the
+SDIO workers at priority 22 ran on any core. On a board that keeps one
+core for a single busy task, they preempted it whenever Wi-Fi traffic
+came in.
+
+ESP_HOSTED_HOST_TASK_CORE pins the tasks to one core. The default, -1,
+leaves them unpinned as before.
+
+Gate: check-build.sh
+
+---
+diff --git a/host/eh_host_core/Kconfig.ext b/host/eh_host_core/Kconfig.ext
+--- a/host/eh_host_core/Kconfig.ext
++++ b/host/eh_host_core/Kconfig.ext
+@@ -81,6 +81,15 @@
+ 	  FreeRTOS task priority for MCU bus workers. Linux ignores
+ 	  the priority field (no real-time default) — knob hidden there.
+ 
++config ESP_HOSTED_HOST_TASK_CORE
++	int "Core of the Hosted worker tasks"
++	depends on ESP_HOSTED_HOST_TYPE_MCU
++	default -1
++	range -1 1
++	help
++	  Core the FreeRTOS/IDF host port pins Hosted-created tasks to.
++	  -1 leaves them unpinned.
++
+ config ESP_HOSTED_DFLT_TASK_STACK
+ 	int "Hosted default task stack size (bytes)"
+ 	depends on ESP_HOSTED_HOST_TYPE_MCU
+diff --git a/port/os/idf/src/eh_host_port_task.c b/port/os/idf/src/eh_host_port_task.c
+--- a/port/os/idf/src/eh_host_port_task.c
++++ b/port/os/idf/src/eh_host_port_task.c
+@@ -85,6 +85,8 @@
+                              ? (UBaseType_t)cfg->priority
+                              : (UBaseType_t)(tskIDLE_PRIORITY + 5);
+     const char *name = cfg->name ? cfg->name : "eh_host_port_task";
++    const BaseType_t TASK_CORE = CONFIG_ESP_HOSTED_HOST_TASK_CORE < 0 ? tskNO_AFFINITY
++                                                                   : CONFIG_ESP_HOSTED_HOST_TASK_CORE;
+ 
+     BaseType_t ok;
+     /* xTaskCreateWithCaps stores *pvCreatedTask only after the task is
+@@ -96,11 +98,12 @@
+      * MUST be torn down with vTaskDeleteWithCaps (handled in trampoline
+      * and _cancel). */
+     t->with_caps = 1;
+-    ok = xTaskCreateWithCaps(trampoline, name, stack_bytes, t, prio, &handle,
+-                             MALLOC_CAP_SPIRAM);
++    ok = xTaskCreatePinnedToCoreWithCaps(trampoline, name, stack_bytes, t, prio, &handle,
++                                         TASK_CORE, MALLOC_CAP_SPIRAM);
+ #else
+     t->with_caps = 0;
+-    ok = xTaskCreate(trampoline, name, stack_bytes, t, prio, &handle);
++    ok = xTaskCreatePinnedToCore(trampoline, name, stack_bytes, t, prio, &handle,
++                                 TASK_CORE);
+ #endif
+     if (ok != pdPASS) {
+         /* Task never started, so `t` is still ours to free (it isn't detached-

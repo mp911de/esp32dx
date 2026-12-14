@@ -5,7 +5,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 enum { WIDTH = 720, HEIGHT = 480, MAX_MEDIA = 16, FRAME_US = 16667 };
 
@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
 	snprintf(vga_bios, sizeof(vga_bios), "%svgabios.bin",
 			 base != NULL ? base : "");
 	SDL_free(base);
-	MachineConfig machine_config = {.pc = {.mem_size = 16 * 1024 * 1024,
+	MachineConfig machine_config = {.hardware = {.mem_size = 16 * 1024 * 1024,
 										   .vga_mem_size = 2 * 1024 * 1024,
 										   .width = WIDTH,
 										   .height = HEIGHT,
@@ -251,7 +251,6 @@ int main(int argc, char** argv) {
 										   .fill_cmos = 1,
 										   .bios = bios,
 										   .vga_bios = vga_bios}};
-	PCConfig* config = &machine_config.pc;
 	Media floppies = {0};
 	Media discs = {0};
 	for (int i = 1; i < argc; i += 2) {
@@ -269,9 +268,9 @@ int main(int argc, char** argv) {
 		} else if (strcmp(argv[i], "--disk") == 0) {
 			machine_config.boot.disk = value;
 		} else if (strcmp(argv[i], "--bios") == 0) {
-			config->bios = value;
+			machine_config.hardware.bios = value;
 		} else if (strcmp(argv[i], "--vga-bios") == 0) {
-			config->vga_bios = value;
+			machine_config.hardware.vga_bios = value;
 		} else if (strcmp(argv[i], "--fpu") == 0) {
 			if (strcmp(value, "on") != 0 && strcmp(value, "off") != 0) {
 				return usage(argv[0]);
@@ -290,10 +289,9 @@ int main(int argc, char** argv) {
 		discs.count == 0) {
 		return usage(argv[0]);
 	}
-	config->fdd[0] = floppies.count ? floppies.paths[0] : NULL;
+	machine_config.hardware.floppy = floppies.count ? floppies.paths[0] : NULL;
 	if (discs.count) {
-		config->disks[2] = discs.paths[0];
-		config->iscd[2] = 1;
+		machine_config.hardware.cdrom = discs.paths[0];
 	}
 
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
@@ -431,6 +429,6 @@ int main(int argc, char** argv) {
 	}
 	SDL_Quit();
 	fprintf(stderr, "Sound shortfall: %llu frames\n",
-			(unsigned long long)machine_sound_shortfall(machine));
+			(unsigned long long)machine_missing_audio_frames(machine));
 	return 0;
 }

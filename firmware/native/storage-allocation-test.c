@@ -46,17 +46,17 @@ int main(void) {
 	malloc_statistics_t after;
 	void* warmup = malloc(128);
 	free(warmup);
-	for (int allowed = 0; allowed <= 4; allowed++) {
+	for (int allowed = 0; allowed <= 5; allowed++) {
 		malloc_zone_statistics(NULL, &before);
-		machine_allocations_begin();
 		machine_allocation_fail_after(allowed);
 		completed = false;
 		if (setjmp(recovery) == 0) {
+			machine_allocations_begin();
 			construct();
 		} else {
 			failures++;
 		}
-		require(completed == (allowed == 4),
+		require(completed == (allowed == 5),
 				"wrong allocation failure boundary");
 		machine_allocations_rollback();
 		malloc_zone_statistics(NULL, &after);
@@ -65,7 +65,7 @@ int main(void) {
 		require(machine_allocation_count() == 0,
 				"construction memory remained after rollback");
 	}
-	require(failures == 4, "not every allocation failure was exercised");
+	require(failures == 5, "not every allocation failure was exercised");
 	machine_allocation_fail_after(-1);
 	machine_allocations_begin();
 	if (setjmp(recovery) == 0) {
@@ -77,12 +77,16 @@ int main(void) {
 	machine_allocations_rollback();
 	require(machine_allocation_count() == 0,
 			"record-limit rollback leaked ownership");
+	malloc_zone_statistics(NULL, &before);
 	machine_allocations_begin();
 	void* retained = machine_malloc(32);
 	machine_allocations_commit();
 	require(machine_allocation_count() == 0,
 			"commit retained temporary records");
 	machine_free(retained);
+	malloc_zone_statistics(NULL, &after);
+	require(after.size_in_use == before.size_in_use,
+			"commit did not release the rollback table");
 	(void)puts(
 		"PASS allocation recovery: every failure boundary, realloc, free, "
 		"record limit and commit.");

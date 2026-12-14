@@ -1,16 +1,16 @@
 #ifndef ESP386DX_NET_NATIVE_H
 #define ESP386DX_NET_NATIVE_H
 
-#include "ethernet.h"
-#include "guestnet.h"
+#include "bridge.h"
+#include "guest-port.h"
 #include "machine.h"
 #include "pcap.h"
 #include "peer.h"
 
 typedef struct {
-	GuestNet* network;
-	GuestNet wire;
-	Ethernet ethernet;
+	GuestPort* network;
+	GuestPort wire;
+	Bridge ethernet;
 	GuestNetPeer peer;
 	GuestNetPcap capture;
 	const char* mode;

@@ -1,3 +1,4 @@
+#include "machine-core.h"
 #include "actions.h"
 
 #include <ctype.h>
@@ -7,6 +8,7 @@
 #include <string.h>
 
 #include "report.h"
+#include "text-match.h"
 
 static int character_code(unsigned char character, int german) {
 	if (german) {
@@ -154,10 +156,18 @@ static int hid_valid(const char* text) {
 	uint8_t report[HID_REPORT_MAX];
 	size_t length = 0;
 	unsigned long count = 0;
-	while (text && *text) {
+	do {
 		text = hid_token(text, report, &length, &count);
-	}
+	} while (text && *text);
 	return text != NULL;
+}
+
+static int advance_code(const char** value, const char* end) {
+	if (end == *value || (*end && (*end != ',' || !end[1]))) {
+		return 0;
+	}
+	*value = *end ? end + 1 : end;
+	return 1;
 }
 
 static void input_key(void* context, int code, bool down) {
@@ -210,7 +220,7 @@ static void cdrom_sector(void* context, int start, int sectors, int sector) {
 }
 
 int actions_input(Actions* actions, uint64_t elapsed) {
-	input_keyboard_poll(&actions->keyboard, elapsed);
+	input_keyboard_repeat(&actions->keyboard, elapsed);
 	input_mouse_poll(&actions->mouse, elapsed);
 	const unsigned leds = machine_leds(actions->machine);
 	if (leds != actions->leds) {
@@ -276,7 +286,7 @@ static int usage(const char* program) {
 }
 
 int options_parse(Options* options, int argc, char** argv) {
-	*options = (Options){.machine.pc = {.mem_size = 16 * 1024 * 1024,
+	*options = (Options){.machine.hardware = {.mem_size = 16 * 1024 * 1024,
 										.vga_mem_size = 2 * 1024 * 1024,
 										.width = WIDTH,
 										.height = HEIGHT,
@@ -289,11 +299,11 @@ int options_parse(Options* options, int argc, char** argv) {
 		}
 		const char* value = argv[i + 1];
 		if (strcmp(argv[i], "--bios") == 0) {
-			options->machine.pc.bios = value;
+			options->machine.hardware.bios = value;
 		} else if (strcmp(argv[i], "--vga-bios") == 0) {
-			options->machine.pc.vga_bios = value;
+			options->machine.hardware.vga_bios = value;
 		} else if (strcmp(argv[i], "--floppy") == 0) {
-			options->machine.pc.fdd[0] = value;
+			options->machine.hardware.floppy = value;
 		} else if (strcmp(argv[i], "--wav") == 0) {
 			options->wav = value;
 		} else if (strcmp(argv[i], "--sound-trace") == 0) {
@@ -335,8 +345,7 @@ int options_parse(Options* options, int argc, char** argv) {
 			}
 			options->end_on_shutdown = strcmp(value, "end") == 0;
 		} else if (strcmp(argv[i], "--cdrom") == 0) {
-			options->machine.pc.disks[2] = value;
-			options->machine.pc.iscd[2] = 1;
+			options->machine.hardware.cdrom = value;
 		} else if (strcmp(argv[i], "--absent") == 0) {
 			options->absent = value;
 		} else if (strcmp(argv[i], "--keyboard") == 0) {
@@ -383,7 +392,7 @@ int options_parse(Options* options, int argc, char** argv) {
 			if (!options->action_count ||
 				options->actions[options->action_count - 1].kind !=
 					ACTION_NONE ||
-				!hid_valid(value) || !*value) {
+				!hid_valid(value)) {
 				return usage(argv[0]);
 			}
 			Action* action = &options->actions[options->action_count - 1];
@@ -427,16 +436,12 @@ int options_parse(Options* options, int argc, char** argv) {
 				char* end = NULL;
 				errno = 0;
 				long code = strtol(value, &end, 10);
-				if (errno || end == value || (*end && *end != ',') || !code ||
+				if (errno || !advance_code(&value, end) || !code ||
 					code < -127 || code > 127 ||
 					action->event_count == MAX_EVENTS) {
 					return usage(argv[0]);
 				}
 				action->events[action->event_count++] = (int)code;
-				value = *end == ',' ? end + 1 : end;
-				if (*end == ',' && !*value) {
-					return usage(argv[0]);
-				}
 			} while (*value);
 		} else if (strcmp(argv[i], "--after-pixel") == 0 ||
 				   strcmp(argv[i], "--after-tone") == 0 ||
@@ -537,20 +542,17 @@ int options_parse(Options* options, int argc, char** argv) {
 		} else if (strcmp(argv[i], "--key-after") == 0) {
 			options->key_after = value;
 		} else if (strcmp(argv[i], "--scan-codes") == 0) {
+			const size_t capacity =
+				sizeof(options->scan_codes) / sizeof(options->scan_codes[0]);
 			do {
 				char* end = NULL;
 				errno = 0;
 				unsigned long code = strtoul(value, &end, 0);
-				if (errno != 0 || end == value ||
-					(*end != '\0' && *end != ',') || code < 1 || code > 127 ||
-					options->key_count == 32) {
+				if (errno || !advance_code(&value, end) || code < 1 ||
+					code > 127 || options->key_count == capacity) {
 					return usage(argv[0]);
 				}
 				options->scan_codes[options->key_count++] = (int)code;
-				value = *end == ',' ? end + 1 : end;
-				if (*end == ',' && !*value) {
-					return usage(argv[0]);
-				}
 			} while (*value);
 		} else if (strcmp(argv[i], "--timeout") == 0 ||
 				   strcmp(argv[i], "--run-for") == 0) {
@@ -566,7 +568,7 @@ int options_parse(Options* options, int argc, char** argv) {
 			return usage(argv[0]);
 		}
 	}
-	if (!options->machine.pc.bios || !options->machine.pc.vga_bios ||
+	if (!options->machine.hardware.bios || !options->machine.hardware.vga_bios ||
 		(!options->run_for && (!options->expect || !*options->expect)) ||
 		!options->screenshot ||
 		(options->key_after != NULL) != (options->key_count != 0) ||
@@ -577,7 +579,7 @@ int options_parse(Options* options, int argc, char** argv) {
 		if (options->actions[index].kind == ACTION_NONE ||
 			((options->actions[index].kind == ACTION_CD ||
 			  options->actions[index].kind == ACTION_CD_IN_READ) &&
-			 !options->machine.pc.disks[2]) ||
+			 !options->machine.hardware.cdrom) ||
 			(options->actions[index].kind == ACTION_CD_IN_READ &&
 			 !options->actions[index].read[1])) {
 			return usage(argv[0]);
@@ -588,7 +590,7 @@ int options_parse(Options* options, int argc, char** argv) {
 
 int actions_run(Actions* actions, uint64_t elapsed) {
 	if (actions->options->key_after && !actions->keys_started &&
-		contains(actions->screen, actions->options->key_after)) {
+		text_contains(actions->screen, actions->options->key_after)) {
 		actions->keys_started = 1;
 		actions->next_key_at = elapsed + 100000;
 	}
@@ -628,8 +630,8 @@ int actions_run(Actions* actions, uint64_t elapsed) {
 		if (actions->action_key_at ||
 			(action->after
 				 ? (action->exact
-						? contains_line(actions->screen, action->after)
-						: contains(actions->screen, action->after))
+						? text_contains_line(actions->screen, action->after)
+						: text_contains(actions->screen, action->after))
 				 : elapsed >= action->at_us)) {
 			if (action->kind == ACTION_HID_KEYBOARD ||
 				action->kind == ACTION_HID_MOUSE) {

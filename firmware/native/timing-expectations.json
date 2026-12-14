@@ -35,8 +35,27 @@
       "clocks": 284,
       "writes": 64,
       "terms": "3 x MOV r,imm 2 + REP MOVSW 5+4n, n 64 + INC r 2 + CMP r,m 6 + JNE taken 7+m, m 2"
+    },
+    {
+      "name": "vram-string",
+      "reads": 65,
+      "clocks": 284,
+      "vram": 64,
+      "terms": "3 x MOV r,imm 2 + REP MOVSW 5+4n, n 64, each store one video memory cycle + INC r 2 + CMP r,m 6 + JNE taken 7+m, m 2"
     }
   ],
+  "vram": {
+    "source": "Intel 82374EB Table 5-2, 8 MHz ISA: a 16-bit video memory cycle takes the word wait in place of the board memory cycle, a dword takes two. Full speed runs the video bus at the CPU clock: no wait.",
+    "wait": {"default": 0, "16mhz": 4, "25mhz": 8, "33mhz": 11, "40mhz": 13},
+    "ops": {
+      "store-byte": {"clocks": 2, "vram": 1},
+      "store-word": {"clocks": 2, "vram": 1},
+      "store-dword": {"clocks": 2, "vram": 2},
+      "load-byte": {"clocks": 4, "vram": 1},
+      "load-word": {"clocks": 4, "vram": 1},
+      "load-dword": {"clocks": 4, "vram": 2}
+    }
+  },
   "ports": {
     "source": "Intel 82374EB Table 5-2, 8 MHz ISA. Replace two minimum CPU clocks per transfer.",
     "waits": {

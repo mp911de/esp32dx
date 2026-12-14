@@ -24,8 +24,7 @@ void sound_write(Sound* sound, const int16_t* stereo, size_t frames) {
 	if (frames > SOUND_CAPACITY - sound->count) {
 		const size_t keep = frames < SOUND_TARGET ? frames : SOUND_TARGET;
 		const size_t retained = SOUND_TARGET - keep;
-		const size_t discard =
-			sound->count > retained ? sound->count - retained : 0;
+		const size_t discard = sound->count - retained;
 		sound->head = (sound->head + discard) % SOUND_CAPACITY;
 		sound->count -= discard;
 		sound->counters.dropped += discard + frames - keep;

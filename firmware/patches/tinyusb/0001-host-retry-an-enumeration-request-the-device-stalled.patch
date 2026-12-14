@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 14 Dec 2026 11:30:00 +0000
+Subject: [PATCH] host: retry an enumeration request the device stalled
+
+The Apple keyboard 05ac:0221 is a high-speed hub with a low-speed
+keyboard behind it. On some boots its hub answers the complete-split
+of a SETUP with STALL: HCINT shows STALL and halt only, HCSPLT names
+hub 14 port 2 in the complete-split phase, HCTSIZ carries the SETUP
+PID. A function must never stall a SETUP (USB 2.0 8.4.6.4), so the
+device breaks the rule. It happened on 5 to 9 of 40 boots, also with
+the panel backlight off, and on 2 of 40 with a 200 ms reset recovery.
+
+Enumeration treated the stall as an answer, read the stale buffer as
+an invalid device descriptor and gave up, so the keyboard stayed
+absent until the next boot.
+
+A stall of a request every device must answer now takes the path of
+a failed request: resend after 100 ms, then reset the port and
+enumerate again, as Linux does in usb_get_descriptor() and
+hub_port_init(). Stalls of string and 9-byte configuration requests
+stay answers, since a device may refuse those. The separate
+SET_CONFIGURATION stall branch is covered by this path and goes.
+
+Verified on the Device with repeated resets: every stall was followed
+by a retry that enumerated the keyboard.
+Gate: check-build.sh
+
+---
+diff --git a/src/host/usbh.c b/src/host/usbh.c
+--- a/src/host/usbh.c
++++ b/src/host/usbh.c
+@@ -2242,7 +2242,10 @@
+     return;
+   }
+ 
+-  if (XFER_RESULT_FAILED == xfer->result || XFER_RESULT_TIMEOUT == xfer->result) {
++  const uintptr_t stage = xfer->user_data & 0xFFu;
++  const bool optional_stage = stage >= ENUM_GET_STRING_LANGUAGE_ID && stage <= ENUM_GET_9BYTE_CONFIG_DESC;
++  if (XFER_RESULT_FAILED == xfer->result || XFER_RESULT_TIMEOUT == xfer->result ||
++      (XFER_RESULT_STALLED == xfer->result && !optional_stage)) {
+     if (!enum_xfer_retry(xfer) && !enum_retry()) {
+       enum_full_complete(false);
+     }
+@@ -2258,16 +2261,6 @@
+     TU_ASSERT(dev != NULL,);
+   }
+ 
+-  // A device that STALLs SET_CONFIGURATION is not configured: its endpoints do not exist and every class driver would
+-  // fail against it, leaving it half-mounted for good. Re-enumerate it (fresh port reset) instead of going on.
+-  if (XFER_RESULT_STALLED == xfer->result && ENUM_CONFIG_DRIVER == state) {
+-    TU_LOG_USBH("[%u] SET_CONFIGURATION STALLed\r\n", daddr);
+-    if (!enum_retry()) {
+-      enum_full_complete(false);
+-    }
+-    return;
+-  }
+-
+   uint16_t langid = 0x0409; // default is English
+   bool is_enum_failed = false;
+ 
+@@ -2801,7 +2794,7 @@
+ // would restart its recovery. A timeout is not retried, the device already NAKed for CFG_TUH_CONTROL_TIMEOUT_MS.
+ // False (nothing changed) when the request's tries are used up or an unplug already invalidated the device.
+ static bool enum_xfer_retry(const tuh_xfer_t *xfer) {
+-  if (XFER_RESULT_FAILED != xfer->result || _usbh_data.enumerating_daddr == TUSB_INDEX_INVALID_8 ||
++  if (XFER_RESULT_TIMEOUT == xfer->result || _usbh_data.enumerating_daddr == TUSB_INDEX_INVALID_8 ||
+       _usbh_data.enum_xfer_retry + 1 >= ENUM_XFER_ATTEMPT_MAX) {
+     return false;
+   }

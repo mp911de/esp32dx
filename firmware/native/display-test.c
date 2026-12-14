@@ -98,23 +98,19 @@ int main(void) {
 		require(display_place(modes[i], (DisplaySize){1280, 1024},
 							  DISPLAY_ROTATION_0, &placement),
 				"HDMI modes fit");
-		require(placement.scale == (i < 4 ? 2U : 1U),
-				"HDMI low modes double, text fits, VBE native");
 		require(placement.sixteenths == (i < 4    ? 32U
 										 : i == 4 ? 28U
 												  : 16U),
 				"HDMI text scales as close to double as fits");
-		require(
-			placement.left + placement.width + placement.right == 1280 &&
-				placement.top + placement.height + placement.bottom == 1024 &&
-				placement.right - placement.left <= 1 &&
-				placement.bottom - placement.top <= 1,
-			"centered bars cover output");
+		require(placement.width <= 1280 && placement.height <= 1024 &&
+					placement.x == (1280 - placement.width) / 2 &&
+					placement.y == (1024 - placement.height) / 2,
+				"centered bars cover output");
 		pixels(modes[i], (DisplaySize){1280, 1024}, DISPLAY_ROTATION_0);
 		require(display_place(modes[i], (DisplaySize){1200, 1920},
 							  DISPLAY_ROTATION_90, &placement),
 				"panel modes fit");
-		require(placement.scale == (i < 5 ? 2U : 1U),
+		require(placement.sixteenths == (i < 5 ? 32U : 16U),
 				"panel text doubles, VBE native");
 		pixels(modes[i], (DisplaySize){1200, 1920}, DISPLAY_ROTATION_90);
 		pixels(modes[i], (DisplaySize){1200, 1920}, DISPLAY_ROTATION_270);
@@ -155,9 +151,9 @@ int main(void) {
 			"reject absent placement");
 	const DisplaySize hdmi = {1280, 1024};
 	static uint32_t canvas[1024 * 768];
-	const PictureView desktop = {canvas, 720, 400, 1024, 7};
-	const PictureView blank = {NULL, 0, 0, 1024, 8};
-	const PictureView wide = {canvas, 1024, 2048, 1024, 9};
+	const FramebufferView desktop = {canvas, 720, 400, 1024, 7};
+	const FramebufferView blank = {NULL, 0, 0, 1024, 8};
+	const FramebufferView wide = {canvas, 1024, 2048, 1024, 9};
 	require(display_step(&desktop, 6, hdmi, DISPLAY_ROTATION_0, &placement) ==
 				DISPLAY_RENDER,
 			"a new picture renders");
@@ -173,11 +169,12 @@ int main(void) {
 	require(display_step(&wide, 8, hdmi, DISPLAY_ROTATION_0, &placement) ==
 				DISPLAY_BLACK,
 			"a picture that does not fit clears the monitor once");
-	require(strcmp(display_path(DISPLAY_BLACK, NULL), "black") == 0,
+	require(strcmp(display_path(DISPLAY_BLACK), "black") == 0,
 			"a black picture names its path without a placement");
-	display_step(&desktop, 6, hdmi, DISPLAY_ROTATION_0, &placement);
-	require(strcmp(display_path(DISPLAY_RENDER, &placement), "PPA") == 0,
-			"a 720x400 picture names the PPA path");
+	require(strcmp(display_path(DISPLAY_KEEP), "kept") == 0,
+			"a kept picture names its path");
+	require(strcmp(display_path(DISPLAY_RENDER), "PPA") == 0,
+			"rendering names the PPA path");
 	for (unsigned int i = 0; i < DISPLAY_PANEL_COUNT; i++) {
 		const DisplayPanel* row = &display_panels[i];
 		const DisplayMode* mode = &row->mode;
@@ -214,7 +211,6 @@ int main(void) {
 						at + 1U + row->stream[at] <= row->stream_bytes,
 					"an init stream holds whole commands");
 		}
-		DisplayPlacement placement;
 		require(display_place((DisplaySize){640, 480},
 							  (DisplaySize){mode->width, mode->height},
 							  mode->rotation, &placement) &&

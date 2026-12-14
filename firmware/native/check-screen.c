@@ -2,8 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machine.h"
-#include "screen.h"
+#include "cp437.h"
+#include "machine-core.h"
+#include "text-match.h"
+#include "text-stream.h"
+#include "vga-text.h"
 
 static void redraw(void* opaque, int x, int y, int width, int height) {
 	(void)opaque;
@@ -16,7 +19,7 @@ static void redraw(void* opaque, int x, int y, int width, int height) {
 static void check(PC* pc, uint32_t* pixels, TextScreen* screen,
 				  const char* name, int expected) {
 	capture_text(pc, pixels, screen);
-	int actual = contains(screen, "A:\\>");
+	int actual = text_contains(screen, "A:\\>");
 	printf("%s text visibility %s: match=%d\n",
 		   actual == expected ? "ok  " : "FAIL", name, actual);
 	if (actual != expected) {
@@ -63,7 +66,52 @@ static void check_floppy(void) {
 	puts("ok   empty drive A and consumed-once media change");
 }
 
+typedef struct {
+	size_t bytes;
+	int calls;
+	int fail_at;
+} Receiver;
+
+static bool receive(void* context, const char* data, size_t length) {
+	Receiver* receiver = context;
+	if (!length || length > 4096 || data[length - 1] != '\n') {
+		exit(1);
+	}
+	if (++receiver->calls == receiver->fail_at) {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		size_t offset = receiver->bytes++ % 481;
+		if (data[i] != (offset == 480 ? '\n' : "\xe2\x94\x82"[offset % 3])) {
+			exit(1);
+		}
+	}
+	return true;
+}
+
+static void check_stream(void) {
+	TextStream stream = {0};
+	Receiver receiver = {0};
+	if (!stream_text(&stream, receive, &receiver) || receiver.calls) {
+		exit(1);
+	}
+	stream.screen.width = COLUMNS;
+	stream.screen.height = ROWS;
+	for (int y = 0; y < ROWS; y++) {
+		memset(stream.screen.rows[y], 0xb3, COLUMNS);
+	}
+	if (!stream_text(&stream, receive, &receiver) || receiver.bytes != 48100) {
+		exit(1);
+	}
+	receiver = (Receiver){.fail_at = 2};
+	if (stream_text(&stream, receive, &receiver) || receiver.calls != 2) {
+		exit(1);
+	}
+	puts("ok   48100 UTF-8 bytes in chunks up to 4096, stops on send failure");
+}
+
 int main(void) {
+	check_stream();
 	check_floppy();
 	check_cmos(512 * 1024, 0);
 	check_cmos(16 * 1024 * 1024, 15360);
@@ -73,16 +121,16 @@ int main(void) {
 	TextScreen line = {.width = 16, .height = 1};
 	memset(line.rows[0], ' ', 16);
 	memcpy(line.rows[0], "C:>echo DONE", sizeof("C:>echo DONE") - 1);
-	if (!contains(&line, "DONE") || contains_line(&line, "DONE")) {
+	if (!text_contains(&line, "DONE") || text_contains_line(&line, "DONE")) {
 		return 1;
 	}
 	memset(line.rows[0], ' ', 16);
 	memcpy(line.rows[0], "DONE", 4);
-	if (!contains_line(&line, "DONE")) {
+	if (!text_contains_line(&line, "DONE")) {
 		return 1;
 	}
 	memcpy(line.rows[0] + 5, "extra", 5);
-	if (contains_line(&line, "DONE")) {
+	if (text_contains_line(&line, "DONE")) {
 		return 1;
 	}
 	printf("ok   complete text lines exclude typed commands and suffixes\n");
@@ -125,7 +173,7 @@ int main(void) {
 	capture_text(pc, pixels, &screen);
 	char utf8[32];
 	const size_t size =
-		screen_utf8(screen.rows[1], strlen(cp437), utf8, sizeof(utf8));
+		cp437_to_utf8(screen.rows[1], strlen(cp437), utf8, sizeof(utf8));
 	const char expected[] = "f\xc3\xbcr \xe2\x94\x80\xe2\x96\xba";
 	const int same =
 		size == strlen(expected) && memcmp(utf8, expected, size) == 0;

@@ -19,41 +19,27 @@ bool display_place(DisplaySize picture, DisplaySize output,
 		rotation == DISPLAY_ROTATION_0 ? picture.width : picture.height;
 	unsigned int height =
 		rotation == DISPLAY_ROTATION_0 ? picture.height : picture.width;
-	unsigned int scale = picture.width <= 640 && picture.height <= 480 ? 2 : 1;
-	if (picture.width <= 720 && picture.height <= 480 &&
-		width <= output.width / 2 && height <= output.height / 2) {
-		scale = 2;
-	}
-	if (width > output.width / scale || height > output.height / scale) {
-		scale = 1;
-	}
 	if (width > output.width || height > output.height) {
 		return false;
 	}
-	unsigned int sixteenths = scale * 16U;
-	if (scale == 1 && picture.width <= 720 && picture.height <= 480) {
-		const unsigned int across = output.width * 16U / width;
-		const unsigned int down = output.height * 16U / height;
-		const unsigned int fit = across < down ? across : down;
-		sixteenths = fit < 32U ? fit : 32U;
+	unsigned int sixteenths = 16U;
+	if (picture.width <= 720 && picture.height <= 480) {
+		const unsigned int across =
+			output.width >= 2 * width ? 32U : output.width * 16U / width;
+		const unsigned int down =
+			output.height >= 2 * height ? 32U : output.height * 16U / height;
+		sixteenths = across < down ? across : down;
 	}
 	width = width * sixteenths / 16U;
 	height = height * sixteenths / 16U;
-	unsigned int x = (output.width - width) / 2;
-	unsigned int y = (output.height - height) / 2;
 	*placement = (DisplayPlacement){.picture = picture,
 									.output = output,
 									.rotation = rotation,
-									.scale = scale,
 									.sixteenths = sixteenths,
-									.x = x,
-									.y = y,
+									.x = (output.width - width) / 2,
+									.y = (output.height - height) / 2,
 									.width = width,
-									.height = height,
-									.left = x,
-									.right = output.width - width - x,
-									.top = y,
-									.bottom = output.height - height - y};
+									.height = height};
 	return true;
 }
 
@@ -70,7 +56,6 @@ bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 	DisplayPlacement expected;
 	if (!display_place(placement->picture, placement->output,
 					   placement->rotation, &expected) ||
-		placement->scale != expected.scale ||
 		placement->sixteenths != expected.sixteenths ||
 		placement->x != expected.x || placement->y != expected.y ||
 		placement->width != expected.width ||
@@ -122,7 +107,7 @@ bool display_blit_rgb565(const DisplayPlacement* placement,
 	return true;
 }
 
-DisplayStep display_step(const PictureView* view, uint32_t shown,
+DisplayStep display_step(const FramebufferView* view, uint32_t shown,
 						 DisplaySize output, DisplayRotation rotation,
 						 DisplayPlacement* placement) {
 	if (view->number == shown) {
@@ -135,13 +120,12 @@ DisplayStep display_step(const PictureView* view, uint32_t shown,
 			   : DISPLAY_BLACK;
 }
 
-const char* display_path(DisplayStep step, const DisplayPlacement* placement) {
+const char* display_path(DisplayStep step) {
 	if (step == DISPLAY_KEEP) {
 		return "kept";
 	}
 	if (step == DISPLAY_BLACK) {
 		return "black";
 	}
-	(void)placement;
 	return "PPA";
 }

@@ -1,0 +1,49 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "bridge.h"
+#include "framebuffer.h"
+#include "psram.h"
+
+enum {
+	GUEST_CANVAS_WIDTH = 1024,
+	GUEST_CANVAS_HEIGHT = 768,
+	GUEST_VGA_MEMORY_MB = 2,
+	GUEST_STACK = 32768
+};
+
+#ifndef BUDGET_GUEST_MEMORY_MB
+#define BUDGET_GUEST_MEMORY_MB 16
+#endif
+
+#define GUEST_CORE_BYTES (512U * 1024U)
+#define GUEST_CANVAS_PIXELS ((size_t)GUEST_CANVAS_WIDTH * GUEST_CANVAS_HEIGHT)
+#define GUEST_PSRAM_BYTES(memory_mb)                               \
+	(((size_t)(memory_mb) + GUEST_VGA_MEMORY_MB) * 1024U * 1024U + \
+	 GUEST_CORE_BYTES + GUEST_STACK + PSRAM_HEADER)
+#define GUEST_CANVAS_PSRAM_BYTES \
+	(GUEST_CANVAS_PIXELS * sizeof(uint32_t) + PSRAM_HEADER)
+
+typedef struct {
+	Framebuffer* framebuffer;
+	void (*before_boot)(void);
+	const char* storage_root;
+	const char* bios;
+	const char* vga_bios;
+	const char* disk;
+	const char* floppy;
+	const char* cdrom;
+	const char* version;
+	void (*address)(char* url, size_t capacity);
+	bool (*keyboard)(void);
+	const uint8_t* base_mac;
+	Bridge* bridge;
+	void (*leds)(unsigned ps2_leds);
+	void (*user_led)(bool lit);
+	void (*sound)(const int16_t* stereo, size_t frames);
+} GuestConfig;
+
+bool guest_start(const GuestConfig* config);

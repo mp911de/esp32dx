@@ -1,4 +1,5 @@
 import struct
+from itertools import islice
 
 
 class Fat:
@@ -42,7 +43,7 @@ class Fat:
                 e = self.data[i:i + 32]
                 if not e[0]:
                     return
-                if e[0] == 229 or e[11] & 8 or e[11] == 15:
+                if e[0] == 229 or e[11] & 8:
                     continue
                 name = e[:8].decode('cp437').rstrip()
                 ext = e[8:11].decode('cp437').rstrip()
@@ -85,7 +86,8 @@ class Fat:
         if any(e[0] == name.upper() for e in self.directory()):
             raise ValueError('Duplicate FAT file: ' + name)
         count = (len(payload) + self.cluster_size - 1) // self.cluster_size
-        free = [c for c in range(2, self.clusters + 2) if self.next(c) == 0][:count]
+        available = (c for c in range(2, self.clusters + 2) if self.next(c) == 0)
+        free = list(islice(available, count))
         if len(free) != count:
             raise ValueError('FAT volume full')
         for i, c in enumerate(free):

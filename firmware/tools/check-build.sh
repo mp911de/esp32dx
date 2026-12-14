@@ -5,15 +5,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(dirname "$HERE")"
 
 usage() {
-  printf '%s\n' '# The Gate for the firmware build: every visible preset builds through its workflow.' \
-                '#' \
-                '#   tools/check-build.sh                 build all presets, exit 1 on any failure' \
-                '#   tools/check-build.sh --preset NAME   build only that preset'
+  echo 'Usage: check-build.sh [--preset NAME]'
+  echo "Default P4 presets: $PRESETS"
   exit 2
 }
 
 case "${1:-}" in
-  --preset) PRESETS="${2:-}"; [ -n "$PRESETS" ] || usage ;;
+  --preset) [ "$#" -eq 2 ] && [ -n "$2" ] || usage; PRESETS="$2" ;;
   "") ;;
   *) usage ;;
 esac

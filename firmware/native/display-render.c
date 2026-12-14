@@ -160,9 +160,10 @@ int main(int argc, char** argv) {
 		"scale=%u rectangle=%u,%u,%u,%u bars=%u,%u,%u,%u RGB565\n",
 		path, picture.width, picture.height, source_size.width,
 		source_size.height, x, y, output.width, output.height,
-		(unsigned int)rotation, placement.scale, placement.x, placement.y,
-		placement.width, placement.height, placement.left, placement.right,
-		placement.top, placement.bottom);
+		(unsigned int)rotation, placement.sixteenths / 16U, placement.x,
+		placement.y, placement.width, placement.height, placement.x,
+		output.width - placement.width - placement.x, placement.y,
+		output.height - placement.height - placement.y);
 	free(destination);
 	free(source);
 	return 0;

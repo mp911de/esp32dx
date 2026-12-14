@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "guestnet.h"
+#include "guest-port.h"
 #include "peer.h"
 
 static const uint8_t mac[6] = {2, 1, 2, 3, 4, 5};
@@ -12,14 +12,14 @@ static const uint8_t router[4] = {10, 0, 2, 2};
 static const uint8_t broadcast[6] = {255, 255, 255, 255, 255, 255};
 
 typedef struct {
-	uint8_t frame[GUESTNET_FRAME_MAX];
+	uint8_t frame[BRIDGE_FRAME_MAX];
 	size_t size;
 	unsigned int count;
 	uint64_t time_us;
 } Sink;
 
 typedef struct {
-	GuestNet network;
+	GuestPort network;
 	GuestNetPeer peer;
 	Sink sink;
 } Test;
@@ -68,8 +68,8 @@ static uint16_t udp_sum(const uint8_t* frame) {
 	size_t header = (size_t)(frame[14] & 15U) * 4;
 	const uint8_t* udp = frame + 14 + header;
 	size_t size = get16(udp + 4);
-	assert(size <= GUESTNET_FRAME_MAX - 12);
-	uint8_t data[GUESTNET_FRAME_MAX] = {0};
+	assert(size <= BRIDGE_FRAME_MAX - 12);
+	uint8_t data[BRIDGE_FRAME_MAX] = {0};
 	memcpy(data, frame + 26, 8);
 	data[9] = 17;
 	put16(data + 10, (uint16_t)size);
@@ -90,7 +90,7 @@ static void seal(uint8_t* frame) {
 static size_t request(uint8_t* frame, uint8_t message, const uint8_t* requested,
 					  const uint8_t* server, int configured, int broadcast_flag,
 					  int ip_options) {
-	memset(frame, 0, GUESTNET_FRAME_MAX);
+	memset(frame, 0, BRIDGE_FRAME_MAX);
 	memcpy(frame, configured ? router_mac : broadcast, 6);
 	memcpy(frame + 6, mac, 6);
 	put16(frame + 12, 0x0800);
@@ -227,7 +227,7 @@ static void check_reply(const Sink* sink, const uint8_t* frame, uint8_t message,
 static void exchange(Test* test, const uint8_t* frame, size_t size,
 					 uint64_t time_us) {
 	unsigned int count = test->sink.count;
-	assert(guestnet_transmit(&test->network, frame, size, time_us) == 0);
+	assert(guest_port_transmit(&test->network, frame, size, time_us) == 0);
 	assert(guestnet_peer_step(&test->peer, time_us + 999) == 0);
 	assert(test->sink.count == count);
 	assert(guestnet_peer_step(&test->peer, time_us + 1000) == 0);
@@ -237,7 +237,7 @@ static void exchange(Test* test, const uint8_t* frame, size_t size,
 
 static void ignored(Test* test, const uint8_t* frame, size_t size) {
 	unsigned int count = test->sink.count;
-	assert(guestnet_transmit(&test->network, frame, size, 1000000000) == 0);
+	assert(guest_port_transmit(&test->network, frame, size, 1000000000) == 0);
 	assert(guestnet_peer_step(&test->peer, 1000001000) == 0);
 	assert(test->sink.count == count);
 }
@@ -245,7 +245,7 @@ static void ignored(Test* test, const uint8_t* frame, size_t size) {
 static void check_exchange(void) {
 	Test test;
 	init(&test);
-	uint8_t frame[GUESTNET_FRAME_MAX];
+	uint8_t frame[BRIDGE_FRAME_MAX];
 	for (int flag = 0; flag <= 1; flag++) {
 		size_t size = request(frame, 1, NULL, NULL, 0, flag, flag);
 		exchange(&test, frame, size, 0);
@@ -295,8 +295,8 @@ static void check_exchange(void) {
 static void check_rejected(void) {
 	Test test;
 	init(&test);
-	uint8_t frame[GUESTNET_FRAME_MAX];
-	uint8_t valid[GUESTNET_FRAME_MAX];
+	uint8_t frame[BRIDGE_FRAME_MAX];
+	uint8_t valid[BRIDGE_FRAME_MAX];
 	size_t size = request(valid, 1, NULL, NULL, 0, 1, 0);
 	for (size_t truncated = 14; truncated < size; truncated++) {
 		ignored(&test, valid, truncated);
@@ -365,7 +365,7 @@ static void check_rejected(void) {
 static void check_controls(void) {
 	Test test;
 	init(&test);
-	uint8_t frame[GUESTNET_FRAME_MAX];
+	uint8_t frame[BRIDGE_FRAME_MAX];
 	size_t size = request(frame, 1, NULL, NULL, 0, 1, 0);
 	test.peer.no_lease = 1;
 	ignored(&test, frame, size);

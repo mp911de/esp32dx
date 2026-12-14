@@ -74,7 +74,7 @@ hlt
 cmp [501h],al
 jne wait_ack
 inc bp
-cmp bp,11
+cmp bp,byte 1+(modes_end-modes)/6
 jb next
 jmp idle
 
@@ -89,6 +89,7 @@ dw 111h,640,480
 dw 114h,800,600
 dw 117h,1024,768
 dw 3,720,400
+modes_end:
 times 510-($-$$) db 0
 dw 0aa55h
 times 1474560-($-$$) db 0

@@ -1,3 +1,5 @@
+#include "input.h"
+
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,7 +45,7 @@ static bool held_elsewhere(int code) {
 	return false;
 }
 
-static Client* client_at(int socket) {
+static Client* find_or_create_client(int socket) {
 	Client* free_slot = NULL;
 	for (size_t index = 0; index < CLIENTS; index++) {
 		if (clients[index].used && clients[index].socket == socket) {
@@ -59,6 +61,11 @@ static Client* client_at(int socket) {
 	return free_slot;
 }
 
+static void send_key(int code, bool down) {
+	input_merge_key_event(INPUT_SOURCE_SERVICE, service_system->key,
+						  service_system->context, code, down);
+}
+
 static void press(Client* client, int code, bool down) {
 	if (down) {
 		client->held[code / 8] |= (uint8_t)(1U << (code % 8));
@@ -66,7 +73,7 @@ static void press(Client* client, int code, bool down) {
 		client->held[code / 8] &= (uint8_t)~(1U << (code % 8));
 	}
 	if (down || !held_elsewhere(code)) {
-		service_system->key(service_system->context, code, down);
+		send_key(code, down);
 	}
 }
 
@@ -89,7 +96,7 @@ static void release(Client* client) {
 	for (int code = 0; code <= KEY_CODE_MAX; code++) {
 		if ((held[code / 8] & (1U << (code % 8))) != 0 &&
 			!held_elsewhere(code)) {
-			service_system->key(service_system->context, code, false);
+			send_key(code, false);
 		}
 	}
 }
@@ -114,7 +121,7 @@ static void end_session(void) {
 	atomic_store(&leased, false);
 }
 
-static void lease_over(void* unused) {
+static void expire_session_if_due(void* unused) {
 	(void)unused;
 	if (atomic_load(&leased) &&
 		xTaskGetTickCount() - posted >= pdMS_TO_TICKS(LEASE_MS)) {
@@ -125,7 +132,7 @@ static void lease_over(void* unused) {
 static void lease_check(TimerHandle_t timer) {
 	(void)timer;
 	if (atomic_load(&leased)) {
-		(void)httpd_queue_work(service_server, lease_over, NULL);
+		(void)httpd_queue_work(service_server, expire_session_if_due, NULL);
 	}
 }
 
@@ -141,7 +148,7 @@ void service_input_closed(int socket) {
 }
 
 static bool owns_input(httpd_req_t* request) {
-	lease_over(NULL);
+	expire_session_if_due(NULL);
 	const char* query = NULL;
 	size_t length = 0;
 	char supplied[sizeof(owner)];
@@ -160,11 +167,15 @@ static esp_err_t conflict(httpd_req_t* request) {
 		"Remote input is busy or the session expired.");
 }
 
+static esp_err_t invalid_action(httpd_req_t* request) {
+	return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
+							   "Give action=acquire, renew or release.");
+}
+
 static esp_err_t session(httpd_req_t* request) {
 	char action[16];
 	if (!service_query_text(request, "action", action, sizeof(action))) {
-		return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
-								   "Give action=acquire, renew or release.");
+		return invalid_action(request);
 	}
 	if (!owns_input(request)) {
 		return conflict(request);
@@ -186,8 +197,7 @@ static esp_err_t session(httpd_req_t* request) {
 		end_session();
 		return service_reply_json(request, "{\"ok\":true}");
 	} else if (strcmp(action, "renew") != 0) {
-		return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
-								   "Give action=acquire, renew or release.");
+		return invalid_action(request);
 	}
 	renew();
 	char json[64];
@@ -267,11 +277,11 @@ static esp_err_t stream(httpd_req_t* request) {
 	if (result != ESP_OK || frame.type != HTTPD_WS_TYPE_TEXT) {
 		return result;
 	}
-	lease_over(NULL);
+	expire_session_if_due(NULL);
 	if (owner[0]) {
 		return ESP_FAIL;
 	}
-	Client* client = client_at(httpd_req_to_sockfd(request));
+	Client* client = find_or_create_client(httpd_req_to_sockfd(request));
 	if (client == NULL) {
 		return ESP_FAIL;
 	}

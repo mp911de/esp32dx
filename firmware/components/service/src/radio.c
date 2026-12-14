@@ -1,35 +1,35 @@
-#include "radio.h"
-
 #include <stdio.h>
 
+#include "bluetooth.h"
 #include "internal.h"
+#include "wifi.h"
 
 static void describe_wifi(void) {
-	ServiceWifiStatus wifi = {0};
-	service_port_wifi_status(&wifi);
+	WifiStatus wifi = {0};
+	wifi_status(&wifi);
 	switch (wifi.state) {
-		case SERVICE_WIFI_ABSENT:
+		case WIFI_ABSENT:
 			service_console_printf("Wi-Fi off: no Radio module.");
 			break;
-		case SERVICE_WIFI_SETUP:
+		case WIFI_SETUP:
 			service_console_printf(
 				"Wi-Fi not joined. Join the network %s to choose one.",
 				wifi.setup_network);
 			break;
-		case SERVICE_WIFI_JOINING:
+		case WIFI_JOINING:
 			service_console_printf("Wi-Fi joining %s.", wifi.ssid);
 			break;
-		case SERVICE_WIFI_JOINED:
+		case WIFI_JOINED:
 			service_console_printf("Wi-Fi joined %s. Address %s.", wifi.ssid,
 								   wifi.address);
 			break;
-		case SERVICE_WIFI_FAILED:
+		case WIFI_FAILED:
 			service_console_printf("Wi-Fi failed: %s", wifi.error != NULL
 														   ? wifi.error
 														   : "unknown.");
 			break;
 	}
-	if (wifi.state != SERVICE_WIFI_ABSENT) {
+	if (wifi.state != WIFI_ABSENT) {
 		service_console_printf("Setup network %s %s.", wifi.setup_network,
 							   wifi.setup_open ? "open" : "closed");
 	}
@@ -56,9 +56,9 @@ static void describe_device(const char* list, const PairingDevice* device,
 void service_radio_describe(void) {
 	describe_wifi();
 	Pairing pairing;
-	radio_bluetooth_status(&pairing);
+	bluetooth_status(&pairing);
 	char sentence[PAIRING_SENTENCE];
-	(void)pairing_sentence(&pairing, sentence, sizeof(sentence));
+	(void)pairing_format_status(&pairing, sentence, sizeof(sentence));
 	service_console_printf("Bluetooth %s: %s",
 						   pairing_state_name(pairing.state), sentence);
 	if (pairing.paired_count == 0) {

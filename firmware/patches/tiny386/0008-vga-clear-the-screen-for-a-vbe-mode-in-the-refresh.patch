@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 10 Dec 2026 12:00:00 +0000
+Subject: [PATCH] vga: clear the screen for a VBE mode set in the refresh
+
+A VBE mode set clears the frame buffer from inside the port write that
+enables the mode, vbe_update_vgaregs(), so in the middle of the CPU
+step. Every other write to the frame buffer happens in vga_refresh().
+An application that lets other tasks read the frame buffer between
+refreshes, and skips a refresh while they read, cannot keep it stable:
+the Guest clears it under the reader at an arbitrary point.
+
+Note that the clear is due and do it at the start of the next refresh.
+The refresh clears again anyway when the picture changes size, so every
+refreshed picture is the same as before. Only the frame buffer between
+the mode set and the next refresh keeps the old picture instead of black.
+
+Verified by picture-machine: a reader holds the picture while the Guest
+sets VBE modes 101h to 117h, the frame buffer must not change until it
+releases, and the Guest state must match a run without a reader. The
+Gate fails without this patch.
+Gate: check-picture.sh
+
+---
+diff --git a/vga.c b/vga.c
+index fb04597..61210e2 100644
+--- a/vga.c
++++ b/vga.c
+@@ -151,6 +151,7 @@ struct VGAState {
+     /* text mode state */
+     uint32_t last_palette[16];
+     int last_gw, last_gh;   /* the graphics picture's size; -1: just cleared */
++    bool clear_due;
+ #ifndef FULL_UPDATE
+     uint16_t last_ch_attr[MAX_TEXT_WIDTH * MAX_TEXT_HEIGHT];
+ #endif
+@@ -814,7 +815,7 @@ static void vbe_update_vgaregs(VGAState *s)
+     s->gr[VGA_GFX_MODE] = (s->gr[VGA_GFX_MODE] & ~0x60) |
+         (shift_control << 5);
+     s->cr[VGA_CRTC_MAX_SCAN] &= ~0x9f; /* no double scan */
+-    vga_clear_screen(s);
++    s->clear_due = true;
+ }
+ 
+ /* the text refresh is just for debugging and initial boot message, so
+@@ -1684,6 +1685,10 @@ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update)
+ {
+     int graphic_mode;
++    if (s->clear_due) {
++        s->clear_due = false;
++        vga_clear_screen(s);
++    }
+     if (!(s->ar_index & 0x20)) {
+         /* blank */
+         graphic_mode = 0;

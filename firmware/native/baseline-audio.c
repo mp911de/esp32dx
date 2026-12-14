@@ -19,13 +19,10 @@ int PASCAL WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int sh
 {
 	PCMWAVEFORMAT format;
 	WAVEOUTCAPS capabilities;
-	WAVEHDR header;
 	HWAVEOUT wave;
 	HMIDIOUT midi;
 	UINT result;
 	FILE *output = fopen("C:\\BASEAUD.TXT", "w");
-	static short samples[8000];
-	unsigned i;
 	(void)instance;
 	(void)previous;
 	(void)command;
@@ -45,28 +42,10 @@ int PASCAL WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int sh
 	format.wf.nAvgBytesPerSec = 16000;
 	format.wf.nBlockAlign = 2;
 	format.wBitsPerSample = 16;
-	for (i = 0; i < 8000; i++)
-		samples[i] = i % 16 < 8 ? 6000 : -6000;
-	wait_ms(1000);
 	result = waveOutOpen(&wave, WAVE_MAPPER, &format.wf, 0, 0, CALLBACK_NULL);
 	fprintf(output, "WAVE16_OPEN=%u\n", result);
-	if (result == MMSYSERR_NOERROR) {
-		memset(&header, 0, sizeof(header));
-		header.lpData = (LPSTR)samples;
-		header.dwBufferLength = sizeof(samples);
-		result = waveOutPrepareHeader(wave, &header, sizeof(header));
-		fprintf(output, "WAVE16_PREPARE=%u\n", result);
-		if (result == MMSYSERR_NOERROR) {
-			result = waveOutWrite(wave, &header, sizeof(header));
-			fprintf(output, "WAVE16_WRITE=%u\n", result);
-			wait_ms(1500);
-			fprintf(output, "WAVE16_DONE=%u\n", (header.dwFlags & WHDR_DONE) != 0);
-			waveOutReset(wave);
-			waveOutUnprepareHeader(wave, &header, sizeof(header));
-		}
+	if (result == MMSYSERR_NOERROR)
 		waveOutClose(wave);
-	}
-	wait_ms(1500);
 	fprintf(output, "MIDI_DEVICES=%u\n", midiOutGetNumDevs());
 	result = midiOutOpen(&midi, 0, 0, 0, CALLBACK_NULL);
 	fprintf(output, "MIDI_OPEN=%u\n", result);
@@ -75,7 +54,6 @@ int PASCAL WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int sh
 		fprintf(output, "MIDI_NOTE_ON=%u\n", midiOutShortMsg(midi, 0x00644590));
 		wait_ms(1500);
 		fprintf(output, "MIDI_NOTE_OFF=%u\n", midiOutShortMsg(midi, 0x00004580));
-		wait_ms(1000);
 		midiOutReset(midi);
 		midiOutClose(midi);
 	}

@@ -3,7 +3,7 @@
 
 #include "input.h"
 #include "machine.h"
-#include "screen.h"
+#include "text-screen.h"
 
 enum { MAX_ACTIONS = 256, MAX_EVENTS = 1024 };
 

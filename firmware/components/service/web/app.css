@@ -207,7 +207,8 @@ dialog p { margin: 0; }
 #wifi fieldset, #bluetooth fieldset { border: 0; margin: 14px 0 0; padding: 0; }
 #wifi legend, #bluetooth legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--quiet); }
 #wifi-networks, .devices { border: 1px solid var(--line); border-radius: 6px; max-height: 220px; overflow: auto; margin-bottom: 8px; }
-#wifi-networks label, .devices li { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 10px; color: var(--text); font-size: 15px; border-bottom: 1px solid var(--line); cursor: pointer; }
+#wifi-networks label, .devices li { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 10px; color: var(--text); font-size: 15px; border-bottom: 1px solid var(--line); }
+#wifi-networks label { cursor: pointer; }
 #wifi-networks label:last-child, .devices li:last-child { border-bottom: 0; }
 #wifi-networks label:has(input:checked) { background: var(--raised); }
 #wifi-networks input { width: auto; accent-color: var(--accent); }
@@ -218,7 +219,6 @@ dialog p { margin: 0; }
 .devices .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .devices .detail, .devices button { flex: none; }
 #bluetooth-compare { justify-content: center; margin-top: 8px; }
-.devices li { cursor: auto; }
 .devices p { flex: 1; }
 .devices button { margin-left: 8px; font-size: 12px; padding: 3px 8px; }
 #bluetooth-found { height: 178px; }

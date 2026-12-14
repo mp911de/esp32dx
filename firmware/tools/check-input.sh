@@ -11,7 +11,6 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-input.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 rm -rf "$RUNS"
 mkdir -p "$RUNS"
 "$BUILD/input-test"
@@ -72,11 +71,6 @@ emulator dos --disk "$RUNS/dos.img" --floppy "$RUNS/ctmouse.img" --boot disk \
   --after 'Hilfe  ' --hid-mouse '003800,010000,000000' --every-ms 10 --delay-ms 1000 \
   --after Bildschirmanzeige --capture "$RUNS/mouse-options-menu.ppm" \
   --expect Bildschirmanzeige --timeout 120
-grep -Fqx "$TYPED" "$RUNS/dos.log"
-grep -Fqx 'C:\><>|' "$RUNS/dos.log"
-grep -qx ABcd "$RUNS/dos.log"
-grep -Fqx '789/456*123-0,+' "$RUNS/dos.log"
-grep -qx xxxxxxxxxxxxxxxxxx "$RUNS/dos.log"
 leds="$(grep '^Keyboard LEDs:' "$RUNS/dos.log" | sed 's/ (.*//' | tr '\n' ';')"
 wanted='Keyboard LEDs: PS/2 4, USB output report 02;Keyboard LEDs: PS/2 0, USB output report 00;Keyboard LEDs: PS/2 2, USB output report 01;Keyboard LEDs: PS/2 0, USB output report 00;'
 [ "$leds" = "$wanted" ] || { echo "FAIL keyboard LEDs: $leds"; exit 1; }

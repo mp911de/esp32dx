@@ -21,7 +21,6 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-diskview.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 failed=0
 mkdir -p "$WORK"
 "${CHECK[@]}" host "$BUILD" > "$WORK/host.log" 2>&1 &
@@ -51,7 +50,6 @@ guest() {
     --disk guest.img --floppy ref.img "$@") > "$folder/$log" 2>&1 || rc=$?
   sed -n '/^Guest text screen:/,$p' "$folder/$log"
   [ "$rc" -eq 0 ] || { echo "FAIL diskview $kind run $log ended with $rc"; failed=1; }
-  return 0
 }
 
 FREEDOS_BOOT=(--after Turkish --type $'\r' --key-after 'No  - Return to DOS' --scan-codes '108,28' --after 'C:\>')

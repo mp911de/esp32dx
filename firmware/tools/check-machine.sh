@@ -42,15 +42,15 @@ speed() {
 }
 read -r base_rate base_loops < <(speed default)
 [ "$base_rate" -eq 58000000 ] || { echo "FAIL speed default runs $base_rate clocks per Guest second, not 58000000"; exit 1; }
-echo "ok   speed default  58000000 clocks per Guest second, $base_loops loops"
+echo "ok   speed default  $base_rate clocks per Guest second, $base_loops loops"
 for mapping in 16mhz:16000000 33mhz:33000000 40mhz:40000000; do
   mode="${mapping%%:*}"
   expected="${mapping#*:}"
   read -r rate loops < <(speed "$mode")
   [ "$rate" -eq "$expected" ] || { echo "FAIL speed $mode runs $rate clocks per Guest second, not $expected"; exit 1; }
-  permille=$((loops * 58000000 * 1000 / (base_loops * expected)))
+  permille=$((loops * base_rate * 1000 / (base_loops * expected)))
   if [ "$permille" -lt 990 ] || [ "$permille" -gt 1010 ]; then
-    echo "FAIL speed $mode  $loops loops, $permille per mille of $expected against 58000000"
+    echo "FAIL speed $mode  $loops loops, $permille per mille of $expected against $base_rate"
     exit 1
   fi
   echo "ok   speed $mode  $expected clocks per Guest second, $loops loops, $permille per mille of the expected ratio"

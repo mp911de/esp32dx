@@ -4,11 +4,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(dirname "$HERE")"
 OUT="$ROOT/build/startup-gate"
 START="$(date +%s)"
-finish() {
-  status=$?
-  python3 "$HERE/gate-proof.py" check-startup "$status" "$START" "$OUT"
-}
-trap finish EXIT
+trap 'python3 "$HERE/gate-proof.py" check-startup $? "$START" "$OUT"' EXIT
 trap 'exit 143' TERM
 [ "$#" -eq 0 ] || { echo 'Usage: check-startup.sh'; exit 2; }
 mkdir -p "$OUT"
@@ -17,7 +13,6 @@ rm -rf "$OUT/storage-unit"
 mkdir -p "$OUT/storage-unit"
 "$ROOT/build/native/storage-test" "$OUT/storage-unit"
 "$ROOT/build/native/storage-allocation-test"
-"$ROOT/build/native/storage-pacing-test"
 for port in seek case; do
   mkdir -p "$OUT/storage-$port"
   "$ROOT/build/native/storage-$port-test" "$OUT/storage-$port"

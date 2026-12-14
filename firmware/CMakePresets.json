@@ -30,11 +30,13 @@
   },
   {
    "name": "mac",
-   "displayName": "The firmware as a Mac process, with the dummy system",
+   "displayName": "The firmware as a Mac process, with diagnostics",
    "generator": "Ninja",
    "binaryDir": "${sourceDir}/build/mac",
    "cacheVariables": {
     "IDF_TARGET": "linux",
+    "CMAKE_POLICY_DEFAULT_CMP0156": "NEW",
+    "CMAKE_POLICY_DEFAULT_CMP0179": "NEW",
     "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
     "SDKCONFIG": "${sourceDir}/build/mac/sdkconfig"
    }

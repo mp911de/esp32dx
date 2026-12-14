@@ -1,3 +1,4 @@
+#include "machine-internal.h"
 #include "audio.h"
 #include "sound.h"
 
@@ -37,6 +38,22 @@ static void ramp(PC* pc) {
 	}
 }
 
+static int frame_wrap(Machine* machine) {
+	MachineAudio* audio = &machine->audio;
+	audio->playback_frame = UINT32_MAX;
+	audio->changes[0] = (AudioLevelChange){UINT32_MAX - 1, 100};
+	audio->changes[1] = (AudioLevelChange){0, 200};
+	audio->count = 2;
+	int16_t samples[4];
+	machine_sound(machine, samples, 2);
+	if (samples[0] != 100 || samples[1] != 100 ||
+		samples[2] != 200 || samples[3] != 200 || audio->count) {
+		fprintf(stderr, "Audio level changes crossed the frame wrap out of order\n");
+		return 1;
+	}
+	return 0;
+}
+
 static int resets(Machine* machine) {
 	const int counts[] = {0, 5, 20, 50};
 	int failures = 0, boots = 0;
@@ -56,7 +73,7 @@ static int resets(Machine* machine) {
 			if (machine_step(machine) != MACHINE_RUNNING) {
 				return 1;
 			}
-			if (machine_audio_due(machine)) {
+			if (machine_claim_guest_audio_block(machine)) {
 				int16_t audio[MACHINE_SOUND_FRAMES * 2];
 				machine_sound(machine, audio, MACHINE_SOUND_FRAMES);
 				for (int i = 0; i < MACHINE_SOUND_FRAMES; i++, frames++) {
@@ -70,7 +87,7 @@ static int resets(Machine* machine) {
 			   boots, frames, silent, errors);
 		failures += errors;
 	}
-	return failures || machine_sound_shortfall(machine);
+	return failures || machine_missing_audio_frames(machine);
 }
 
 static int pull_ahead(Machine* machine) {
@@ -83,7 +100,7 @@ static int pull_ahead(Machine* machine) {
 	}
 	int16_t audio[256];
 	machine_sound(machine, audio, 128);
-	const uint64_t missing = machine_sound_shortfall(machine);
+	const uint64_t missing = machine_missing_audio_frames(machine);
 	printf("pull ahead requested=128 due=90 missing=%" PRIu64 "\n", missing);
 	for (int i = 0; i < 128; i++) {
 		int want = i < 90 ? (i - 128) * 256 : 0;
@@ -93,7 +110,7 @@ static int pull_ahead(Machine* machine) {
 		return 1;
 	}
 	machine_sound(machine, audio, 1);
-	return failures || missing != 38 || machine_sound_shortfall(machine) != 38 ||
+	return failures || missing != 38 || machine_missing_audio_frames(machine) != 38 ||
 		   audio[0] != (90 - 128) * 256 || audio[1] != audio[0];
 }
 
@@ -107,7 +124,7 @@ static int slow_guest(Machine* machine, unsigned slice, unsigned percent) {
 		if (machine_step(machine) != MACHINE_RUNNING) {
 			return 1;
 		}
-		while (machine_audio_due(machine)) {
+		while (machine_claim_guest_audio_block(machine)) {
 			machine_sound(machine, audio, MACHINE_SOUND_FRAMES);
 			sound_write(&ring, audio, MACHINE_SOUND_FRAMES);
 		}
@@ -132,9 +149,9 @@ static int slow_guest(Machine* machine, unsigned slice, unsigned percent) {
 			printf("Guest %u%% underruns=%" PRIu64 " silence=%" PRIu64
 				   " zero=%u audible=%u shortfall=%" PRIu64 "\n",
 				   percent, stalls, muted, silent, audible,
-				   machine_sound_shortfall(machine));
+				   machine_missing_audio_frames(machine));
 			return !stalls || !muted || !audible || !silent ||
-				   ring.counters.overruns || machine_sound_shortfall(machine);
+				   ring.counters.overruns || machine_missing_audio_frames(machine);
 		}
 	}
 	return 1;
@@ -156,8 +173,8 @@ int main(int argc, char** argv) {
 		(slice != 64 && slice != 512) || machine_speed(argv[7]) == NULL) {
 		return 2;
 	}
-	MachineConfig config = {.pc = {.bios = argv[1], .vga_bios = argv[2],
-		.fdd = {argv[3], NULL}, .mem_size = 16 * 1024 * 1024,
+	MachineConfig config = {.hardware = {.bios = argv[1], .vga_bios = argv[2],
+		.floppy = argv[3], .mem_size = 16 * 1024 * 1024,
 		.vga_mem_size = 2 * 1024 * 1024, .width = 720, .height = 480,
 		.cpu_gen = 3, .fill_cmos = 1},
 		.boot.clock = machine_speed(argv[7]), .slice_us = slice};
@@ -168,6 +185,9 @@ int main(int argc, char** argv) {
 	Machine* machine = machine_new(&config, redraw, NULL, pixels);
 	if (!machine) {
 		return 1;
+	}
+	if (!strcmp(argv[8], "frame-wrap")) {
+		return frame_wrap(machine);
 	}
 	if (!strcmp(argv[8], "resets")) {
 		return resets(machine);

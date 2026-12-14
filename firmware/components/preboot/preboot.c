@@ -435,7 +435,6 @@ void preboot_cells(const Preboot* screen, PrebootCells cells) {
 		 which++) {
 		list(screen, cells, which);
 	}
-	const int sentence_row = SENTENCE_ROW;
 	const char* sentence = screen->setup.sentence;
 	if (sentence[0] == '\0') {
 		sentence = screen->notice;
@@ -443,10 +442,10 @@ void preboot_cells(const Preboot* screen, PrebootCells cells) {
 	if (sentence[0] == '\0' && screen->setup.no_keyboard) {
 		sentence = "No keyboard is connected. The Guest starts by itself.";
 	}
-	write(cells, sentence_row, 3, sentence, last_column - 4, COLOUR_NOTICE);
+	write(cells, SENTENCE_ROW, 3, sentence, last_column - 4, COLOUR_NOTICE);
 	const char help[] = {UP_ARROW, ' ', DOWN_ARROW, '\0'};
-	write(cells, sentence_row + 2, 3, help, PREBOOT_COLUMNS, COLOUR_SCREEN);
-	write(cells, sentence_row + 2, 7,
+	write(cells, SENTENCE_ROW + 2, 3, help, PREBOOT_COLUMNS, COLOUR_SCREEN);
+	write(cells, SENTENCE_ROW + 2, 7,
 		  "choose     Tab next list     Enter start", PREBOOT_COLUMNS,
 		  COLOUR_SCREEN);
 	for (int fact = 0; fact < PREBOOT_FACTS; fact++) {

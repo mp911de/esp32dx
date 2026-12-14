@@ -8,11 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "diskview.h"
-
-typedef struct {
-	int fd;
-} image;
+#include "fat-volume.h"
 
 typedef struct {
 	char path[1024];
@@ -28,16 +24,16 @@ typedef struct {
 
 static int read_at(void* context, uint64_t offset, void* buffer,
 				   size_t length) {
-	const image* i = context;
-	return pread(i->fd, buffer, length, (off_t)offset) == (ssize_t)length ? 0
-																		  : -1;
+	const int* fd = context;
+	return pread(*fd, buffer, length, (off_t)offset) == (ssize_t)length ? 0
+																		: -1;
 }
 
 static int write_at(void* context, uint64_t offset, const void* buffer,
 					size_t length) {
-	const image* i = context;
-	return pwrite(i->fd, buffer, length, (off_t)offset) == (ssize_t)length ? 0
-																		   : -1;
+	const int* fd = context;
+	return pwrite(*fd, buffer, length, (off_t)offset) == (ssize_t)length ? 0
+																		 : -1;
 }
 
 static int to_stdout(void* context, const void* data, size_t length) {
@@ -119,21 +115,22 @@ int main(int argc, char** argv) {
 									  strcmp(command, "mkdir") == 0 ||
 									  strcmp(command, "delete") == 0 ||
 									  strcmp(command, "rename") == 0);
-	image i = {open(argv[1], writes ? O_RDWR : O_RDONLY)};
+	int fd = open(argv[1], writes ? O_RDWR : O_RDONLY);
 	struct stat status;
-	if (i.fd < 0 || fstat(i.fd, &status) != 0) {
+	if (fd < 0 || fstat(fd, &status) != 0) {
 		perror(argv[1]);
 		return 1;
 	}
 	char error[512] = "";
 	char stored[DISKVIEW_NAME] = "";
-	diskview* view = diskview_open(read_at, writes ? write_at : NULL, &i,
-								   (uint64_t)status.st_size, error, sizeof error);
+	diskview* view =
+		diskview_open(read_at, writes ? write_at : NULL, &fd,
+					  (uint64_t)status.st_size, error, sizeof error);
 	if (view == NULL) {
 		(void)fprintf(stderr, "%s\n", error);
 		return 1;
 	}
-	int result = 0;
+	int result;
 	if (strcmp(command, "list") == 0 && argc == 4) {
 		result = list(view, argv[3], 0, error, sizeof error);
 	} else if (strcmp(command, "tree") == 0 && argc == 3) {
@@ -168,7 +165,7 @@ int main(int argc, char** argv) {
 		result = usage();
 	}
 	diskview_close(view);
-	(void)close(i.fd);
+	(void)close(fd);
 	if (result == 2) {
 		return 2;
 	}

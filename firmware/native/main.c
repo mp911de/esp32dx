@@ -1,10 +1,12 @@
 #include <signal.h>
 #include <stdio.h>
 
+#include "machine-core.h"
 #include "actions.h"
 #include "audio.h"
 #include "net-native.h"
 #include "report.h"
+#include "text-match.h"
 
 static volatile sig_atomic_t running = 1;
 
@@ -114,18 +116,18 @@ int main(int argc, char** argv) {
 			continue;
 		}
 		next_capture_at = elapsed + 16384;
-		machine_text(machine, &screen);
+		machine_capture_text(machine, &screen);
 		int result = actions_run(&actions, elapsed);
 		if (result) {
 			audio_close(&audio);
 			return result;
 		}
-		matched = !options.run_for &&
-				  actions.action_index == options.action_count &&
-				  !actions.in_read &&
-				  (options.expect_line ? contains_line(&screen, options.expect)
-									   : contains(&screen, options.expect)) &&
-				  (!options.absent || !contains(&screen, options.absent));
+		matched =
+			!options.run_for && actions.action_index == options.action_count &&
+			!actions.in_read &&
+			(options.expect_line ? text_contains_line(&screen, options.expect)
+								 : text_contains(&screen, options.expect)) &&
+			(!options.absent || !text_contains(&screen, options.absent));
 		if (matched) {
 			break;
 		}
@@ -138,7 +140,7 @@ int main(int argc, char** argv) {
 	}
 	int audio_failed = audio_finish(&audio, machine, elapsed);
 	printf("Sound shortfall: %llu frames\n",
-		   (unsigned long long)machine_sound_shortfall(machine));
+		   (unsigned long long)machine_missing_audio_frames(machine));
 	audio_failed |= audio_close(&audio);
 	audio_failed |= net_native_close(&network);
 	if (audio_failed) {

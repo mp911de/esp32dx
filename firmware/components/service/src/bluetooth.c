@@ -1,8 +1,9 @@
+#include "bluetooth.h"
+
 #include <stdio.h>
 #include <string.h>
 
 #include "internal.h"
-#include "radio.h"
 
 enum { ESCAPED = PAIRING_NAME * 6, ENTRY = ESCAPED + 128 };
 
@@ -45,11 +46,11 @@ static esp_err_t send_devices(httpd_req_t* request, const char* key,
 
 static esp_err_t status(httpd_req_t* request) {
 	Pairing pairing;
-	radio_bluetooth_status(&pairing);
+	bluetooth_status(&pairing);
 	char sentence[PAIRING_SENTENCE];
 	char escaped[PAIRING_SENTENCE * 6];
 	char target[PAIRING_ADDRESS_TEXT];
-	(void)pairing_sentence(&pairing, sentence, sizeof(sentence));
+	(void)pairing_format_status(&pairing, sentence, sizeof(sentence));
 	service_json_escape(escaped, sizeof(escaped), sentence);
 	pairing_address_text(pairing.target.address, target);
 	const bool pairing_now = pairing.state == PAIRING_PAIRING;
@@ -78,42 +79,45 @@ static esp_err_t status(httpd_req_t* request) {
 	return result == ESP_OK ? httpd_resp_sendstr_chunk(request, NULL) : result;
 }
 
-static esp_err_t refused(httpd_req_t* request) {
+static esp_err_t reply_pairing_conflict(httpd_req_t* request) {
 	Pairing pairing;
-	radio_bluetooth_status(&pairing);
+	bluetooth_status(&pairing);
 	char sentence[PAIRING_SENTENCE];
-	(void)pairing_sentence(&pairing, sentence, sizeof(sentence));
+	(void)pairing_format_status(&pairing, sentence, sizeof(sentence));
 	return httpd_resp_send_custom_err(request, "409 Conflict", sentence);
 }
 
-static esp_err_t accepted(httpd_req_t* request) {
+static esp_err_t reply_accepted(httpd_req_t* request) {
 	httpd_resp_set_status(request, "202 Accepted");
 	return service_reply_json(request, "{\"ok\":true}");
 }
 
-static bool addressed(httpd_req_t* request, uint8_t address[PAIRING_ADDRESS]) {
+static bool parse_device_address(httpd_req_t* request,
+								 uint8_t address[PAIRING_ADDRESS]) {
 	char text[PAIRING_ADDRESS_TEXT * 3];
 	return service_query_text(request, "address", text, sizeof(text)) &&
 		   pairing_address_parse(text, address);
 }
 
 static esp_err_t scan(httpd_req_t* request) {
-	return radio_bluetooth_scan() ? accepted(request) : refused(request);
+	return bluetooth_scan() ? reply_accepted(request)
+							: reply_pairing_conflict(request);
 }
 
 static esp_err_t pair(httpd_req_t* request) {
 	uint8_t address[PAIRING_ADDRESS];
-	if (!addressed(request, address)) {
+	if (!parse_device_address(request, address)) {
 		return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
 								   ADDRESS_NEEDED);
 	}
-	return radio_bluetooth_pair(address) ? accepted(request) : refused(request);
+	return bluetooth_pair(address) ? reply_accepted(request)
+								   : reply_pairing_conflict(request);
 }
 
 static esp_err_t confirm(httpd_req_t* request) {
 	uint8_t address[PAIRING_ADDRESS];
 	char same[8];
-	if (!addressed(request, address) ||
+	if (!parse_device_address(request, address) ||
 		!service_query_text(request, "same", same, sizeof(same)) ||
 		(strcmp(same, "yes") != 0 && strcmp(same, "no") != 0)) {
 		return httpd_resp_send_err(
@@ -121,18 +125,18 @@ static esp_err_t confirm(httpd_req_t* request) {
 			"Name the device with address=AA:BB:CC:DD:EE:FF and answer "
 			"same=yes or same=no.");
 	}
-	return radio_bluetooth_confirm(address, strcmp(same, "yes") == 0)
-			   ? accepted(request)
-			   : refused(request);
+	return bluetooth_confirm(address, strcmp(same, "yes") == 0)
+			   ? reply_accepted(request)
+			   : reply_pairing_conflict(request);
 }
 
 static esp_err_t forget(httpd_req_t* request) {
 	uint8_t address[PAIRING_ADDRESS];
-	if (!addressed(request, address)) {
+	if (!parse_device_address(request, address)) {
 		return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
 								   ADDRESS_NEEDED);
 	}
-	if (!radio_bluetooth_forget(address)) {
+	if (!bluetooth_forget(address)) {
 		return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
 								   "No paired device has that address.");
 	}
@@ -140,19 +144,12 @@ static esp_err_t forget(httpd_req_t* request) {
 }
 
 esp_err_t service_bluetooth_register(void) {
-	esp_err_t result = service_register("/api/v1/bluetooth", HTTP_GET, status);
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/bluetooth/scan", HTTP_POST, scan);
-	}
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/bluetooth", HTTP_POST, pair);
-	}
-	if (result == ESP_OK) {
-		result =
-			service_register("/api/v1/bluetooth/confirm", HTTP_POST, confirm);
-	}
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/bluetooth", HTTP_DELETE, forget);
-	}
-	return result;
+	static const ServiceRoute routes[] = {
+		{"/api/v1/bluetooth", HTTP_GET, status},
+		{"/api/v1/bluetooth/scan", HTTP_POST, scan},
+		{"/api/v1/bluetooth", HTTP_POST, pair},
+		{"/api/v1/bluetooth/confirm", HTTP_POST, confirm},
+		{"/api/v1/bluetooth", HTTP_DELETE, forget},
+	};
+	return service_register_routes(routes, sizeof(routes) / sizeof(routes[0]));
 }

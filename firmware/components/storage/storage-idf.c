@@ -1,4 +1,6 @@
+#include <errno.h>
 #include <ff.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -38,12 +40,159 @@ bool storage_device_present(void);
 bool storage_device_inserted(void);
 bool storage_device_path(const char* relative);
 void storage_device_space(uint64_t* total_bytes, uint64_t* free_bytes);
+FILE* storage_device_fopen(const char* path, const char* relative,
+						   const char* mode, void** image);
+ssize_t storage_device_transfer(void* image, void* data, size_t size,
+								bool writing);
+off_t storage_device_seek(void* image, off_t offset, int whence);
+
+typedef struct {
+	FIL file;
+	DWORD* map;
+} Image;
 
 bool storage_device_present(void) {
-	return !mounted || gpio_get_level(SD_DETECT) == 0;
+	return !mounted || storage_device_inserted();
 }
 
 bool storage_device_inserted(void) { return gpio_get_level(SD_DETECT) == 0; }
+
+static int image_read(void* cookie, char* data, int size) {
+	Image* image = cookie;
+	UINT done = 0;
+	if (f_read(&image->file, data, (UINT)size, &done) != FR_OK) {
+		errno = EIO;
+		return -1;
+	}
+	return (int)done;
+}
+
+static int image_write(void* cookie, const char* data, int size) {
+	Image* image = cookie;
+	UINT done = 0;
+	if (f_write(&image->file, data, (UINT)size, &done) != FR_OK) {
+		errno = EIO;
+		return -1;
+	}
+	return (int)done;
+}
+
+static fpos_t image_seek(void* cookie, fpos_t offset, int whence) {
+	Image* image = cookie;
+	const int64_t base = whence == SEEK_CUR   ? (int64_t)f_tell(&image->file)
+						 : whence == SEEK_END ? (int64_t)f_size(&image->file)
+											  : 0;
+	const int64_t target = base + offset;
+	if (target < 0 || target > (int64_t)f_size(&image->file)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (f_lseek(&image->file, (FSIZE_t)target) != FR_OK) {
+		errno = EIO;
+		return -1;
+	}
+	return (fpos_t)f_tell(&image->file);
+}
+
+static int image_close(void* cookie) {
+	Image* image = cookie;
+	const FRESULT result = f_close(&image->file);
+	free(image->map);
+	free(image);
+	if (result != FR_OK) {
+		errno = EIO;
+		return -1;
+	}
+	return 0;
+}
+
+static int image_errno(FRESULT result) {
+	switch (result) {
+		case FR_NO_FILE:
+		case FR_NO_PATH:
+			return ENOENT;
+		case FR_LOCKED:
+			return EBUSY;
+		case FR_DENIED:
+		case FR_WRITE_PROTECTED:
+			return EACCES;
+		case FR_TOO_MANY_OPEN_FILES:
+			return ENFILE;
+		default:
+			return EIO;
+	}
+}
+
+static FRESULT image_map(Image* image) {
+	DWORD entries = 16;
+	for (;;) {
+		DWORD* map = realloc(image->map, entries * sizeof(*map));
+		if (map == NULL) {
+			return FR_NOT_ENOUGH_CORE;
+		}
+		image->map = map;
+		map[0] = entries;
+		image->file.cltbl = map;
+		const FRESULT result = f_lseek(&image->file, CREATE_LINKMAP);
+		if (result != FR_NOT_ENOUGH_CORE || map[0] <= entries) {
+			return result;
+		}
+		entries = map[0];
+	}
+}
+
+ssize_t storage_device_transfer(void* image, void* data, size_t size,
+								bool writing) {
+	return writing ? image_write(image, data, (int)size)
+				   : image_read(image, data, (int)size);
+}
+
+off_t storage_device_seek(void* image, off_t offset, int whence) {
+	return (off_t)image_seek(image, (fpos_t)offset, whence);
+}
+
+FILE* storage_device_fopen(const char* path, const char* relative,
+						   const char* mode, void** image_out) {
+	*image_out = NULL;
+	if (mode[0] != 'r') {
+		return fopen(path, mode);
+	}
+	const bool writable = strchr(mode, '+') != NULL;
+	Image* image = calloc(1, sizeof(*image));
+	char* name = malloc(strlen(relative) + 3);
+	if (image == NULL || name == NULL) {
+		free(image);
+		free(name);
+		errno = ENOMEM;
+		return NULL;
+	}
+	name[0] = (char)('0' + drive);
+	name[1] = ':';
+	memcpy(name + 2, relative, strlen(relative) + 1);
+	FRESULT result =
+		f_open(&image->file, name, FA_READ | (writable ? FA_WRITE : 0));
+	free(name);
+	if (result == FR_OK) {
+		result = image_map(image);
+		if (result != FR_OK) {
+			(void)f_close(&image->file);
+		}
+	}
+	if (result != FR_OK) {
+		free(image->map);
+		free(image);
+		errno = image_errno(result);
+		return NULL;
+	}
+	FILE* stream = funopen(image, image_read, writable ? image_write : NULL,
+						   image_seek, image_close);
+	if (stream == NULL) {
+		(void)image_close(image);
+		return NULL;
+	}
+	*image_out = image;
+	return stream;
+}
 
 static bool listed_name(char* path, char* part, FILINFO* info) {
 	FF_DIR directory;
@@ -140,7 +289,7 @@ esp_err_t storage_device_start(void) {
 		return result;
 	}
 	vTaskDelay(pdMS_TO_TICKS(SD_POWER_SETTLE_MS));
-	if (gpio_get_level(SD_DETECT) != 0) {
+	if (!storage_device_inserted()) {
 		(void)sd_pwr_ctrl_del_on_chip_ldo(host.pwr_ctrl_handle);
 		storage_unavailable(
 			"No SD card is inserted. Insert a FAT SD card and reboot.");

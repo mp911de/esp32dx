@@ -9,8 +9,6 @@ PROOF_SINCE="$(date +%s)"
 trap 'python3 "$ROOT/tools/gate-proof.py" check-network $? "$PROOF_SINCE" "$NET"' EXIT
 trap 'exit 143' TERM
 [ "$#" -eq 0 ] || { echo 'Usage: check-network.sh'; exit 2; }
-cd "$ROOT"
-mkdir -p build
 "$BUILD/check-guestnet" "$NET/unit.pcap"
 run_guest() {
   local name="$1" mode="$2" expected="$3"

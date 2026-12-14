@@ -3,7 +3,7 @@
 
 #include <stdio.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 typedef struct {
 	FILE* wave;

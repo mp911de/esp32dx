@@ -10,12 +10,19 @@ typedef struct {
 	int sockets[SERVICE_STREAMS];
 } ServiceClients;
 
+typedef struct {
+	const char* uri;
+	httpd_method_t method;
+	esp_err_t (*handler)(httpd_req_t*);
+} ServiceRoute;
+
 extern httpd_handle_t service_server;
 extern const ServiceSystem* service_system;
 extern const ServiceConfig* service_config;
 
 esp_err_t service_register(const char* uri, httpd_method_t method,
 						   esp_err_t (*handler)(httpd_req_t*));
+esp_err_t service_register_routes(const ServiceRoute* routes, size_t count);
 esp_err_t service_register_stream(const char* uri,
 								  esp_err_t (*opened)(httpd_req_t*),
 								  esp_err_t (*frame)(httpd_req_t*));
@@ -40,47 +47,15 @@ esp_err_t service_console_register(void);
 esp_err_t service_screen_register(void);
 esp_err_t service_sound_register(void);
 esp_err_t service_files_register(void);
-esp_err_t service_image_register(void);
+esp_err_t service_image_files_register(void);
 esp_err_t service_wifi_register(void);
 esp_err_t service_bluetooth_register(void);
-esp_err_t service_jobs_register(void);
-esp_err_t service_control_register(void);
+esp_err_t service_archive_jobs_register(void);
+esp_err_t service_guest_control_register(void);
 void service_console_closed(int socket);
 void service_screen_closed(int socket);
 void service_sound_closed(int socket);
 void service_input_closed(int socket);
-
-typedef enum {
-	SERVICE_WIFI_ABSENT,
-	SERVICE_WIFI_SETUP,
-	SERVICE_WIFI_JOINING,
-	SERVICE_WIFI_JOINED,
-	SERVICE_WIFI_FAILED
-} ServiceWifiState;
-
-enum { SERVICE_WIFI_SSID = 33, SERVICE_WIFI_PASSWORD = 64 };
-
-typedef struct {
-	ServiceWifiState state;
-	char ssid[SERVICE_WIFI_SSID];
-	char address[16];
-	char setup_network[SERVICE_WIFI_SSID];
-	bool setup_open;
-	const char* error;
-} ServiceWifiStatus;
-
-typedef struct {
-	char ssid[SERVICE_WIFI_SSID];
-	int signal;
-	bool secured;
-} ServiceWifiNetwork;
-
-void service_port_wifi_start(void);
-bool service_port_wifi_portal(int socket, char* url, size_t capacity);
-void service_port_wifi_status(ServiceWifiStatus* status);
-size_t service_port_wifi_scan(ServiceWifiNetwork* networks, size_t capacity);
-bool service_port_wifi_join(const char* ssid, const char* password);
-void service_port_wifi_forget(void);
 
 typedef enum {
 	SERVICE_JPEG_DONE,

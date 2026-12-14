@@ -47,16 +47,18 @@ class Tool:
         return entries
 
     def read(self, image, path, offset=None):
-        result = self.run(image, "read", path, *([] if offset is None else [offset]))
-        return result
+        return self.run(image, "read", path, *([] if offset is None else [offset]))
 
 
 class Volume:
     def __init__(self, image):
-        data = Path(image).read_bytes()[:1 << 20]
-        boot = data[0] == 0xEB and data[2] == 0x90 or data[0] == 0xE9
-        self.base = 0 if boot else struct.unpack_from("<I", data, 454)[0] * 512
-        b = Path(image).read_bytes()[self.base:self.base + 512]
+        with Path(image).open("rb") as stream:
+            b = stream.read(512)
+            boot = b[0] == 0xEB and b[2] == 0x90 or b[0] == 0xE9
+            self.base = 0 if boot else struct.unpack_from("<I", b, 454)[0] * 512
+            if self.base:
+                stream.seek(self.base)
+                b = stream.read(512)
         sector, self.per_cluster, reserved, self.fats, root_entries, total16 = struct.unpack_from("<HBHBHH", b, 11)
         self.fat_size = struct.unpack_from("<H", b, 22)[0] * sector
         total = total16 or struct.unpack_from("<I", b, 32)[0]
@@ -69,8 +71,9 @@ class Volume:
         self.bits = 12 if self.clusters < 4085 else 16
 
     def copies(self, image):
-        data = Path(image).read_bytes()
-        return [data[self.fat + i * self.fat_size:self.fat + (i + 1) * self.fat_size] for i in range(self.fats)]
+        with Path(image).open("rb") as stream:
+            stream.seek(self.fat)
+            return [stream.read(self.fat_size) for _ in range(self.fats)]
 
     def get(self, data, cluster):
         if self.bits == 16:
@@ -256,11 +259,11 @@ def check_writes(tool, build, base_image, work, label):
     compare_readers(tool, build, image, work, f"{label} after writes", {path: source[name] for path, name in files.items()})
     full = work / "full.bin"
     full.write_bytes(b"\xA5" * (free_after + per_cluster))
-    expect_refusal_full(tool, image, full, work, label, free_after)
+    expect_refusal_full(tool, image, full, label, free_after)
     return image
 
 
-def expect_refusal_full(tool, image, full, work, label, free_before):
+def expect_refusal_full(tool, image, full, label, free_before):
     result = tool.run(image, "write", "FULL.BIN", full)
     error = result.stderr.decode().strip()
     report(result.returncode == 1 and "The disk is full. Nothing was written." in error,
@@ -271,8 +274,7 @@ def expect_refusal_full(tool, image, full, work, label, free_before):
 
 
 def corrupt(source, target, change):
-    shutil.copyfile(source, target)
-    data = bytearray(target.read_bytes())
+    data = bytearray(source.read_bytes())
     change(data)
     target.write_bytes(data)
 
@@ -491,7 +493,11 @@ def guest_prepare(build, work, kind):
         result = tool.run(floppy, "write", name, folder / name)
         if result is None or result.returncode != 0:
             sys.exit(f"FAIL diskview-tool could not write {name} to the reference floppy")
-    sources(work / "source")
+    folder = work / "source"
+    folder.mkdir()
+    for name, data in (("EMPTY.TXT", b""), ("Read me.txt", MAPPED)):
+        (folder / name).write_bytes(data)
+        os.utime(folder / name, (FIXED_TIME, FIXED_TIME))
 
 
 def shown(name):
@@ -593,12 +599,13 @@ def main():
     if len(sys.argv) < 3:
         sys.exit("Usage: diskview-check.py host BUILD [CASE] | guest-prepare|guest-first|guest-second BUILD WORK freedos|msdos")
     build = Path(sys.argv[2]).resolve()
+    stages = {"guest-prepare": guest_prepare, "guest-first": guest_first, "guest-second": guest_second}
     if sys.argv[1] == "host" and len(sys.argv) == 3:
         host(build)
     elif sys.argv[1] == "host" and len(sys.argv) == 4 and sys.argv[3] in HOST_CASES:
         host_case(build, sys.argv[3])
-    elif sys.argv[1] in ("guest-prepare", "guest-first", "guest-second") and len(sys.argv) == 5:
-        globals()[sys.argv[1].replace("-", "_")](build, Path(sys.argv[3]).resolve(), sys.argv[4])
+    elif sys.argv[1] in stages and len(sys.argv) == 5:
+        stages[sys.argv[1]](build, Path(sys.argv[3]).resolve(), sys.argv[4])
     else:
         sys.exit(f"Unknown step {sys.argv[1]}")
     return 1 if failures else 0

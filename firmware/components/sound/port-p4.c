@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "port-sound.h"
 #include "priority.h"
+#include "task-stacks.h"
 
 enum {
 	CODEC_ADDRESS = 0x18,
@@ -18,16 +19,13 @@ enum {
 	CODEC_LRCK = 10,
 	CODEC_DIN = 9,
 	DEFAULT_VOLUME = 76,
-	TASK_STACK = 4096
 };
 
 static const char* const tag = "sound";
 static Sound sound;
 static SemaphoreHandle_t lock;
-static SemaphoreHandle_t control_lock;
 static i2c_master_dev_handle_t codec;
 static i2s_chan_handle_t output;
-static TaskHandle_t task;
 
 static esp_err_t write_register(uint8_t reg, uint8_t value) {
 	const uint8_t data[] = {reg, value};
@@ -38,27 +36,9 @@ static esp_err_t read_register(uint8_t reg, uint8_t* value) {
 	return i2c_master_transmit_receive(codec, &reg, 1, value, 1, 100);
 }
 
-esp_err_t sound_port_volume(unsigned percent) {
-	if (codec == NULL || control_lock == NULL || percent > 100) {
-		return ESP_ERR_INVALID_ARG;
-	}
-	xSemaphoreTake(control_lock, portMAX_DELAY);
-	esp_err_t result = write_register(0x32, sound_gain(percent));
-	if (result == ESP_OK) {
-		result = write_register(0x31, percent == 0 ? 0x60 : 0);
-	}
-	xSemaphoreGive(control_lock);
-	return result;
-}
-
-void sound_port_submit(const int16_t* stereo, size_t frames,
-					   uint64_t shortfall) {
-	if (task == NULL) {
-		return;
-	}
+void sound_port_submit(const int16_t* stereo, size_t frames) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	sound_write(&sound, stereo, frames);
-	sound.counters.shortfall = shortfall;
 	xSemaphoreGive(lock);
 }
 
@@ -112,9 +92,6 @@ static esp_err_t configure_codec(void) {
 }
 
 esp_err_t sound_port_start(void) {
-	if (task != NULL) {
-		return ESP_OK;
-	}
 	const gpio_config_t power = {.pin_bit_mask = UINT64_C(1) << CODEC_POWER,
 								 .mode = GPIO_MODE_OUTPUT};
 	esp_err_t result = gpio_config(&power);
@@ -126,16 +103,7 @@ esp_err_t sound_port_start(void) {
 	}
 	vTaskDelay(pdMS_TO_TICKS(20));
 	lock = xSemaphoreCreateMutex();
-	control_lock = xSemaphoreCreateMutex();
-	if (lock == NULL || control_lock == NULL) {
-		if (lock != NULL) {
-			vSemaphoreDelete(lock);
-			lock = NULL;
-		}
-		if (control_lock != NULL) {
-			vSemaphoreDelete(control_lock);
-			control_lock = NULL;
-		}
+	if (lock == NULL) {
 		return ESP_ERR_NO_MEM;
 	}
 	i2c_master_bus_handle_t bus = NULL;
@@ -149,13 +117,15 @@ esp_err_t sound_port_start(void) {
 	if (result == ESP_OK) {
 		result = configure_codec();
 	}
+	const uint8_t gain = sound_gain(DEFAULT_VOLUME);
 	if (result == ESP_OK) {
-		result = sound_port_volume(DEFAULT_VOLUME);
+		result = write_register(0x32, gain);
 	}
-	static const uint8_t expected[][2] = {{0x09, 0x0c},
-										  {0x12, 0x00},
-										  {0x13, 0x10},
-										  {0x32, 191 - (100 - DEFAULT_VOLUME)}};
+	if (result == ESP_OK) {
+		result = write_register(0x31, 0);
+	}
+	const uint8_t expected[][2] = {
+		{0x09, 0x0c}, {0x12, 0x00}, {0x13, 0x10}, {0x32, gain}};
 	for (size_t i = 0;
 		 result == ESP_OK && i < sizeof(expected) / sizeof(expected[0]); i++) {
 		uint8_t value = 0;
@@ -190,8 +160,9 @@ esp_err_t sound_port_start(void) {
 	if (result == ESP_OK) {
 		result = i2s_channel_enable(output);
 	}
-	if (result == ESP_OK && xTaskCreate(run, "sound", TASK_STACK, NULL,
-										PRIORITY_SOUND, &task) != pdPASS) {
+	if (result == ESP_OK &&
+		xTaskCreatePinnedToCore(run, "sound", STACK_SOUND, NULL, PRIORITY_SOUND,
+								NULL, CORE_DEVICES) != pdPASS) {
 		result = ESP_ERR_NO_MEM;
 	}
 	if (result != ESP_OK) {
@@ -206,13 +177,11 @@ esp_err_t sound_port_start(void) {
 		}
 		vSemaphoreDelete(lock);
 		lock = NULL;
-		vSemaphoreDelete(control_lock);
-		control_lock = NULL;
 		return result;
 	}
 	ESP_LOGI(
 		tag,
-		"ES8311 8311 at 0x18, headphones mono, 44100 Hz, 128 frames, volume %u",
-		DEFAULT_VOLUME);
+		"ES8311 8311 at 0x%02x, headphones mono, %d Hz, %d frames, volume %d",
+		CODEC_ADDRESS, SOUND_RATE, SOUND_BLOCK, DEFAULT_VOLUME);
 	return ESP_OK;
 }

@@ -10,7 +10,6 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-sokoban.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 
 LEVEL_ONE=(
   ullluuuLUllDlldddrRRRRRRRRRRurDllllllllllllulldRRRRRRRRRRRRRdR

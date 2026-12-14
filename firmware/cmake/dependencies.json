@@ -161,6 +161,12 @@
 		"sha256": "f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a",
 		"license": "MIT"
 	},
+	"topbench": {
+		"url": "https://github.com/MobyGamer/TOPBENCH/releases/download/0.40c/TOPBV40C.ZIP",
+		"file": "TOPBV40C.ZIP",
+		"sha256": "de3ebae63f0e7bff5b5b8cb513e96ff90480c1235f188e666a00f69894ad81e6",
+		"license": "MIT"
+	},
 	"net_crynwr": {
 		"url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.4/net/crynwr.zip",
 		"file": "crynwr.zip",

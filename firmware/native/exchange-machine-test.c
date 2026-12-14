@@ -3,8 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "exchange.h"
-#include "machine.h"
+#include "exchange-disc.h"
+#include "machine-core.h"
 #include "storage-io.h"
 
 enum {
@@ -423,15 +423,14 @@ int main(int argc, char** argv) {
 			"FOLDER2 ISO BEFORE AFTER");
 	uint32_t* pixels = calloc((size_t)WIDTH * HEIGHT, sizeof(*pixels));
 	require(pixels != NULL, "allocate framebuffer");
-	MachineConfig config = {.pc = {.mem_size = 4 * 1024 * 1024,
+	MachineConfig config = {.hardware = {.mem_size = 4 * 1024 * 1024,
 								   .vga_mem_size = 2 * 1024 * 1024,
 								   .width = WIDTH,
 								   .height = HEIGHT,
 								   .cpu_gen = 3,
 								   .bios = argv[1],
 								   .vga_bios = argv[2]}};
-	config.pc.disks[2] = argv[3];
-	config.pc.iscd[2] = 1;
+	config.hardware.cdrom = argv[3];
 	Machine* machine = machine_new(&config, redraw, NULL, pixels);
 	require(machine != NULL, "construct Machine with folder CD-ROM");
 	IDEIFState* ide = machine_pc(machine)->ide2;

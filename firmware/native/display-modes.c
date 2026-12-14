@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 enum { WIDTH = 1024, HEIGHT = 768 };
 
@@ -44,9 +44,9 @@ int main(int argc, char** argv) {
 								 1024, 640, 800, 1024, 720};
 	static const int heights[] = {400, 400, 480, 480, 600,
 								  768, 480, 600, 768, 400};
-	MachineConfig config = {.pc = {.bios = argv[1],
+	MachineConfig config = {.hardware = {.bios = argv[1],
 								   .vga_bios = argv[2],
-								   .fdd = {argv[3], NULL},
+								   .floppy = argv[3],
 								   .mem_size = 16 * 1024 * 1024,
 								   .vga_mem_size = 2 * 1024 * 1024,
 								   .width = WIDTH,

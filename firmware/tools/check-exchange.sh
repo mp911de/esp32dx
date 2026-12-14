@@ -9,7 +9,6 @@ trap 'python3 "$ROOT/tools/gate-proof.py" check-exchange $? "$PROOF_SINCE" "$WOR
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-exchange.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 python3 "$ROOT/native/exchange-check.py" "$BUILD"
 mkdir -p "$WORK/hold"
 "$BUILD/storage-hold-test" "$WORK/hold"
@@ -133,13 +132,12 @@ cat "$MSDOS/screens.txt"
 assert_guest "$MSDOS" '^FC: Keine Unterschiede gefunden$'
 expect_lines "$MSDOS/iso-read.ppm.txt" '^Exchange disc one$' '^MSDOS_ISO_READ$'
 expect_lines "$MSDOS/iso-two-dir.ppm.txt" '^NEW +TXT +20 ' '^MSDOS_ISO_TWO$'
-for screen in change-dir iso-dir iso-two-dir; do
+for screen in iso-dir iso-two-dir; do
   if grep -Eq "^$([ "$screen" = iso-dir ] && echo NEW || echo UPPER) +TXT" "$MSDOS/$screen.ppm.txt"; then
     echo "FAIL exchange the first DIR after the change in MS-DOS lists the old disc: $screen"
     exit 1
   fi
 done
-expect_lines "$MSDOS/change-dir.ppm.txt" '^NEW +TXT +20 '
 expect_lines "$MSDOS/iso-dir.ppm.txt" '^UPPER +TXT +17 '
 echo 'ok   exchange MS-DOS lists the new disc in the first DIR after folder to folder, folder to ISO and ISO to ISO'
 

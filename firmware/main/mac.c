@@ -12,28 +12,29 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "budget.h"
+#include "app-framebuffer.h"
+#include "bluetooth.h"
+#include "bridge.h"
 #include "debug-console.h"
-#include "dummy.h"
+#include "diagnostics.h"
 #include "esp_log.h"
-#include "ethernet.h"
 #include "forward.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "guest.h"
+#include "guest-service.h"
 #include "input.h"
-#include "mac-starve.h"
 #include "machine.h"
+#include "memory-budget.h"
 #include "peer.h"
 #include "priority.h"
-#include "radio.h"
+#include "recovery.h"
 #include "service.h"
 #include "storage.h"
 
 enum { PORT = 8386, GATEWAY_PORT = 8080 };
 
-static Ethernet ethernet;
-static GuestNet wire;
+static Bridge bridge;
+static GuestPort wire;
 static GuestNetPeer peer;
 static GuestNetTcp tcp;
 static GuestNetForward forward;
@@ -59,14 +60,14 @@ static void status(void* context) {
 static int wire_receive(void* context, const uint8_t* frame, size_t size,
 						uint64_t time_us) {
 	(void)context;
-	(void)ethernet_wire_receive(&ethernet, frame, size, time_us);
+	(void)bridge_wire_receive(&bridge, frame, size, time_us);
 	return 0;
 }
 
 static void network_task(void* unused) {
 	(void)unused;
 	for (;;) {
-		(void)ethernet_wire_step(&ethernet, guestnet_peer_send, &peer);
+		(void)bridge_transmit_to_wire(&bridge, guestnet_peer_send, &peer);
 		(void)guestnet_peer_step(&peer, machine_clock_us());
 		vTaskDelay(1);
 	}
@@ -75,9 +76,9 @@ static void network_task(void* unused) {
 static void network_start(const uint8_t base_mac[6]) {
 	const char* address = getenv("ESP386_GATEWAY");
 	gateway = address != NULL ? address : "127.0.0.1:8080";
-	ethernet_init(&ethernet, base_mac);
-	wire = (GuestNet){.receive = wire_receive};
-	memcpy(wire.mac, ethernet.guest_mac, 6);
+	bridge_init(&bridge, base_mac);
+	wire = (GuestPort){.receive = wire_receive};
+	memcpy(wire.mac, bridge.guest_mac, 6);
 	guestnet_peer_init(&peer, &wire, getenv("ESP386_PEER_SILENT") != NULL);
 	if (guestnet_forward_init(&forward, gateway) == 0) {
 		const GuestNetStream stream = guestnet_forward_stream(&forward);
@@ -87,7 +88,7 @@ static void network_start(const uint8_t base_mac[6]) {
 			"ESP386_GATEWAY must be IPv4:port, not %s. Guest TCP is refused.\n",
 			gateway);
 	}
-	xTaskCreate(network_task, "network", 8192, NULL, PRIORITY_NETWORK, NULL);
+	xTaskCreate(network_task, "network", 8192, NULL, PRIORITY_MAC, NULL);
 }
 
 static atomic_uint published;
@@ -184,17 +185,8 @@ static uint16_t listening_port(void) {
 	return 0;
 }
 
-static const ServiceSystem* served;
-
-static void service_key(void* context, int code, bool down) {
-	input_held_key(INPUT_SOURCE_SERVICE, served->key, context, code, down);
-}
-
 void app_main(void) {
-	if (getenv("ESP386_STARVE") != NULL) {
-		mac_starve_run();
-	}
-	budget_apply();
+	memory_budget_apply();
 	const char* port = getenv("ESP386_PORT");
 	if (port != NULL) {
 		config.port = (uint16_t)strtoul(port, NULL, 10);
@@ -226,8 +218,10 @@ void app_main(void) {
 	const bool embedded = getenv("ESP386_EMBEDDED_BIOS") != NULL;
 	const ConsoleSettings settings = console_settings();
 	network_start(base_mac);
+	Framebuffer* framebuffer = app_framebuffer_create();
 	const GuestConfig guest = {
-		.ethernet = &ethernet,
+		.framebuffer = framebuffer,
+		.bridge = &bridge,
 		.storage_root = config.storage_root,
 		.base_mac = base_mac,
 		.bios = embedded ? ":bios" : getenv("ESP386_BIOS"),
@@ -237,23 +231,22 @@ void app_main(void) {
 		.cdrom = getenv("ESP386_CDROM"),
 		.version = "Mac",
 		.address = address,
-		.leds = radio_bluetooth_leds};
-	const ServiceSystem* system =
-		guest.bios != NULL && !settings.safe ? guest_start(&guest) : NULL;
+		.leds = bluetooth_leds};
+	const ServiceSystem* system = NULL;
+	if (!settings.safe) {
+		system = guest.bios != NULL ? guest_service_start(&guest)
+									: diagnostics_system();
+	}
 	if (system == NULL) {
-		system = dummy_system(settings.safe ? SAFE_NOTICE : NULL);
+		system = recovery_system(framebuffer, settings.safe);
 	}
 	system = console_bind(system);
-	input_held_start();
-	(void)radio_bluetooth_start(system->key, system->mouse, system->context);
-	served = system;
-	static ServiceSystem held;
-	held = *system;
-	held.key = service_key;
+	input_key_state_init();
+	(void)bluetooth_start(system->key, system->mouse, system->context);
 	if (config.port == 0) {
 		config.control_port = control_port();
 	}
-	if (service_start(&config, &held) != ESP_OK) {
+	if (service_start(&config, system) != ESP_OK) {
 		return;
 	}
 	if (config.port == 0) {

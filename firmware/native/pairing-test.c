@@ -12,7 +12,7 @@ static void check(const char* name, int condition) {
 
 static void says(const char* name, const Pairing* pairing, const char* wanted) {
 	char sentence[PAIRING_SENTENCE];
-	(void)pairing_sentence(pairing, sentence, sizeof(sentence));
+	(void)pairing_format_status(pairing, sentence, sizeof(sentence));
 	if (strcmp(sentence, wanted) != 0) {
 		printf("FAIL %s\n  wanted: %s\n  got:    %s\n", name, wanted, sentence);
 		failures++;
@@ -85,9 +85,9 @@ static void scanning(void) {
 static void passkey(void) {
 	Pairing pairing = scanned();
 	check("pairing may start while the search still runs",
-		  pairing_pair(&pairing, KEYBOARD, 1000));
+		  pairing_begin(&pairing, KEYBOARD, 1000));
 	check("a device that was not found cannot be paired",
-		  !pairing_pair(&pairing, STRANGER, 1000));
+		  !pairing_begin(&pairing, STRANGER, 1000));
 	says("pairing before the stack asks for anything", &pairing,
 		 "Pairing with Travel keyboard.");
 	pairing_scan_done(&pairing);
@@ -105,7 +105,7 @@ static void passkey(void) {
 		 "one.");
 	check("the passkey is gone after the failure", pairing.code[0] == '\0');
 	check("pairing again after a wrong passkey",
-		  pairing_pair(&pairing, KEYBOARD, 2000));
+		  pairing_begin(&pairing, KEYBOARD, 2000));
 	pairing_prompt(&pairing, KEYBOARD, PAIRING_PROMPT_PASSKEY, "730112");
 	pairing_connected(&pairing, KEYBOARD, true);
 	pairing_finished(&pairing, KEYBOARD, PAIRING_PAIRED);
@@ -122,18 +122,18 @@ static void passkey(void) {
 
 static void pin_and_just_works(void) {
 	Pairing pairing = scanned();
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_prompt(&pairing, KEYBOARD, PAIRING_PROMPT_PIN, "4417");
 	says("a keyboard with legacy pairing", &pairing,
 		 "Type this PIN on Travel keyboard, then press Enter.");
 	pairing_finished(&pairing, KEYBOARD, PAIRING_WRONG_CODE);
 	says("a wrong PIN", &pairing,
 		 "Travel keyboard did not accept the PIN. Pair again for a new one.");
-	(void)pairing_pair(&pairing, MOUSE, 0);
+	(void)pairing_begin(&pairing, MOUSE, 0);
 	pairing_finished(&pairing, MOUSE, PAIRING_WRONG_CODE);
 	says("an authentication failure without a code to type", &pairing,
 		 "Desk mouse refused to pair.");
-	(void)pairing_pair(&pairing, MOUSE, 0);
+	(void)pairing_begin(&pairing, MOUSE, 0);
 	pairing_connected(&pairing, MOUSE, true);
 	pairing_finished(&pairing, MOUSE, PAIRING_PAIRED);
 	says("a mouse that pairs at once", &pairing, "Desk mouse is paired.");
@@ -141,40 +141,40 @@ static void pin_and_just_works(void) {
 
 static void failures_of_pairing(void) {
 	Pairing pairing = scanned();
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_finished(&pairing, KEYBOARD, PAIRING_REFUSED);
 	says("a refusal", &pairing, "Travel keyboard refused to pair.");
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_finished(&pairing, KEYBOARD, PAIRING_TIMEOUT);
 	says("a device that never answers the page", &pairing,
 		 "Travel keyboard did not answer. Put it in pairing mode and pair "
 		 "again.");
 	check("a late connect after the timeout is not accepted",
 		  !pairing_accepts(&pairing, KEYBOARD));
-	(void)pairing_pair(&pairing, KEYBOARD, 5000);
+	(void)pairing_begin(&pairing, KEYBOARD, 5000);
 	check("the pairing in progress accepts its own connect only",
 		  pairing_accepts(&pairing, KEYBOARD) &&
 			  !pairing_accepts(&pairing, MOUSE));
 	check("no deadline before 60 s",
-		  !pairing_overdue(&pairing, 5000 + PAIRING_TIMEOUT_MS - 1));
+		  !pairing_expire_if_due(&pairing, 5000 + PAIRING_TIMEOUT_MS - 1));
 	check("a pairing without any answer for 60 s is overdue",
-		  pairing_overdue(&pairing, 5000 + PAIRING_TIMEOUT_MS));
+		  pairing_expire_if_due(&pairing, 5000 + PAIRING_TIMEOUT_MS));
 	says("a device that never answered during pairing", &pairing,
 		 "Travel keyboard did not answer. Put it in pairing mode and pair "
 		 "again.");
 	check("the deadline is reported once",
-		  !pairing_overdue(&pairing, 99999999));
+		  !pairing_expire_if_due(&pairing, 99999999));
 	(void)pairing_scan(&pairing, 1000);
 	check("a search without its end for 16 s is overdue",
-		  !pairing_overdue(&pairing, 1000 + PAIRING_SCAN_MS - 1) &&
-			  pairing_overdue(&pairing, 1000 + PAIRING_SCAN_MS) &&
+		  !pairing_expire_if_due(&pairing, 1000 + PAIRING_SCAN_MS - 1) &&
+			  pairing_expire_if_due(&pairing, 1000 + PAIRING_SCAN_MS) &&
 			  pairing.state == PAIRING_IDLE);
 	pairing = scanned();
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_connected(&pairing, KEYBOARD, false);
 	says("a device that went away during pairing", &pairing,
 		 "Travel keyboard went away. Bring it closer and pair again.");
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_finished(&pairing, KEYBOARD, PAIRING_GONE);
 	says("a link that dropped during authentication", &pairing,
 		 "Travel keyboard went away. Bring it closer and pair again.");
@@ -188,7 +188,7 @@ static void failures_of_pairing(void) {
 
 static void lost(void) {
 	Pairing pairing = scanned();
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_finished(&pairing, KEYBOARD, PAIRING_PAIRED);
 	pairing_lost(&pairing);
 	says("a Radio module whose transport failed", &pairing,
@@ -199,16 +199,16 @@ static void lost(void) {
 	check("no search starts after the Radio module was lost",
 		  !pairing_scan(&pairing, 0));
 	pairing_silent(&pairing);
-	pairing_answers(&pairing);
+	pairing_radio_recovered(&pairing);
 	check("silence and answers do not undo a lost Radio module",
 		  pairing.state == PAIRING_LOST);
 }
 
 static void paired_list(void) {
 	Pairing pairing = scanned();
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_finished(&pairing, KEYBOARD, PAIRING_PAIRED);
-	(void)pairing_pair(&pairing, MOUSE, 0);
+	(void)pairing_begin(&pairing, MOUSE, 0);
 	pairing_finished(&pairing, MOUSE, PAIRING_PAIRED);
 	pairing_connected(&pairing, MOUSE, false);
 	check("a paired mouse that was switched off stays paired, not connected",
@@ -248,7 +248,7 @@ static void paired_list(void) {
 
 static void comparison(void) {
 	Pairing pairing = scanned();
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_prompt(&pairing, KEYBOARD, PAIRING_PROMPT_COMPARE, "481516");
 	says("a device that asks to compare numbers", &pairing,
 		 "Choose Same if Travel keyboard shows this number too.");
@@ -261,7 +261,7 @@ static void comparison(void) {
 		 "Pairing with Travel keyboard.");
 	check("a second answer is refused",
 		  !pairing_confirm(&pairing, KEYBOARD, true));
-	(void)pairing_pair(&pairing, KEYBOARD, 0);
+	(void)pairing_begin(&pairing, KEYBOARD, 0);
 	pairing_prompt(&pairing, KEYBOARD, PAIRING_PROMPT_COMPARE, "271828");
 	check("Different is accepted", pairing_confirm(&pairing, KEYBOARD, false));
 	says("numbers that differ", &pairing,
@@ -284,13 +284,13 @@ static void full_list(void) {
 	(void)snprintf(ninth.name, sizeof(ninth.name), "Ninth mouse");
 	pairing_found(&pairing, &ninth);
 	check("a ninth pairing is refused before anything is opened",
-		  !pairing_pair(&pairing, ninth.address, 0) &&
+		  !pairing_begin(&pairing, ninth.address, 0) &&
 			  pairing.state == PAIRING_FULL);
 	says("a full list", &pairing,
 		 "The Device keeps 8 paired devices. Forget one to pair Ninth mouse.");
 	check("forgetting one makes room",
 		  pairing_forget(&pairing, pairing.paired[0].address) &&
-			  pairing_pair(&pairing, ninth.address, 0));
+			  pairing_begin(&pairing, ninth.address, 0));
 }
 
 static void names(void) {
@@ -300,25 +300,25 @@ static void names(void) {
 		"\xe9\x94\xae\xe7\x9b\x98\xe9\x94\xae\xe7\x9b\x98"
 		"\xe9\x94\xae\xe7\x9b\x98\xe9\x94\xae";
 	check("eleven Chinese characters are cut to ten whole ones",
-		  pairing_name(name, chinese, sizeof(chinese) - 1) == 30 &&
+		  pairing_sanitize_name(name, chinese, sizeof(chinese) - 1) == 30 &&
 			  memcmp(name, chinese, 30) == 0);
 	check("invalid bytes and control characters are dropped",
-		  pairing_name(name,
+		  pairing_sanitize_name(name,
 					   "K\xff"
 					   "ey\x01"
 					   "b\xc3",
 					   7) == 4 &&
 			  strcmp(name, "Keyb") == 0);
 	check("an overlong form and a surrogate are dropped",
-		  pairing_name(name,
+		  pairing_sanitize_name(name,
 					   "\xc0\xaf"
 					   "A\xed\xa0\x80",
 					   6) == 1 &&
 			  strcmp(name, "A") == 0);
 	check("a 32-character name stays whole",
-		  pairing_name(name, "Wireless Keyboard K380 Grey Edit", 32) == 32);
+		  pairing_sanitize_name(name, "Wireless Keyboard K380 Grey Edit", 32) == 32);
 	check("a name with umlauts stays whole",
-		  pairing_name(name, "Tastatur f\xc3\xbcr B\xc3\xbcro", 19) == 19);
+		  pairing_sanitize_name(name, "Tastatur f\xc3\xbcr B\xc3\xbcro", 19) == 19);
 }
 
 static void class_and_address(void) {

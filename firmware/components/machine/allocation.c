@@ -33,13 +33,19 @@ static void* raw_realloc(void* ptr, size_t size) { return realloc(ptr, size); }
 #endif
 
 enum { RECORDS = 256 };
-static void* allocations[RECORDS];
-static size_t count;
-static bool active;
+typedef struct {
+	size_t count;
+	void* blocks[RECORDS];
+} ConstructionAllocations;
+
+static ConstructionAllocations* allocations;
 _Noreturn void machine_core_abort(void);
 
 #ifdef MACHINE_ALLOCATION_TEST
 static int remaining = -1;
+size_t machine_allocation_count(void) {
+	return allocations ? allocations->count : 0;
+}
 void machine_allocation_fail_after(int allowed) { remaining = allowed; }
 static bool inject_failure(void) {
 	if (remaining < 0) {
@@ -51,56 +57,52 @@ static bool inject_failure(void) {
 	remaining--;
 	return false;
 }
+#else
+static bool inject_failure(void) { return false; }
 #endif
 
 void machine_allocations_begin(void) {
-	count = 0;
-	active = true;
+	allocations = machine_malloc(sizeof(*allocations));
+	allocations->count = 0;
 }
 
 void machine_allocations_commit(void) {
-	count = 0;
-	active = false;
+	raw_free(allocations);
+	allocations = NULL;
 }
 
 void machine_allocations_rollback(void) {
-	while (count != 0) {
-		raw_free(allocations[--count]);
+	while (allocations && allocations->count != 0) {
+		raw_free(allocations->blocks[--allocations->count]);
 	}
-	active = false;
+	machine_allocations_commit();
 }
 
-size_t machine_allocation_count(void) { return count; }
-
 static void remember(void* ptr) {
-	if (!active || ptr == NULL) {
+	if (allocations == NULL || ptr == NULL) {
 		return;
 	}
-	if (count == RECORDS) {
+	if (allocations->count == RECORDS) {
 		raw_free(ptr);
 		machine_core_abort();
 	}
-	allocations[count++] = ptr;
+	allocations->blocks[allocations->count++] = ptr;
 }
 
-static size_t locate(const void* ptr) {
-	for (size_t index = 0; index < count; index++) {
-		if (allocations[index] == ptr) {
-			return index;
+static void** locate(const void* ptr) {
+	if (!allocations) {
+		return NULL;
+	}
+	for (size_t index = 0; index < allocations->count; index++) {
+		if (allocations->blocks[index] == ptr) {
+			return &allocations->blocks[index];
 		}
 	}
-	return count;
+	return NULL;
 }
 
 void* machine_malloc(size_t size) {
-	void* memory = NULL;
-#ifdef MACHINE_ALLOCATION_TEST
-	if (!inject_failure()) {
-#endif
-		memory = raw_malloc(size);
-#ifdef MACHINE_ALLOCATION_TEST
-	}
-#endif
+	void* memory = inject_failure() ? NULL : raw_malloc(size);
 	if (memory == NULL && size != 0) {
 		machine_core_abort();
 	}
@@ -121,32 +123,25 @@ void* machine_calloc(size_t number, size_t size) {
 }
 
 void machine_free(void* ptr) {
-	const size_t index = locate(ptr);
-	if (index < count) {
-		allocations[index] = allocations[--count];
+	void** record = locate(ptr);
+	if (record) {
+		*record = allocations->blocks[--allocations->count];
 	}
 	raw_free(ptr);
 }
 
 void* machine_realloc(void* ptr, size_t size) {
-	const size_t index = locate(ptr);
 	if (size == 0) {
 		machine_free(ptr);
 		return NULL;
 	}
-	void* memory = NULL;
-#ifdef MACHINE_ALLOCATION_TEST
-	if (!inject_failure()) {
-#endif
-		memory = raw_realloc(ptr, size);
-#ifdef MACHINE_ALLOCATION_TEST
-	}
-#endif
+	void** record = locate(ptr);
+	void* memory = inject_failure() ? NULL : raw_realloc(ptr, size);
 	if (memory == NULL) {
 		machine_core_abort();
 	}
-	if (index < count) {
-		allocations[index] = memory;
+	if (record) {
+		*record = memory;
 	} else {
 		remember(memory);
 	}

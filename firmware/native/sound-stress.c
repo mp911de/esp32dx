@@ -3,7 +3,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "machine.h"
+#include "machine-core.h"
 #include "pc.c"
 
 static uint32_t seed = 0x386;

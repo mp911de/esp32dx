@@ -47,13 +47,13 @@ def segments(kind):
             break
         key = (int(row['sounding']), int(row['divisor']), int(row['mode']))
         if key != previous:
-            if previous is not None and time > start:
+            if previous and previous[0] and time - start >= .010:
                 result.append((previous, start, time))
             previous, start = key, time
     return result
 
-io = [(k, a, b) for k, a, b in segments('io') if k[0] and k[2] == 3 and b-a >= .010]
-mix = [(k, a, b) for k, a, b in segments('mix') if k[0] and k[2] == 3 and b-a >= .010]
+io = segments('io')
+mix = segments('mix')
 for row in rows:
     if row['kind'] != 'mix':
         continue

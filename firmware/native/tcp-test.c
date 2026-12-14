@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 #include "forward.h"
-#include "guestnet.h"
+#include "guest-port.h"
 #include "peer.h"
 
 enum { FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16, GUEST_PORT = 1031 };
@@ -78,7 +78,7 @@ static uint16_t tcp_sum(const uint8_t* ip, const uint8_t* tcp, size_t size) {
 	memcpy(pseudo, ip + 12, 8);
 	pseudo[9] = 6;
 	put16(pseudo + 10, (unsigned)size);
-	return guestnet_fold(guestnet_sum(guestnet_sum(0, pseudo, 12), tcp, size));
+	return guest_port_checksum_finish(guest_port_checksum_add(guest_port_checksum_add(0, pseudo, 12), tcp, size));
 }
 
 static size_t segment(uint8_t* frame, uint8_t flags, uint32_t seq, uint32_t ack,
@@ -97,7 +97,7 @@ static size_t segment(uint8_t* frame, uint8_t flags, uint32_t seq, uint32_t ack,
 	ip[9] = 6;
 	memcpy(ip + 12, guest_ip, 4);
 	memcpy(ip + 16, gateway_ip, 4);
-	put16(ip + 10, guestnet_fold(guestnet_sum(0, ip, 20)));
+	put16(ip + 10, guest_port_checksum_finish(guest_port_checksum_add(0, ip, 20)));
 	uint8_t* tcp = ip + 20;
 	put16(tcp, GUEST_PORT);
 	put16(tcp + 2, port);
@@ -128,7 +128,7 @@ static Parsed parse(const uint8_t* frame, size_t size) {
 			  get16(frame + 12) == 0x0800 && ip[0] == 0x45 && ip[9] == 6 &&
 			  total + 14 <= size && memcmp(ip + 12, gateway_ip, 4) == 0 &&
 			  memcmp(ip + 16, guest_ip, 4) == 0 &&
-			  guestnet_fold(guestnet_sum(0, ip, 20)) == 0 &&
+			  guest_port_checksum_finish(guest_port_checksum_add(0, ip, 20)) == 0 &&
 			  tcp_sum(ip, tcp, total - 20) == 0;
 	p.source = get16(tcp);
 	p.destination = get16(tcp + 2);
@@ -192,8 +192,8 @@ static void close_service(void* context, unsigned slot) {
 
 static GuestNetTcp tcp;
 static Service service;
-static uint8_t in[GUESTNET_FRAME_MAX];
-static uint8_t out[GUESTNET_FRAME_MAX];
+static uint8_t in[BRIDGE_FRAME_MAX];
+static uint8_t out[BRIDGE_FRAME_MAX];
 
 static void init(void) {
 	service = (Service){0};
@@ -294,16 +294,9 @@ static void uses_the_default_mss_without_the_option(void) {
 	syn_mss = 0;
 	uint32_t ours = handshake(6000, 8760);
 	syn_mss = 1460;
-	service.reply =
-		"0123456789012345678901234567890123456789012345678901234567890123456789"
-		"0123456789012345678901234567890123456789012345678901234567890123456789"
-		"0123456789012345678901234567890123456789012345678901234567890123456789"
-		"0123456789012345678901234567890123456789012345678901234567890123456789"
-		"0123456789012345678901234567890123456789012345678901234567890123456789"
-		"0123456789012345678901234567890123456789012345678901234567890123456789"
-		"0123456789012345678901234567890123456789012345678901234567890123456789"
-		"012345678901234567890123456789012345678901234567890123456789012345678"
-		"9";
+	static char reply[561];
+	memset(reply, 'r', sizeof(reply) - 1);
+	service.reply = reply;
 	Parsed p = step(0);
 	CHECK(p.valid && p.seq == ours && p.data_size == 536);
 	p = step(0);
@@ -379,7 +372,7 @@ static void syn_retransmission_gets_the_same_answer(void) {
 }
 
 typedef struct {
-	uint8_t frame[GUESTNET_FRAME_MAX];
+	uint8_t frame[BRIDGE_FRAME_MAX];
 	size_t size;
 	unsigned count;
 } Sink;
@@ -396,7 +389,7 @@ static int sink(void* context, const uint8_t* frame, size_t size,
 
 static void travels_through_the_peer(void) {
 	init();
-	static GuestNet network;
+	static GuestPort network;
 	static GuestNetPeer peer;
 	static GuestNetTcp served;
 	static Sink delivered;

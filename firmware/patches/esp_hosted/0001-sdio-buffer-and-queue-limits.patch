@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 11 Dec 2026 23:00:00 +0000
+Subject: [PATCH] sdio: bound advertised buffers and WiFi queue waits
+
+sdio: cap the buffer sizes the co-processor announces
+
+The co-processor announces its SDIO buffer sizes in the INIT event, and
+the host allocates staging and Tx scratch of that size from internal DMA
+memory. The announcement allows up to 130,560 bytes per buffer, so the
+host's memory use was set by the other side.
+
+ESP_HOSTED_HOST_SDIO_BUF_MAX refuses an announcement above the given
+size before anything of that size is allocated. 0 keeps the old
+behaviour.
+
+Verified on macOS by the radio build: main/memory-budget.c asserts that the
+option equals the counted buffer size, so the build fails without it.
+
+sdio: bound the wait of wi-fi frames for the tx queue
+
+A frame waited forever for room in a full Tx queue. Wi-Fi frames enter
+from the LwIP task, so a stalled co-processor blocked LwIP and with it
+every other interface.
+
+ESP_HOSTED_HOST_SDIO_TX_WAIT_MS drops a Wi-Fi frame, interface STA or
+AP, that found no room for that long. 0 keeps the old behaviour.
+Bluetooth HCI and control frames keep their backpressure, because a
+lost HCI command is not retried. Once the transport reports a failure,
+every waiting and every new frame fails at once, so no sender blocks
+for good on a dead link.
+
+Verified on macOS by the radio build: main/memory-budget.c asserts the option
+is set, so the build fails without it.
+
+Gate: check-build.sh
+---
+diff --git a/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio b/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio
+index aac5bbf..9bb685a 100644
+--- a/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio
++++ b/host/mcu/eh_host_mcu_transport/Kconfig.host.sdio
+@@ -411,6 +411,24 @@ if ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO
+ 		int "Host SDIO Rx queue size"
+ 		default 20
+ 
++	config ESP_HOSTED_HOST_SDIO_BUF_MAX
++		int "Largest SDIO buffer the host accepts (0: any)"
++		default 0
++		help
++			The co-processor announces its SDIO buffer sizes in its INIT
++			event. An announcement above this size fails the init with an
++			error before the host allocates a buffer of that size.
++
++	config ESP_HOSTED_HOST_SDIO_TX_WAIT_MS
++		int "Longest wait of a Wi-Fi frame for room in the Tx queue (0: forever)"
++		default 0
++		help
++			A Wi-Fi frame that finds its Tx queue full for this long is
++			dropped, so a stalled co-processor cannot block the caller,
++			which is the LwIP task. Bluetooth and control frames keep
++			waiting for room until the transport fails, and then fail at
++			once.
++
+ 	config ESP_HOSTED_HOST_SDIO_RX_STAGING_SLOTS
+ 		int "Host SDIO RX staging slots"
+ 		range 1 8
+diff --git a/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c b/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c
+index 361129d..b145128 100644
+--- a/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c
++++ b/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c
+@@ -64,6 +64,15 @@
+ #include "eh_host_transport_config.h"
+ 
+ static volatile uint8_t s_running;
++static volatile bool s_tx_refused;
++
++#define SDIO_TX_WAIT_SLICE_MS 10
++
++static void sdio_transport_failed(void)
++{
++	s_tx_refused = true;
++	esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
++}
+ #if EH_HOST_HOST_USES_STATIC_NETIF
+ static esp_netif_t *s_netif_sta = NULL;
+ #endif
+@@ -660,7 +669,7 @@ static int sdio_is_write_buffer_available(uint32_t buf_needed)
+ 
+ 				if (!max_retry_sdio_not_responding) {
+ 					ESP_LOGE(TAG, "%s: SDIO slave unresponsive", __func__);
+-					esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
++					sdio_transport_failed();
+ #if EH_HOST_TRANSPORT_RESTART_ON_FAILURE
+ 					eh_host_port_restart_host();
+ #endif
+@@ -923,7 +932,7 @@ static void sdio_tx_aggregate_iter(void)
+ 						continue;
+ 					SDIO_DRV_UNLOCK();
+ 					ESP_LOGE(TAG, "SDIO aggr: unrecoverable write failure");
+-					esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
++					sdio_transport_failed();
+ #if EH_HOST_TRANSPORT_RESTART_ON_FAILURE
+ 					eh_host_port_restart_host();
+ #endif
+@@ -1102,7 +1111,7 @@ static void sdio_write_streaming_iter(void)
+ 				} else {
+ 					SDIO_DRV_UNLOCK();
+ 					ESP_LOGE(TAG, "Unrecoverable host sdio state");
+-					esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
++					sdio_transport_failed();
+ #if EH_HOST_TRANSPORT_RESTART_ON_FAILURE
+ 					eh_host_port_restart_host();
+ #endif
+@@ -1626,7 +1635,7 @@ static void sdio_read_task(void *pvParameters)
+ 
+ 				SDIO_DRV_UNLOCK();
+ 				if (s_running) {
+-					esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
++					sdio_transport_failed();
+ #if EH_HOST_TRANSPORT_RESTART_ON_FAILURE
+ 					eh_host_port_restart_host();
+ #endif
+@@ -1642,7 +1651,7 @@ static void sdio_read_task(void *pvParameters)
+ 
+ 				SDIO_DRV_UNLOCK();
+ 				if (s_running) {
+-					esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
++					sdio_transport_failed();
+ #if EH_HOST_TRANSPORT_RESTART_ON_FAILURE
+ 					eh_host_port_restart_host();
+ #endif
+@@ -1681,7 +1690,7 @@ static void sdio_read_task(void *pvParameters)
+ 			 * zero-length. Post the event and (optionally) restart — don't retry. */
+ 			SDIO_DRV_UNLOCK();
+ 			if (s_running) {
+-				esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
++				sdio_transport_failed();
+ #if EH_HOST_TRANSPORT_RESTART_ON_FAILURE
+ 				eh_host_port_restart_host();
+ #endif
+@@ -1717,9 +1726,7 @@ static void sdio_read_task(void *pvParameters)
+ 			    sdio_prealloc_pending_rx_slots() != 0) {
+ 				SDIO_DRV_UNLOCK();
+ 				if (s_running) {
+-					esp_event_post(EH_HOST_EVENT,
+-						       (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE,
+-						       NULL, 0, 0);
++					sdio_transport_failed();
+ #if EH_HOST_TRANSPORT_RESTART_ON_FAILURE
+ 					eh_host_port_restart_host();
+ #endif
+@@ -2268,6 +2275,7 @@ int eh_host_bus_init(void)
+ 	}
+ 
+ 	s_running = 1;
++	s_tx_refused = false;
+ 	void *h = bus_init_internal();
+ 	if (!h) {
+ 		s_running = 0;
+@@ -2382,7 +2390,18 @@ int eh_host_bus_tx(interface_buffer_handle_t *buf_handle)
+         pkt_stats.sta_tx_in_pass++;
+ #endif
+ 
+-    eh_host_port_queue_send(to_slave_queue[pkt_prio], buf_handle, EH_HOST_PORT_WAIT_FOREVER);
++    bool network = buf_handle->if_type == ESP_STA_IF || buf_handle->if_type == ESP_AP_IF;
++    uint32_t waited = 0;
++    while (s_tx_refused ||
++           eh_host_port_queue_send(to_slave_queue[pkt_prio], buf_handle, SDIO_TX_WAIT_SLICE_MS) != EH_HOST_PORT_OK) {
++        waited += SDIO_TX_WAIT_SLICE_MS;
++        if (s_tx_refused ||
++            (network && CONFIG_ESP_HOSTED_HOST_SDIO_TX_WAIT_MS && waited >= CONFIG_ESP_HOSTED_HOST_SDIO_TX_WAIT_MS)) {
++            EH_HOST_PORT_FREE_PTR_WITH_FUNC(buf_handle->free_buf_handle,
++                                           buf_handle->priv_buffer_handle);
++            return ESP_FAIL;
++        }
++    }
+     eh_host_port_sem_post(sem_to_slave_queue);
+     return ESP_OK;
+ }
+diff --git a/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c b/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c
+index 702a07d..8ca7007 100644
+--- a/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c
++++ b/host/mcu/eh_host_mcu_transport/src/eh_host_mcu_transport_init_event.c
+@@ -377,6 +377,18 @@ int eh_host_mcu_transport_process_init_event(const uint8_t *evt_buf, uint16_t le
+ 
+     /* Older CP firmware lacks the SDIO_MODE TLV; warn but don't abort. */
+ #if CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO
++#if CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX
++    if (s_sdio_buf_cfg_valid) {
++        uint32_t largest = (uint32_t)(s_sdio_buf_cfg.e2h_bufsz_512B > s_sdio_buf_cfg.h2e_bufsz_512B
++                                      ? s_sdio_buf_cfg.e2h_bufsz_512B
++                                      : s_sdio_buf_cfg.h2e_bufsz_512B) * EH_SDIO_CFG_BUF_BLOCK;
++        if (largest > CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX) {
++            ESP_LOGE(TAG, "co-processor announces %u B SDIO buffers, the host accepts %u B, refusing",
++                     (unsigned int)largest, (unsigned int)CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX);
++            return -1;
++        }
++    }
++#endif
+     if (eh_host_mcu_transport_sdio_sw_aggr_negotiated()) {
+         /* Fail-fast on unallocatable advertised sizes (decision: assert, no
+          * silent degrade) — probe the larger direction once. */
+@@ -417,6 +429,13 @@ int eh_host_mcu_transport_process_init_event(const uint8_t *evt_buf, uint16_t le
+             ESP_LOGW(TAG, "SDIO RX staging buffers stay dynamic; a later alloc may fail");
+             target_size = 0;
+         }
++#if CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX
++        if (target_size > CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX) {
++            ESP_LOGE(TAG, "SDIO RX staging of %u B exceeds the %u B the host accepts — refusing",
++                     (unsigned int)target_size, (unsigned int)CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX);
++            return -1;
++        }
++#endif
+         eh_host_bus_sdio_set_rx_staging_target(target_size);
+     }
+ #endif

@@ -9,7 +9,6 @@ PROOF_SINCE="$(date +%s)"
 trap 'python3 "$ROOT/tools/gate-proof.py" check-claude $? "$PROOF_SINCE" "$CLAUDE"' EXIT
 trap 'exit 143' TERM
 cd "$ROOT"
-mkdir -p build
 "$BUILD/claude-chat-test"
 "$BUILD/claude-session-test"
 rm -f "$CLAUDE"/*.ppm "$CLAUDE"/*.ppm.txt "$CLAUDE"/chat000?.txt

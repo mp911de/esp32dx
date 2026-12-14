@@ -6,9 +6,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "guestnet.h"
-#include "pc.h"
-#include "picture.h"
+#include "framebuffer.h"
+#include "guest-port.h"
 
 typedef struct {
 	uint8_t read_wait;
@@ -19,6 +18,7 @@ typedef struct {
 	const char* name;
 	uint64_t clock_hz;
 	MemoryWaits memory;
+	uint8_t video_wait;
 } MachineSpeed;
 
 typedef struct {
@@ -29,12 +29,23 @@ typedef struct {
 } MachineBoot;
 
 typedef struct {
-	PCConfig pc;
+	struct {
+		const char* bios;
+		const char* vga_bios;
+		const char* floppy;
+		const char* cdrom;
+		long mem_size;
+		long vga_mem_size;
+		int width;
+		int height;
+		int cpu_gen;
+		bool fill_cmos;
+	} hardware;
 	MachineBoot boot;
 	uint32_t slice_us;
 	int boot_order;
 	bool hold_reset;
-	Picture* picture;
+	Framebuffer* framebuffer;
 } MachineConfig;
 
 typedef enum {
@@ -51,8 +62,8 @@ typedef struct {
 } MachineStop;
 
 typedef struct Machine Machine;
+typedef void MachineRedraw(void* context, int x, int y, int width, int height);
 struct TextScreen;
-typedef void MachineGuarded(void* argument);
 
 typedef struct {
 	int x;
@@ -62,27 +73,35 @@ typedef struct {
 	int stride;
 } MachinePicture;
 
+typedef struct {
+	uint64_t clocks;
+	uint64_t slice_us;
+	uint64_t draw_us;
+} MachineLoad;
+
 const MachineSpeed* machine_speed(const char* name);
-Machine* machine_new(MachineConfig* config, SimpleFBDrawFunc* redraw,
+MachineLoad machine_load(const Machine* machine);
+Machine* machine_new(const MachineConfig* config, MachineRedraw* redraw,
 					 void* redraw_data, uint32_t* pixels);
 const MachineSpeed* machine_clock(const Machine* machine);
 MemoryWaits machine_waits(const Machine* machine);
 MachineState machine_step(Machine* machine);
-bool machine_picture_due(const Machine* machine);
+bool machine_redraw_pending(const Machine* machine);
 bool machine_draw(Machine* machine);
-bool machine_text(Machine* machine, struct TextScreen* screen);
-bool machine_text_take(Machine* machine, _Atomic(struct TextScreen*)* request);
-Picture* machine_picture_source(Machine* machine);
+void machine_draw_offload(Machine* machine);
+bool machine_draw_offloaded(Machine* machine);
+bool machine_capture_text(Machine* machine, struct TextScreen* screen);
+void machine_finish_text_capture(Machine* machine, struct TextScreen* screen);
+Framebuffer* machine_framebuffer(Machine* machine);
 const MachineStop* machine_stop(const Machine* machine);
 void machine_reset(Machine* machine);
 int machine_boot(Machine* machine, MachineBoot boot);
 enum { MACHINE_SOUND_RATE = 44100, MACHINE_SOUND_FRAMES = 128 };
 
-uint64_t machine_sound_shortfall(const Machine* machine);
+uint64_t machine_missing_audio_frames(const Machine* machine);
 void machine_sound(Machine* machine, int16_t* stereo, unsigned int frames);
-bool machine_audio_due(Machine* machine);
-bool machine_sound_due(uint64_t* produced, uint64_t elapsed_us);
-void machine_speaker_write(void* speaker, uint32_t value);
+bool machine_claim_guest_audio_block(Machine* machine);
+bool machine_claim_audio_block(uint64_t* produced_frames, uint64_t elapsed_us);
 void machine_key(Machine* machine, int down, int code);
 unsigned machine_leds(const Machine* machine);
 void machine_mouse(Machine* machine, int dx, int dy, int dz, int buttons);
@@ -92,11 +111,9 @@ bool machine_floppy_busy(Machine* machine);
 bool machine_floppy_dirty(Machine* machine);
 void machine_floppy_clean(Machine* machine);
 int machine_cdrom(Machine* machine, const char* path);
-PC* machine_pc(const Machine* machine);
 MachinePicture machine_picture(const Machine* machine);
-GuestNet* machine_network_port(Machine* machine, GuestNetFrame send,
-							   void* context, const uint8_t base_mac[6]);
-int machine_guard(MachineGuarded* run, void* argument);
+GuestPort* machine_network_port(Machine* machine, BridgeFrame send,
+								void* context, const uint8_t base_mac[6]);
 
 uint64_t machine_clock_us(void);
 int machine_guest_us(uint64_t* us);

@@ -17,9 +17,9 @@ def read_run(runs, mode):
     return int(rate.group(1)), tuple(map(int, waits.groups())), [int(value) for value in head.groups()], counts
 
 
-def cost_of(row, waits):
+def cost_of(row, waits, vram=0):
     read, write = waits
-    return row["clocks"] + row.get("reads", 0) * read + row.get("writes", 0) * write
+    return row["clocks"] + row.get("reads", 0) * read + row.get("writes", 0) * write + row.get("vram", 0) * vram
 
 
 def main():
@@ -36,7 +36,16 @@ def main():
     print(f"Source: {ports['source']} Loop overhead: {ports['terms']}")
     for mode in modes:
         hz, waits, (ticks, windows, divisor), counts = read_run(runs, mode)
+        vram = table["vram"]["wait"][mode]
         overhead = ports["overhead"] + waits[0]
+        for operation, row in table["vram"]["ops"].items():
+            name = f"vram-{operation}"
+            clocks = (ticks * 65536 * hz / pit / counts[name] - overhead) / 8
+            cost = cost_of(row, waits, vram)
+            verdict = "ok  " if abs(clocks - cost) < 0.5 else "FAIL"
+            print(f"{verdict} {mode:8} {name:17} {clocks:7.2f} clocks each, table {row['clocks']} + {row['vram']} x {vram} waits")
+            if verdict == "FAIL":
+                failures.append(f"{mode} {name}")
         for width, wait in ports["waits"][str(hz)].items():
             for operation, row in ports["dx"].items():
                 base = cost_of(row, waits)
@@ -51,7 +60,7 @@ def main():
         rows.append((monkey, windows * divisor / pit, counts[monkey["name"]]))
         for loop, seconds, count in rows:
             clocks = seconds * hz / count
-            cost = cost_of(loop, waits)
+            cost = cost_of(loop, waits, vram)
             deviation = (clocks / cost - 1) * 100
             verdict = "ok  " if abs(deviation) <= tolerance else "FAIL"
             print(f"{verdict} {mode:8} {loop['name']:9} {count:9d} passes, {clocks:7.2f} clocks each, "

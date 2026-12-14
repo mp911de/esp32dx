@@ -32,10 +32,7 @@ BASE="$MAC_BASE"
 API="${BASE}api/v1"
 curl() { command curl --max-time 20 "$@"; }
 logged() {
-  for _ in $(seq 25); do
-    grep -Fq "$1" "$LOG" && { echo "ok   system saw: $1"; return 0; }
-    sleep 0.2
-  done
+  mac_wait_log "$LOG" "$1" && { echo "ok   system saw: $1"; return 0; }
   echo "FAIL the system never logged: $1"
   return 1
 }
@@ -43,8 +40,8 @@ refused() {
   [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/$1")" = 400 ] && echo "ok   refused: $1"
 }
 
-curl -fsS "$API/status" | grep -q '"name":"dummy"'
-echo 'ok   status names the dummy system'
+curl -fsS "$API/status" | grep -q '"name":"diagnostics"'
+echo 'ok   status names diagnostics'
 mkdir "$OUT/storage/uploads"
 content="$API/files/content?path=/uploads"
 for name in note.part note.kept note; do
@@ -75,9 +72,11 @@ done
 [ "$(grep -o '"name":' "$OUT/uploads.json" | wc -l)" -eq 3 ]
 echo 'ok   only user files appear in the listing and the upload files are private'
 rm -r "$OUT/storage/uploads"
-curl -fsS -X POST "$API/input/keys?codes=30,-30" > /dev/null
+curl -fsS -X POST "$API/input/keys?codes=30,-30,255,-255" > /dev/null
 logged 'key 30 down'
 logged 'key 30 up'
+logged 'key 255 down'
+logged 'key 255 up'
 curl -fsS -X POST "$API/input/mouse?dx=25&dy=-10&buttons=1" > /dev/null
 logged 'mouse at 345,390 wheel 0 buttons 1'
 curl -fsS -X POST "$API/input/mouse?buttons=0" > /dev/null
@@ -109,13 +108,13 @@ curl -fsS -X POST "$API/guest/media?drive=floppy" > /dev/null
 logged 'Drive A: empty'
 refused 'guest/media?drive=tape'
 curl -fsS -X POST "$API/guest/reset" > /dev/null
-logged 'The dummy system has nothing to reset.'
+logged 'Diagnostics have nothing to reset.'
 curl -fsS -o "$OUT/capture.jpg" "$API/screen.jpg"
 file "$OUT/capture.jpg" | grep -q 'JPEG image data.*640x480'
 echo 'ok   screen capture is a 640x480 JPEG'
 
 python3 "$HERE/browser.py" "$BASE" \
-  --wait '#screen' --expect '#status-text=Dummy system' \
+  --wait '#screen' --expect '#status-text=Diagnostics' \
   --screenshot "$OUT/1-desktop.png" \
   --click '#screen' --expect '#capture-hint=Ctrl+Alt+G' \
   --key KeyQ --move 40,25 --button down --button up \
@@ -126,7 +125,7 @@ python3 "$HERE/browser.py" "$BASE" \
   --click '[data-code="ShiftLeft"]' --wait '[data-code="ShiftLeft"][aria-pressed="true"]' \
   --click '[data-code="KeyA"]' --expect '#console-log=key 42 up' --wait '[data-code="ShiftLeft"][aria-pressed="false"]' \
   --click '#console-input' --text status --key Enter \
-  --expect '#console-log=Dummy system.' \
+  --expect '#console-log=Diagnostics.' \
   --pause 300 --screenshot "$OUT/2-input.png" \
   --expect '#wifi-banner=esp386dx-setup' --click '#wifi-banner-button' --wait '#wifi[open]' \
   --expect '#wifi-networks=Garden "shed"' --click '#wifi-networks input[value="Workshop"]' \

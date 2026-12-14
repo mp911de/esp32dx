@@ -20,7 +20,8 @@ static void check(void* arg) {
 }
 static void again(void* arg) {
 	GuestTimer* timer = arg;
-	assert(++visits <= 3);
+	visits++;
+	assert(visits <= 3);
 	timer_mod(timer, visits == 1 ? clock_now(&clock1) : 0);
 }
 int main(void) {

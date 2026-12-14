@@ -10,7 +10,6 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-monkey.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 rm -f "$GAME"/*.ppm "$GAME"/*.wav
 
 for mode in 16mhz 25mhz 33mhz 40mhz; do

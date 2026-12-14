@@ -58,16 +58,15 @@ def check(path):
     for s in segments(path):
         guest_port = s['sport'] if s['from_guest'] else s['dport']
         require({s['src'], s['dst']} == {GUEST, GATEWAY}, 'TCP outside the Guest and the gateway')
-        key = guest_port
         if s['from_guest'] and s['dport'] != PORT:
             continue
         if not s['from_guest'] and s['sport'] != PORT:
             continue
-        c = connections.get(key)
+        c = connections.get(guest_port)
         flags = s['flags']
         if c is None:
             require(s['from_guest'] and flags == SYN, 'Connection does not start with a Guest SYN')
-            connections[key] = {'guest': Side(s), 'peer': None}
+            connections[guest_port] = {'guest': Side(s), 'peer': None}
             continue
         mine = c['guest'] if s['from_guest'] else c['peer']
         theirs = c['peer'] if s['from_guest'] else c['guest']
@@ -84,7 +83,7 @@ def check(path):
         require(flags & ACK, 'Segment without ACK')
         if flags & RST:
             require(s['seq'] == mine.next, 'RST outside the window')
-            connections.pop(key)
+            connections.pop(guest_port)
             continue
         require((theirs.next - s['ack']) % 2 ** 32 <= len(theirs.stream) + 1, 'Acknowledgement beyond sent data')
         if theirs.fin and s['ack'] == theirs.next:
@@ -103,7 +102,7 @@ def check(path):
             mine.fin = True
         if c['guest'].done and c['peer'].done:
             finished.append(c)
-            connections.pop(key)
+            connections.pop(guest_port)
     require(not connections, 'A connection was not closed')
     return finished
 

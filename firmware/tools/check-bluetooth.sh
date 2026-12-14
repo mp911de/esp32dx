@@ -64,8 +64,11 @@ radio_shows() {
   return 1
 }
 logged() {
-  for _ in $(seq 100); do
+  local remaining="${4:-100}"
+  while :; do
     [ "$(grep -c "$1" "$LOG")" -ge "$2" ] && { echo "ok   $3"; return 0; }
+    [ "$remaining" -gt 0 ] || break
+    remaining=$((remaining - 1))
     sleep 0.1
   done
   echo "FAIL $3"
@@ -169,9 +172,7 @@ seen '^A:\\>' 'the prompt, after N and Enter typed on the Bluetooth keyboard'
 say "keys $KEYBOARD $(python3 "$CHECK" german-reports 'echo hallo\r')"
 seen '^hallo$' 'the output of echo hallo, typed on the Bluetooth keyboard'
 say "keys $KEYBOARD $(python3 "$CHECK" caps-reports)"
-for _ in $(seq 50); do grep -q "^Bluetooth LEDs $KEYBOARD: output report 02$" "$LOG" && break; sleep 0.1; done
-grep -q "^Bluetooth LEDs $KEYBOARD: output report 02$" "$LOG"
-echo 'ok   Caps Lock in the Guest lights the Caps Lock LED of the Bluetooth keyboard'
+logged "^Bluetooth LEDs $KEYBOARD: output report 02$" 1 'Caps Lock in the Guest lights the Caps Lock LED of the Bluetooth keyboard' 50
 say "keys $KEYBOARD $(python3 "$CHECK" caps-reports)"
 
 curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth/scan" > /dev/null
@@ -200,7 +201,7 @@ say "on $KEYBOARD"
 radio_shows '"name":"Travel keyboard","kind":"keyboard","connected":true' 'the paired keyboard reconnects after its power cycle'
 seen '^READY' 'the input probe is ready'
 curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth/scan" > /dev/null
-radio_shows '"address":"5C:F3:70:00:00:02"' 'a forgotten mouse is found again'
+radio_shows "\"address\":\"$MOUSE\"" 'a forgotten mouse is found again'
 radio_shows '"state":"idle"' 'the search ended'
 curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth?address=$MOUSE" > /dev/null
 radio_shows '"name":"Desk mouse","kind":"mouse","connected":true' 'the mouse pairs again'

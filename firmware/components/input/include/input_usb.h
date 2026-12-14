@@ -18,7 +18,7 @@ typedef struct {
 	void (*transferred)(const uint8_t* reply, size_t size);
 } InputUsbDriver;
 
-esp_err_t input_usb_start(InputKey* key, InputMove* move, void* context);
+void input_usb_start(InputSink target, void (*complete)(esp_err_t result));
 bool input_usb_driver(const InputUsbDriver* driver);
 bool input_usb_feature_write(InputUsbDevice device, const uint8_t* report,
 							 size_t size);

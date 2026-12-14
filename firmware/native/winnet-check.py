@@ -70,9 +70,8 @@ def dhcp(frame, guest):
         t1 = int.from_bytes(opts.get(58, b''), 'big')
         t2 = int.from_bytes(opts.get(59, b''), 'big')
         require(len(opts.get(51, b'')) == 4 and 0 < t1 < t2 < lease, 'Invalid DHCP lease timers')
-        broadcast = bootp[10] & 128 and bootp[12:16] == b'\0' * 4
-        require(frame[:6] == (b'\xff' * 6 if broadcast else guest), 'Wrong DHCP Ethernet destination')
-        require(ip[16:20] == (BROADCAST if broadcast else ADDRESS), 'Wrong DHCP IPv4 destination')
+        require(frame[:6] == guest, 'Wrong DHCP Ethernet destination')
+        require(ip[16:20] == ADDRESS, 'Wrong DHCP IPv4 destination')
     return kind, bootp[4:8], bootp[12:16], opts
 
 

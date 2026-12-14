@@ -3,8 +3,6 @@
     "sound_blaster": "A220 I5 D1 H5 T6",
     "cdrom_letter": "D",
     "windows_autostart": false,
-    "windows_display": "640x480x16",
-    "games": false,
     "address_mode": "dhcp",
     "static_address": "10.0.2.15 255.255.255.0 10.0.2.2"
   },
@@ -21,7 +19,6 @@
         {
           "write": {
             "disk": {
-              "size": 67108864,
               "source": "msdos_disk1"
             }
           }
@@ -29,7 +26,6 @@
         {
           "write": {
             "msdos": {
-              "version": "6.22",
               "disks": [
                 "msdos_disk1",
                 "msdos_disk2",
@@ -83,9 +79,6 @@
         "mswfw_disk7",
         "mswfw_disk8",
         "mswfw_disk9"
-      ],
-      "settings": [
-        "windows_display"
       ],
       "steps": [
         {
@@ -404,8 +397,7 @@
       "output": "baseline/baseline.img",
       "settings": [
         "sound_blaster",
-        "windows_autostart",
-        "games"
+        "windows_autostart"
       ],
       "steps": [
         {

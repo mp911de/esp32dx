@@ -7,7 +7,6 @@ trap 'python3 "$ROOT/tools/gate-proof.py" check-windows $? "$PROOF_SINCE" "$ROOT
 trap 'exit 143' TERM
 [ "$#" -eq 0 ] || { echo 'Usage: check-windows.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build
 B="$ROOT/build/native"
 W="$B/windows"
 install -m 644 "$B/dos/msdos622.img" "$W/floppy-test.img"

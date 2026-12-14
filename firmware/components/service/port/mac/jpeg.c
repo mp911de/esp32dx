@@ -4,7 +4,7 @@
 
 #include "internal.h"
 
-static const float QUALITY = 0.8F;
+static const float QUALITY = 0.95F;
 
 ServiceJpeg service_port_jpeg(const uint16_t* rgb565, int width, int height,
 							  uint8_t** jpeg, size_t* length, size_t* needed) {

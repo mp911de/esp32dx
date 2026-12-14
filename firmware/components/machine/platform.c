@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machine.h"
+#include "machine-core.h"
 #include "storage-io.h"
 
 #ifdef ESP_PLATFORM
@@ -12,7 +12,6 @@
 #endif
 
 #include "allocation.h"
-_Noreturn void machine_core_abort(void);
 
 static const void* bios_data;
 static size_t bios_length;
@@ -37,7 +36,7 @@ static _Noreturn void fail(const char* what, int error) {
 
 void* bigmalloc(size_t size) {
 	void* memory = machine_calloc(1, size);
-	if (memory == NULL) {
+	if (size == 0 && memory == NULL) {
 		fail("calloc", 0);
 	}
 	return memory;

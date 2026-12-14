@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machine.h"
+#include "machine-core.h"
 
 static void redraw(void* context, int x, int y, int width, int height) {
 	(void)context;
@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
 	if (argc != 4) {
 		return 2;
 	}
-	MachineConfig config = {.pc = {.mem_size = 16 * 1024 * 1024,
+	MachineConfig config = {.hardware = {.mem_size = 16 * 1024 * 1024,
 								   .vga_mem_size = 2 * 1024 * 1024,
 								   .width = 720,
 								   .height = 480,

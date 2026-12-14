@@ -12,7 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "exchange.h"
+#include "exchange-disc.h"
 #include "storage.h"
 
 enum { SECTOR = 2048, BATCH = 7 };

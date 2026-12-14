@@ -18,7 +18,7 @@ int main(void) {
 	const size_t budgets[PSRAM_ITEMS] = {
 		[PSRAM_GUEST] = 18 * MIB,
 		[PSRAM_CANVAS] = 3 * MIB + PSRAM_HEADER,
-		[PSRAM_HDMI] = 5 * MIB,
+		[PSRAM_DISPLAY] = 5 * MIB,
 		[PSRAM_DESKTOP] = 3 * MIB,
 		[PSRAM_SOUND] = 56465,
 		[PSRAM_TEXT] = 2 * (TEXT + PSRAM_HEADER)};
@@ -27,10 +27,11 @@ int main(void) {
 	void* second = psram_take(PSRAM_TEXT, TEXT);
 	require(first != NULL && second != NULL, "two texts fit their budget");
 	require(psram_size(first) == TEXT, "a block knows its size");
-	require(psram_claimed(PSRAM_TEXT) == budgets[PSRAM_TEXT],
-			"the claim counts block and header");
+	require(psram_room(PSRAM_TEXT) == 0, "the claim counts block and header");
 	require(psram_take(PSRAM_TEXT, 1) == NULL, "a third text was given");
 	psram_give(PSRAM_TEXT, first);
+	require(psram_room(PSRAM_TEXT) == TEXT + PSRAM_HEADER,
+			"one block and its header are available again");
 	first = psram_take(PSRAM_TEXT, TEXT);
 	require(first != NULL, "a given back text was not reusable");
 	for (int item = 0; item < PSRAM_ITEMS; item++) {
@@ -39,10 +40,12 @@ int main(void) {
 				"an added 4 MiB allocation passed a smaller budget");
 		psram_give((PsramItem)item, added);
 	}
-	require(psram_claim(PSRAM_HDMI, 5 * MIB) && !psram_claim(PSRAM_HDMI, 1),
-			"the monitor frames claim their whole budget and no more");
-	psram_release(PSRAM_HDMI, 5 * MIB);
-	require(psram_claimed(PSRAM_HDMI) == 0, "a release returns the claim");
+	require(
+		psram_claim(PSRAM_DISPLAY, 5 * MIB) && !psram_claim(PSRAM_DISPLAY, 1),
+		"the monitor frames claim their whole budget and no more");
+	psram_release(PSRAM_DISPLAY, 5 * MIB);
+	require(psram_room(PSRAM_DISPLAY) == budgets[PSRAM_DISPLAY],
+			"a release restores the full budget");
 	require(psram_take(PSRAM_CANVAS, (size_t)-1) == NULL,
 			"an overflowing size was given");
 	psram_give(PSRAM_TEXT, first);

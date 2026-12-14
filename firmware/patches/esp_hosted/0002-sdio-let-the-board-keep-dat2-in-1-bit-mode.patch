@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 13 Dec 2026 17:00:00 +0000
+Subject: [PATCH] sdio: let the board keep dat2 in 1-bit mode
+
+The co-processor always drove its SDIO pins as four data lines. On the
+Olimex ESP32-POE-ISO, DAT2 is GPIO12, the Ethernet PHY power enable,
+which the board holds low. The slave then answered every CMD53 and never
+sent its data, so the host saw a data timeout and the link stayed down.
+
+EH_TRANSPORT_CP_SDIO_DAT2_DISABLED passes SDIO_SLAVE_FLAG_DAT2_DISABLED
+to the IDF slave driver, which leaves DAT2 alone. The host must run the
+bus in 1-bit mode. Off by default, so other boards are unchanged.
+
+Found on the Device with a P4 host in 1-bit mode: the Radio module
+answered CMD53 on CMD, D0 stayed high through the whole read, and D0 was
+connected, as a pull-down on the host read 1.
+Gate: check-build.sh
+
+---
+diff --git a/coprocessor/eh_cp_transport/Kconfig.cp.sdio b/coprocessor/eh_cp_transport/Kconfig.cp.sdio
+--- a/coprocessor/eh_cp_transport/Kconfig.cp.sdio
++++ b/coprocessor/eh_cp_transport/Kconfig.cp.sdio
+@@ -52,7 +52,16 @@
+ 			like EN: parked HIGH, pulsed LOW. A LOW pulse of 2 ms or more does a
+ 			software restart, which cannot recover a hung co-processor.
+ 
++	config EH_TRANSPORT_CP_SDIO_DAT2_DISABLED
++		bool "Leave DAT2 to the board (1-bit hosts only)"
++		default n
++		help
++			The slave stops using DAT2. A board that holds DAT2 low, such as
++			a pull-down for a strapping pin, otherwise blocks every data
++			transfer: the slave answers each CMD53 but never sends its data.
++			The host must then run the bus in 1-bit mode.
+ 
++
+ 	choice EH_TRANSPORT_CP_SDIO_SPEED
+ 		prompt "SDIO Bus Speed"
+ 		default EH_TRANSPORT_CP_SDIO_HIGH_SPEED
+diff --git a/coprocessor/eh_cp_transport/src/eh_cp_transport_sdio.c b/coprocessor/eh_cp_transport/src/eh_cp_transport_sdio.c
+--- a/coprocessor/eh_cp_transport/src/eh_cp_transport_sdio.c
++++ b/coprocessor/eh_cp_transport/src/eh_cp_transport_sdio.c
+@@ -948,10 +948,14 @@
+ 		.recv_buffer_size = sdio_rx_buf_size,
+ 		.event_cb         = event_cb,
+ #if EH_CP_SDIO_HIGH_SPEED
+-		.flags            = SDIO_SLAVE_FLAG_HIGH_SPEED,
++		.flags            = SDIO_SLAVE_FLAG_HIGH_SPEED
+ #else
+-		.flags            = SDIO_SLAVE_FLAG_DEFAULT_SPEED,
++		.flags            = SDIO_SLAVE_FLAG_DEFAULT_SPEED
++#endif
++#ifdef CONFIG_EH_TRANSPORT_CP_SDIO_DAT2_DISABLED
++		                  | SDIO_SLAVE_FLAG_DAT2_DISABLED
+ #endif
++		                  ,
+ 		.timing           = EH_CP_SDIO_TIMING,
+ 	};
+ 

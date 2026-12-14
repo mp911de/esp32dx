@@ -67,11 +67,11 @@ class Process(mac_process.Mac):
     def taken(self, before, count):
         self.wait(lambda: self.system()["screen_keys"] >= before + count, f"the screen did not take {count} keys", 5)
 
+    def reset(self):
+        self.request("guest/reset", "POST")
+
     def console(self, line):
-        if line == "reset":
-            self.request("guest/reset", "POST")
-        else:
-            SUITE.Service(self.base.split("/")[2]).console(line)
+        SUITE.Service(self.base.split("/")[2]).console(line)
 
     def choose(self, name):
         self.request("images/active?name=" + urllib.parse.quote(name), "POST")
@@ -133,8 +133,8 @@ def choices(binary, output, probe, freedos):
         device.state("preboot", 5)
         device.shows(re.escape(device.base), 2)
         text = device.text()
-        for wanted in ("Processor", "Clock", "Disk image", "386 with 387", "Full speed", "ONE.img", "TWO.img", "No hard disk",
-                       "Starts in", "Tab next list", device.base, r"SD Card \(\d+ GB\): \d+ [GM]B free",
+        for wanted in ("Processor", "Clock", "Disk image", "386 with 387", "Full speed", r"ONE\.img", r"TWO\.img", "No hard disk",
+                       "Starts in", "Tab next list", re.escape(device.base), r"SD Card \(\d+ GB\): \d+ [GM]B free",
                        "Firmware Mac", "Guest RAM"):
             assert re.search(wanted, text), f"FAIL the Pre-boot screen lacks {wanted!r}:\n{text}"
         ok("the Pre-boot screen shows three lists, the countdown and the service facts")
@@ -196,7 +196,7 @@ def live(device, media):
     device.press(ENTER)
     device.log_line(r"Guest started\. Processor 386 with 387, Clock 33mhz, hard disk .*/TWO\.img\.", mark, 5)
     ok("speed and 387 from the Debug console and the Active image from the Service interface win on the screen")
-    device.console("reset")
+    device.reset()
     device.state("preboot", 5)
     device.taken(device.press(TAB), 1)
     (media / "images" / "NEW.img").write_bytes(b"")
@@ -211,7 +211,7 @@ def live(device, media):
     mark = len(device.logged())
     device.press(UP, ENTER)
     device.log_line(r"Guest started\. .*hard disk .*/TWO\.img\.", mark, 5)
-    device.console("reset")
+    device.reset()
     device.state("preboot", 5)
     (media / "images").chmod(0o555)
     try:
@@ -248,11 +248,11 @@ def countdown(device):
     device.wait(lambda: device.system()["countdown"] == 1, "the countdown setting did not apply", 5)
     device.press(ENTER)
     device.state("running", 5)
-    device.console("reset")
+    device.reset()
     device.state("preboot", 5)
     seen = device.until_running()
     ok(f"the countdown starts the Guest by itself, states {' then '.join(seen)}")
-    device.console("reset")
+    device.reset()
     device.state("preboot", 5)
     device.taken(device.press(TAB), 1)
     device.wait(lambda: not device.system()["counting"], "a fresh key did not stop the countdown", 5)
@@ -261,7 +261,7 @@ def countdown(device):
     device.press(ENTER)
     device.state("running", 5)
     device.keys(30)
-    device.console("reset")
+    device.reset()
     device.state("preboot", 5)
     device.keys(-30)
     seen = device.until_running()
@@ -269,7 +269,7 @@ def countdown(device):
     device.console("preboot off")
     device.wait(lambda: not device.system()["preboot"], "the skip setting did not apply", 5)
     mark = len(device.logged())
-    device.console("reset")
+    device.reset()
     device.log_line(r"Guest reset\. The Pre-boot screen is skipped\.\nGuest started\.", mark, 5)
     device.state("running", 5)
     ok("preboot off skips the Pre-boot screen")
@@ -285,7 +285,7 @@ def many(binary, output):
         assert "is gone" not in device.text(), "FAIL a present Disk image is called gone"
         mark = len(device.logged())
         device.press(ENTER)
-        device.log_line(rf"Guest started\. .*hard disk .*/{names[-1]}\.", mark, 5)
+        device.log_line(rf"Guest started\. .*hard disk .*/{re.escape(names[-1])}\.", mark, 5)
         assert (media / "images" / ".active").read_text() == names[-1] + "\n", "FAIL the stored choice was cleared"
         ok(f"image {MANY_IMAGES} of {MANY_IMAGES} stays chosen, and the heading says 32 of {MANY_IMAGES} are shown")
 
@@ -320,8 +320,10 @@ def sentences(binary, output):
                 ok("absent: a card inserted while the screen is up makes it usable without a restart")
     (output / "settings").write_text("speed=default\nfpu=0\nsafe=1\npreboot=1\ncountdown=5\n")
     with Process(binary, output, "sentence-safe", storage(output / "storage-safe", [])) as device:
-        assert device.system()["name"] == "dummy", "FAIL safe on started the Guest"
+        assert device.system()["name"] == "recovery", "FAIL safe on started the Guest"
         device.shows(re.escape("Safe mode is on. Type safe off in the Debug console and restart."), 5)
+        frame = json.loads(device.request("screen/probe?spots=0,0,720,400"))
+        assert (frame["width"], frame["height"]) == (720, 400) and any(frame["spots"][0]), frame
         ok("safe on: the recovery screen names safe mode")
     (output / "settings").unlink()
 

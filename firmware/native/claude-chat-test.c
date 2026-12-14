@@ -170,31 +170,36 @@ static void rejects_malformed_replies(void) {
 	CHECK(reply.kind == REPLY_GARBLED && reply.status == 200);
 }
 
+static unsigned reply_header(unsigned size) {
+	return (unsigned)snprintf(response, sizeof response,
+							  "HTTP/1.0 200 OK\r\nContent-Length: %u\r\n\r\n",
+							  size);
+}
+
 static void survives_deep_nesting_and_noise(void) {
-	unsigned length = 0;
+	const unsigned size = 64;
+	unsigned length, head;
 	unsigned i;
 	unsigned long seed = 386;
 	length = (unsigned)snprintf(buffer, sizeof buffer, "{\"model\":");
 	for (i = 0; i < 5000; i++) {
 		buffer[length++] = '[';
 	}
-	memcpy(response, "HTTP/1.0 200 OK\r\nContent-Length: 5009\r\n\r\n", 42);
-	memcpy(response + 42, buffer, length);
-	chat_reply(&reply, response, 42 + length);
+	head = reply_header(length);
+	memcpy(response + head, buffer, length);
+	chat_reply(&reply, response, head + length);
 	CHECK(reply.kind == REPLY_GARBLED);
 	CHECK(chat_read(&again, buffer, length) == -1 && again.count == 0);
+	head = reply_header(size);
 	for (i = 0; i < 20000; i++) {
-		unsigned size = 0;
 		unsigned j;
-		memcpy(response, "HTTP/1.0 200 OK\r\nContent-Length: 64\r\n\r\n", 40);
-		for (j = 0; j < 64; j++) {
+		for (j = 0; j < size; j++) {
 			seed = seed * 1103515245UL + 12345UL;
-			response[40 + j] = "{}[]\":,\\u0aZ \x80"[(seed >> 16) % 15];
-			size = j + 1;
+			response[head + j] = "{}[]\":,\\u0aZ \x80"[(seed >> 16) % 15];
 		}
-		chat_reply(&reply, response, 40 + size);
+		chat_reply(&reply, response, head + size);
 		CHECK(reply.kind != REPLY_OK || reply.length < RESPONSE_MAX);
-		chat_read(&again, response + 40, size);
+		chat_read(&again, response + head, size);
 	}
 }
 

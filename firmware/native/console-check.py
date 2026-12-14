@@ -126,7 +126,7 @@ def main():
         log = device.path.read_text()
         assert "> uptime" in log and "Guest reset." in log, "Browser output did not reach serial stdout"
     with Device(binary, output, 2) as device:
-        assert status(device.base)["system"]["name"] == "dummy", "Safe mode did not suppress Guest after restart"
+        assert status(device.base)["system"]["name"] == "recovery", "Safe mode did not suppress Guest after restart"
         browser(device.base, *command("status", saved("16mhz", "on", "on")),
                 *command("safe off", "Settings saved."))
     with Device(binary, output, 3) as device:

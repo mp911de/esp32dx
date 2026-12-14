@@ -86,8 +86,8 @@ static uint32_t usage_at(const Parser* parser, uint32_t index) {
 	return usage > 0xFFFF ? usage : ((uint32_t)parser->page << 16) | usage;
 }
 
-static bool take_field(InputMouseLayout* layout, const Parser* parser,
-					   uint32_t usage, uint32_t offset, uint8_t flags) {
+static bool map_mouse_field(InputMouseLayout* layout, const Parser* parser,
+							uint32_t usage, uint32_t offset, uint8_t flags) {
 	const uint16_t page = (uint16_t)(usage >> 16);
 	const uint16_t id = (uint16_t)usage;
 	InputField field = {.offset = (uint16_t)offset,
@@ -122,8 +122,8 @@ static bool take_field(InputMouseLayout* layout, const Parser* parser,
 	return true;
 }
 
-static bool input_item(InputMouseLayout* layout, Parser* parser,
-					   uint8_t flags) {
+static bool parse_input_item(InputMouseLayout* layout, Parser* parser,
+							 uint8_t flags) {
 	uint32_t* offset = &parser->offsets[parser->id];
 	const bool wanted =
 		parser->in_mouse && !(flags & INPUT_CONSTANT) &&
@@ -132,8 +132,8 @@ static bool input_item(InputMouseLayout* layout, Parser* parser,
 	if (wanted) {
 		for (uint32_t index = 0; index < parser->count; index++) {
 			const uint32_t before = layout->x.size;
-			if (!take_field(layout, parser, usage_at(parser, index),
-							*offset + index * parser->size, flags)) {
+			if (!map_mouse_field(layout, parser, usage_at(parser, index),
+								 *offset + index * parser->size, flags)) {
 				return false;
 			}
 			if (before == 0 && layout->x.size != 0) {
@@ -217,7 +217,7 @@ bool input_mouse_layout(InputMouseLayout* layout, const uint8_t* descriptor,
 				}
 				break;
 			case MAIN_INPUT:
-				if (!input_item(&found, &parser, (uint8_t)value)) {
+				if (!parse_input_item(&found, &parser, (uint8_t)value)) {
 					return false;
 				}
 				break;
@@ -255,7 +255,7 @@ static int field_value(const uint8_t* data, size_t length, InputField field) {
 	return (int)value;
 }
 
-static void flush(InputMouse* mouse, uint64_t now_us) {
+static void emit_mouse_event(InputMouse* mouse, uint64_t now_us) {
 	mouse->sink.mouse(mouse->sink.context, mouse->dx, mouse->dy, mouse->wheel,
 					  mouse->buttons);
 	mouse->dx = 0;
@@ -297,7 +297,7 @@ void input_mouse_report(InputMouse* mouse, const uint8_t* report, size_t length,
 	mouse->moved |= dx != 0 || dy != 0 || wheel != 0;
 	if (buttons != mouse->buttons) {
 		mouse->buttons = buttons;
-		flush(mouse, now_us);
+		emit_mouse_event(mouse, now_us);
 	} else {
 		input_mouse_poll(mouse, now_us);
 	}
@@ -305,13 +305,13 @@ void input_mouse_report(InputMouse* mouse, const uint8_t* report, size_t length,
 
 void input_mouse_poll(InputMouse* mouse, uint64_t now_us) {
 	if (mouse->moved && now_us - mouse->sent_at >= INPUT_MOUSE_PERIOD_US) {
-		flush(mouse, now_us);
+		emit_mouse_event(mouse, now_us);
 	}
 }
 
 void input_mouse_release(InputMouse* mouse) {
 	if (mouse->buttons != 0 || mouse->moved) {
 		mouse->buttons = 0;
-		flush(mouse, mouse->sent_at);
+		emit_mouse_event(mouse, mouse->sent_at);
 	}
 }

@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "bluetooth.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -13,8 +14,8 @@
 #include "freertos/task.h"
 #include "internal.h"
 #include "priority.h"
-#include "radio.h"
 #include "storage.h"
+#include "task-stacks.h"
 
 enum {
 	TRANSFER_WAIT_SECONDS = 5,
@@ -44,12 +45,28 @@ esp_err_t service_register(const char* uri, httpd_method_t method,
 	return httpd_register_uri_handler(service_server, &route);
 }
 
+esp_err_t service_register_routes(const ServiceRoute* routes, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		const esp_err_t result = service_register(
+			routes[i].uri, routes[i].method, routes[i].handler);
+		if (result != ESP_OK) {
+			return result;
+		}
+	}
+	return ESP_OK;
+}
+
+static esp_err_t receive_stream_frame(httpd_req_t* request) {
+	httpd_ws_frame_t frame = {0};
+	return httpd_ws_recv_frame(request, &frame, 0);
+}
+
 esp_err_t service_register_stream(const char* uri,
 								  esp_err_t (*opened)(httpd_req_t*),
 								  esp_err_t (*frame)(httpd_req_t*)) {
 	const httpd_uri_t route = {.uri = uri,
 							   .method = HTTP_GET,
-							   .handler = frame,
+							   .handler = frame ? frame : receive_stream_frame,
 							   .is_websocket = true,
 							   .ws_post_handshake_cb = opened};
 	return httpd_register_uri_handler(service_server, &route);
@@ -287,7 +304,7 @@ static esp_err_t status(httpd_req_t* request) {
 				 (long long)pdTICKS_TO_MS(xTaskGetTickCount()), reset_reason(),
 				 storage_available() ? "true" : "false", storage_status(),
 				 desktop != 0 ? "true" : "false", desktop,
-				 radio_present() ? "true" : "false");
+				 bluetooth_present() ? "true" : "false");
 	if (service_config->device_status != NULL) {
 		length += snprintf(json + length, sizeof(json) - (size_t)length,
 						   "\"device\":");
@@ -323,7 +340,8 @@ esp_err_t service_start(const ServiceConfig* config,
 	server.ctrl_port =
 		config->control_port != 0 ? config->control_port : config->port;
 	server.task_priority = PRIORITY_SERVICE_HTTP;
-	server.stack_size = 16384;
+	server.core_id = CORE_DEVICES;
+	server.stack_size = STACK_SERVICE_HTTP;
 	server.max_uri_handlers = 48;
 	server.max_open_sockets = SESSIONS;
 	server.lru_purge_enable = true;
@@ -339,39 +357,18 @@ esp_err_t service_start(const ServiceConfig* config,
 				 esp_err_to_name(result));
 		return result;
 	}
+	static esp_err_t (*const modules[])(void) = {
+		service_input_register,         service_console_register,
+		service_screen_register,        service_sound_register,
+		service_wifi_register,          service_bluetooth_register,
+		service_guest_control_register, service_archive_jobs_register,
+		service_files_register,         service_image_files_register,
+		service_assets_register,
+	};
 	result = service_register("/api/v1/status", HTTP_GET, status);
-	if (result == ESP_OK) {
-		result = service_input_register();
-	}
-	if (result == ESP_OK) {
-		result = service_console_register();
-	}
-	if (result == ESP_OK) {
-		result = service_screen_register();
-	}
-	if (result == ESP_OK) {
-		result = service_sound_register();
-	}
-	if (result == ESP_OK) {
-		result = service_wifi_register();
-	}
-	if (result == ESP_OK) {
-		result = service_bluetooth_register();
-	}
-	if (result == ESP_OK) {
-		result = service_control_register();
-	}
-	if (result == ESP_OK) {
-		result = service_jobs_register();
-	}
-	if (result == ESP_OK) {
-		result = service_files_register();
-	}
-	if (result == ESP_OK) {
-		result = service_image_register();
-	}
-	if (result == ESP_OK) {
-		result = service_assets_register();
+	for (size_t i = 0;
+		 result == ESP_OK && i < sizeof(modules) / sizeof(modules[0]); i++) {
+		result = modules[i]();
 	}
 	if (result == ESP_OK) {
 		ESP_LOGI(TAG, "Service interface on port %u", (unsigned)config->port);

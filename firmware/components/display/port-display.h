@@ -5,21 +5,23 @@
 
 #include "board-display.h"
 #include "esp_err.h"
+#include "framebuffer.h"
 #include "panel-selection.h"
-#include "picture.h"
 
 enum { DISPLAY_PORT_FRAMES = 2 };
 
 #define DISPLAY_PORT_HDMI_PIXELS \
-	((size_t)DISPLAY_HDMI_WIDTH * DISPLAY_HDMI_HEIGHT)
-#define DISPLAY_PORT_PANEL_PIXELS \
-	((size_t)DISPLAY_PANEL_MAX_FRAME_PIXELS / DISPLAY_PORT_FRAMES)
-#define DISPLAY_PORT_PSRAM_BYTES                           \
-	((size_t)DISPLAY_PORT_FRAMES * sizeof(uint16_t) *      \
-	 (DISPLAY_PORT_PANEL_PIXELS > DISPLAY_PORT_HDMI_PIXELS \
-		  ? DISPLAY_PORT_PANEL_PIXELS                      \
+	((size_t)DISPLAY_HDMI_WIDTH * DISPLAY_HDMI_HEIGHT * DISPLAY_PORT_FRAMES)
+#define DISPLAY_PORT_PSRAM_BYTES                                \
+	(sizeof(uint16_t) *                                         \
+	 (DISPLAY_PANEL_MAX_FRAME_PIXELS > DISPLAY_PORT_HDMI_PIXELS \
+		  ? DISPLAY_PANEL_MAX_FRAME_PIXELS                      \
 		  : DISPLAY_PORT_HDMI_PIXELS))
 
-esp_err_t display_port_start(Picture* picture);
-const char* display_port_name(void);
-DisplaySize display_port_size(void);
+typedef struct {
+	bool on;
+	char message[160];
+} DisplayStatus;
+
+bool display_port_start(Framebuffer* framebuffer);
+const DisplayStatus* display_port_status(void);

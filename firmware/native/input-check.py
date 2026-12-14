@@ -99,10 +99,10 @@ def expected_scan_codes():
 
 def screen_after_ready(path):
     lines = Path(path).read_text(errors="replace").splitlines()
-    if "READY" not in [line.strip() for line in lines]:
-        sys.exit(f"FAIL {path}: the probe never printed READY")
-    start = [line.strip() for line in lines].index("READY")
-    return lines[start + 1:]
+    for index, line in enumerate(lines):
+        if line.strip() == "READY":
+            return lines[index + 1:]
+    sys.exit(f"FAIL {path}: the probe never printed READY")
 
 
 def keyboard_verify(path):
@@ -158,10 +158,9 @@ def mouse_verify(path, log):
         ),
         (events * 5 < reports, "high-rate reports coalesced to under a fifth"),
     ]
-    failed = [name for ok, name in checks if not ok]
     for ok, name in checks:
         print(f"{'ok  ' if ok else 'FAIL'} {name}")
-    if failed:
+    if not all(ok for ok, _ in checks):
         sys.exit(1)
 
 
@@ -180,7 +179,7 @@ def main():
     elif command == ["mouse-verify"] and len(sys.argv) == 4:
         mouse_verify(sys.argv[2], sys.argv[3])
     else:
-        sys.exit("Usage: input-check.py keyboard-reports | keyboard-verify SCREEN.txt | mouse-descriptor"
+        sys.exit("Usage: input-check.py keyboard-reports | keyboard-verify SCREEN.txt | german-reports TEXT | mouse-descriptor"
                  " | mouse-reports | mouse-verify SCREEN.txt LOG")
 
 

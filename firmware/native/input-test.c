@@ -62,21 +62,21 @@ static void keyboard_tests(void) {
 
 	input_keyboard_report(&keyboard, (const uint8_t[8]){0, 0, 0x04}, 8, 0);
 	for (uint64_t now = 0; now <= 1000000; now += 1000) {
-		input_keyboard_poll(&keyboard, now);
+		input_keyboard_repeat(&keyboard, now);
 	}
 	input_keyboard_report(&keyboard, none, 8, 1000000);
-	input_keyboard_poll(&keyboard, 2000000);
+	input_keyboard_repeat(&keyboard, 2000000);
 	expect("typematic after 500 ms every 91.743 ms, stops at release",
 		   "30 30 30 30 30 30 30 -30 ");
 
 	input_keyboard_report(&keyboard, (const uint8_t[8]){0x05, 0, 0x4C}, 8, 0);
 	input_keyboard_release(&keyboard);
-	input_keyboard_poll(&keyboard, 2000000);
+	input_keyboard_repeat(&keyboard, 2000000);
 	expect("unplug releases every held key and stops repeat",
 		   "29 56 111 -111 -29 -56 ");
 
 	input_keyboard_report(&keyboard, (const uint8_t[8]){0, 0, 0x48}, 8, 0);
-	input_keyboard_poll(&keyboard, 2000000);
+	input_keyboard_repeat(&keyboard, 2000000);
 	input_keyboard_report(&keyboard, none, 8, 2000000);
 	expect("Pause does not repeat", "119 -119 ");
 
@@ -94,9 +94,14 @@ static void keyboard_tests(void) {
 	check("PS/2 LEDs scroll num caps map to HID num caps scroll",
 		  input_keyboard_leds(1) == 4 && input_keyboard_leds(2) == 1 &&
 			  input_keyboard_leds(4) == 2 && input_keyboard_leds(7) == 7);
-	check("unknown usages give no code",
-		  input_usage_code(0x66) == 0 && input_usage_code(0x03) == 0 &&
-			  input_usage_code(0x64) == 86 && input_usage_code(0x32) == 43);
+	input_keyboard_report(&keyboard, (const uint8_t[8]){0, 0, 0x66, 0x64, 0x32},
+						  8, 0);
+	input_keyboard_report(&keyboard, (const uint8_t[8]){0, 0, 0x03, 0x04}, 8,
+						  0);
+	expect("unknown usages are skipped and error reports preserve held keys",
+		   "86 43 ");
+	input_keyboard_report(&keyboard, none, 8, 0);
+	expect("only mapped keys are released", "-86 -43 ");
 }
 
 static const uint8_t boot_mouse_descriptor[] = {

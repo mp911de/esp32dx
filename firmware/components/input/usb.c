@@ -14,6 +14,7 @@
 #include "input_usb.h"
 #include "priority.h"
 #include "soc/usb_dwc_struct.h"
+#include "task-stacks.h"
 #include "tusb.h"
 
 enum {
@@ -21,38 +22,37 @@ enum {
 	HUB_RESET_LOW_MS = 20,
 	HUB_SETTLE_MS = 200,
 	POLL_MS = 10,
-	TASK_STACK = 4096,
 	ROOT_PORT = 1,
 	LEDS_UNSENT = 0x100,
 	PS2_LED_BITS = 7,
 	LED_BUFFER = 64,
 	FEATURE_BUFFER = 128,
-	DRIVERS = 4,
 };
-
-typedef InputUsbDevice Interface;
 
 static const char* const TAG = "input";
 static const char* const SPEEDS[] = {"full", "low", "high"};
 
 static SemaphoreHandle_t lock;
 static InputSink sink;
+static atomic_bool usb_ready;
+static void (*startup_complete)(esp_err_t result);
 static InputKeyboard keyboard;
 static InputMouse mouse;
-static Interface keyboard_interface;
-static Interface mouse_interface;
-static Interface keyboard_pending;
-static Interface mouse_pending;
+static InputUsbDevice keyboard_interface;
+static InputUsbDevice mouse_interface;
+static InputUsbDevice keyboard_pending;
+static InputUsbDevice mouse_pending;
 static atomic_uint leds;
 static usb_phy_handle_t phy;
 CFG_TUH_MEM_ALIGN static uint8_t led_report[LED_BUFFER];
 CFG_TUH_MEM_ALIGN static uint8_t feature_report[FEATURE_BUFFER];
-static const InputUsbDriver* drivers[DRIVERS];
-static Interface driven[DRIVERS];
+static const InputUsbDriver* registered_driver;
+static InputUsbDevice driver_interface;
 
 static uint64_t now_us(void) { return (uint64_t)esp_timer_get_time(); }
 
-static bool same(Interface interface, uint8_t address, uint8_t index) {
+static bool interface_matches(InputUsbDevice interface, uint8_t address,
+							  uint8_t index) {
 	return interface.address == address && interface.index == index;
 }
 
@@ -61,11 +61,11 @@ static const char* speed_name(unsigned speed) {
 													  : "unknown";
 }
 
-static void held_key(void* context, int code, bool down) {
-	input_held_key(INPUT_SOURCE_USB, sink.key, context, code, down);
+static void merge_usb_key_event(void* context, int code, bool down) {
+	input_merge_key_event(INPUT_SOURCE_USB, sink.key, context, code, down);
 }
 
-static void receive(uint8_t address, uint8_t index) {
+static void request_hid_report(uint8_t address, uint8_t index) {
 	if (!tuh_hid_receive_report(address, index)) {
 		ESP_LOGW(TAG, "USB report request at address %u, interface %u failed",
 				 address, index);
@@ -74,33 +74,34 @@ static void receive(uint8_t address, uint8_t index) {
 
 static void attach_keyboard(uint8_t address, uint8_t index) {
 	xSemaphoreTake(lock, portMAX_DELAY);
-	input_keyboard_start(&keyboard,
-						 (InputSink){.key = held_key, .context = sink.context});
-	input_keyboard_protocol(&keyboard, INPUT_PROTOCOL_BOOT);
-	keyboard_interface = (Interface){address, index};
+	input_keyboard_start(&keyboard, (InputSink){.key = merge_usb_key_event,
+												.context = sink.context});
+	keyboard_interface = (InputUsbDevice){address, index};
 	xSemaphoreGive(lock);
 	atomic_fetch_or(&leds, LEDS_UNSENT);
 	ESP_LOGI(TAG, "USB keyboard at address %u, interface %u", address, index);
-	receive(address, index);
+	request_hid_report(address, index);
 }
 
 static void attach_mouse(uint8_t address, uint8_t index,
 						 const InputMouseLayout* layout, bool parsed) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	input_mouse_start(&mouse, sink, layout);
-	mouse_interface = (Interface){address, index};
+	mouse_interface = (InputUsbDevice){address, index};
 	xSemaphoreGive(lock);
 	ESP_LOGI(TAG, "USB mouse at address %u, interface %u, %s protocol%s",
 			 address, index, parsed ? "report" : "boot",
 			 layout->wheel.size != 0 ? " with wheel" : "");
-	receive(address, index);
+	request_hid_report(address, index);
 }
 
-static void left_alone(uint8_t address, uint8_t index, const char* reason) {
+static void log_ignored_interface(uint8_t address, uint8_t index,
+								  const char* reason) {
 	ESP_LOGI(TAG, "HID interface %u at address %u left alone: %s", index,
 			 address, reason);
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_mount_cb(uint8_t daddr) {
 	uint16_t vendor = 0;
 	uint16_t product = 0;
@@ -113,62 +114,59 @@ void tuh_mount_cb(uint8_t daddr) {
 			 bus.hub_port);
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_umount_cb(uint8_t daddr) {
 	ESP_LOGI(TAG, "USB device at address %u removed", daddr);
 }
 
-static const InputUsbDriver* driver_of(uint8_t address, uint8_t index) {
-	for (int slot = 0; slot < DRIVERS; slot++) {
-		if (drivers[slot] != NULL && same(driven[slot], address, index)) {
-			return drivers[slot];
-		}
-	}
-	return NULL;
+static const InputUsbDriver* find_interface_driver(uint8_t address,
+												   uint8_t index) {
+	return driver_interface.address &&
+				   interface_matches(driver_interface, address, index)
+			   ? registered_driver
+			   : NULL;
 }
 
-static bool drive(uint8_t address, uint8_t index) {
+static bool bind_driver(uint8_t address, uint8_t index) {
 	uint16_t vendor = 0;
 	uint16_t product = 0;
 	tuh_itf_info_t info;
-	if (!tuh_vid_pid_get(address, &vendor, &product) ||
-		!tuh_hid_itf_get_info(address, index, &info)) {
+	if (!registered_driver || driver_interface.address ||
+		!tuh_vid_pid_get(address, &vendor, &product) ||
+		registered_driver->vendor != vendor ||
+		registered_driver->product != product ||
+		!tuh_hid_itf_get_info(address, index, &info) ||
+		registered_driver->interface != info.desc.bInterfaceNumber) {
 		return false;
 	}
-	for (int slot = 0; slot < DRIVERS; slot++) {
-		const InputUsbDriver* driver = drivers[slot];
-		if (driver != NULL && driven[slot].address == 0 &&
-			driver->vendor == vendor && driver->product == product &&
-			driver->interface == info.desc.bInterfaceNumber) {
-			driven[slot] = (Interface){address, index};
-			ESP_LOGI(TAG,
-					 "HID interface %u at address %u goes to the driver for "
-					 "%04x:%04x",
-					 index, address, vendor, product);
-			driver->attach(driven[slot]);
-			return true;
-		}
-	}
-	return false;
+	driver_interface = (InputUsbDevice){address, index};
+	ESP_LOGI(TAG,
+			 "HID interface %u at address %u goes to the driver for %04x:%04x",
+			 index, address, vendor, product);
+	registered_driver->attach(driver_interface);
+	return true;
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* report_desc,
 					  uint16_t desc_len) {
-	if (drive(dev_addr, idx)) {
+	if (bind_driver(dev_addr, idx)) {
 		return;
 	}
 	const uint8_t protocol = tuh_hid_interface_protocol(dev_addr, idx);
 	if (protocol == HID_ITF_PROTOCOL_KEYBOARD) {
 		if (keyboard_interface.address != 0 || keyboard_pending.address != 0) {
-			left_alone(dev_addr, idx, "a keyboard is already in use");
+			log_ignored_interface(dev_addr, idx,
+								  "a keyboard is already in use");
 		} else if (tuh_hid_set_protocol(dev_addr, idx, HID_PROTOCOL_BOOT)) {
-			keyboard_pending = (Interface){dev_addr, idx};
+			keyboard_pending = (InputUsbDevice){dev_addr, idx};
 		} else {
-			left_alone(dev_addr, idx, "Set Protocol not sent");
+			log_ignored_interface(dev_addr, idx, "Set Protocol not sent");
 		}
 		return;
 	}
 	if (mouse_interface.address != 0 || mouse_pending.address != 0) {
-		left_alone(dev_addr, idx, "a mouse is already in use");
+		log_ignored_interface(dev_addr, idx, "a mouse is already in use");
 		return;
 	}
 	InputMouseLayout layout = input_boot_mouse;
@@ -176,62 +174,66 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* report_desc,
 		input_mouse_layout(&layout, report_desc, desc_len)) {
 		attach_mouse(dev_addr, idx, &layout, true);
 	} else if (protocol != HID_ITF_PROTOCOL_MOUSE) {
-		left_alone(dev_addr, idx,
-				   "neither a Boot protocol keyboard nor a mouse");
+		log_ignored_interface(dev_addr, idx,
+							  "neither a Boot protocol keyboard nor a mouse");
 	} else if (tuh_hid_set_protocol(dev_addr, idx, HID_PROTOCOL_BOOT)) {
-		mouse_pending = (Interface){dev_addr, idx};
+		mouse_pending = (InputUsbDevice){dev_addr, idx};
 	} else {
-		left_alone(dev_addr, idx, "Set Protocol not sent");
+		log_ignored_interface(dev_addr, idx, "Set Protocol not sent");
 	}
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_hid_set_protocol_complete_cb(uint8_t dev_addr, uint8_t idx,
 									  uint8_t protocol) {
-	if (same(keyboard_pending, dev_addr, idx)) {
-		keyboard_pending = (Interface){0};
+	if (interface_matches(keyboard_pending, dev_addr, idx)) {
+		keyboard_pending = (InputUsbDevice){0};
 		if (protocol == HID_PROTOCOL_BOOT) {
 			attach_keyboard(dev_addr, idx);
 		} else {
-			left_alone(dev_addr, idx, "keyboard refused the Boot protocol");
+			log_ignored_interface(dev_addr, idx,
+								  "keyboard refused the Boot protocol");
 		}
-	} else if (same(mouse_pending, dev_addr, idx)) {
-		mouse_pending = (Interface){0};
+	} else if (interface_matches(mouse_pending, dev_addr, idx)) {
+		mouse_pending = (InputUsbDevice){0};
 		attach_mouse(dev_addr, idx, &input_boot_mouse, false);
 	}
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx) {
-	for (int slot = 0; slot < DRIVERS; slot++) {
-		if (drivers[slot] != NULL && same(driven[slot], dev_addr, idx)) {
-			driven[slot] = (Interface){0};
-			drivers[slot]->detach();
-			return;
-		}
+	const InputUsbDriver* driver = find_interface_driver(dev_addr, idx);
+	if (driver != NULL) {
+		driver_interface = (InputUsbDevice){0};
+		driver->detach();
+		return;
 	}
-	if (same(keyboard_pending, dev_addr, idx)) {
-		keyboard_pending = (Interface){0};
+	if (interface_matches(keyboard_pending, dev_addr, idx)) {
+		keyboard_pending = (InputUsbDevice){0};
 	}
-	if (same(mouse_pending, dev_addr, idx)) {
-		mouse_pending = (Interface){0};
+	if (interface_matches(mouse_pending, dev_addr, idx)) {
+		mouse_pending = (InputUsbDevice){0};
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
-	if (same(keyboard_interface, dev_addr, idx)) {
+	if (interface_matches(keyboard_interface, dev_addr, idx)) {
 		input_keyboard_release(&keyboard);
-		keyboard_interface = (Interface){0};
+		keyboard_interface = (InputUsbDevice){0};
 		ESP_LOGI(TAG, "USB keyboard unplugged, held keys released");
-	} else if (same(mouse_interface, dev_addr, idx)) {
+	} else if (interface_matches(mouse_interface, dev_addr, idx)) {
 		input_mouse_release(&mouse);
-		mouse_interface = (Interface){0};
+		mouse_interface = (InputUsbDevice){0};
 		ESP_LOGI(TAG, "USB mouse unplugged, held buttons released");
 	}
 	xSemaphoreGive(lock);
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx,
 								const uint8_t* report, uint16_t len) {
 	xSemaphoreTake(lock, portMAX_DELAY);
-	const bool is_keyboard = same(keyboard_interface, dev_addr, idx);
-	const bool is_mouse = same(mouse_interface, dev_addr, idx);
+	const bool is_keyboard =
+		interface_matches(keyboard_interface, dev_addr, idx);
+	const bool is_mouse = interface_matches(mouse_interface, dev_addr, idx);
 	if (is_keyboard) {
 		(void)input_keyboard_report(&keyboard, report, len, now_us());
 	} else if (is_mouse) {
@@ -239,16 +241,17 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx,
 	}
 	xSemaphoreGive(lock);
 	if (is_keyboard || is_mouse) {
-		receive(dev_addr, idx);
+		request_hid_report(dev_addr, idx);
 	}
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_hid_set_report_complete_cb(uint8_t dev_addr, uint8_t idx,
 									uint8_t report_id, uint8_t report_type,
 									uint16_t len) {
 	(void)report_id;
 	(void)report_type;
-	const InputUsbDriver* driver = driver_of(dev_addr, idx);
+	const InputUsbDriver* driver = find_interface_driver(dev_addr, idx);
 	if (driver != NULL) {
 		driver->transferred(NULL, len);
 	} else if (len == 0) {
@@ -257,25 +260,24 @@ void tuh_hid_set_report_complete_cb(uint8_t dev_addr, uint8_t idx,
 	}
 }
 
+// TinyUSB requires the callback name, clang-tidy the parameter names.
 void tuh_hid_get_report_complete_cb(uint8_t dev_addr, uint8_t idx,
 									uint8_t report_id, uint8_t report_type,
 									uint16_t len) {
 	(void)report_id;
 	(void)report_type;
-	const InputUsbDriver* driver = driver_of(dev_addr, idx);
+	const InputUsbDriver* driver = find_interface_driver(dev_addr, idx);
 	if (driver != NULL) {
 		driver->transferred(feature_report, len);
 	}
 }
 
 bool input_usb_driver(const InputUsbDriver* driver) {
-	for (int slot = 0; slot < DRIVERS; slot++) {
-		if (drivers[slot] == NULL) {
-			drivers[slot] = driver;
-			return true;
-		}
+	if (registered_driver != NULL || driver == NULL) {
+		return false;
 	}
-	return false;
+	registered_driver = driver;
+	return true;
 }
 
 bool input_usb_feature_write(InputUsbDevice device, const uint8_t* report,
@@ -296,7 +298,7 @@ bool input_usb_feature_read(InputUsbDevice device, size_t size) {
 							  (uint16_t)size);
 }
 
-static void send_leds(Interface target) {
+static void send_leds(InputUsbDevice target) {
 	const unsigned pending = atomic_fetch_and(&leds, ~(unsigned)LEDS_UNSENT);
 	if ((pending & LEDS_UNSENT) == 0 || target.address == 0) {
 		return;
@@ -308,14 +310,14 @@ static void send_leds(Interface target) {
 	}
 }
 
-static void host(void* unused) {
+static void usb_host_task(void* unused) {
 	(void)unused;
 	for (;;) {
 		(void)tuh_task_ext(POLL_MS, false);
 		xSemaphoreTake(lock, portMAX_DELAY);
-		input_keyboard_poll(&keyboard, now_us());
+		input_keyboard_repeat(&keyboard, now_us());
 		input_mouse_poll(&mouse, now_us());
-		const Interface target = keyboard_interface;
+		const InputUsbDevice target = keyboard_interface;
 		xSemaphoreGive(lock);
 		send_leds(target);
 	}
@@ -334,8 +336,7 @@ static esp_err_t reset_hub(void) {
 	return ESP_OK;
 }
 
-esp_err_t input_usb_start(InputKey* key, InputMove* move, void* context) {
-	sink = (InputSink){.key = key, .mouse = move, .context = context};
+static esp_err_t start_host(void) {
 	lock = xSemaphoreCreateMutex();
 	ESP_RETURN_ON_FALSE(lock != NULL, ESP_ERR_NO_MEM, TAG, "input lock");
 	ESP_RETURN_ON_ERROR(reset_hub(), TAG, "USB hub reset");
@@ -348,7 +349,7 @@ esp_err_t input_usb_start(InputKey* key, InputMove* move, void* context) {
 									 .speed = TUSB_SPEED_HIGH};
 	ESP_RETURN_ON_FALSE(tusb_init(ROOT_PORT, &root), ESP_FAIL, TAG, "USB host");
 	ESP_RETURN_ON_FALSE(
-		xTaskCreatePinnedToCore(host, "usb host", TASK_STACK, NULL,
+		xTaskCreatePinnedToCore(usb_host_task, "usb host", STACK_USB_HOST, NULL,
 								PRIORITY_USB, NULL, CORE_DEVICES) == pdPASS,
 		ESP_ERR_NO_MEM, TAG, "USB host task");
 	ESP_LOGI(TAG,
@@ -360,23 +361,46 @@ esp_err_t input_usb_start(InputKey* key, InputMove* move, void* context) {
 	return ESP_OK;
 }
 
+static void start_usb(void* unused) {
+	(void)unused;
+	const esp_err_t result = start_host();
+	atomic_store(&usb_ready, result == ESP_OK);
+	startup_complete(result);
+	vTaskDelete(NULL);
+}
+
+void input_usb_start(InputSink target, void (*complete)(esp_err_t result)) {
+	sink = target;
+	startup_complete = complete;
+	if (xTaskCreatePinnedToCore(start_usb, "usb start", STACK_USB_START, NULL,
+								uxTaskPriorityGet(NULL), NULL,
+								CORE_DEVICES) != pdPASS) {
+		complete(ESP_ERR_NO_MEM);
+	}
+}
+
 void input_usb_leds(unsigned ps2_leds) {
+	if (!atomic_load(&usb_ready)) {
+		return;
+	}
 	atomic_store(&leds, (ps2_leds & PS2_LED_BITS) | LEDS_UNSENT);
 }
 
 size_t input_usb_status(char* text, size_t capacity) {
-	bool keys = false;
-	bool pointer = false;
-	if (lock != NULL) {
-		xSemaphoreTake(lock, portMAX_DELAY);
-		keys = keyboard_interface.address != 0;
-		pointer = mouse_interface.address != 0;
-		xSemaphoreGive(lock);
+	if (!atomic_load(&usb_ready)) {
+		const int length = snprintf(text, capacity, "USB input unavailable.");
+		return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
 	}
+	xSemaphoreTake(lock, portMAX_DELAY);
+	const bool keys = keyboard_interface.address != 0;
+	const bool pointer = mouse_interface.address != 0;
+	xSemaphoreGive(lock);
 	const int length = snprintf(text, capacity, "USB keyboard %s. Mouse %s.",
 								keys ? "connected" : "absent",
 								pointer ? "connected" : "absent");
 	return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
 }
 
-bool input_usb_keyboard(void) { return keyboard_interface.address != 0; }
+bool input_usb_keyboard(void) {
+	return atomic_load(&usb_ready) && keyboard_interface.address != 0;
+}

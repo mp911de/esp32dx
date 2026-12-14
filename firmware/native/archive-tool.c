@@ -5,7 +5,7 @@
 
 int main(int argc, char** argv) {
 	char error[512];
-	int result = 0;
+	int result;
 	if (argc == 4 && strcmp(argv[1], "zip") == 0) {
 		result = archive_zip(argv[2], argv[3], error, sizeof error);
 	} else if (argc == 4 && strcmp(argv[1], "unzip") == 0) {

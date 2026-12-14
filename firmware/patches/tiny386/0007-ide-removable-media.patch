@@ -1,0 +1,615 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 22:00:00 +0000
+Subject: [PATCH] ide: support replaceable media and sector callbacks
+
+ide: keep a CD-ROM drive present without media
+
+An ATAPI CD-ROM drive needs to identify itself while its tray is empty.
+The file backend currently requires a filename at construction and during
+media changes, so an empty drive cannot be attached and eject attempts
+fopen(NULL). The application cannot create the opaque IDE drive itself.
+
+Allow a NULL filename only for a read-only backend, representing absent
+media with no file and zero sectors. Eject closes the previous image and
+returns that backend to the same state. Open and measure the replacement
+before releasing the old image. Return failure without raising unit
+attention if the image cannot supply even one CD sector.
+
+Verified by storage-cdrom-test through the real ATAPI registers: identify
+an initially empty removable CD-ROM, check no-medium sense, insert an ISO,
+read its capacity and ISO9660 descriptor, eject and release its file lease,
+then reinsert and read it again.
+
+ide: accept a sector reader for removable CD-ROM media
+
+CD-ROM insertion accepts only a filename while the block backend is
+private. An application cannot serve a read-only volume without first
+copying its contents into an image file.
+
+Expose a synchronous 2048-byte sector reader and sector count on an
+existing CD-ROM drive. Reuse its read-only backend so switching between
+a reader, an image and no medium releases the previous file and retains
+the existing media-change notification. Reject unaligned or out-of-range
+backend requests before calling the reader.
+
+Verified on macOS by comparing every folder-disc sector to the pinned
+ISO and listing and reading the volume with the Guest CD-ROM driver,
+including folder-to-folder, folder-to-image and eject transitions.
+Failed replacements leave the reader, sectors and file leases intact.
+
+ide: change the hard disk image of a drive
+
+A hard disk image is opened once, when the PC is built. An application
+that lets the user choose another image can apply the choice only by
+building a new PC, so a reset keeps the old disk.
+
+Add ide_change_hd to open another image on a hard disk drive, or to
+detach it. The file backend is measured again in place and the drive
+keeps its state; a detached drive is kept and reused on the next change,
+so changing images repeatedly allocates at most one drive. The previous
+image stays open when the new one cannot be opened.
+
+Verified on macOS by selecting another image and resetting the Guest
+through the Service interface: MS-DOS boots from the newly chosen
+image, an empty image reports no boot device, and choosing no image
+detaches the drive.
+
+ide: announce only the CD-ROM data the drive holds
+
+ide_atapi_cmd_reply_end() reads one CD-ROM sector at a time into
+io_buffer and fetches the next when the host has taken the last. For a
+new DRQ it wrote the smaller of the bytes left and the host's limit
+into the byte count registers, up to 65,534 bytes, while it held
+2,048. An error on a later sector, or a disc change, ended the command
+inside a block the host had been told to take, and the data port
+returned zeros for the rest of it.
+
+SFF-8020i 2.6, 5.4: the device tells the host how many bytes to
+transfer on each DRQ and the host complies with that count. The device
+may send less than the host's limit: all the data available in its
+buffers. 5.8, step 7: the byte count is that of the data available.
+
+Announce what is left of the sector in io_buffer and raise DRQ once
+per sector. The elementary transfer counter and its branch have
+nothing left to do: remove them.
+
+Twenty reads of a file of 660,000 bytes under MS-DOS with UDVD2 take
+75.204 Guest seconds instead of 75.171. Host CPU time is unchanged.
+
+ide: tell a watcher each sector a CD-ROM read hands out
+
+A READ in PIO mode fetches one sector at a time and hands it to the
+host. Nothing outside ide.c can tell which READ is in flight or how
+far it is. The status and interrupt reason registers show the same for
+every sector of every READ, and a host takes several sectors between
+two looks at them: MS-DOS with UDVD2 takes 30 in 14 ms of Guest time.
+
+ide_watch_cd_read() sets a function that the drive calls for each
+sector of a READ, after it has fetched the sector and before it
+announces it, with the first sector and the length of the READ and the
+sector fetched. The function may change the disc: the drive then hands
+out the sector it holds and ends the READ. A front end uses it to
+change the disc at a named sector of a named READ. No watcher is set
+unless a caller asks for one.
+
+Additional verification scripts include check-startup.sh, check-device.sh.
+
+Gate: check-exchange.sh
+---
+diff --git a/ide.c b/ide.c
+index 07cf839..34ec888 100644
+--- a/ide.c
++++ b/ide.c
+@@ -359,10 +359,13 @@ struct IDEState {
+     uint8_t asc;
+     uint8_t cdrom_changed;
+     int packet_transfer_size;
+-    int elementary_transfer_size;
+     int io_buffer_index;
+     int lba;
+     int cd_sector_size;
++    int read_lba;
++    int read_sectors;
++    IDECDWatchFunc *cd_watch;
++    void *cd_watch_opaque;
+ 
+     int io_nb_sectors;
+     int req_nb_sectors;
+@@ -385,6 +388,7 @@ struct IDEIFState {
+ 
+     IDEState *cur_drive;
+     IDEState *drives[2];
++    IDEState *detached[2];
+     /* 0x3f6 command */
+     uint8_t cmd;
+ };
+@@ -1066,9 +1070,8 @@ static void ide_atapi_cmd_reply_end(IDEState *s)
+ {
+     int byte_count_limit, size, ret;
+ #ifdef DEBUG_IDE_ATAPI
+-    printf("reply: tx_size=%d elem_tx_size=%d index=%d\n",
++    printf("reply: tx_size=%d index=%d\n",
+            s->packet_transfer_size,
+-           s->elementary_transfer_size,
+            s->io_buffer_index);
+ #endif
+     if (s->packet_transfer_size <= 0) {
+@@ -1091,50 +1094,34 @@ static void ide_atapi_cmd_reply_end(IDEState *s)
+             }
+             s->lba++;
+             s->io_buffer_index = 0;
++            if (s->cd_watch)
++                s->cd_watch(s->cd_watch_opaque, s->read_lba,
++                            s->read_sectors, s->lba - 1);
+         }
+-        if (s->elementary_transfer_size > 0) {
+-            /* there are some data left to transmit in this elementary
+-               transfer */
+-            size = s->cd_sector_size - s->io_buffer_index;
+-            if (size > s->elementary_transfer_size)
+-                size = s->elementary_transfer_size;
+-            ide_transfer_start2(s, s->io_buffer_index,
+-                               size, ide_atapi_cmd_reply_end);
+-            s->packet_transfer_size -= size;
+-            s->elementary_transfer_size -= size;
+-            s->io_buffer_index += size;
+-        } else {
+-            /* a new transfer is needed */
+-            s->nsector = (s->nsector & ~7) | ATAPI_INT_REASON_IO;
+-            byte_count_limit = s->lcyl | (s->hcyl << 8);
++        s->nsector = (s->nsector & ~7) | ATAPI_INT_REASON_IO;
++        byte_count_limit = s->lcyl | (s->hcyl << 8);
+ #ifdef DEBUG_IDE_ATAPI
+-            printf("byte_count_limit=%d\n", byte_count_limit);
+-            printf("status=0x%x\n", s->status);
++        printf("byte_count_limit=%d\n", byte_count_limit);
++        printf("status=0x%x\n", s->status);
+ #endif
+-            if (byte_count_limit == 0xffff)
++        if (byte_count_limit == 0xffff)
++            byte_count_limit--;
++        size = s->packet_transfer_size;
++        if (size > byte_count_limit) {
++            /* byte count limit must be even if this case */
++            if (byte_count_limit & 1)
+                 byte_count_limit--;
+-            size = s->packet_transfer_size;
+-            if (size > byte_count_limit) {
+-                /* byte count limit must be even if this case */
+-                if (byte_count_limit & 1)
+-                    byte_count_limit--;
+-                size = byte_count_limit;
+-            }
+-            s->lcyl = size;
+-            s->hcyl = size >> 8;
+-            s->elementary_transfer_size = size;
+-            /* we cannot transmit more than one sector at a time */
+-            if (s->lba != -1) {
+-                if (size > (s->cd_sector_size - s->io_buffer_index))
+-                    size = (s->cd_sector_size - s->io_buffer_index);
+-            }
+-            ide_transfer_start2(s, s->io_buffer_index,
+-                               size, ide_atapi_cmd_reply_end);
+-            s->packet_transfer_size -= size;
+-            s->elementary_transfer_size -= size;
+-            s->io_buffer_index += size;
+-            ide_set_irq(s);
++            size = byte_count_limit;
+         }
++        if (s->lba != -1 && size > s->cd_sector_size - s->io_buffer_index)
++            size = s->cd_sector_size - s->io_buffer_index;
++        s->lcyl = size;
++        s->hcyl = size >> 8;
++        ide_transfer_start2(s, s->io_buffer_index,
++                           size, ide_atapi_cmd_reply_end);
++        s->packet_transfer_size -= size;
++        s->io_buffer_index += size;
++        ide_set_irq(s);
+     }
+ }
+ 
+@@ -1146,7 +1133,6 @@ static void ide_atapi_cmd_reply(IDEState *s, int size, int max_size)
+     s->lba = -1; /* no sector read */
+     s->packet_transfer_size = size;
+ //    s->io_buffer_size = size;    /* dma: send the reply data as one chunk */
+-    s->elementary_transfer_size = 0;
+     s->io_buffer_index = 0;
+ 
+     s->status = READY_STAT | SEEK_STAT;
+@@ -1158,8 +1144,9 @@ static void ide_atapi_cmd_read_pio(IDEState *s, int lba, int nb_sectors,
+                                    int sector_size)
+ {
+     s->lba = lba;
++    s->read_lba = lba;
++    s->read_sectors = nb_sectors;
+     s->packet_transfer_size = nb_sectors * sector_size;
+-    s->elementary_transfer_size = 0;
+     s->io_buffer_index = sector_size;
+     s->cd_sector_size = sector_size;
+ 
+@@ -1866,19 +1853,11 @@ int ide_data_read_string(void *opaque, uint8_t *buf, int size, int count)
+     return len1 / size;
+ }
+ 
+-static IDEState *ide_hddrive_init(IDEIFState *ide_if, BlockDevice *bs)
++static void ide_hddrive_measure(IDEState *s)
+ {
+-    IDEState *s;
+     uint32_t cylinders;
+     uint64_t nb_sectors;
+ 
+-    s = pcmalloc(sizeof(*s));
+-    memset(s, 0, sizeof(*s));
+-
+-    s->ide_if = ide_if;
+-    s->bs = bs;
+-    s->drive_kind = IDE_HD;
+-
+     nb_sectors = s->bs->get_sector_count(s->bs);
+     cylinders = nb_sectors / (16 * 63);
+     if (cylinders > 16383)
+@@ -1891,6 +1870,20 @@ static IDEState *ide_hddrive_init(IDEIFState *ide_if, BlockDevice *bs)
+     s->nb_sectors = nb_sectors;
+     if (s->bs->get_chs)
+         s->bs->get_chs(s->bs, &s->cylinders, &s->heads, &s->sectors);
++}
++
++static IDEState *ide_hddrive_init(IDEIFState *ide_if, BlockDevice *bs)
++{
++    IDEState *s;
++
++    s = pcmalloc(sizeof(*s));
++    memset(s, 0, sizeof(*s));
++
++    s->ide_if = ide_if;
++    s->bs = bs;
++    s->drive_kind = IDE_HD;
++
++    ide_hddrive_measure(s);
+ 
+     s->mult_sectors = MAX_MULT_SECTORS;
+     /* ide regs */
+@@ -1966,6 +1959,8 @@ typedef struct BlockDeviceFile {
+     int64_t nb_sectors;
+     BlockDeviceModeEnum mode;
+     uint8_t **sector_table;
++    IDECDReadFunc *cd_read;
++    void *cd_opaque;
+ } BlockDeviceFile;
+ 
+ static int64_t bf_get_sector_count(BlockDevice *bs)
+@@ -1999,6 +1994,14 @@ static int bf_read_async(BlockDevice *bs,
+         fprintf(f, "%" PRId64 " %d\n", sector_num, n);
+     }
+ #endif
++    if (bf->cd_read) {
++        if ((sector_num & 3) || n < 0 || (n & 3) ||
++            sector_num > (uint64_t)bf->nb_sectors ||
++            (uint64_t)n > (uint64_t)bf->nb_sectors - sector_num)
++            return -1;
++        return bf->cd_read(bf->cd_opaque, (uint32_t)(sector_num >> 2),
++                           buf, (uint32_t)n >> 2);
++    }
+     if (!bf->f)
+         return -1;
+     if (bf->mode == BF_MODE_SNAPSHOT) {
+@@ -2060,35 +2063,40 @@ static int bf_write_async(BlockDevice *bs,
+     return ret;
+ }
+ 
+-static BlockDevice *block_device_init(const char *filename,
+-                                      BlockDeviceModeEnum mode)
++static void bf_measure(BlockDevice *bs, BlockDeviceFile *bf, FILE *f)
+ {
+-    BlockDevice *bs;
+-    BlockDeviceFile *bf;
+-    int64_t file_size;
+-    FILE *f;
+-    const char *mode_str;
+-
+-    if (mode == BF_MODE_RW) {
+-        mode_str = "r+b";
+-    } else {
+-        mode_str = "rb";
+-    }
+-    
+-    f = fopen(filename, mode_str);
+-    if (!f) {
+-        perror(filename);
+-        exit(1);
+-    }
+-    char buf[8];
++    int64_t file_size = 0;
+     int start_offset = 0;
+-    if (mode == BF_MODE_RO || mode == BF_MODE_RW) {
+-        fread(buf, 1, 8, f);
+-        if (memcmp(buf, ide_magic, 8) == 0)
+-            start_offset = 1024;
++    if (f) {
++        char buf[8];
++        if (bf->mode == BF_MODE_RO || bf->mode == BF_MODE_RW) {
++            fread(buf, 1, 8, f);
++            if (memcmp(buf, ide_magic, 8) == 0)
++                start_offset = 1024;
++        }
++        fseeko(f, 0, SEEK_END);
++        file_size = ftello(f) - start_offset;
++    }
++    bf->nb_sectors = file_size / 512;
++    bf->f = f;
++    bf->start_offset = start_offset;
++    bs->get_chs = NULL;
++    if (start_offset) {
++        fseeko(f, 512, SEEK_SET);
++        unsigned char buf[7 * 2];
++        fread(buf, 1, 7 * 2, f);
++        bf->cylinders = buf[2] | (buf[3] << 8);
++        bf->heads = buf[6] | (buf[7] << 8);
++        bf->sectors = buf[12] | (buf[13] << 8);
++        bs->get_chs = bf_get_chs;
++        fseeko(f, 0, SEEK_END);
+     }
+-    fseeko(f, 0, SEEK_END);
+-    file_size = ftello(f) - start_offset;
++}
++
++static BlockDevice *block_device_file(FILE *f, BlockDeviceModeEnum mode)
++{
++    BlockDevice *bs;
++    BlockDeviceFile *bf;
+ 
+     bs = pcmalloc(sizeof(*bs));
+     bf = pcmalloc(sizeof(*bf));
+@@ -2096,9 +2104,7 @@ static BlockDevice *block_device_init(const char *filename,
+     memset(bf, 0, sizeof(*bf));
+ 
+     bf->mode = mode;
+-    bf->nb_sectors = file_size / 512;
+-    bf->f = f;
+-    bf->start_offset = start_offset;
++    bf_measure(bs, bf, f);
+ 
+     if (mode == BF_MODE_SNAPSHOT) {
+         bf->sector_table = pcmalloc(sizeof(bf->sector_table[0]) *
+@@ -2109,22 +2115,35 @@ static BlockDevice *block_device_init(const char *filename,
+     
+     bs->opaque = bf;
+     bs->get_sector_count = bf_get_sector_count;
+-    bs->get_chs = NULL;
+-    if (start_offset) {
+-        fseeko(f, 512, SEEK_SET);
+-        unsigned char buf[7 * 2];
+-        fread(buf, 1, 7 * 2, f);
+-        bf->cylinders = buf[2] | (buf[3] << 8);
+-        bf->heads = buf[6] | (buf[7] << 8);
+-        bf->sectors = buf[12] | (buf[13] << 8);
+-        bs->get_chs = bf_get_chs;
+-        fseeko(f, 0, SEEK_END);
+-    }
+     bs->read_async = bf_read_async;
+     bs->write_async = bf_write_async;
+     return bs;
+ }
+ 
++static BlockDevice *block_device_init(const char *filename,
++                                      BlockDeviceModeEnum mode)
++{
++    FILE *f = NULL;
++    const char *mode_str;
++
++    if (mode == BF_MODE_RW) {
++        mode_str = "r+b";
++    } else {
++        mode_str = "rb";
++    }
++    
++    if (filename) {
++        f = fopen(filename, mode_str);
++        if (!f) {
++            perror(filename);
++            exit(1);
++        }
++    } else {
++        assert(mode == BF_MODE_RO);
++    }
++    return block_device_file(f, mode);
++}
++
+ #ifdef BUILD_ESP32
+ #include "sdmmc_cmd.h"
+ typedef struct BlockDeviceESPSD {
+@@ -2296,6 +2315,7 @@ static int ciso_write_async(BlockDevice *bs,
+ static int __ciso_open(BlockDeviceCISO *handle, const char *path)
+ {
+     memset(handle, 0, sizeof(*handle));
++    if (!path) return 1;
+     FILE *fp = fopen(path, "rb");
+     if (!fp) return 0;
+ 
+@@ -2377,6 +2397,33 @@ int ide_attach(IDEIFState *s, int drive, const char *filename)
+     return 0;
+ }
+ 
++int ide_change_hd(IDEIFState *sif, int drive, const char *filename)
++{
++    IDEState *s = sif->drives[drive] ? sif->drives[drive] : sif->detached[drive];
++    if (s && (s->drive_kind != IDE_HD ||
++              s->bs->get_sector_count != bf_get_sector_count))
++        return -1;
++    FILE *f = NULL;
++    if (filename) {
++        f = fopen(filename, "r+b");
++        if (!f)
++            return -1;
++    }
++    if (!s && f) {
++        s = ide_hddrive_init(sif, block_device_file(f, BF_MODE_RW));
++    } else if (s) {
++        BlockDeviceFile *bf = s->bs->opaque;
++        if (bf->f)
++            fclose(bf->f);
++        bf_measure(s->bs, bf, f);
++        ide_hddrive_measure(s);
++    }
++    sif->detached[drive] = s;
++    sif->drives[drive] = f ? s : NULL;
++    sif->cur_drive = sif->drives[0];
++    return 0;
++}
++
+ int ide_attach_cd(IDEIFState *s, int drive, const char *filename)
+ {
+     assert(MAX_MULT_SECTORS >= 4);
+@@ -2389,55 +2436,92 @@ int ide_attach_cd(IDEIFState *s, int drive, const char *filename)
+     return 0;
+ }
+ 
+-static void block_device_reinit(BlockDevice *bs, const char *filename)
++static int block_device_reinit(BlockDevice *bs, const char *filename)
+ {
+ #ifdef IDE_ENABLE_CISO
+     if (bs->get_sector_count == ciso_get_sector_count) {
+         BlockDeviceCISO *bf = bs->opaque;
++        BlockDeviceCISO next;
++        if (!__ciso_open(&next, filename))
++            return -1;
++        if (filename && next.nb_sectors < 4) {
++            __ciso_close(&next);
++            return -1;
++        }
+         __ciso_close(bf);
+-        __ciso_open(bf, filename);
+-        return;
++        *bf = next;
++        return 0;
+     }
+ #endif
+-    if (bs->get_sector_count != bf_get_sector_count) {
+-        fprintf(stderr, "block_device_reinit: not supported device\n");
+-        return;
+-    }
++    if (bs->get_sector_count != bf_get_sector_count)
++        return -1;
+     BlockDeviceFile *bf = bs->opaque;
++    if (bf->mode != BF_MODE_RO || bs->get_chs)
++        return -1;
+ 
+-    if (bf->mode != BF_MODE_RO || bs->get_chs) {
+-        fprintf(stderr, "block_device_reinit: not supported device mode\n");
+-        return;
+-    }
+-
+-    int64_t file_size;
+-    FILE *f;
+-    const char *mode_str = "rb";
+-
+-    f = fopen(filename, mode_str);
+-    if (!f) {
+-        fprintf(stderr, "block_device_reinit: open failed: %s\n", filename);
+-        return;
++    FILE *f = NULL;
++    int64_t file_size = 0;
++    if (filename) {
++        f = fopen(filename, "rb");
++        if (!f)
++            return -1;
++        if (fseeko(f, 0, SEEK_END) != 0 || (file_size = ftello(f)) < 2048) {
++            fclose(f);
++            return -1;
++        }
+     }
+-
+-    fseeko(f, 0, SEEK_END);
+-    file_size = ftello(f);
+-
+-    bf->nb_sectors = file_size / 512;
+     if (bf->f)
+         fclose(bf->f);
+     bf->f = f;
++    bf->cd_read = NULL;
++    bf->cd_opaque = NULL;
++    bf->nb_sectors = file_size / SECTOR_SIZE;
+     bf->start_offset = 0;
++    return 0;
+ }
+ 
+-void ide_change_cd(IDEIFState *sif, int drive, const char *filename)
++int ide_change_cd_reader(IDEIFState *sif, int drive, IDECDReadFunc *read,
++                         void *opaque, uint32_t sectors)
+ {
++    if (drive < 0 || drive > 1 || !read || !sectors)
++        return -1;
+     IDEState *s = sif->drives[drive];
+-    if (s && s->drive_kind == IDE_CD) {
+-        block_device_reinit(s->bs, filename);
+-        s->cdrom_changed = 1;
+-        ide_set_irq(s);
+-    }
++    if (!s || s->drive_kind != IDE_CD ||
++        s->bs->get_sector_count != bf_get_sector_count ||
++        block_device_reinit(s->bs, NULL))
++        return -1;
++    BlockDeviceFile *bf = s->bs->opaque;
++    bf->cd_read = read;
++    bf->cd_opaque = opaque;
++    bf->nb_sectors = (int64_t)sectors * 4;
++    s->cdrom_changed = 1;
++    ide_set_irq(s);
++    return 0;
++}
++
++int ide_change_cd(IDEIFState *sif, int drive, const char *filename)
++{
++    if (drive < 0 || drive > 1)
++        return -1;
++    IDEState *s = sif->drives[drive];
++    if (!s || s->drive_kind != IDE_CD || block_device_reinit(s->bs, filename))
++        return -1;
++    s->cdrom_changed = 1;
++    ide_set_irq(s);
++    return 0;
++}
++
++int ide_watch_cd_read(IDEIFState *sif, int drive, IDECDWatchFunc *watch,
++                      void *opaque)
++{
++    if (drive < 0 || drive > 1)
++        return -1;
++    IDEState *s = sif->drives[drive];
++    if (!s || s->drive_kind != IDE_CD)
++        return -1;
++    s->cd_watch = watch;
++    s->cd_watch_opaque = opaque;
++    return 0;
+ }
+ 
+ PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn)
+diff --git a/ide.h b/ide.h
+index fedf2d8..e01643b 100644
+--- a/ide.h
++++ b/ide.h
+@@ -31,7 +31,22 @@ typedef struct IDEIFState IDEIFState;
+ IDEIFState *ide_allocate(int irq, void *pic, void (*set_irq)(void *pic, int irq, int level));
+ int ide_attach(IDEIFState *s, int drive, const char *filename);
+ int ide_attach_cd(IDEIFState *s, int drive, const char *filename);
+-void ide_change_cd(IDEIFState *sif, int drive, const char *filename);
++
++#define IDE_HAS_HD_CHANGE 1
++
++int ide_change_hd(IDEIFState *sif, int drive, const char *filename);
++int ide_change_cd(IDEIFState *sif, int drive, const char *filename);
++
++#define IDE_HAS_CD_READER 1
++
++typedef int IDECDReadFunc(void *opaque, uint32_t sector, uint8_t *buf,
++                          uint32_t count);
++int ide_change_cd_reader(IDEIFState *sif, int drive, IDECDReadFunc *read,
++                         void *opaque, uint32_t sectors);
++
++typedef void IDECDWatchFunc(void *opaque, int lba, int sectors, int sector);
++int ide_watch_cd_read(IDEIFState *sif, int drive, IDECDWatchFunc *watch,
++                      void *opaque);
+ 
+ void ide_data_writew(void *opaque, uint32_t val);
+ uint32_t ide_data_readw(void *opaque);

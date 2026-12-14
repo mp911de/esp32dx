@@ -74,7 +74,7 @@ uint32_t display_mode_millihertz(const DisplayMode* mode) {
 }
 
 uint32_t display_mode_lane_need_mbps(const DisplayMode* mode) {
+	const uint64_t divisor = (uint64_t)mode->lanes * 1000000U;
 	const uint64_t bits = (uint64_t)mode->clock_hz * 24U;
-	const uint64_t per_lane = mode->lanes ? bits / mode->lanes : UINT64_MAX;
-	return (uint32_t)((per_lane + 999999U) / 1000000U);
+	return divisor ? (uint32_t)((bits + divisor - 1) / divisor) : 0;
 }

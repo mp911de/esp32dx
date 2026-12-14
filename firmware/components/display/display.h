@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "picture.h"
+#include "framebuffer.h"
 
 typedef struct {
 	unsigned int width;
@@ -21,25 +21,20 @@ typedef struct {
 	DisplaySize picture;
 	DisplaySize output;
 	DisplayRotation rotation;
-	unsigned int scale;
 	unsigned int sixteenths;
 	unsigned int x;
 	unsigned int y;
 	unsigned int width;
 	unsigned int height;
-	unsigned int left;
-	unsigned int right;
-	unsigned int top;
-	unsigned int bottom;
 } DisplayPlacement;
 
 typedef enum { DISPLAY_KEEP, DISPLAY_BLACK, DISPLAY_RENDER } DisplayStep;
 
 uint16_t display_rgb565(uint32_t pixel);
-DisplayStep display_step(const PictureView* view, uint32_t shown,
+DisplayStep display_step(const FramebufferView* view, uint32_t shown,
 						 DisplaySize output, DisplayRotation rotation,
 						 DisplayPlacement* placement);
-const char* display_path(DisplayStep step, const DisplayPlacement* placement);
+const char* display_path(DisplayStep step);
 bool display_place(DisplaySize picture, DisplaySize output,
 				   DisplayRotation rotation, DisplayPlacement* placement);
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,

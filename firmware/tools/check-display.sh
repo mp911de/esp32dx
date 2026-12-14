@@ -10,7 +10,7 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-display.sh'; exit 2; }
 cd "$ROOT"
-mkdir -p build "$OUTPUT"
+mkdir -p "$OUTPUT"
 "$BUILD/display-test"
 mkdir -p "$OUTPUT/modes"
 install -m 644 "$BUILD/display-modes.img" "$OUTPUT/display-modes.img"
@@ -18,26 +18,21 @@ install -m 644 "$BUILD/display-modes.img" "$OUTPUT/display-modes.img"
 cat "$OUTPUT/modes.log"
 python3 "$ROOT/tools/gate-proof.py" check-display-modes 0 "$PROOF_SINCE" "$OUTPUT/modes"
 
-render() {
-  local destination="$1"
-  mkdir -p "$destination"
-  "$BUILD/display-render" "$BUILD/dos/boot.ppm" 0 40 720 400 1280 1024 0 "$destination/01-dos-hdmi.ppm"
-  "$BUILD/display-render" "$BUILD/dos/boot.ppm" 0 40 720 400 1200 1920 90 "$destination/02-dos-panel.ppm"
-  "$BUILD/display-render" "$BUILD/windows/program-manager.ppm" 40 0 640 480 1280 1024 0 "$destination/03-windows-hdmi.ppm"
-  "$BUILD/display-render" "$BUILD/windows/program-manager.ppm" 40 0 640 480 1200 1920 90 "$destination/04-windows-panel.ppm"
-  "$BUILD/display-render" "$BUILD/alleycat/started.ppm" 40 40 640 400 1280 1024 0 "$destination/05-alleycat-hdmi.ppm"
-  "$BUILD/display-render" "$BUILD/alleycat/started.ppm" 40 40 640 400 1200 1920 90 "$destination/06-alleycat-panel.ppm"
-  local index=10
-  local width height
+{
+  "$BUILD/display-render" "$BUILD/dos/boot.ppm" 0 40 720 400 1280 1024 0 "$OUTPUT/01-dos-hdmi.ppm"
+  "$BUILD/display-render" "$BUILD/dos/boot.ppm" 0 40 720 400 1200 1920 90 "$OUTPUT/02-dos-panel.ppm"
+  "$BUILD/display-render" "$BUILD/windows/program-manager.ppm" 40 0 640 480 1280 1024 0 "$OUTPUT/03-windows-hdmi.ppm"
+  "$BUILD/display-render" "$BUILD/windows/program-manager.ppm" 40 0 640 480 1200 1920 90 "$OUTPUT/04-windows-panel.ppm"
+  "$BUILD/display-render" "$BUILD/alleycat/started.ppm" 40 40 640 400 1280 1024 0 "$OUTPUT/05-alleycat-hdmi.ppm"
+  "$BUILD/display-render" "$BUILD/alleycat/started.ppm" 40 40 640 400 1200 1920 90 "$OUTPUT/06-alleycat-panel.ppm"
+  index=10
   for size in 320x200 640x350 640x400 640x480 720x400 800x600 1024x768; do
     width="${size%x*}"
     height="${size#*x}"
-    "$BUILD/display-render" - 0 0 "$width" "$height" 1280 1024 0 "$destination/$index-$size-hdmi.ppm"
+    "$BUILD/display-render" - 0 0 "$width" "$height" 1280 1024 0 "$OUTPUT/$index-$size-hdmi.ppm"
     index=$((index + 1))
-    "$BUILD/display-render" - 0 0 "$width" "$height" 1200 1920 90 "$destination/$index-$size-panel.ppm"
+    "$BUILD/display-render" - 0 0 "$width" "$height" 1200 1920 90 "$OUTPUT/$index-$size-panel.ppm"
     index=$((index + 1))
   done
-}
-
-render "$OUTPUT" > "$OUTPUT/placement.txt"
+} > "$OUTPUT/placement.txt"
 (cd "$OUTPUT" && shasum -a 256 -c "$HERE/check-display.sha256")
