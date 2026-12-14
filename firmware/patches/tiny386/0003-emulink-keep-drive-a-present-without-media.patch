@@ -14,9 +14,10 @@ Gate: check-machine.sh
 
 ---
 diff --git a/misc.c b/misc.c
+index 9e7a202..43d7a98 100644
 --- a/misc.c
 +++ b/misc.c
-@@ -497,9 +497,7 @@
+@@ -524,9 +524,7 @@ static void exec_cmd(EMULINK *e)
  		e->cmd = -1;
  		break;
  	case 0x100:
@@ -27,5 +28,3 @@ diff --git a/misc.c b/misc.c
  		if (e->fdd[1])
  			e->status |= 0x04;
  		e->cmd = -1;
--- 
-2.0.0
