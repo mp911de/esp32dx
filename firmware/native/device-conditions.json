@@ -2,14 +2,6 @@
  "probe": {"size": 5, "tolerance": 16, "settle": 2, "still_seconds": 20, "echo_seconds": 30, "press_seconds": 0.1},
  "deadline": {"factor": 4, "minimum": 20},
  "stress": {"seconds": 60, "lines": 4},
- "pins": [
-  ["alleycat", "native/alleycat.sha256"],
-  ["sokoban", "native/sokoban.sha256"],
-  ["windows", "native/windows-frames.sha256"],
-  ["baseline", "native/baseline.sha256"],
-  ["winnet", "native/winnet-ping.sha256"],
-  ["device", "native/device-frames.sha256"]
- ],
  "conditions": {
   "dos-prompt": {
    "about": "MS-DOS 6.22 waits at the C:\\> prompt",

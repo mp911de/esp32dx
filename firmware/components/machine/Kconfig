@@ -1,0 +1,10 @@
+menu "esp386dx machine"
+
+config ESP386_SPEED_SELECTION
+	bool "Offer 16, 33 and 40 MHz with the clocks of a 386"
+	default n
+	help
+		Without it the Guest runs at full speed only, the CPU core charges no
+		386 clocks and Guest time follows the wall clock.
+
+endmenu

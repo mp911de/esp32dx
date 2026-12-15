@@ -18,7 +18,7 @@ START=(
   --after-tone "$title_exit_divisor" --key-events '57,-57'
   --after-pixel '348,52,a800a8' --type n
   --after-pixel '190,166,a800a8' --type k
-  --after-pixel '232,374,a800a8' --capture "$CAT/instructions.ppm"
+  --after-pixel '401,373,a800a8' --capture "$CAT/instructions.ppm"
   --after-pixel '232,374,a800a8' --key-events '57,-57'
   --after-pixel '56,408,000000' --capture "$CAT/started.ppm"
 )
@@ -44,4 +44,4 @@ grep -q '^RUN completed:  (90.000' "$CAT/play.log"
 grep -Eq '^Speaker: active_samples=[1-9][0-9]* divisor_changes=[1-9][0-9]* mode=3' "$CAT/play.log"
 grep -q '^Frame: BIOS_mode=04 colours=4' "$CAT/play.log"
 python3 "$ROOT/native/check-audio.py" "$CAT/play.wav" "$CAT/play-audio.csv" "$title_exit_divisor"
-(cd "$CAT" && shasum -a 256 -c "$ROOT/native/alleycat.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/alleycat.claims" "$CAT" "$BUILD/read-text"

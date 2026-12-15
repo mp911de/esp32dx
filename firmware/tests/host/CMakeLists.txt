@@ -25,8 +25,7 @@ include(lint.cmake)
 add_test(NAME docs.paths COMMAND "${FIRMWARE}/../tools/check-docs.py")
 set_tests_properties(docs.paths PROPERTIES LABELS docs)
 
-add_test(NAME device.probes COMMAND python3 -I "${FIRMWARE}/native/device-suite.py" check)
-set_tests_properties(device.probes PROPERTIES LABELS device)
+add_test(NAME claims.unit COMMAND python3 -B -I "${CMAKE_CURRENT_LIST_DIR}/claims-test.py")
 
 add_test(NAME edx.unit COMMAND python3 -B -m unittest discover -s tests
         WORKING_DIRECTORY "${FIRMWARE}/../edx")

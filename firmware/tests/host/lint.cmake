@@ -4,7 +4,7 @@ add_test(NAME lint.ruff
         COMMAND ruff check --no-cache --select F --extend-exclude "build,managed_components" . ../tools ../claude-win311 ../edx
         WORKING_DIRECTORY "${FIRMWARE}")
 add_test(NAME lint.shellcheck COMMAND shellcheck -x --source-path=SCRIPTDIR ${scripts})
-foreach(rule gates pins patches psram baseline)
+foreach(rule gates pins hashes patches psram baseline)
     add_test(NAME lint.${rule} COMMAND "${CMAKE_CURRENT_LIST_DIR}/rules.py" ${rule} "${FIRMWARE}")
 endforeach()
-set_tests_properties(lint.ruff lint.shellcheck lint.gates lint.pins lint.patches lint.psram lint.baseline PROPERTIES LABELS lint)
+set_tests_properties(lint.ruff lint.shellcheck lint.gates lint.pins lint.hashes lint.patches lint.psram lint.baseline PROPERTIES LABELS lint)

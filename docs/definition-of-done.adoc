@@ -31,6 +31,7 @@ The Lead checks the system against this document and presents videos to Mark.
 
 A video may be a screen recording.
 Sound is included where possible.
+Each video comes with one sentence that says what it shows. The Gate behind it asserts that sentence.
 
 == Stretch goals
 

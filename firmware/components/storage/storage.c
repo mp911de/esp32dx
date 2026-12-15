@@ -974,8 +974,15 @@ static size_t transfer(void* data, size_t size, size_t count, FILE* file,
 	return done / size;
 }
 
+uint64_t machine_clock_us(void);
+uint64_t profile_reads, profile_read_bytes, profile_read_us;
 size_t storage_fread(void* data, size_t size, size_t count, FILE* file) {
-	return transfer(data, size, count, file, false);
+	const uint64_t began = machine_clock_us();
+	const size_t done = transfer(data, size, count, file, false);
+	profile_read_us += machine_clock_us() - began;
+	profile_reads++;
+	profile_read_bytes += (uint64_t)done * size;
+	return done;
 }
 
 size_t storage_fwrite(const void* data, size_t size, size_t count, FILE* file) {

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 15 Dec 2026 16:00:00 +0100
+Subject: [PATCH] fast: pd builds and runs again
+
+Root cause: the CPU timing patch changed three things the predecoded
+blocks depend on. FAST_LOAD_SEG takes the clocks of the segment load as
+a third argument, but the predecoded handlers pass two, so a build with
+FAST_PD stops at fast_pd_ops.h. The slow path now refuses to start an
+instruction when no steps are left, but pd_classic runs its instruction
+with steps set to 0 and the rest saved in pd_saved, so the instruction
+never runs and the block reloads it without end: test386 stops at POST
+0x04. And the slow path restores the steps of the instruction from
+ins_steps, which only DISPATCH sets, so a uop that falls back to the
+slow path takes the steps of an earlier instruction.
+
+The predecoded handlers now pass the clocks the fast handlers charge:
+16 for MOV Sreg, 14 for POP Sreg and 15 for LES and LDS. The slow path
+counts the saved steps of pd_classic as left, and pd_slow sets
+ins_steps to the steps left before its instruction. When the slow path
+refuses the instruction of pd_classic because no steps are left at all,
+it ends the slice: before, out_ip took the restored 0 steps as left and
+reloaded the same instruction without end, so a boot hung at the boot
+sector.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -747,7 +747,10 @@
+ slow_eip:
+ 	cpu->next_ip = eip;
+ 	cpu->ifetch.paddr = 0;
+-	if (steps <= 0) goto out_ip;
++	if (steps + PD_STEPS <= 0) {
++		PD_UNCALL;
++		goto out_ip;
++	}
+ 	COUNT_DONE;
+ 	bool ok = cpu_exec1(cpu, 1, deadline - PD_STEPS);
+ 	cpu->ifetch.paddr = 0;
+diff --git a/fast/fast_pd_ops.h b/fast/fast_pd_ops.h
+--- a/fast/fast_pd_ops.h
++++ b/fast/fast_pd_ops.h
+@@ -219,20 +219,20 @@
+ 	PD_IO(i, pu->i)
+ 	PD_IO(dx, lreg16(2))
+ 	// ---- segment registers (protected mode: set_seg), PUSHA POPA ENTER, POP to memory
+-#define PD_LOAD_SEG(sg, v) do { \
+-		if (PROTECTED) { if (!FAST_LOAD_SEG((sg), (v))) goto pd_slow; } \
++#define PD_LOAD_SEG(sg, v, clocks) do { \
++		if (PROTECTED) { if (!FAST_LOAD_SEG((sg), (v), (clocks))) goto pd_slow; } \
+ 		else real_seg(cpu, sg, (v)); \
+ 	} while (0)
+ pd_push_sw: { PD_BEGIN; PD_STACK(s, -2, 2, 1); SP_ADD(-2); fs16(s, cpu->seg[pu->r].sel); PD_NEXT; }
+ pd_push_sd: { PD_BEGIN; PD_STACK(s, -4, 2, 1); SP_ADD(-4); fs16(s, cpu->seg[pu->r].sel); PD_NEXT; }
+-pd_pop_sw: { PD_BEGIN; PD_STACK(s, 0, 2, 0); u16 _sel = fm16(s); PD_LOAD_SEG(pu->r, _sel); SP_ADD(2); PD_NEXT; }
+-pd_pop_sd: { PD_BEGIN; PD_STACK(s, 0, 2, 0); u16 _sel = fm16(s); PD_LOAD_SEG(pu->r, _sel); SP_ADD(4); PD_NEXT; }
+-pd_mov_sr: { PD_BEGIN; u16 _sel = lreg16(pu->rm); PD_LOAD_SEG(pu->r, _sel); PD_NEXT; }
+-pd_mov_sm: { PD_BEGIN; PD_MEM(p, 2, 0); u16 _sel = fm16(p); PD_LOAD_SEG(pu->r, _sel); PD_NEXT; }
++pd_pop_sw: { PD_BEGIN; PD_STACK(s, 0, 2, 0); u16 _sel = fm16(s); PD_LOAD_SEG(pu->r, _sel, 14); SP_ADD(2); PD_NEXT; }
++pd_pop_sd: { PD_BEGIN; PD_STACK(s, 0, 2, 0); u16 _sel = fm16(s); PD_LOAD_SEG(pu->r, _sel, 14); SP_ADD(4); PD_NEXT; }
++pd_mov_sr: { PD_BEGIN; u16 _sel = lreg16(pu->rm); PD_LOAD_SEG(pu->r, _sel, 16); PD_NEXT; }
++pd_mov_sm: { PD_BEGIN; PD_MEM(p, 2, 0); u16 _sel = fm16(p); PD_LOAD_SEG(pu->r, _sel, 16); PD_NEXT; }
+ pd_mov_rs: { PD_BEGIN; if (pu->i) sreg16(pu->rm, cpu->seg[pu->r].sel); else sreg32(pu->rm, cpu->seg[pu->r].sel); PD_NEXT; }
+ pd_mov_ms: { PD_BEGIN; PD_MEM(p, 2, 1); fs16(p, cpu->seg[pu->r].sel); PD_NEXT; }
+-pd_lesw: { PD_BEGIN; PD_MEM(p, 4, 0); u16 _off = fm16(p), _sel = fm16(p + 2); PD_LOAD_SEG(pu->i, _sel); sreg16(pu->r, _off); PD_NEXT; }
+-pd_lesd: { PD_BEGIN; PD_MEM(p, 6, 0); u32 _off = fm32(p); u16 _sel = fm16(p + 4); PD_LOAD_SEG(pu->i, _sel); sreg32(pu->r, _off); PD_NEXT; }
++pd_lesw: { PD_BEGIN; PD_MEM(p, 4, 0); u16 _off = fm16(p), _sel = fm16(p + 2); PD_LOAD_SEG(pu->i, _sel, 15); sreg16(pu->r, _off); PD_NEXT; }
++pd_lesd: { PD_BEGIN; PD_MEM(p, 6, 0); u32 _off = fm32(p); u16 _sel = fm16(p + 4); PD_LOAD_SEG(pu->i, _sel, 15); sreg32(pu->r, _off); PD_NEXT; }
+ pd_enterw: { PD_BEGIN; PD_STACK(s, -2, 2, 1);
+ 	int delta = -2 - (u16) pu->i;
+ 	PD_STACK(last, delta, 1, 1);
+@@ -371,6 +371,7 @@
+ 	goto *pu->h;
+ pd_slow:   // the uop's instruction to tiny386
+ 	ins = bh + pu->ip;
++	ins_steps = steps;
+ 	goto slow;
+ 
+ #ifdef PD_X87_ENABLED

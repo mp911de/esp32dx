@@ -14,7 +14,7 @@ trap 'exit 143' TERM
 [ "$(grep -c '^Reply from 1.1.1.1: bytes=32 .*TTL=63' "$WINNET/guest-ping.ppm.txt")" -eq 4 ]
 grep -q '^Guest paging: PG_seen=1 VM_PG_seen=1$' "$WINNET/guest.log"
 python3 -I "$ROOT/native/winnet-check.py" "$WINNET/guest.pcap"
-(cd "$WINNET" && shasum -a 256 -c "$ROOT/native/winnet-ping.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/winnet.claims" "$WINNET" "$BUILD/read-text"
 bad() {
   local name="$1" image="$2" mode="$3" result=0
   "$ROOT/native/winnet-run.sh" "$BUILD" "$WINNET" "$image" "$name" "$mode" 512 > "$WINNET/$name-run.log" 2>&1 || result=$?
@@ -35,4 +35,4 @@ wait "$SILENT"
 [ "$(grep -c '^Request timed out[.]$' "$WINNET/silent-ping.ppm.txt")" -eq 4 ]
 wait "$UNCONFIGURED"
 grep -qx 'Unable to contact IP driver, error code 0.' "$WINNET/unconfigured-ping.ppm.txt"
-echo 'Windows DHCP passed: lease exchange and renewal, four routed echo pairs, pinned screens and Windows messages without a lease, with a silent network and without the TCP/IP driver'
+echo 'Windows DHCP passed: lease exchange and renewal, four routed echo pairs, screens and Windows messages without a lease, with a silent network and without the TCP/IP driver'

@@ -21,7 +21,7 @@ Preconditions:
 - The Doctor shows `ok    windows/wfw311.img`.
 
 - **Start Windows.** Type `win`. The Program Manager is up 32 seconds of Guest time after power on.
-- **Tile the groups.** Press Shift and F4. The Program Manager arranges its group windows, which gives the pinned layout.
+- **Tile the groups.** Press Shift and F4. The Program Manager arranges its group windows, which gives the layout the next steps need.
 - **Move the pointer.** Move right by 20, then to the Datei menu in the top left corner.
 - **Click.** Press and release the left button. The Datei menu drops down.
 
@@ -43,13 +43,13 @@ Preconditions:
 
   It prints `RUN completed`, `Guest paging: PG_seen=1 VM_PG_seen=1` and `verify-win-menu passed`.
 
-- **Frames match their pins.** Run:
+- **The frames show what they claim.** Run:
 
 ```
-(cd firmware/build/verify/win-menu && grep -E ' (program-manager|mouse-moved|mouse-target|mouse-menu)\.ppm$' ../../../native/windows-frames.sha256 | shasum -a 256 -c)
+firmware/tools/check-windows.sh
 ```
 
-  It prints `OK` for all four frames.
+  It plays the same steps and prints one `PASS` line for each sentence in `firmware/native/windows.claims`.
 
 - **Proof.** Open `firmware/build/proof/verify-win-menu.png`. It shows the Program Manager, the pointer in two places and the open Datei menu.
 

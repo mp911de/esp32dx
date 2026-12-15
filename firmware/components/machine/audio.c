@@ -14,8 +14,15 @@ static void apply_next_level(MachineAudio* audio) {
 
 static void record_level_change(Machine* machine) {
 	MachineAudio* audio = &machine->audio;
+#ifdef I386_TIMING
 	const uint32_t frame = (uint32_t)(cpu_clock(&machine->cpu) *
 									  MACHINE_SOUND_RATE / machine->cpu.hz);
+#else
+	const uint64_t elapsed_ns =
+		clock_now(&machine->cpu.timers) - machine->cpu.time_base_ns;
+	const uint32_t frame =
+		(uint32_t)(elapsed_ns / 1000 * MACHINE_SOUND_RATE / 1000000);
+#endif
 	const int level = audio->speaker_input * SPEAKER_LEVEL + audio->dac_input;
 	const unsigned tail = audio->head + audio->count;
 	AudioLevelChange* last = &audio->changes[(tail - 1) % AUDIO_CHANGES];
@@ -63,9 +70,19 @@ void audio_reset(Machine* machine) {
 }
 
 bool machine_claim_guest_audio_block(Machine* machine) {
+#ifdef I386_TIMING
 	return machine_claim_audio_block(
 		&machine->audio.produced_frames,
 		machine->cpu.slices * machine->cpu.slice_us);
+#else
+	if (!machine_claim_audio_block(&machine->audio.produced_frames,
+								   machine_clock_us() - machine->cpu.wall_us)) {
+		return false;
+	}
+	timer_dispatch(&machine->cpu.timers);
+	sb16_dma_sync(machine->pc->sb16);
+	return true;
+#endif
 }
 
 bool machine_claim_audio_block(uint64_t* produced_frames, uint64_t elapsed_us) {

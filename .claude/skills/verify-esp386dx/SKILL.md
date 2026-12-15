@@ -166,10 +166,11 @@ Proof standards:
 
 - Reach the behaviour the way a user does, with keys, mouse and media. Do not write into the Disk image from the Mac to set up the state you then assert.
 - Capture the state before the action and the state after it.
-- Assert the output itself. In text modes that is a line of the text screen. In graphics modes it is a frame that matches its pinned hash in `firmware/native/*.sha256`, or a recorded WAV. "It started" proves nothing.
+- Assert the output itself. In text modes that is a line of the text screen. In graphics modes it is what the frame shows: the video mode, and named areas with their colours. In a recording it is what can be heard: presence, gaps, pitch and length. "It started" proves nothing.
 - A change on the disk counts only after a second run that boots the first run's `guest.img` and shows it. Pass that path as `BASE`.
 - Report a result with its `Proof:` path, or with the saved picture of a `drive.sh mac` run. Open it and look at it before you report.
-- A frame that differs from its pin is a finding. Do not update a pin to make a run pass.
+- State the claim first and assert only that. Do not compare an image or a recording with a hash or a stored copy. Recipes that still do are converted one at a time, see `docs/adr/0008-proofs-assert-claims-not-hashes.md`.
+- A claim that fails is a finding. Do not loosen it to make a run pass.
 
 ## Cleanup
 

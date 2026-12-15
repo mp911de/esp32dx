@@ -87,4 +87,4 @@ install -m 644 "$W/wfw311.img" "$W/play.img"
  > "$W/play.log" 2>&1 || { tail -n 40 "$W/play.log"; exit 1; }
 grep -qx DOSBOX_OK "$W/play.log"
 sed -n '/^Guest text screen:/,$p' "$W/play.log"
-(cd "$W" && shasum -a 256 -c "$ROOT/native/windows-frames.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/windows.claims" "$W" "$B/read-text"

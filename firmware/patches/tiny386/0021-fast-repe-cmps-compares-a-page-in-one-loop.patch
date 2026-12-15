@@ -20,7 +20,7 @@ Gate: check-cpu.sh
 diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -997,6 +997,42 @@
+@@ -997,6 +997,44 @@
  	if (rep) {
  		steps = ins_steps - (cpu->repeating ? 0 : 5);
  		stop_cx = rep_stop(CX_, steps, 9);
@@ -42,7 +42,9 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 +			while (done < cnt) {
 +				if (done) { s += dir; d += dir; }
 +				REP_DONE(9);
-+				bool differ = n == 1 ? fm8(s) != fm8(d) : n == 2 ? fm16(s) != fm16(d) : fm32(s) != fm32(d);
++				u32 a = n == 1 ? fm8(s) : n == 2 ? fm16(s) : fm32(s);
++				u32 b = n == 1 ? fm8(d) : n == 2 ? fm16(d) : fm32(d);
++				bool differ = a != b;
 +				done++;
 +				if (differ == (rep == 1)) { stop = true; break; }
 +				if (steps <= 0) break;

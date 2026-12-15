@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0100
+Subject: [PATCH] fast: charge 386 clocks only with I386_TIMING
+
+The fast path charges the clocks of a 386 for each instruction: a
+table lookup per opcode, the memory and wait clocks of each access,
+and a decode of the target instruction after each taken jump. A build
+that does not offer a 386 clock rate pays for this in every handler.
+
+With I386_TIMING the fast path is unchanged. Without it, each
+instruction counts one step, a taken jump only checks the code window,
+and the other charges compile to nothing. Repeated string elements
+still count their clocks, so a long REP still ends its time slice.
+
+Gate: check-timing.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -415,7 +415,13 @@
+ #undef THROW0
+ #define THROW0(ex) do { cpu->excno = (ex); goto fault; } while (0)
+ #undef CLK
++#ifdef I386_TIMING
+ #define CLK(n) (steps -= (n))
++#define OP_CLK(clocks) CLK(clocks)
++#else
++#define CLK(n) ((void) 0)
++#define OP_CLK(clocks) (steps -= 1)
++#endif
+ #if defined(__GNUC__) && !defined(__clang__)
+ __attribute__((optimize("O3", "reorder-blocks-algorithm=simple")))
+ #endif
+@@ -498,13 +504,14 @@
+ #define COUNT_DONE (cpu->cycle = deadline - steps - PD_STEPS)
+ #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
+ 	/* each handler dispatches the next instruction itself */
+-#define DISPATCH do { ins = pc; pfx = PFX0; ins_steps = steps; CLK(op_clocks[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
++#define DISPATCH do { ins = pc; pfx = PFX0; ins_steps = steps; OP_CLK(op_clocks[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
+ #define NEXT do { \
+ 		FV_END(EIP_OF(pc)); \
+ 		if (unlikely(steps <= 0)) goto out; \
+ 		if (unlikely((uintptr_t) pc >= (uintptr_t) win_end)) goto refill; \
+ 		DISPATCH; \
+ 	} while (0)
++#ifdef I386_TIMING
+ #define JUMP_CLK do { \
+ 		CLK(CLK_TAKEN); \
+ 		if (likely((uintptr_t) pc >= (uintptr_t) win_lo && (uintptr_t) pc < (uintptr_t) win_end)) \
+@@ -512,9 +519,15 @@
+ 		else \
+ 			goto jump_window; \
+ 	} while (0)
++#else
++#define JUMP_CLK do { \
++		if (unlikely((uintptr_t) pc < (uintptr_t) win_lo || (uintptr_t) pc >= (uintptr_t) win_end)) \
++			goto jump_window; \
++	} while (0)
++#endif
+ #define SET_BUDGET(n) do { deadline = deadline - steps + (n); steps = (n); } while (0)
+ 	/* elements of a REP done: tiny386 does not count them again */
+-#define REP_DONE(clocks) do { CLK(clocks); ins_steps -= (clocks); } while (0)
++#define REP_DONE(clocks) do { steps -= (clocks); ins_steps -= (clocks); } while (0)
+ #define JUMP_REL(d) do { \
+ 		if (FAST_CODE16) pc = (const u8 *) (ipd + ((EIP_OF(pc) + (d)) & 0xffff)); \
+ 		else pc += (d); \

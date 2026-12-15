@@ -24,7 +24,7 @@
 enum {
 	EVENTS = 128,
 	KEY_GAP_US = 10000,
-	LOAD_REPORT_US = 10000000,
+	LOAD_REPORT_US = 1000000,
 	STOPPED_POLL_MS = 20,
 	KEYS = 256,
 };
@@ -196,6 +196,24 @@ static void report_load(uint64_t* since_us, MachineLoad* since,
 		(unsigned long long)((load.draw_us - since->draw_us) * 100 / wall),
 		(unsigned long long)(*frontend_us * 100 / wall),
 		(unsigned long long)(wall / 1000));
+	extern uint64_t profile_wait_us, profile_waits, profile_slices,
+		profile_reads, profile_read_bytes, profile_read_us;
+	extern void profile_report(void);
+	uint64_t guest_us = 0;
+	(void)machine_guest_us(&guest_us);
+	printf(
+		"PROF guest=%llu t=%llu slices=%llu waits=%llu wait_ms=%llu reads=%llu "
+		"read_kb=%llu read_ms=%llu\n",
+		(unsigned long long)(guest_us / 1000),
+		(unsigned long long)(now_us / 1000), (unsigned long long)profile_slices,
+		(unsigned long long)profile_waits,
+		(unsigned long long)(profile_wait_us / 1000),
+		(unsigned long long)profile_reads,
+		(unsigned long long)(profile_read_bytes / 1024),
+		(unsigned long long)(profile_read_us / 1000));
+	profile_wait_us = profile_waits = profile_slices = profile_reads =
+		profile_read_bytes = profile_read_us = 0;
+	profile_report();
 	*since_us = now_us;
 	*since = load;
 	*frontend_us = 0;
@@ -324,10 +342,14 @@ bool guest_start(const GuestConfig* config) {
 					 .bios = config->bios,
 					 .vga_bios = config->vga_bios}};
 	guest.settings.boot.fpu = stored.fpu;
+#ifdef I386_TIMING
 	guest.settings.boot.clock = machine_speed(stored.speed);
 	if (guest.settings.boot.clock == NULL) {
 		return false;
 	}
+#else
+	guest.settings.boot.clock = machine_speed("default");
+#endif
 	guest.settings.framebuffer = config->framebuffer;
 	if (guest.settings.framebuffer == NULL) {
 		discard_startup();

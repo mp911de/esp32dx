@@ -81,4 +81,4 @@ grep -q '^Frame: BIOS_mode=01 colours=2 ' "$GAME/play.log"
 grep -q '^Frame: BIOS_mode=04 colours=4 palette=000000,57ffff,ff57ff,ffffff$' "$GAME/play.log"
 grep -Eq '^Speaker: active_samples=[1-9][0-9]* divisor_changes=[1-9][0-9]* ' "$GAME/play.log"
 python3 "$ROOT/native/sokoban-sound.py" "$GAME/play.wav" 66 230
-(cd "$GAME" && shasum -a 256 -c "$ROOT/native/sokoban.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/sokoban.claims" "$GAME" "$BUILD/read-text"

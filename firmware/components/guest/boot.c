@@ -103,12 +103,14 @@ void boot_draw(void) {
 
 static void collect_setup(PrebootSetup* setup) {
 	const ConsoleSettings stored = console_settings();
-	const MachineSpeed* speed = machine_speed(stored.speed);
 	char url[64] = "No network address";
 	char card[48];
 	memset(setup, 0, sizeof(*setup));
 	setup->fpu = stored.fpu;
+#ifdef I386_TIMING
+	const MachineSpeed* speed = machine_speed(stored.speed);
 	setup->speed = speed != NULL ? speed->name : NULL;
+#endif
 	setup->countdown_s = stored.countdown_s;
 	setup->no_keyboard = keyboard != NULL && !keyboard();
 	if (address != NULL) {
@@ -211,11 +213,19 @@ static bool save_selection(const MachineSpeed* speed, bool fpu,
 						   const char* image) {
 	bool saved = true;
 	ConsoleSettings chosen = console_settings();
+#ifdef I386_TIMING
 	if (chosen.fpu != fpu || strcmp(chosen.speed, speed->name) != 0) {
 		chosen.fpu = fpu;
 		(void)snprintf(chosen.speed, sizeof(chosen.speed), "%s", speed->name);
 		saved = put_settings(&chosen) == ESP_OK;
 	}
+#else
+	(void)speed;
+	if (chosen.fpu != fpu) {
+		chosen.fpu = fpu;
+		saved = put_settings(&chosen) == ESP_OK;
+	}
+#endif
 	if (!disk_fixed && strcmp(preboot->setup.active, image) != 0) {
 		saved = storage_choose(image) == 0 && saved;
 	}

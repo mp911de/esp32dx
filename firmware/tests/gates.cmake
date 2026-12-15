@@ -117,5 +117,9 @@ foreach(script IN LISTS scripts)
       SKIP_RETURN_CODE 77 TIMEOUT 400 ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
   endforeach()
 endforeach()
+add_test(NAME device.probes COMMAND ${RUN} run device.probes ${GATE_SECONDS} --
+  "${Python3_EXECUTABLE}" -I "${FIRMWARE}/native/device-suite.py" table --build "${CMAKE_BINARY_DIR}")
+set_tests_properties(device.probes PROPERTIES LABELS device TIMEOUT 400 ENVIRONMENT PYTHONDONTWRITEBYTECODE=1
+  FIXTURES_REQUIRED "gates;build.native;alleycat;bad-states;baseline;dos;sokoban;windows;winnet")
 set_tests_properties(display PROPERTIES FIXTURES_REQUIRED "gates;build.native;windows;alleycat;dos")
 set_tests_properties(xwing PROPERTIES LABELS xwing TIMEOUT 3700)

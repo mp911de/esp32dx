@@ -23,8 +23,8 @@ This folder is the maintained source for verifying what a user of the emulator s
 
 - A recipe is proven when `drive.sh` prints `verify-NAME passed` and every assertion listed in the recipe holds.
 - Text proof is a line in a `*.ppm.txt` file or in `guest.log`. For a `drive.sh mac` run it is a line in a file the recipe saved from the Service interface.
-- Graphics proof is a frame that matches its pinned hash. The recipes give the `shasum` command.
-- Sound proof is the `Speaker:` line and the recorded WAV.
+- Graphics proof is a frame that shows what the recipe claims. Recipes that still give a `shasum` command wait for their conversion.
+- Sound proof is the `Speaker:` line and what the recorded WAV contains.
 - Record the run name and the `Proof:` path with every result.
 - Report a recipe that cannot run with the command tried and the precondition that was not met. A missing file in `software/` is such a precondition.
 - Do not report a skipped recipe as verified through a different one.

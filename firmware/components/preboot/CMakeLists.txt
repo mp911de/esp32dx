@@ -1,2 +1,5 @@
 idf_component_register(SRCS "preboot.c" "splash.c" INCLUDE_DIRS "." PRIV_REQUIRES vgafont)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror -pedantic)
+if(CONFIG_ESP386_SPEED_SELECTION)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE I386_TIMING)
+endif()

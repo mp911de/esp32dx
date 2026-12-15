@@ -24,6 +24,9 @@ typedef struct {
 	uint64_t step_end;
 	uint64_t event_clock;
 	uint64_t time_base_ns;
+	uint64_t wall_us;
+	uint64_t nominal_hz;
+	bool halted;
 } MachineCpu;
 
 typedef struct {

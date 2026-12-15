@@ -56,4 +56,4 @@ sed -n '/^RUN completed/,$p' "$GAME/play.log"
 grep -q '^RUN completed:  (180.0' "$GAME/play.log"
 grep -q '^Frame: BIOS_mode=0d colours=15 ' "$GAME/play.log"
 grep -Eq '^Speaker: active_samples=[1-9][0-9]* divisor_changes=[1-9][0-9]* ' "$GAME/play.log"
-(cd "$GAME" && shasum -a 256 -c "$ROOT/native/maniac.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/maniac.claims" "$GAME" "$BUILD/read-text"

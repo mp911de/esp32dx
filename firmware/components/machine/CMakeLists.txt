@@ -17,6 +17,9 @@ idf_component_register(SRCS machine.c audio.c cpu-clock.c core-guard.c drives.c 
         INCLUDE_DIRS "." PRIV_INCLUDE_DIRS "${tiny386}" REQUIRES network framebuffer
         PRIV_REQUIRES media ${platform_requires} storage vgafont)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC MACHINE_SLICE_US=512 TINY386_MIXER_FRAMES=${mixer_frames})
+if(CONFIG_ESP386_SPEED_SELECTION)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC I386_TIMING)
+endif()
 include(tiny386.cmake)
 
 if(IDF_TARGET STREQUAL "linux")

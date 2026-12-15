@@ -103,6 +103,20 @@ for kind in sb sb8000 sb22000 adlib; do
   done
 done
 python3 -I "$ROOT/native/sound-pcm.py" "${ramps[@]}"
+for kind in speaker sb adlib; do
+  live=()
+  for load in halted busy; do
+    install -m 644 "$BUILD/signal-$kind-$load.img" "$OUTPUT/"
+    for speed in 3500000 58000000 76000000; do
+      name="$OUTPUT/live-$kind-$load-$speed"
+      "$BUILD/sound-live" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$OUTPUT/signal-$kind-$load.img" \
+        "$name.wav" "$speed" 200 10 > "$name.log" 2>&1
+      live+=("$name.wav")
+    done
+  done
+  python3 -I "$ROOT/native/sound-signal.py" "$kind" "${live[@]}"
+  python3 -I "$ROOT/native/sound-signal.py" --self-test "$kind" "${live[0]}"
+done
 install -m 644 "$BUILD/sound-e2.img" "$BUILD/machine/probe-shutdown.img" "$OUTPUT/"
 "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" --floppy "$OUTPUT/sound-e2.img" \
   --boot floppy --expect 'E2 DOWN 7E BA 00' --timeout 15 --screenshot "$OUTPUT/e2.ppm" > "$OUTPUT/e2.log" 2>&1

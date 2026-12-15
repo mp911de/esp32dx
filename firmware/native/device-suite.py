@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import argparse
 import base64
-import hashlib
 import importlib.util
 import json
 import math
@@ -21,7 +20,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 FIRMWARE = HERE.parent
 DATA = HERE / "device-conditions.json"
-TIES = HERE / "device-probes.sha256"
 SMALLEST_PICTURE = (640, 400)
 SAMPLE_PAUSE = 0.25
 KEY_RENEW_SECONDS = 5
@@ -619,7 +617,7 @@ def frame_observation(conditions, path, names):
     return observed, sizes
 
 
-def table(arguments, by_frame=None):
+def table(arguments):
     data = load_data()
     conditions = Conditions(data)
     build = arguments.build
@@ -636,7 +634,6 @@ def table(arguments, by_frame=None):
         if frame in missing:
             continue
         observed, sizes = frame_observation(conditions, build / frame, conditions.all)
-        start = len(findings)
         matched = []
         for name in conditions.all:
             size = tuple(conditions.all[name].get("picture", ()))
@@ -650,8 +647,6 @@ def table(arguments, by_frame=None):
         for name in matched:
             if name not in owners:
                 findings.append(f"FAIL condition {name} wrongly matches {frame} of {', '.join(owners) or 'no condition'}")
-        if by_frame is not None:
-            by_frame[frame] = findings[start:]
         rows.append(f"{frame:40} {', '.join(owners) or '-':30} matched: {', '.join(matched) or '-'}")
     return rows, findings, missing
 
@@ -667,77 +662,6 @@ def frame_size(rows, size):
     if any(row.strip(b"\0") for row in outside_rows):
         return False
     return not any(row[:left * 3].strip(b"\0") or row[(left + size[0]) * 3:].strip(b"\0") for row in rows[top:top + size[1]])
-
-
-def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def pins(data):
-    current = {}
-    for folder, pin_file in data["pins"]:
-        for line in (FIRMWARE / pin_file).read_text().splitlines():
-            digest, name = line.split(maxsplit=1)
-            current[f"{folder}/{name.lstrip('*')}"] = digest
-    return current
-
-
-def ties():
-    recorded = {}
-    for line in TIES.read_text().splitlines():
-        digest, name = line.split(maxsplit=1)
-        recorded[name] = digest
-    return recorded
-
-
-def check(arguments):
-    data = load_data()
-    current = pins(data)
-    recorded = ties()
-    users = {}
-    for name, condition in data["conditions"].items():
-        for frame in condition.get("frames", []):
-            users.setdefault(frame, []).append(name)
-    findings = []
-    if recorded.get("device-conditions.json") != sha256(DATA):
-        findings.append("FAIL device-conditions.json changed since its table was proven: run device-suite.py record")
-    frames = set(users) | set(data.get("other_frames", []))
-    by_frame = None
-    for frame in sorted(frames):
-        if frame not in recorded:
-            findings.append(f"FAIL {frame} has no proven hash in device-probes.sha256: run device-suite.py record")
-        elif frame in current and current[frame] != recorded[frame]:
-            path = arguments.build / frame
-            names = ", ".join(users.get(frame, ["(no condition, other frame)"]))
-            if path.exists() and sha256(path) == current[frame]:
-                if by_frame is None:
-                    by_frame = {}
-                    table(arguments, by_frame)
-                hits = by_frame.get(frame, [])
-                findings += hits or [f"FAIL pin of {frame} changed and {names} still hold on it: run device-suite.py record"]
-            else:
-                findings.append(f"FAIL pin of {frame} changed, the probe set of {names} is unproven on it: run its Gate, then device-suite.py record")
-    for finding in findings:
-        print(finding)
-    verified = sum(frame in current and current[frame] == recorded.get(frame) for frame in frames)
-    print(f"device probes: {verified} of {len(frames)} frames tied to their pins, {len(findings)} findings")
-    return 1 if findings else 0
-
-
-def record(arguments):
-    rows, findings, missing = table(arguments)
-    print("\n".join(rows))
-    data = load_data()
-    current = pins(data)
-    stale = [frame for frame in current if frame in {line.split()[0] for line in rows} and sha256(arguments.build / frame) != current[frame]]
-    for problem in [f"FAIL frame {frame} is missing: run its Gate" for frame in missing] + findings + [f"FAIL frame {frame} differs from its pin" for frame in stale]:
-        print(problem)
-    if missing or findings or stale:
-        return 1
-    frames = sorted({frame for condition in data["conditions"].values() for frame in condition.get("frames", [])} | set(data.get("other_frames", [])))
-    TIES.write_text("".join(f"{sha256(arguments.build / frame)}  {frame}\n" for frame in frames) + f"{sha256(DATA)}  device-conditions.json\n")
-    print(f"Table: {len(rows)} frames x {len(data['conditions'])} conditions, no wrong match. Recorded {TIES}")
-    return 0
 
 
 def show_table(arguments):
@@ -912,7 +836,7 @@ def main():
     runner.add_argument("--output", type=Path, required=True)
     runner.add_argument("--proof", type=Path)
     runner.add_argument("--deadline-factor", type=float)
-    for name in ("table", "record", "check", "sheet", "propose"):
+    for name in ("table", "sheet", "propose"):
         command = commands.add_parser(name)
         command.add_argument("--build", type=Path, default=FIRMWARE / "build" / "native")
         if name == "sheet":
@@ -934,7 +858,7 @@ def main():
     controls.add_argument("name")
     controls.add_argument("field", choices=("environment", "expect"))
     arguments = parser.parse_args()
-    handlers = {"run": run, "table": show_table, "record": record, "check": check, "sheet": sheet, "propose": propose, "control": control, "stress": stress, "captures": captures}
+    handlers = {"run": run, "table": show_table, "sheet": sheet, "propose": propose, "control": control, "stress": stress, "captures": captures}
     return handlers[arguments.command](arguments)
 
 

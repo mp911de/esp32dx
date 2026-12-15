@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-FIRMWARE = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).resolve().parents[2])
+FIRMWARE = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).parents[2]).resolve()
 FOREIGN = {"build", "managed_components", ".git"}
 MANIFEST = "cmake/dependencies.json"
 PIN = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9a-fA-F])")
@@ -19,6 +19,35 @@ PATCH_NAME = re.compile(r"(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.patch")
 GATE = re.compile(r"^Gate: (\S+)$", re.MULTILINE)
 FIXED_TIME = re.compile(r"--(?:at-ms|pause)\b")
 FIXED_TIME_BUDGET = 135
+HASH = re.compile(r"(?<!hashlib)\.sha256\b|\bshasum\b")
+STORED = {".ppm", ".wav"}
+SKILLS = "../.claude/skills"
+HASHED = {
+    "native/baseline.sha256",
+    "native/check-cpu.py",
+    "native/claude-frames.sha256",
+    "native/cpu.sha256",
+    "native/device-frames.sha256",
+    "native/exchange-check.py",
+    "native/exchange.sha256",
+    "native/monkey.sha256",
+    "native/panel-test/commands.sha256",
+    "native/preboot.sha256",
+    "tests/host/CMakeLists.txt",
+    "tools/check-bad-states.sh",
+    "tools/check-baseline.sh",
+    "tools/check-claude.sh",
+    "tools/check-display.sh",
+    "tools/check-display.sha256",
+    "tools/check-monkey.sh",
+    "tools/check-preboot.sh",
+    "tools/check-sound.sh",
+    "tools/check-sound.sha256",
+    "tools/check-xwing.sh",
+    "tools/check-xwing.sha256",
+    "tools/repin.py",
+    "verify-esp386dx/features/README.md",
+}
 PSRAM_ALLOCATOR = "components/runtime/psram.c"
 PSRAM_ITEMS = "components/runtime/psram.h"
 PSRAM_BUDGET = "main/memory-budget.c"
@@ -56,7 +85,7 @@ def gates():
             if AWK.search(line) and not FIELD_PRINT.search(line):
                 findings += fail("gates", script, number, "awk program beyond a field print like awk '{print $2}': move it into a .py file or a front end option")
             if PIN.search(line):
-                findings += fail("gates", script, number, f"hash literal: pin inputs in {MANIFEST}, expected frames in a .sha256 data file beside the recipe")
+                findings += fail("gates", script, number, f"hash literal: pin inputs in {MANIFEST}, and assert what the output shows instead of its hash")
             if URL.search(line):
                 findings += fail("gates", script, number, f"URL: downloads are declared in {MANIFEST} and fetched by a CMake target")
             if SOFTWARE.search(line):
@@ -76,7 +105,30 @@ def pins():
             continue
         for number, line in enumerate(lines(path), 1):
             if PIN.search(line) or URL.search(line) and re.search(r"\.(?:tar|gz|tgz|xz|bz2|zip|img|iso|exe|bin)\b|/(?:archive|releases|raw|tar\.gz)/", line):
-                findings += fail("pins", path, number, f"pin or download URL: it belongs in {MANIFEST}, expected frames in a .sha256 data file beside the recipe")
+                findings += fail("pins", path, number, f"pin or download URL: it belongs in {MANIFEST}")
+    return findings
+
+
+def hashes():
+    findings = 0
+    found = {path.relative_to(FIRMWARE).as_posix(): path for path in owned() if path.suffix == ".sha256"}
+    sources = [path for path in owned() if path.suffix in (".sh", ".py", ".cmake", ".json", ".txt") and path != Path(__file__).resolve()]
+    recipes = sorted((FIRMWARE / SKILLS).rglob("*.md"))
+    for path in sources + recipes:
+        if any(HASH.search(line) for line in lines(path)):
+            name = path.relative_to(FIRMWARE / SKILLS).as_posix() if path in recipes else path.relative_to(FIRMWARE).as_posix()
+            found[name] = path
+    for path in owned():
+        if path.suffix in STORED:
+            findings += 1
+            print(f"FAIL hashes   {path.relative_to(FIRMWARE)}  stored picture or recording: assert what the output shows, see docs/adr/0008-proofs-assert-claims-not-hashes.md")
+    for name in sorted(found.keys() - HASHED):
+        findings += 1
+        print(f"FAIL hashes   {name}  compares test output by hash: assert what the output shows, see docs/adr/0008-proofs-assert-claims-not-hashes.md")
+    for name in sorted(HASHED - found.keys()):
+        findings += 1
+        print(f"FAIL hashes   {name}  no longer uses a hash: remove it from HASHED")
+    print(f"hashes: {len(HASHED)} files left to convert")
     return findings
 
 
@@ -209,7 +261,7 @@ def baseline():
     return findings
 
 
-CHECKS = {"gates": gates, "pins": pins, "patches": patches, "psram": psram, "baseline": baseline}
+CHECKS = {"gates": gates, "pins": pins, "hashes": hashes, "patches": patches, "psram": psram, "baseline": baseline}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CHECKS:

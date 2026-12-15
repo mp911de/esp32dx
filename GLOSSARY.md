@@ -96,6 +96,10 @@ _Avoid_: Workers, subagents
 A focused check that must pass before work counts as done.
 _Avoid_: Test suite, verification script
 
+**Claim**:
+One sentence that says what a proof shows: what must be visible or audible.
+_Avoid_: Pin, expected hash, golden file
+
 **Device test**:
 Test code that runs on the Device, started by a temporary command on the Debug console. It exists only while its task is open.
 _Avoid_: Host test (that is a test compiled and run on the development machine), hardware test

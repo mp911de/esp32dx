@@ -11,17 +11,32 @@ static uint64_t read_clock(void* opaque) {
 	const Machine* machine = opaque;
 	const uint64_t clocks = cpu_clock(&machine->cpu);
 	const uint64_t hz = machine->cpu.hz;
+#ifdef I386_TIMING
 	return machine->cpu.time_base_ns + clocks / hz * 1000000000 +
 		   clocks % hz * 1000000000 / hz;
+#else
+	(void)clocks;
+	(void)hz;
+	return machine->cpu.time_base_ns +
+		   (machine_clock_us() - machine->cpu.wall_us) * 1000;
+#endif
 }
 
 static uint64_t deadline(const MachineCpu* cpu, uint64_t due) {
-	if (due <= cpu->time_base_ns) {
-		return 0;
+#ifdef I386_TIMING
+	const uint64_t base = cpu->time_base_ns;
+	const uint64_t clocks = 0;
+#else
+	const uint64_t base =
+		cpu->time_base_ns + (machine_clock_us() - cpu->wall_us) * 1000;
+	const uint64_t clocks = cpu_clock(cpu);
+#endif
+	if (due <= base) {
+		return clocks;
 	}
-	const uint64_t ns = due - cpu->time_base_ns;
+	const uint64_t ns = due - base;
 	const uint64_t hz = cpu->hz;
-	return ns / 1000000000 * hz +
+	return clocks + ns / 1000000000 * hz +
 		   (ns % 1000000000 * hz + 999999999) / 1000000000;
 }
 
@@ -46,6 +61,28 @@ static void timer_deadline_changed(void* opaque) {
 		}
 	}
 }
+
+static void set_slice_clocks(MachineCpu* cpu, uint64_t hz) {
+	cpu->hz = hz;
+	const uint64_t slice = hz * cpu->slice_us;
+	cpu->slice_clocks = slice / 1000000;
+	cpu->slice_remainder = slice % 1000000;
+}
+
+#ifndef I386_TIMING
+enum { SLOWEST_CPU_DIVISOR = 64 };
+
+static void follow_cpu_speed(MachineCpu* cpu, uint64_t clocks, uint64_t us) {
+	if (clocks == 0 || us == 0) {
+		return;
+	}
+	const uint64_t slowest = cpu->nominal_hz / SLOWEST_CPU_DIVISOR;
+	uint64_t hz = clocks * 1000000 / us;
+	hz = hz < cpu->hz * 2 ? hz : cpu->hz * 2;
+	hz = hz < cpu->nominal_hz ? hz : cpu->nominal_hz;
+	set_slice_clocks(cpu, hz > slowest ? hz : slowest);
+}
+#endif
 
 int machine_guest_us(uint64_t* us) {
 	if (active_cpu == NULL) {
@@ -75,6 +112,11 @@ void cpu_run_slice(void* argument) {
 		}
 		machine_reset(machine);
 	}
+#ifndef I386_TIMING
+	uint64_t ran_clocks = 0;
+	uint64_t ran_us = 0;
+	timer_deadline_changed(machine);
+#endif
 	if (machine->cpu.cycles >= machine->cpu.event_clock) {
 		timer_dispatch(&machine->cpu.timers);
 	}
@@ -97,6 +139,9 @@ void cpu_run_slice(void* argument) {
 		machine->cpu.step_clock = machine->cpu.cycles;
 		machine->cpu.timers.start = (uint32_t)*machine->cpu.timers.counter;
 		update_cpu_clock_limit(&machine->cpu);
+#ifndef I386_TIMING
+		const uint64_t began_us = machine_clock_us();
+#endif
 		cpui386_step(pc->cpu, (int)(end - machine->cpu.cycles));
 		machine->cpu.step_end = 0;
 		if (cpui386_shutdown(pc->cpu)) {
@@ -106,6 +151,13 @@ void cpu_run_slice(void* argument) {
 		const uint32_t done =
 			(uint32_t)*machine->cpu.timers.counter - machine->cpu.timers.start;
 		machine->cpu.cycles = done ? machine->cpu.cycles + done : end;
+		machine->cpu.halted = done == 0;
+#ifndef I386_TIMING
+		if (done != 0) {
+			ran_clocks += done;
+			ran_us += machine_clock_us() - began_us;
+		}
+#endif
 		machine->cpu.step_clock = machine->cpu.cycles;
 		machine->cpu.timers.start = (uint32_t)*machine->cpu.timers.counter;
 		if (machine->cpu.cycles >= machine->cpu.event_clock) {
@@ -114,12 +166,18 @@ void cpu_run_slice(void* argument) {
 		machine_draw(machine);
 	}
 	sb16_dma_sync(pc->sb16);
+#ifndef I386_TIMING
+	follow_cpu_speed(&machine->cpu, ran_clocks, ran_us);
+#endif
 }
 
-enum { MACHINE_LAG_US = 10000 };
+enum { MACHINE_LAG_US = 10000, HALT_WAIT_US = 1000 };
 
 void cpu_wait_for_slice(Machine* machine, uint64_t sliced) {
 	machine->cpu.slices++;
+	extern uint64_t profile_wait_us, profile_waits;
+	const uint64_t waited = machine_clock_us();
+#ifdef I386_TIMING
 	const uint64_t due_us =
 		machine->cpu.start_us + machine->cpu.slices * machine->cpu.slice_us;
 	if (sliced > due_us + MACHINE_LAG_US) {
@@ -127,15 +185,29 @@ void cpu_wait_for_slice(Machine* machine, uint64_t sliced) {
 	}
 	machine_clock_wait(machine->cpu.start_us +
 					   machine->cpu.slices * machine->cpu.slice_us);
+#else
+	(void)sliced;
+	const GuestTimer* next = machine->cpu.timers.head;
+	if (machine->cpu.halted &&
+		(next == NULL || next->due >= clock_now(&machine->cpu.timers) +
+										  HALT_WAIT_US * 1000ULL)) {
+		machine_clock_wait(machine_clock_us() + HALT_WAIT_US);
+	}
+#endif
+	const uint64_t done = machine_clock_us();
+	if (done - waited > 50) {
+		profile_waits++;
+	}
+	profile_wait_us += done - waited;
 }
 
 void cpu_clock_reset(Machine* machine, uint64_t hz) {
 	GuestClock* timers = &machine->cpu.timers;
 	machine->cpu.time_base_ns = clock_now(timers);
-	machine->cpu.hz = hz;
-	const uint64_t slice = machine->cpu.hz * machine->cpu.slice_us;
-	machine->cpu.slice_clocks = slice / 1000000;
-	machine->cpu.slice_remainder = slice % 1000000;
+	machine->cpu.wall_us = machine_clock_us();
+	machine->cpu.halted = false;
+	machine->cpu.nominal_hz = hz;
+	set_slice_clocks(&machine->cpu, hz);
 	machine->cpu.cycles = machine->cpu.step_clock = machine->cpu.step_end = 0;
 	machine->cpu.slice_end = machine->cpu.slice_end_fraction =
 		machine->cpu.slices = 0;

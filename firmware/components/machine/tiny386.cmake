@@ -1,6 +1,12 @@
 set(adapters malloc=machine_malloc calloc=machine_calloc realloc=machine_realloc
         free=machine_free strdup=machine_strdup exit=machine_core_exit abort=machine_core_abort
         __assert_func=machine_core_assert __assert_rtn=machine_core_assert_rtn)
+if(ESP386_FAST_PD)
+    list(APPEND TINY386_FEATURES FAST_PD)
+endif()
+if(NOT CONFIG_ESP386_SPEED_SELECTION)
+    list(REMOVE_ITEM TINY386_FEATURES I386_TIMING)
+endif()
 set_source_files_properties(${core_sources} PROPERTIES SKIP_LINTING ON
         COMPILE_DEFINITIONS "${TINY386_FEATURES};USE_FAST;${adapters}"
         COMPILE_OPTIONS "-w;-O2;-include;${CMAKE_CURRENT_LIST_DIR}/../storage/storage-io.h")

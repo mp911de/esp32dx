@@ -51,13 +51,13 @@ Preconditions:
 
   It prints `RUN completed`, a `Speaker:` line with `active_samples` and `divisor_changes` above zero and `mode=3`, and `verify-cat-play passed`.
 
-- **Frames match their pins.** Run:
+- **The frames show what they claim.** Run:
 
 ```
-(cd firmware/build/verify/cat-play && grep -E ' (title|started|right|left|jump)\.ppm$' ../../../native/alleycat.sha256 | shasum -a 256 -c)
+firmware/tools/check-alleycat.sh
 ```
 
-  It prints `OK` for all five frames.
+  It plays the same steps and prints one `PASS` line for each sentence in `firmware/native/alleycat.claims`.
 
 - **Graphics mode.** Run `grep '^Frame:' firmware/build/verify/cat-play/guest.log | tail -n 1`. It shows `BIOS_mode=04 colours=4`.
 - **Proof.** Open `firmware/build/proof/verify-cat-play.png`. It shows the title, the alley, the cat further right, the cat back on the left and the cat on the fence. The sound is in `firmware/build/verify/cat-play/play.wav`.
@@ -67,5 +67,5 @@ Preconditions:
 - `--boot disk` is needed, because the game floppy is in the drive at power on and is not bootable.
 - The game runs in a graphics mode. Use `--at-ms`, there is no text screen to trigger on.
 - A held key needs its own release step. `--key-events 106` presses and `--key-events -106` releases.
-- Whether the tune sounds right is for the owner's ears. The run proves that sound is produced, not that it is the right tune. The Gate `firmware/tools/check-alleycat.sh` plays the same steps and pins the whole WAV.
+- This run proves that sound is produced, not that it is the right tune. The Gate `firmware/tools/check-alleycat.sh` checks the first 20 notes of the title tune, its length and its gaps.
 - The WAV grows by about 10 MB for each minute of Guest time.

@@ -56,7 +56,14 @@ A result is proven by evidence that does not depend on its author.
 * Setup programs of the Guest software complete.
 * CHKDSK reports a clean disk after the Guest software has run.
 * A packet capture shows the ping and its reply.
-* Frames match the native reference for the same input script.
+* A picture shows, and a recording contains, what the proof claims.
+
+Claims::
+A proof starts with one sentence that says what must be visible or audible, taken from the requirement or the defect.
+The check asserts that sentence and nothing else.
+Measured values may miss by 5 percent, unless the claim gives its own limit.
+Images, recordings and other binary test output are never compared with a stored hash or a stored copy, see link:adr/0008-proofs-assert-claims-not-hashes.md[ADR 0008].
+A harmless change needs no edit to a check. When it does, the claim is too wide and is corrected.
 * The Device shows no panic and holds no core dump.
 
 == External components

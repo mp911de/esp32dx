@@ -71,10 +71,13 @@ typedef struct {
 	const char* speed;
 } Clock;
 
-static const Clock CLOCKS[] = {{"16 MHz", "16mhz"},
-							   {"33 MHz", "33mhz"},
-							   {"40 MHz", "40mhz"},
-							   {"Full speed", "default"}};
+static const Clock CLOCKS[] = {
+#ifdef I386_TIMING
+	{"16 MHz", "16mhz"},
+	{"33 MHz", "33mhz"},
+	{"40 MHz", "40mhz"},
+#endif
+	{"Full speed", "default"}};
 
 static const char* const PROCESSORS[] = {"386", "386 with 387"};
 
