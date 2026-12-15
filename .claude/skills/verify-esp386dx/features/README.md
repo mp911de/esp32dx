@@ -50,6 +50,7 @@ Keep implementation details out of the map.
 - [Guest network](./guest-network.md) covers the DHCP lease and the ping to 1.1.1.1 from Windows.
 - [Pre-boot screen](./pre-boot-screen.md) covers the countdown, the choice of Processor and Clock and the start of the Guest.
 - [Service interface](./service-interface.md) covers the status, the screen, keys, files and the Guest reset over HTTP.
+- [Device performance](./device-performance.md) covers TopBench from `perf.img` and the clock rate of the Guest, on the Mac process and on the Device.
 
 ## Not mapped yet
 

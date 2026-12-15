@@ -25,6 +25,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | The firmware and the native Mac build compile the same tiny386 sources and features. | One list, `firmware/cmake/tiny386.cmake` |
 | Every Python and shell file of ours is linted. | Host checks lint.ruff and lint.shellcheck, by glob |
 | A build installs nothing. | Presets check-deps and build-deps |
+| The firmware compiles with GCC, the ESP-IDF default. clang-tidy and clang-format stay as checks. See [ADR 0007](docs/adr/0007-firmware-compiles-with-gcc.md). | `firmware/CMakeLists.txt` stops the configure for any other compiler |
 | Settings live in the `sdkconfig` defaults files. The `sdkconfig` in a build folder is output, and `menuconfig` changes are lost. | `firmware/CMakeLists.txt` regenerates it from the defaults at every configure |
 | A Gate that captures frames leaves a proof sheet and prints its path. A result is reported with that path. | `firmware/tools/gate-proof.py`, called by each Gate |
 | A Gate asserts the output itself: text, pinned frames, pinned sound. "It started" or "the device opened" proves nothing. | Review |

@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 15 Dec 2026 00:40:00 +0100
+Subject: [PATCH] fast: repe cmps compares a page in one loop
+
+Root cause: the fast path ran REPE and REPNE CMPS one element at a
+time, with two segment checks, two TLB lookups and a flag update per
+element. During the MS-DOS HIMEM.SYS memory test it compared 7.86
+million elements at about 113 host cycles each.
+
+The fast path now compares up to a page and the segment room in one
+loop over host pointers, with one TLB lookup per side. Each element
+still costs 9 clocks plus its read clocks, the loop stops where the
+element loop stopped when the clocks run out, and the flags come from
+the last element compared. A page-crossing element, or a run that
+leaves the segment, goes on in the element loop.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -997,6 +997,42 @@
+ 	if (rep) {
+ 		steps = ins_steps - (cpu->repeating ? 0 : 5);
+ 		stop_cx = rep_stop(CX_, steps, 9);
++		uword mask = adsz16 ? 0xffff : (uword) -1;
++		while (CX_ != stop_cx) {
++			uword si = SI_, di = DI_;
++			uword ls = cpu->seg[ss].base + si, ld = cpu->seg[SEG_ES].base + di;
++			if (rep_straddles(ls, n) || rep_straddles(ld, n)) break;
++			uword cnt = CX_ - stop_cx, c1 = IN_PAGE(ls, n, dir), c2 = IN_PAGE(ld, n, dir);
++			if (c1 < cnt) cnt = c1;
++			if (c2 < cnt) cnt = c2;
++			if (rep_room(cpu, ss, 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 0, di, n, dir, mask) < cnt)
++				break;
++			u8 *s, *d;
++			FPTR(s, ss, si, n, 0);
++			FPTR(d, SEG_ES, di, n, 0);
++			uword done = 0;
++			bool stop = false;
++			while (done < cnt) {
++				if (done) { s += dir; d += dir; }
++				REP_DONE(9);
++				bool differ = n == 1 ? fm8(s) != fm8(d) : n == 2 ? fm16(s) != fm16(d) : fm32(s) != fm32(d);
++				done++;
++				if (differ == (rep == 1)) { stop = true; break; }
++				if (steps <= 0) break;
++			}
++			SET_SI(si + done * dir);
++			SET_DI(di + done * dir);
++			SET_CX(CX_ - done);
++			if (n == 1) { u8 a = raw_fm8(s), b = raw_fm8(d); FCMPb(a, b, limm, 0, limm, 0) }
++			else if (n == 2) { u16 a = raw_fm16(s), b = raw_fm16(d); FCMPw(a, b, limm, 0, limm, 0) }
++			else { u32 a = raw_fm32(s), b = raw_fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
++			if (stop) {
++				cpu->repeating = false;
++				NEXT;
++			}
++			if (steps <= 0 && CX_) goto repeat;
++			ins_steps = steps + (cpu->repeating ? 0 : 5);
++		}
+ 	}
+ 	do {
+ 		if (rep && CX_ == stop_cx) {

@@ -91,15 +91,16 @@ add_custom_target(flash-device
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         DEPENDS flash USES_TERMINAL VERBATIM)
 
-if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
-    message(FATAL_ERROR "The firmware builds with the clang toolchain. Configure with a preset of CMakePresets.json.")
+if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "The firmware builds with the GCC toolchain. Configure with a preset of CMakePresets.json.")
 endif()
-get_filename_component(compiler_directory "${CMAKE_C_COMPILER}" DIRECTORY)
-find_program(CLANG_TIDY_EXECUTABLE NAMES clang-tidy HINTS "${compiler_directory}" NO_DEFAULT_PATH)
+find_program(CLANG_TIDY_EXECUTABLE NAMES clang-tidy)
 if(NOT CLANG_TIDY_EXECUTABLE)
-    message(FATAL_ERROR "No clang-tidy beside ${CMAKE_C_COMPILER}. Install the esp-clang of the ESP-IDF tools.")
+    message(FATAL_ERROR "No clang-tidy on the ESP-IDF path. Install the esp-clang of the ESP-IDF tools.")
 endif()
-find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format HINTS "${compiler_directory}" NO_DEFAULT_PATH REQUIRED)
+get_filename_component(clang_directory "${CLANG_TIDY_EXECUTABLE}" DIRECTORY)
+find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format HINTS "${clang_directory}" NO_DEFAULT_PATH REQUIRED)
+find_program(CLANG_EXECUTABLE NAMES clang HINTS "${clang_directory}" NO_DEFAULT_PATH REQUIRED)
 add_custom_target(format-check
         COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file --dry-run --Werror ${ESP386_FORMAT_SOURCES}
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
@@ -121,16 +122,22 @@ function(wait_for_format_check directory)
 endfunction()
 wait_for_format_check("${CMAKE_SOURCE_DIR}")
 
-execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-resource-dir OUTPUT_VARIABLE resource_directory
+execute_process(COMMAND "${CLANG_EXECUTABLE}" -print-resource-dir OUTPUT_VARIABLE resource_directory
         OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+get_filename_component(gcc_root "${CMAKE_C_COMPILER}/../.." ABSOLUTE)
+set(tidy "${CMAKE_SOURCE_DIR}/cmake/clang-tidy.sh" "${CLANG_TIDY_EXECUTABLE}"
+        "--extra-arg=-resource-dir=${resource_directory}"
+        --extra-arg=-march=rv32i2p1_m2p0_a2p1_f2p2_c2p0_zicsr2p0_zifencei2p0_zcb1p0_zcmt1p0 --extra-arg=-mtune=generic
+        --extra-arg=-nostdlibinc "--extra-arg=-isystem${gcc_root}/picolibc/include"
+        "--extra-arg=-isystem${gcc_root}/riscv32-esp-elf/include" --extra-arg=-Qunused-arguments
+        --extra-arg=-Wno-unknown-warning-option)
 idf_build_get_property(components BUILD_COMPONENTS)
 foreach(component ${components})
     idf_component_get_property(dir ${component} COMPONENT_DIR)
     idf_component_get_property(lib ${component} COMPONENT_LIB)
     get_target_property(type ${lib} TYPE)
     if(dir MATCHES "^${CMAKE_SOURCE_DIR}/(main$|components/)" AND NOT type STREQUAL "INTERFACE_LIBRARY")
-        target_compile_options(${lib} PRIVATE -Wshadow "-resource-dir=${resource_directory}")
-        set_target_properties(${lib} PROPERTIES
-                C_CLANG_TIDY "${CLANG_TIDY_EXECUTABLE}" CXX_CLANG_TIDY "${CLANG_TIDY_EXECUTABLE}")
+        target_compile_options(${lib} PRIVATE -Wshadow)
+        set_target_properties(${lib} PROPERTIES C_CLANG_TIDY "${tidy}")
     endif()
 endforeach()

@@ -127,7 +127,7 @@ static void list_image(PrebootSetup* truth, const char* name, uint64_t bytes,
 	}
 	memmove(&truth->images[at + 1], &truth->images[at],
 			(size_t)(count - at) * sizeof(truth->images[0]));
-	(void)snprintf(truth->images[at].name, PREBOOT_NAME, "%s", name);
+	memcpy(truth->images[at].name, name, strlen(name) + 1);
 	truth->images[at].megabytes = (uint32_t)(bytes / (1024ULL * 1024ULL));
 	truth->images_count = count + 1;
 }
@@ -168,7 +168,7 @@ void guest_choose_image(const char* media_root, PrebootSetup* truth) {
 					   "hard disk.");
 	} else if (!present) {
 		(void)snprintf(truth->sentence, sizeof(truth->sentence),
-					   "Disk image %.24s is gone. The Guest starts without a "
+					   "Disk image %.22s is gone. The Guest starts without a "
 					   "hard disk.",
 					   truth->active);
 	}

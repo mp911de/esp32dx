@@ -30,7 +30,7 @@ static void publish_framebuffer(Machine* machine) {
 
 enum { FRAME_US = 1000000 / 50 };
 
-static bool draw(Machine* machine) {
+bool machine_draw(Machine* machine) {
 	const uint64_t drawing = machine_clock_us();
 	if (!machine->video.redraw_pending ||
 		drawing - machine->video.drawn_us < FRAME_US ||
@@ -48,14 +48,6 @@ static bool draw(Machine* machine) {
 	publish_framebuffer(machine);
 	return true;
 }
-
-bool machine_draw(Machine* machine) {
-	return !machine->video.offloaded && draw(machine);
-}
-
-void machine_draw_offload(Machine* machine) { machine->video.offloaded = true; }
-
-bool machine_draw_offloaded(Machine* machine) { return draw(machine); }
 
 bool machine_capture_text(Machine* machine, struct TextScreen* screen) {
 	if (!framebuffer_draw_begin(machine->video.framebuffer)) {

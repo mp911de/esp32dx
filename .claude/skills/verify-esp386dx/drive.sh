@@ -113,7 +113,7 @@ mac() {
   else
     mac_boot
   fi
-  MAC_BASE="$MAC_BASE" MAC_API="$ROOT/tools/api.sh" "$@" || rc=$?
+  MAC_BASE="$MAC_BASE" MAC_API="$ROOT/edx" "$@" || rc=$?
   trap - EXIT
   mac_stop || rc=1
   echo "Run: $RUNS/$name"

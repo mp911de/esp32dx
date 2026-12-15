@@ -31,7 +31,6 @@ typedef struct {
 	int height;
 	bool redraw_pending;
 	uint64_t drawn_us;
-	bool offloaded;
 	Framebuffer own_framebuffer;
 	Framebuffer* framebuffer;
 } MachineVideo;

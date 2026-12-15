@@ -196,7 +196,10 @@ void preboot_update(Preboot* screen, const PrebootSetup* setup) {
 	screen->setup = *setup;
 	if (image_index(screen, wanted) < 0) {
 		char gone[PREBOOT_LINE] = "Disk image ";
-		strncat(gone, wanted, 24);
+		const size_t used = strlen(gone);
+		const size_t length = strnlen(wanted, 24);
+		memcpy(gone + used, wanted, length);
+		gone[used + length] = '\0';
 		strncat(gone, " is gone.", sizeof(gone) - strlen(gone) - 1);
 		preboot_say(screen, gone);
 	}

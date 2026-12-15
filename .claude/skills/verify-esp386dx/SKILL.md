@@ -1,6 +1,6 @@
 ---
 name: verify-esp386dx
-description: Drive the esp386dx 80386 PC emulator on the Mac and prove what the Guest does with frames, screen text and sound. Use when a change to the emulator core, its patches, the BIOS build, the native front end, the Pre-boot screen or the Service interface needs proof, or when a result has to be shown with a proof sheet. Covers the headless front end and the Mac process, not the firmware on the Device.
+description: Drive the esp386dx 80386 PC emulator on the Mac and prove what the Guest does with frames, screen text and sound. Use when a change to the emulator core, its patches, the BIOS build, the native front end, the Pre-boot screen or the Service interface needs proof, or when a result has to be shown with a proof sheet. Covers the headless front end and the Mac process. On the Device it covers only the clock rate during TopBench.
 ---
 
 # Verify esp386dx
@@ -15,7 +15,7 @@ All commands below run from the repository root.
 
 ## What this does not cover
 
-- The firmware on the Device. `firmware/tools/check-build.sh` proves only that it compiles.
+- The firmware on the Device, except its clock rate. `firmware/tools/check-build.sh` proves only that it compiles. `firmware/tools/check-perf.sh --speed 16mhz HOST:PORT` measures the clock rate on the Device, see [features/device-performance.md](features/device-performance.md).
 - The window front end `firmware/build/native/esp386dx-window`. It opens a window and a sound device for the owner. Do not start it unless the owner asks.
 - The pages of the Virtual console in a browser. The Gates drive them with Chrome.
 
@@ -130,7 +130,7 @@ COMMAND is most often `bash -c '...'` that begins with `. "$MAC_API"`. That give
 
 | Path | Gives or does |
 |---|---|
-| `GET status` | The state of the Guest as JSON: `state` is `preboot` or `running`, with `speed`, `fpu` and `counting`. |
+| `GET status` | The state of the Guest as JSON: `state` is `preboot` or `running`, with `speed`, `fpu`, `counting` and `clock`, the Guest clocks since the Guest started. |
 | `GET screen.txt`, `GET screen.jpg` | The Guest's screen as text and as a picture. |
 | `POST input/keys?codes=...`, `POST input/mouse?dx=..&dy=..&buttons=..` | Keys and mouse for the Guest. |
 | `GET files?path=/`, `GET` and `PUT files/content?path=/NAME` | The files on the storage. |
@@ -181,7 +181,3 @@ It deletes the `guest.img` copies under `firmware/build/verify` and nothing else
 `cmake -P firmware/tools/clean.cmake` deletes all of `firmware/build`, the evidence included. It is not a cleanup step.
 
 The owner's media in `software/` and every image made from them are proprietary. They stay under `firmware/build`, which git ignores. Never upload them or paste their contents into a request to an outside service.
-
-## Helpers
-
-`drive.sh` has four commands: `doctor`, `run`, `mac` and `clean`, shown above. `api.sh` holds the functions for a `drive.sh mac` COMMAND. `firmware/tools/gate-proof.py` makes the proof sheet, and `drive.sh run` calls it. `firmware/tools/mac-process.sh` starts and stops the Mac process, and `drive.sh mac` calls it.

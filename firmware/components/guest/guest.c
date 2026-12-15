@@ -26,7 +26,6 @@ enum {
 	KEY_GAP_US = 10000,
 	LOAD_REPORT_US = 10000000,
 	STOPPED_POLL_MS = 20,
-	DRAW_POLL_MS = 5,
 	KEYS = 256,
 };
 
@@ -79,16 +78,6 @@ static void draw(void) {
 	machine_draw(guest.machine);
 	if (guest_serve_text_request(guest.machine, &guest.text_request)) {
 		xSemaphoreGive(guest.text_done);
-	}
-}
-
-static void draw_task(void* unused) {
-	(void)unused;
-	for (;;) {
-		if (!boot_visible()) {
-			(void)machine_draw_offloaded(guest.machine);
-		}
-		vTaskDelay(pdMS_TO_TICKS(DRAW_POLL_MS));
 	}
 }
 

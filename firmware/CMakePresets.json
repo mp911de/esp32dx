@@ -50,7 +50,7 @@
     "IDF_COMPONENT_MANAGER": "0"
    },
    "cacheVariables": {
-    "IDF_TOOLCHAIN": "clang",
+    "IDF_TOOLCHAIN": "gcc",
     "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
     "SDKCONFIG": "${sourceDir}/build/${presetName}/sdkconfig"
    }
