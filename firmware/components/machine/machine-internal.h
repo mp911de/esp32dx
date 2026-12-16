@@ -65,10 +65,10 @@ struct Machine {
 	MachineBoot boot;
 	MemoryWaits waits;
 	int boot_order;
+	bool floppy_inserted;
 	bool hold_reset;
 	MachineState state;
 	MachineStop stop;
-	MachineLoad load;
 	MachineCpu cpu;
 	MachineVideo video;
 	MachineAudio audio;

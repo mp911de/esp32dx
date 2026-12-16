@@ -45,7 +45,6 @@ bool machine_draw(Machine* machine) {
 	machine->video.drawn_us = drawing;
 	PC* pc = machine->pc;
 	vga_refresh(pc->vga, pc->redraw, pc->redraw_data, pc->full_update != 0);
-	machine->load.draw_us += machine_clock_us() - drawing;
 	if (pc->full_update == 2) {
 		pc->full_update = 0;
 	}

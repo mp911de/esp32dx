@@ -28,6 +28,7 @@
 
 #if CONFIG_ESP_HOSTED
 #include "bluetooth.h"
+#include "trace.h"
 #endif
 
 enum { PORT = 80, USER_LED_PIN = GPIO_NUM_2, USER_LED_LIT_LEVEL = 0 };
@@ -36,11 +37,6 @@ extern const uint8_t _binary_bios_bin_start[];
 extern const uint8_t _binary_bios_bin_end[];
 extern const uint8_t _binary_vgabios_bin_start[];
 extern const uint8_t _binary_vgabios_bin_end[];
-
-_Static_assert((int)LEVELS_BRIGHTNESS_START == (int)DISPLAY_LEVEL_START,
-			   "brightness starts at the level of the display");
-_Static_assert((int)LEVELS_VOLUME_START == (int)SOUND_LEVEL_START,
-			   "volume starts at the level of the codec");
 
 static _Atomic(const ServiceSystem*) running;
 static portMUX_TYPE levels_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -126,6 +122,7 @@ static void media(InputMediaKey pressed) {
 static void usb_started(esp_err_t result) { report("USB input", result); }
 
 void app_main(void) {
+	trace_start();
 	memory_budget_apply();
 	const ConsoleConfig console = {
 		.version = esp_app_get_description()->version,
@@ -139,6 +136,8 @@ void app_main(void) {
 	report("Debug console", console_usb_start());
 	service_console_printf("ESP386DX %s (%s).",
 						   esp_app_get_description()->version, ESP386_VARIANT);
+	const esp_err_t sound_result = sound_port_start();
+	report("Sound", sound_result);
 	const ConsoleSettings settings = console_settings();
 	input_key_state_init();
 	Framebuffer* framebuffer = app_framebuffer_create();
@@ -156,8 +155,6 @@ void app_main(void) {
 	service_console_printf("%s", storage_status());
 	Bridge* network = NULL;
 	report("Ethernet", ethernet_device_start(&network));
-	const esp_err_t sound_result = sound_port_start();
-	report("Sound", sound_result);
 #if CONFIG_ESP_HOSTED
 	report("Bluetooth input", bluetooth_start(sink));
 #endif

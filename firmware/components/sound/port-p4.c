@@ -1,6 +1,7 @@
 #include <stdatomic.h>
 
 #include "board-i2c.h"
+#include "config.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "es8311_codec.h"
@@ -60,7 +61,7 @@ static Sound sound;
 static SemaphoreHandle_t lock;
 static esp_codec_dev_handle_t codec;
 static i2s_chan_handle_t output;
-static atomic_uint volume = SOUND_LEVEL_START;
+static atomic_uint volume = START_VOLUME;
 static atomic_uint feedback_request;
 
 extern const uint8_t brightness_pcm[];
@@ -77,7 +78,7 @@ void sound_port_submit(const int16_t* stereo, size_t frames) {
 void sound_port_volume(unsigned level) { atomic_store(&volume, level); }
 
 static void update_volume(void) {
-	static unsigned applied = SOUND_LEVEL_START;
+	static unsigned applied = START_VOLUME;
 	const unsigned level = atomic_load(&volume);
 	if (level == applied) {
 		return;
@@ -317,9 +318,7 @@ static esp_err_t power_up(void) {
 				 read_bus(MACHINE_STATE), read_bus(ANALOG_POWER));
 		return ESP_ERR_TIMEOUT;
 	}
-	ESP_LOGI(tag, "ES8311 power-up finished after %d ms", waited);
-	const esp_err_t result =
-		set_register(DAC_VOLUME, sound_gain(SOUND_LEVEL_START));
+	const esp_err_t result = set_register(DAC_VOLUME, sound_gain(START_VOLUME));
 	start_finished = result == ESP_OK;
 	return result;
 }
@@ -353,11 +352,10 @@ static esp_err_t mute_before_clocks(void) {
 		return ESP_ERR_NO_MEM;
 	}
 	already_running = codec_is_running();
-	const bool muted = write_bus(DAC_MUTE, DAC_MUTE_ON) &&
-					   write_bus(DAC_VOLUME, sound_gain(0));
-	ESP_LOGI(tag, "Codec was %s, muted before the clock: %s",
-			 already_running ? "running" : "off", muted ? "yes" : "no");
-	return muted ? ESP_OK : ESP_FAIL;
+	return write_bus(DAC_MUTE, DAC_MUTE_ON) &&
+				   write_bus(DAC_VOLUME, sound_gain(0))
+			   ? ESP_OK
+			   : ESP_FAIL;
 }
 
 static esp_err_t start_codec(void) {
@@ -455,6 +453,6 @@ esp_err_t sound_port_start(void) {
 	ESP_LOGI(tag,
 			 "ES8311, headphones mono, %d Hz, %d frames, volume %d of %d, "
 			 "microphone off",
-			 SOUND_RATE, SOUND_BLOCK, SOUND_LEVEL_START, SOUND_LEVELS);
+			 SOUND_RATE, SOUND_BLOCK, START_VOLUME, SOUND_LEVELS);
 	return ESP_OK;
 }

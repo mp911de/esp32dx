@@ -31,9 +31,18 @@ int machine_disk(Machine* machine, const char* path) {
 	return aborted ? -1 : change.result;
 }
 
+static int set_floppy(Machine* machine, FILE* file, bool read_write) {
+	const int result =
+		emulink_set_floppy(machine->pc->emulink, 0, file, read_write);
+	if (result == 0) {
+		machine->floppy_inserted = file != NULL;
+	}
+	return result;
+}
+
 int machine_floppy(Machine* machine, const char* path, bool read_write) {
 	if (path == NULL) {
-		return emulink_set_floppy(machine->pc->emulink, 0, NULL, 0);
+		return set_floppy(machine, NULL, false);
 	}
 	FILE* file = fopen(path, read_write ? "r+b" : "rb");
 	return machine_floppy_opened(machine, file, read_write);
@@ -43,7 +52,7 @@ int machine_floppy_opened(Machine* machine, FILE* file, bool read_write) {
 	if (file == NULL) {
 		return -1;
 	}
-	return emulink_set_floppy(machine->pc->emulink, 0, file, read_write);
+	return set_floppy(machine, file, read_write);
 }
 
 bool machine_floppy_busy(Machine* machine) {

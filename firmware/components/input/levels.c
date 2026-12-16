@@ -1,7 +1,9 @@
 #include "levels.h"
 
-const Levels levels_start = {.brightness = LEVELS_BRIGHTNESS_START,
-							 .volume = LEVELS_VOLUME_START};
+#include "config.h"
+
+const Levels levels_start = {.brightness = START_BRIGHTNESS,
+							 .volume = START_VOLUME};
 
 static unsigned raise_level(unsigned level) {
 	return level < LEVELS_MAX ? level + 1 : LEVELS_MAX;

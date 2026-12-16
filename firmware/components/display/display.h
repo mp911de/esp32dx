@@ -30,7 +30,7 @@ typedef struct {
 
 typedef enum { DISPLAY_KEEP, DISPLAY_BLACK, DISPLAY_RENDER } DisplayStep;
 
-enum { DISPLAY_LEVELS = 16, DISPLAY_LEVEL_START = 11 };
+enum { DISPLAY_LEVELS = 16 };
 
 uint8_t display_backlight_duty(unsigned int level);
 uint16_t display_rgb565(uint32_t pixel);

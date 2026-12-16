@@ -53,7 +53,7 @@ target_include_directories(framebuffer PUBLIC ../components/framebuffer)
 target_compile_options(framebuffer PRIVATE -Wall -Wextra -Werror -pedantic)
 add_library(machine STATIC "${MACHINE}/guest-timer.c" "${MACHINE}/machine.c"
   "${MACHINE}/audio.c" "${MACHINE}/cpu-clock.c" "${MACHINE}/core-guard.c" "${MACHINE}/drives.c" "${MACHINE}/ne2000-port.c" "${MACHINE}/ps2.c" "${MACHINE}/video.c" "${MACHINE}/platform.c" "${MACHINE}/vga-text.c" "${MACHINE}/cp437.c" "${MACHINE}/allocation.c")
-target_include_directories(machine PUBLIC "${MACHINE}")
+target_include_directories(machine PUBLIC "${MACHINE}" ../components/trace)
 target_include_directories(machine SYSTEM PUBLIC "${TINY386}")
 target_link_libraries(machine PUBLIC framebuffer)
 target_compile_definitions(machine PRIVATE MACHINE_SLICE_US=1024 TINY386_MIXER_FRAMES=1024 I386_TIMING)
@@ -76,7 +76,7 @@ native_executable(check-screen "check-screen.c;text-match.c;../components/guest/
 target_include_directories(check-screen PRIVATE ../components/guest/include ../components/service/include picture-heap)
 add_library(input STATIC ../components/input/keyboard.c ../components/input/mouse.c ../components/input/media.c
   ../components/input/levels.c ../components/input/descriptor.c)
-target_include_directories(input PUBLIC ../components/input/include)
+target_include_directories(input PUBLIC ../components/input/include PRIVATE ../components/runtime)
 target_compile_options(input PRIVATE -Wall -Wextra -Werror -pedantic)
 target_link_libraries(esp386dx-native PRIVATE input)
 add_executable(input-test input-test.c)
@@ -106,7 +106,7 @@ native_executable(cpu-test-fast cpu-test.c tiny386_fast)
 add_library(display STATIC ../components/display/display.c ../components/display/level-bar.c
   ../components/display/panel-modes.c)
 target_link_libraries(display PUBLIC framebuffer)
-target_include_directories(display PUBLIC ../components/display)
+target_include_directories(display PUBLIC ../components/display ../components/runtime)
 target_compile_options(display PRIVATE -Wall -Wextra -Werror -pedantic)
 foreach(tool display-render display-test)
   add_executable(${tool} ${tool}.c)
@@ -205,6 +205,13 @@ add_custom_target(cdrom-media ALL DEPENDS "${CMAKE_BINARY_DIR}/cdrom/first.iso" 
 find_program(NASM_EXECUTABLE nasm REQUIRED)
 native_executable(display-modes display-modes.c tiny386_fast)
 native_executable(vga-boot vga-boot.c tiny386_fast)
+add_library(traced_pc OBJECT "${TINY386}/pc.c")
+target_include_directories(traced_pc PRIVATE ../components/machine)
+target_include_directories(traced_pc SYSTEM PRIVATE "${TINY386}")
+target_compile_definitions(traced_pc PRIVATE $<TARGET_PROPERTY:tiny386_devices,COMPILE_DEFINITIONS> cpui386_new=machine_cpu_new)
+target_compile_options(traced_pc PRIVATE $<TARGET_PROPERTY:tiny386_devices,COMPILE_OPTIONS>)
+native_executable(boot-marks "boot-marks.c;${MACHINE}/machine.c;${MACHINE}/marks.c;$<TARGET_OBJECTS:traced_pc>" tiny386_fast)
+target_compile_definitions(boot-marks PRIVATE TRACE_ENABLED I386_TIMING MACHINE_SLICE_US=1024 TINY386_MIXER_FRAMES=1024)
 add_executable(picture-test picture-test.c)
 target_link_libraries(picture-test PRIVATE framebuffer)
 target_compile_options(picture-test PRIVATE -Wall -Wextra -Werror -pedantic)
@@ -306,6 +313,11 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/windows/FLOPPY.COM"
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/diskview/WALK.COM"
   COMMAND "${NASM_EXECUTABLE}" -f bin -o "${CMAKE_BINARY_DIR}/diskview/WALK.COM" "${CMAKE_CURRENT_SOURCE_DIR}/diskview-walk.asm"
   DEPENDS diskview-walk.asm VERBATIM)
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/mark/MARK.COM"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/mark"
+  COMMAND "${NASM_EXECUTABLE}" -f bin -o "${CMAKE_BINARY_DIR}/mark/MARK.COM" "${CMAKE_CURRENT_SOURCE_DIR}/mark.asm"
+  DEPENDS mark.asm VERBATIM)
+add_custom_target(mark-media DEPENDS "${CMAKE_BINARY_DIR}/mark/MARK.COM")
 add_custom_target(diskview-media DEPENDS "${CMAKE_BINARY_DIR}/diskview/WALK.COM")
 add_custom_target(windows-probe-media
   COMMAND ${floppy_command} floppy_probe --output "${CMAKE_BINARY_DIR}/windows/probe-floppy.img"
@@ -360,7 +372,7 @@ native_executable(sound-machine "sound-machine.c;audio.c" tiny386_fast)
 target_link_libraries(sound-machine PRIVATE sound-clock)
 native_executable(sound-device "sound-machine.c;audio.c;${MACHINE}/machine.c;${MACHINE}/audio.c" tiny386_fast)
 target_link_libraries(sound-device PRIVATE sound-clock)
-target_compile_definitions(sound-device PRIVATE MACHINE_SLICE_US=64 TINY386_MIXER_FRAMES=64)
+target_compile_definitions(sound-device PRIVATE I386_TIMING MACHINE_SLICE_US=64 TINY386_MIXER_FRAMES=64)
 
 add_library(tiny386_live STATIC "${TINY386}/${TINY386_FAST_SOURCE}")
 target_include_directories(tiny386_live SYSTEM PUBLIC "${TINY386}")
@@ -370,7 +382,7 @@ target_compile_definitions(tiny386_live PRIVATE ${live_definitions} usleep=nativ
 target_compile_options(tiny386_live PRIVATE -fno-strict-aliasing -UNDEBUG)
 get_target_property(live_sources machine SOURCES)
 add_executable(sound-live sound-live.c audio.c audio-ports.c ${live_sources} $<TARGET_OBJECTS:tiny386_devices>)
-target_include_directories(sound-live PRIVATE "${MACHINE}")
+target_include_directories(sound-live PRIVATE "${MACHINE}" ../components/trace)
 target_compile_definitions(sound-live PRIVATE MACHINE_SLICE_US=512 TINY386_MIXER_FRAMES=64)
 target_compile_options(sound-live PRIVATE -Wall -Wextra -Werror -pedantic)
 target_link_libraries(sound-live PRIVATE tiny386_live framebuffer media storage network m)

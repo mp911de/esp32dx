@@ -7,6 +7,7 @@
 #include "board-i2c.h"
 #include "board-lt8912b.h"
 #include "board-panel.h"
+#include "config.h"
 #include "display.h"
 #include "driver/i2c_master.h"
 #include "driver/ppa.h"
@@ -74,7 +75,7 @@ static bool converting;
 static TaskHandle_t display_task;
 static _Atomic uint32_t dma_frames;
 static _Atomic uint32_t bar_request;
-static atomic_uint brightness = DISPLAY_LEVEL_START;
+static atomic_uint brightness = START_BRIGHTNESS;
 static atomic_uint volume;
 static DisplayVolume* _Atomic volume_changed;
 static LevelBar level_bar;
@@ -287,7 +288,7 @@ void display_port_volume(unsigned int level, bool muted,
 }
 
 static void update_backlight(void) {
-	static unsigned int applied = DISPLAY_LEVEL_START;
+	static unsigned int applied = START_BRIGHTNESS;
 	const unsigned int level = atomic_load(&brightness);
 	if (attached == NULL || level == applied) {
 		return;
@@ -744,7 +745,7 @@ static esp_err_t open_port(void) {
 		result = display_panel_on();
 		if (result == ESP_OK) {
 			result = display_panel_backlight(
-				display_backlight_duty(DISPLAY_LEVEL_START));
+				display_backlight_duty(START_BRIGHTNESS));
 		}
 		if (result != ESP_OK) {
 			return result;

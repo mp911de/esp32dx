@@ -6,3 +6,4 @@ for path in device headless; do
   install -m 644 "$BUILD/display-modes.img" "$BUILD/vga-boot.img"
   "$BUILD/vga-boot" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$BUILD/vga-boot.img" "$path"
 done
+"$BUILD/boot-marks" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$BUILD"

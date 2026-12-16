@@ -36,7 +36,7 @@ All sources feed the PS/2 bridge.
 * Keyboard and mouse input submitted through the Service interface.
 * Brightness, volume and mute keys of a keyboard act on the Device and never reach the Guest. Apple keyboards need Fn held.
 * Each keyboard is detected when it connects. An Apple ID with an Fn key in the descriptor gives Apple keys, other media keys in the descriptor come next, otherwise the keyboard only types.
-* Brightness has 16 levels and is never off. It acts on a panel only, HDMI has no control. Volume has 16 levels and 0 is mute. Unmute restores the volume. No level is stored.
+* Brightness has 16 levels and is never off. It acts on a panel only, HDMI has no control. Volume has 16 levels and 0 is mute. Unmute restores the volume. No level is stored. Debug and trace builds start at brightness 3 and volume 2, about 10%.
 * Each brightness key and each volume or mute key plays its own short feedback sound on the Device. It follows the volume and is not part of the remote desktop sound or of recordings.
 
 == Splash screen
@@ -64,7 +64,8 @@ All sources feed the PS/2 bridge.
 * It offers Processor, Clock and Active image.
 * The Processor is a 386, with or without a 387. A 486 is out of scope for now.
 * It is operated by keyboard only: Up and Down choose, Tab changes the list, Enter starts the Guest.
-* The last choice is preselected. A countdown of 5 seconds starts the Guest with it. A key press stops the countdown.
+* The last choice is preselected. A countdown of 1 second starts the Guest with it. A key press stops the countdown.
+* The Guest starts from the hard disk. A floppy in Drive A when the Guest starts comes first.
 * The firmware intercepts no key combination. Ctrl+Alt+Del belongs to the Guest.
 * The screen shows the address of the Service interface, the state of the SD card, the firmware version and the Guest memory.
 * The Virtual console can switch the Pre-boot screen off and set the countdown.
@@ -192,7 +193,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 |tiny386 ends the process on conditions the Guest can cause: seven `cpu_abort` sites in `i386.c`, among them an interrupt or IRET in Virtual-8086 mode it does not support, and a fault it cannot deliver. On the Device that is a firmware crash. Stage 3 has to turn an abort into a Guest reset or a clean stop.
 
 |BIOS images
-|Built from source: SeaBIOS 1.17.0 with the patch and configuration of tiny386. Two builds from scratch give identical files. Upstream tiny386 builds from a SeaBIOS state 24 commits after that release. Whether that difference matters is unverified.
+|Built from source: SeaBIOS 1.17.0 with the patch and configuration of tiny386, without the boot menu and its wait, plus one patch of ours that marks the start of the operating system. Two builds from scratch give identical files. Upstream tiny386 builds from a SeaBIOS state 24 commits after that release. Whether that difference matters is unverified.
 
 |Chip revision
 |ESP-IDF 6.1 builds for revisions below 3.0 or from 3.0 on, never both. The firmware targets below 3.0, which caps the CPU at 360 MHz. The first flash shows the real revision.

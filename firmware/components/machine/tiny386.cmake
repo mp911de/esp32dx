@@ -11,6 +11,9 @@ set_source_files_properties(${core_sources} PROPERTIES SKIP_LINTING ON
         COMPILE_DEFINITIONS "${TINY386_FEATURES};USE_FAST;${adapters}"
         COMPILE_OPTIONS "-w;-O2;-include;${CMAKE_CURRENT_LIST_DIR}/../storage/storage-io.h")
 set_property(SOURCE "${tiny386}/pc.c" APPEND PROPERTY COMPILE_DEFINITIONS pcspk_ioport_write=machine_speaker_write)
+if(CONFIG_ESP386_TRACE)
+    set_property(SOURCE "${tiny386}/pc.c" APPEND PROPERTY COMPILE_DEFINITIONS cpui386_new=machine_cpu_new)
+endif()
 set_property(SOURCE "${tiny386}/${TINY386_FAST_SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS ${TINY386_CORE_DEFINITIONS})
 
 if(IDF_TARGET STREQUAL "linux")

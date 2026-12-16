@@ -1,4 +1,5 @@
 #include "display.h"
+#include "config.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -129,7 +130,7 @@ static void level_bars(const LevelBar* bar, DisplaySize screen) {
 }
 
 static void levels(void) {
-	require(display_backlight_duty(DISPLAY_LEVEL_START) == 15,
+	require(display_backlight_duty(START_BRIGHTNESS) == 15,
 			"the backlight starts at duty 15");
 	require(display_backlight_duty(0) == 1 &&
 				display_backlight_duty(DISPLAY_LEVELS) == 31,

@@ -3,9 +3,16 @@
 
 #include "allocation.h"
 #include "machine-internal.h"
+#include "marks.h"
 #include "storage-io.h"
+#include "trace.h"
 
 enum { PIT_CONTROL = 3, PIT_POST_BEEP_CHANNEL2 = 0xB6 };
+enum {
+	CMOS_BOOT_ORDER = 0x3d,
+	BOOT_DISK_FIRST = 0x12,
+	BOOT_FLOPPY_FIRST = 0x21
+};
 #define MHZ(mhz, read, write) \
 	{#mhz "mhz", (mhz) * 1000000ULL, {read, write}, ((mhz) * 3 + 7) / 8 - 2}
 
@@ -70,6 +77,7 @@ static void construct(void* argument) {
 	}
 	machine->fill_cmos = config->hardware.fill_cmos;
 	machine->boot_order = config->boot_order;
+	machine->floppy_inserted = config->hardware.floppy != NULL;
 	machine->boot = config->boot;
 	if (machine->hold_reset) {
 		machine->state = MACHINE_RESET;
@@ -102,6 +110,7 @@ Machine* machine_new(const MachineConfig* config, MachineRedraw* redraw,
 	machine_allocations_commit();
 	video_init(machine, config, pixels);
 	audio_attach(machine);
+	marks_attach();
 	return machine;
 }
 
@@ -109,10 +118,8 @@ MachineState machine_step(Machine* machine) {
 	if (machine->state != MACHINE_RUNNING) {
 		return machine->state;
 	}
-	const uint64_t began = machine_clock_us();
 	const bool aborted = machine_guard(cpu_run_slice, machine);
 	const uint64_t sliced = machine_clock_us();
-	machine->load.slice_us += sliced - began;
 	if (aborted) {
 		CPUI386_State state;
 		cpui386_get_state(machine->pc->cpu, &state);
@@ -141,11 +148,7 @@ const MachineSpeed* machine_clock(const Machine* machine) {
 
 MemoryWaits machine_waits(const Machine* machine) { return machine->waits; }
 
-MachineLoad machine_load(const Machine* machine) {
-	MachineLoad load = machine->load;
-	load.clocks = machine->cpu.cycles;
-	return load;
-}
+uint64_t machine_clocks(const Machine* machine) { return machine->cpu.cycles; }
 
 int machine_boot(Machine* machine, MachineBoot boot) {
 	if (boot.disk != machine->boot.disk &&
@@ -163,9 +166,11 @@ int machine_boot(Machine* machine, MachineBoot boot) {
 	cpu_clock_reset(machine, boot.clock->clock_hz);
 	audio_reset(machine);
 	PC* pc = machine->pc;
-	if (machine->boot_order) {
-		cmos_set(pc->cmos, 0x3d, (uint8_t)machine->boot_order);
-	}
+	const int floppy_or_disk =
+		machine->floppy_inserted ? BOOT_FLOPPY_FIRST : BOOT_DISK_FIRST;
+	cmos_set(
+		pc->cmos, CMOS_BOOT_ORDER,
+		(uint8_t)(machine->boot_order ? machine->boot_order : floppy_or_disk));
 	i8254_ioport_write(pc->pit, PIT_CONTROL, PIT_POST_BEEP_CHANNEL2);
 	pc_boot(pc, machine->cpu.hz, machine->waits.read_wait,
 			machine->waits.write_wait, boot.fpu, machine->fill_cmos);
@@ -179,6 +184,7 @@ int machine_boot(Machine* machine, MachineBoot boot) {
 		machine->video.redraw_pending = true;
 	}
 	machine->state = MACHINE_RUNNING;
+	trace_send(TRACE_BIOS_START, 0);
 	return 0;
 }
 

@@ -73,14 +73,8 @@ typedef struct {
 	int stride;
 } MachinePicture;
 
-typedef struct {
-	uint64_t clocks;
-	uint64_t slice_us;
-	uint64_t draw_us;
-} MachineLoad;
-
 const MachineSpeed* machine_speed(const char* name);
-MachineLoad machine_load(const Machine* machine);
+uint64_t machine_clocks(const Machine* machine);
 Machine* machine_new(const MachineConfig* config, MachineRedraw* redraw,
 					 void* redraw_data, uint32_t* pixels);
 const MachineSpeed* machine_clock(const Machine* machine);

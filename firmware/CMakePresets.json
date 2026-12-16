@@ -96,6 +96,14 @@
     "p4pc+radio",
     "p4pc+debug"
    ]
+  },
+  {
+   "name": "p4pc+radio+trace",
+   "displayName": "ESP32-P4-PC with the radio module, timing events for the logic analyzer",
+   "inherits": "p4pc+radio",
+   "cacheVariables": {
+    "ESP386_TRACE_CONFIG": "sdkconfig.trace"
+   }
   }
  ],
  "buildPresets": [
@@ -200,6 +208,17 @@
   {
    "name": "p4pc+radio+debug-flash",
    "configurePreset": "p4pc+radio+debug",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "p4pc+radio+trace",
+   "configurePreset": "p4pc+radio+trace"
+  },
+  {
+   "name": "p4pc+radio+trace-flash",
+   "configurePreset": "p4pc+radio+trace",
    "targets": [
     "flash-device"
    ]
@@ -466,6 +485,32 @@
     {
      "type": "build",
      "name": "p4pc+radio+debug-flash"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio+trace",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio+trace"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio+trace"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio+trace-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio+trace"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio+trace-flash"
     }
    ]
   },

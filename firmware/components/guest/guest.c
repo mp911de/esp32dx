@@ -5,7 +5,6 @@
 #include "boot.h"
 #include "capture.h"
 #include "debug-console.h"
-#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/timers.h"
@@ -25,7 +24,6 @@
 enum {
 	EVENTS = 128,
 	KEY_GAP_US = 10000,
-	LOAD_REPORT_US = 1000000,
 	STOPPED_POLL_MS = 20,
 	KEYS = 256,
 };
@@ -179,30 +177,6 @@ static bool prepare(const GuestConfig* config) {
 	return true;
 }
 
-static void report_load(uint64_t* since_us, MachineLoad* since,
-						uint64_t* frontend_us) {
-	const uint64_t now_us = machine_clock_us();
-	if (now_us - *since_us < LOAD_REPORT_US) {
-		return;
-	}
-	const MachineLoad load = machine_load(guest.machine);
-	const uint64_t wall = now_us - *since_us;
-	const uint64_t clocks =
-		load.clocks >= since->clocks ? load.clocks - since->clocks : 0;
-	ESP_LOGI(
-		"guest",
-		"Load: %llu kHz achieved, CPU slices %llu%%, picture %llu%%, "
-		"front end %llu%% of %llu ms",
-		(unsigned long long)(clocks * 1000 / wall),
-		(unsigned long long)((load.slice_us - since->slice_us) * 100 / wall),
-		(unsigned long long)((load.draw_us - since->draw_us) * 100 / wall),
-		(unsigned long long)(*frontend_us * 100 / wall),
-		(unsigned long long)(wall / 1000));
-	*since_us = now_us;
-	*since = load;
-	*frontend_us = 0;
-}
-
 static void run(void* config) {
 	void (*before_boot)(void) = ((const GuestConfig*)config)->before_boot;
 	ready = prepare(config);
@@ -215,9 +189,6 @@ static void run(void* config) {
 	}
 	bool storage_lost = false;
 	uint64_t key_due_us = 0;
-	uint64_t load_since_us = machine_clock_us();
-	MachineLoad load_since = {0};
-	uint64_t frontend_us = 0;
 	boot_show(false);
 	for (;;) {
 		guest_media_poll();
@@ -254,20 +225,17 @@ static void run(void* config) {
 		}
 		const MachineState before = (MachineState)atomic_load(&guest.state);
 		const MachineState now = machine_step(guest.machine);
-		atomic_store(&guest.clocks, machine_load(guest.machine).clocks);
+		atomic_store(&guest.clocks, machine_clocks(guest.machine));
 		if (now == MACHINE_RESET) {
 			boot_show(true);
 			continue;
 		}
-		const uint64_t frontend = machine_clock_us();
 		draw();
 		atomic_store(&guest.state, now);
 		if (now == MACHINE_RUNNING) {
 			sound();
 		}
 		light();
-		frontend_us += machine_clock_us() - frontend;
-		report_load(&load_since_us, &load_since, &frontend_us);
 		const MachineStop* stop = machine_stop(guest.machine);
 		if (now != before && stop != NULL) {
 			service_console_printf(

@@ -25,7 +25,7 @@ void trace_send(TraceEvent event, unsigned value) {
 	if (event == TRACE_BIOS_START) {
 		count = 0;
 	} else if (event == TRACE_MARK && count < 4) {
-		at[count] = machine_load(machine).clocks;
+		at[count] = machine_clocks(machine);
 		marks[count++] = (int)value;
 	}
 }
@@ -54,9 +54,9 @@ static bool write_image(const char* path, long size, unsigned char mark) {
 }
 
 static bool boots(const char* what, int drive, int mark) {
-	const uint64_t begin = machine_load(machine).clocks;
+	const uint64_t begin = machine_clocks(machine);
 	const uint64_t second = machine_speed("default")->clock_hz;
-	while (count < 2 && machine_load(machine).clocks - begin < 60 * second) {
+	while (count < 2 && machine_clocks(machine) - begin < 60 * second) {
 		if (machine_step(machine) != MACHINE_RUNNING) {
 			break;
 		}

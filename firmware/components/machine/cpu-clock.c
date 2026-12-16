@@ -8,10 +8,8 @@ uint64_t cpu_clock(const MachineCpu* cpu) {
 }
 
 #ifndef I386_TIMING
-enum { CATCH_UP = 1 };
-
 static uint64_t lag_at(const MachineCpu* cpu, uint64_t now_us) {
-	const uint64_t caught_up = (now_us - cpu->lag_since_us) * CATCH_UP;
+	const uint64_t caught_up = now_us - cpu->lag_since_us;
 	return cpu->lag_us > caught_up ? cpu->lag_us - caught_up : 0;
 }
 

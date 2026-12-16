@@ -2,7 +2,7 @@
 
 #include "service.h"
 
-enum { CONSOLE_COUNTDOWN_S = 5, CONSOLE_COUNTDOWN_MAX_S = 60 };
+enum { CONSOLE_COUNTDOWN_S = 1, CONSOLE_COUNTDOWN_MAX_S = 60 };
 
 typedef struct {
 	char speed[8];
