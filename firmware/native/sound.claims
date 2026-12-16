@@ -1,0 +1,12 @@
+sb,adlib,stream-8,stream-16.wav is 44100 Hz stereo
+sb,adlib,stream-8,stream-16.wav plays the same on both sides
+adlib.wav plays for 1 s from its first sound with no gap over 1 ms
+adlib.wav does not clip
+
+events.txt reads "irq,558,8,0,0": the interrupt after an 8 bit request
+events.txt reads "irq,559,16,0,0": the interrupt after a 16 bit request
+unknown.txt reads "Unsupported sound dsp 0xff"
+unknown.txt reads "Unsupported sound port 0x22a"
+unknown.txt reads "Unsupported sound port 0x224"
+unknown.txt reads "Unsupported sound port 0x38a"
+unknown.txt reads "Unsupported sound port 0x38b"

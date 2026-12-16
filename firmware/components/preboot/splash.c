@@ -15,12 +15,12 @@ enum {
 	GLYPH_HEIGHT = 16,
 	BAR_X = WINDOW_X + 28,
 	BAR_Y = WINDOW_Y + 136,
-	BAR_WIDTH = 300,
 	BAR_HEIGHT = 22,
 	BLOCKS = 24,
 	BLOCK_WIDTH = 10,
 	BLOCK_HEIGHT = 16,
-	BLOCK_PITCH_TENTHS = 123,
+	BLOCK_PITCH = 12,
+	BAR_WIDTH = (BLOCKS * BLOCK_PITCH) + 4,
 	FIRST_YEAR = 2026,
 };
 
@@ -146,8 +146,8 @@ void splash_draw(unsigned years, uint32_t* pixels, size_t stride) {
 	const int blocks =
 		(int)(((years * BLOCKS) + (SPLASH_YEARS / 2)) / SPLASH_YEARS);
 	for (int block = 0; block < blocks; block++) {
-		fill(surface, BAR_X + 3 + (block * BLOCK_PITCH_TENTHS) / 10, BAR_Y + 3,
-			 BLOCK_WIDTH, BLOCK_HEIGHT, BLUE);
+		fill(surface, BAR_X + 3 + (block * BLOCK_PITCH), BAR_Y + 3, BLOCK_WIDTH,
+			 BLOCK_HEIGHT, BLUE);
 	}
 	const unsigned year = FIRST_YEAR - years;
 	const char digits[] = {

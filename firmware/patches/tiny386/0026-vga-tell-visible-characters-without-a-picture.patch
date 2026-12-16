@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0100
+Subject: [PATCH] vga: tell which characters are visible without a picture
+
+Root cause: a reader of the screen text had to own the picture, because
+only its pixels told whether a character is visible. While the display
+held the picture, a request for the text waited past its limit of one
+second. On an ESP32-P4, 35 of 80 requests failed.
+
+Move the rule for font, colours, ninth dot and underline of a character
+into text_cell. The text refresh draws with it, and vga_text_visible
+answers from video memory and registers with the same rule.
+
+Gate: check-machine.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -821,8 +821,76 @@
+         (shift_control << 5);
+     s->cr[VGA_CRTC_MAX_SCAN] &= ~0x9f; /* no double scan */
+     s->clear_due = true;
++}
++
++typedef struct {
++    const uint8_t *font;
++    uint32_t fg, bg;
++    bool dup9, underline;
++} TextCell;
++
++static bool text_nine_dots(const VGAState *s)
++{
++    return !s->force_8dm && !(s->sr[1] & 0x01);
+ }
+ 
++static TextCell text_cell(const VGAState *s, const uint32_t *palette,
++                          uint32_t ch_attr)
++{
++    const uint32_t ch = ch_attr & 0xff;
++    const uint32_t attr = ch_attr >> 8;
++    const bool blink = s->ar[0x10] & 0x08;
++    const uint32_t v = s->sr[0x3];
++    const uint32_t bank = attr & 8 ? ((v >> 5) & 1) | ((v >> 1) & 6)
++                                   : ((v >> 4) & 1) | ((v << 1) & 6);
++    TextCell cell = {
++        .font = s->vga_ram + bank * 8192 * 4 + 2 + 32 * 4 * ch,
++        .fg = palette[attr & 0x0f],
++        .bg = palette[blink ? (attr >> 4) & 7 : attr >> 4],
++        .dup9 = text_nine_dots(s) && ch >= 0xc0 && ch <= 0xdf &&
++                (s->ar[0x10] & 0x04),
++        .underline = (attr & 0x77) == 0x01,
++    };
++    if (blink && (attr & 0x80) && !s->blink_visible)
++        cell.fg = cell.bg;
++    return cell;
++}
++
++bool vga_text_shown(const VGAState *s)
++{
++    return (s->ar_index & 0x20) && !(s->gr[0x06] & 1);
++}
++
++void vga_text_palette(VGAState *s, uint32_t palette[16])
++{
++    update_palette16(s, palette);
++}
++
++bool vga_text_visible(const VGAState *s, const uint32_t palette[16],
++                      uint32_t address, int first, int last,
++                      int cursor_first, int cursor_last)
++{
++    const TextCell cell =
++        text_cell(s, palette, *(uint16_t *)(s->vga_ram + (address & 0x1fffe)));
++    if (cell.fg == cell.bg)
++        return false;
++    const bool nine = text_nine_dots(s);
++    const uint32_t full = nine ? 0x1ff : 0xff;
++    bool set = false, clear = false;
++    for (int line = first; line < last; line++) {
++        if (line >= cursor_first && line <= cursor_last)
++            continue;
++        uint32_t dots = cell.font[4 * line];
++        if (nine)
++            dots = dots << 1 | (cell.dup9 ? dots & 1 : 0);
++        if (cell.underline && line == (s->cr[0x14] & 0x1f))
++            dots = full;
++        set |= dots != 0;
++        clear |= dots != full;
++    }
++    return set && clear;
++}
++
+ /* the text refresh is just for debugging and initial boot message, so
+    it is very incomplete */
+ static void vga_text_refresh(VGAState *s,
+@@ -832,7 +900,7 @@
+     FBDevice *fb_dev = s->fb_dev;
+     int width, height, cwidth, cheight, cy, cx, x1, y1, width1, height1;
+     int cx_min, cx_max, dup9;
+-    uint32_t ch_attr, line_offset, start_addr, ch_addr, ch_addr1, ch, cattr;
++    uint32_t ch_attr, line_offset, start_addr, ch_addr, ch_addr1, cattr;
+     uint8_t *vga_ram, *dst;
+     const uint8_t *font_ptr;
+     uint32_t fgcol, bgcol, cursor_offset, cursor_start, cursor_end;
+@@ -880,11 +948,6 @@
+ 
+     vga_ram = s->vga_ram;
+ 
+-    const uint8_t *font_base[2];
+-    uint32_t v = s->sr[0x3];
+-    font_base[0] = vga_ram + (((v >> 4) & 1) | ((v << 1) & 6)) * 8192 * 4 + 2;
+-    font_base[1] = vga_ram + (((v >> 5) & 1) | ((v >> 1) & 6)) * 8192 * 4 + 2;
+-    
+     line_offset = s->cr[0x13];
+     line_offset <<= 3;
+ 
+@@ -892,7 +955,7 @@
+     
+     cheight = (s->cr[9] & 0x1f) + 1;
+     cwidth = 8;
+-    if (!s->force_8dm && !(s->sr[1] & 0x01))
++    if (text_nine_dots(s))
+         cwidth++;
+ 
+     width = (s->cr[0x01] + 1);
+@@ -1060,27 +1123,19 @@
+ #endif
+                 cx_min = cx_min > cx ? cx : cx_min;
+                 cx_max = cx_max < cx ? cx : cx_max;
+-                ch = ch_attr & 0xff;
+                 cattr = ch_attr >> 8;
+-
+-                font_ptr = font_base[(cattr >> 3) & 1] + 32 * 4 * ch;
++                const TextCell cell = text_cell(s, s->last_palette, ch_attr);
++                font_ptr = cell.font;
++                fgcol = cell.fg;
++                bgcol = cell.bg;
++                dup9 = cell.dup9;
+                 uint32_t textcol = s->last_palette[cattr & 0x0f];
+-                if (blink) {
+-                    bgcol = s->last_palette[(cattr >> 4) & 7];
+-                    fgcol = (cattr & 0x80) && !s->blink_visible ? bgcol : textcol;
+-                } else {
+-                    bgcol = s->last_palette[cattr >> 4];
+-                    fgcol = textcol;
+-                }
+-                dup9 = 0;
+-                if (cwidth == 9 && ch >= 0xc0 && ch <= 0xdf && (s->ar[0x10] & 0x04))
+-                    dup9 = 1;
+                 vga_draw_cell(dst, stride, font_ptr + 4 * first, last - first,
+                               fgcol, bgcol, cwidth, dup9, dw);
+                 /* the underline: a foreground of 1 on a background of 0,
+                    at the line CR14h says (beyond the cell in colour modes) */
+                 int ul = s->cr[0x14] & 0x1f;
+-                if ((cattr & 0x77) == 0x01 && ul >= first && ul < last)
++                if (cell.underline && ul >= first && ul < last)
+                     vga_draw_cell(dst + stride * (ul - first), stride,
+                                   cursor_glyph, 1, fgcol, bgcol, cwidth, 1, dw);
+                 /* cursor display */
+diff --git a/vga.h b/vga.h
+--- a/vga.h
++++ b/vga.h
+@@ -20,6 +20,11 @@
+    pixel by pixel like every other mode, 1 (which it starts as) the quick
+    way.  See vga_graphic_refresh(). */
+ extern int vga_planar_fast;
++bool vga_text_shown(const VGAState *s);
++void vga_text_palette(VGAState *s, uint32_t palette[16]);
++bool vga_text_visible(const VGAState *s, const uint32_t palette[16],
++                      uint32_t address, int first, int last,
++                      int cursor_first, int cursor_last);
+ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update);
+ 

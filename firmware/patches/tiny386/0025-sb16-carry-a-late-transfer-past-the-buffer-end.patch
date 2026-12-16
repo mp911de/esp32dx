@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 15 Dec 2026 20:31:00 +0100
+Subject: [PATCH] sb16: carry a late transfer past the end of the DMA buffer
+
+One sync requests every sample since the last one, but a transfer ends
+at the end of the DMA buffer. When a late sync spans that end, the rest
+of the request counts as missed and plays as silence.
+
+Run the channel again while the request shrinks and playback goes on.
+A masked channel or a finished single transfer ends the loop.
+
+On an ESP32-P4, 10 samples were missing where a 64 KB buffer started
+over. The stress test compares every sample of a 513 sample buffer
+with timers up to 500 us late.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -239,6 +239,10 @@
+     IsaDma *isa_dma = s->use_hdma ? s->isa_hdma : s->isa_dma;
+     s->dma_request = frames * (s->align + 1);
+     i8257_dma_hold_DREQ(isa_dma, dma);
++    for (int left = 0; s->dma_running && s->dma_request != left;) {
++        left = s->dma_request;
++        i8257_dma_run(isa_dma);
++    }
+     if (s->dma_request) {
+         render_pcm(s, s->next_frame);
+         s->pcm[0] = s->pcm[1] = 0;

@@ -1,0 +1,20 @@
+preboot,splash-0,splash-16,splash-33.ppm is 720x400
+preboot.ppm reads "Processor" in 20,60 110x20
+preboot.ppm reads "Clock" in 200,60 80x20
+preboot.ppm reads "Disk image" in 360,60 110x20
+preboot.ppm reads "33 MHz" in 210,110 110x20
+preboot.ppm reads "DISK01.IMG" in 380,110 110x20
+preboot.ppm reads "Starts in" in 560,14 130x20
+preboot.ppm reads "SD Card (32 GB): 500 MB free" in 360,350 280x34
+preboot.ppm reads "Guest RAM 16 MB" in 360,350 280x34
+preboot.ppm is 90% 00a8a8 in 26,96 146x15: the processor is selected and has the focus
+preboot.ppm is 87% a8a8a8 in 208,112 124x15: the clock is selected
+preboot.ppm is 88% a8a8a8 in 370,112 322x15: the Disk image is selected
+
+splash-0,splash-16,splash-33.ppm reads "Booting..." in 270,185 100x22
+splash-0.ppm reads "2026" in 490,240 60x22
+splash-16.ppm reads "2010" in 490,240 60x22
+splash-33.ppm reads "1993" in 490,240 60x22
+splash-0.ppm is at most 1% 0000a8 in 189,242 298x18: the bar is empty
+splash-16.ppm is 36% 0000a8 in 189,242 298x18: the bar is half full
+splash-33.ppm is 72% 0000a8 in 189,242 298x18: the bar is full
