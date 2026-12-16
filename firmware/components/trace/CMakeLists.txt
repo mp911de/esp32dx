@@ -1,0 +1,7 @@
+if(CONFIG_ESP386_TRACE)
+    set(sources "trace.c")
+endif()
+idf_component_register(SRCS ${sources} INCLUDE_DIRS "." PRIV_REQUIRES esp_driver_uart freertos hal)
+if(CONFIG_ESP386_TRACE)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC TRACE_ENABLED)
+endif()

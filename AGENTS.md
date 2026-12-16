@@ -7,6 +7,7 @@
 | [docs/definition-of-done.adoc](docs/definition-of-done.adoc) | Before you call work done. |
 | [docs/way-of-working.adoc](docs/way-of-working.adoc) | Before you plan or delegate. It names the roles and the stages. Before you change external code: it says how patches are kept. |
 | [docs/agents/team-brief.md](docs/agents/team-brief.md) | Before you write a brief for the Team, and when a brief names it. |
+| [docs/logicanalyzer.md](docs/logicanalyzer.md) | Before you diagnose or prove anything time-critical on the Device: clocks, gaps, clicks, latency, the order of events. It has the fixed wiring. |
 | [GLOSSARY.md](GLOSSARY.md) | When a term is unclear. |
 
 ## Rules and what enforces them

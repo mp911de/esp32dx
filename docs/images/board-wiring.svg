@@ -1,0 +1,305 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3612" height="3280" viewBox="0 0 1806 1640">
+<title>Connections of the Device, an Olimex ESP32-P4-PC, with every pin of EXT1, UEXT1 and the headphone jack</title>
+<style>
+text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font-weight:700}
+.t{font-size:14px;fill:#fff;text-anchor:middle}
+.tt{font-size:14px;fill:#2f3437;text-anchor:middle}
+.h{font-size:22px;fill:#2f3437}
+.sub{font-size:13px;fill:#7b878d}
+.l{fill:none;stroke:#9aa5ab;stroke-width:1.4}
+.wr,.wg,.ws,.wu,.wp{fill:none;stroke-width:3}
+.wr{stroke:#e5484d}.wg{stroke:#59636a}.ws{stroke:#a24bbf}.wu{stroke:#1fa598}.wp{stroke:#2f7fa8}
+.d{fill:#fff;stroke:#7d898f;stroke-width:1.2}
+.pad{fill:#e2b34a;stroke:#b98a25;stroke-width:.8}
+.pin{fill:#7a564a}.pwr{fill:#e5484d}.gnd{fill:#2f3437}.spi{fill:#d9780f}.sdio{fill:#a24bbf}.i2c{fill:#2196d9}.usb{fill:#2f6fd0}.uart{fill:#1fa598}.per{fill:#0b4a6b}.sys{fill:#7890a0}
+.to{fill:#fff;stroke:#2f3437;stroke-width:1.6}
+</style>
+<defs><linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f1f2f3"/><stop offset=".35" stop-color="#cdd1d4"/><stop offset=".6" stop-color="#e6e8ea"/><stop offset="1" stop-color="#b8bdc1"/></linearGradient></defs>
+<rect width="100%" height="100%" fill="#fff"/>
+<rect x="383.0" y="440.0" width="1080.0" height="720.0" rx="10" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1"/>
+<circle cx="431.0" cy="614.0" r="20" fill="#fff" stroke="#b98a25" stroke-width="3"/>
+<circle cx="1415.0" cy="698.0" r="20" fill="#fff" stroke="#b98a25" stroke-width="3"/>
+<circle cx="821.0" cy="998.0" r="20" fill="#fff" stroke="#b98a25" stroke-width="3"/>
+<rect x="363.8" y="476.0" width="194.4" height="84.0" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="572.6" y="461.6" width="244.8" height="109.2" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="836.6" y="470.0" width="268.8" height="45.6" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="836.6" y="566.0" width="268.8" height="45.6" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="1128.2" y="454.4" width="108.0" height="81.6" rx="4" fill="#f2f2f0" stroke="#c9cbcc" stroke-width="1"/>
+<rect x="365.0" y="680.0" width="164.4" height="180.0" rx="4" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<rect x="347.0" y="950.0" width="300.0" height="192.0" rx="4" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<rect x="1259.0" y="474.8" width="228.0" height="158.4" rx="4" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<rect x="1259.0" y="756.8" width="228.0" height="158.4" rx="4" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<rect x="1367.0" y="1022.0" width="108.0" height="120.0" rx="4" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<rect x="1141.4" y="986.0" width="175.2" height="174.0" rx="4" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<rect x="653.0" y="1056.8" width="150.0" height="103.2" rx="4" fill="#f2f2f0" stroke="#c9cbcc" stroke-width="1"/>
+<rect x="885.8" y="730.4" width="127.2" height="127.2" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="612.2" y="726.8" width="114.0" height="114.0" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="800.6" y="635.6" width="45.6" height="57.6" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="1154.6" y="704.0" width="48.0" height="126.0" rx="4" fill="#2b2d30" stroke="#4a4d52" stroke-width="1"/>
+<rect x="890.6" y="1016.0" width="40.8" height="48.0" rx="4" fill="#f2f2f0" stroke="#c9cbcc" stroke-width="1"/>
+<circle cx="911.0" cy="1040.0" r="11" fill="#8d9196"/>
+<text x="911.0" y="1004.0" font-size="13" fill="#fff" text-anchor="middle">RST1</text>
+<rect x="950.6" y="1016.0" width="40.8" height="48.0" rx="4" fill="#f2f2f0" stroke="#c9cbcc" stroke-width="1"/>
+<circle cx="971.0" cy="1040.0" r="11" fill="#8d9196"/>
+<text x="971.0" y="1004.0" font-size="13" fill="#fff" text-anchor="middle">BOOT1</text>
+<text x="949.4" y="798.8" font-size="14" fill="#9aa5ab" text-anchor="middle">ESP32-P4</text>
+<text x="668.6" y="789.2" font-size="12" fill="#9aa5ab" text-anchor="middle">LT8912</text>
+<text x="695.0" y="596.0" font-size="13" fill="#fff" text-anchor="middle">UEXT1</text>
+<text x="971.0" y="539.6" font-size="13" fill="#fff" text-anchor="middle">MIPI-DSI1</text>
+<text x="971.0" y="635.6" font-size="13" fill="#fff" text-anchor="middle">MIPI-CSI1</text>
+<text x="1182.2" y="560.0" font-size="13" fill="#fff" text-anchor="middle">BAT1</text>
+<text x="546.2" y="770.0" font-size="13" fill="#fff" text-anchor="middle" transform="rotate(90 546.2 770.0)">HDMI1</text>
+<text x="515.0" y="935.6" font-size="13" fill="#fff" text-anchor="middle">LAN1</text>
+<text x="731.0" y="1044.8" font-size="13" fill="#fff" text-anchor="middle">POE_PWR1</text>
+<text x="1055.0" y="1083.2" font-size="13" fill="#fff" text-anchor="middle">EXT1</text>
+<text x="1229.0" y="974.0" font-size="13" fill="#fff" text-anchor="middle">MICRO_SD1</text>
+<text x="1367.0" y="656.0" font-size="13" fill="#fff" text-anchor="middle">USB_HOST3-4</text>
+<text x="1367.0" y="935.6" font-size="13" fill="#fff" text-anchor="middle">USB_HOST1-2</text>
+<text x="1415.0" y="1008.8" font-size="13" fill="#fff" text-anchor="middle">USB-C</text>
+<g id="HEADSETS1-2"><title>HEADSETS1 pin 2: GND, SLOGIC GND</title><path class="wg" d="M446.0,476.0 V476.0 H161.0"/>
+<rect class="gnd" x="229.0" y="462.0" width="112" height="28" rx="5"/><text class="t" x="285.0" y="481.0">GND</text>
+<rect class="to" x="105.0" y="462.0" width="112" height="28" rx="5"/><text class="tt" x="161.0" y="481.0">SLOGIC GND</text>
+</g>
+<g id="HEADSETS1-3"><title>HEADSETS1 pin 3: RIGHT, SLOGIC D0/D1</title><path class="wp" d="M482.0,476.0 V510.2 H161.0"/>
+<rect class="per" x="229.0" y="496.2" width="112" height="28" rx="5"/><text class="t" x="285.0" y="515.2">RIGHT</text>
+<rect class="to" x="105.0" y="496.2" width="112" height="28" rx="5"/><text class="tt" x="161.0" y="515.2">SLOGIC D0/D1</text>
+</g>
+<g id="HEADSETS1-4"><title>HEADSETS1 pin 4: LEFT, SLOGIC D0/D1</title><path class="wp" d="M530.0,476.0 V544.4 H161.0"/>
+<rect class="per" x="229.0" y="530.4" width="112" height="28" rx="5"/><text class="t" x="285.0" y="549.4">LEFT</text>
+<rect class="to" x="105.0" y="530.4" width="112" height="28" rx="5"/><text class="tt" x="161.0" y="549.4">SLOGIC D0/D1</text>
+</g>
+<g id="HEADSETS1-1"><title>HEADSETS1 pin 1: MIC</title><path class="l" d="M546.8,560.0 V578.6 H285.0"/>
+<rect class="per" x="229.0" y="564.6" width="112" height="28" rx="5"/><text class="t" x="285.0" y="583.6">MIC</text>
+</g>
+<g id="UEXT1-10"><title>UEXT1 pin 10: GPIO5, SPI CS, RESET, RADIO 10</title><path class="ws" d="M756.0,495.2 V104.0 H170.8"/>
+<rect class="pin" x="486.8" y="90.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="109.0">GPIO5</text>
+<rect class="spi" x="362.8" y="90.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="109.0">SPI CS</text>
+<rect class="sys" x="238.8" y="90.0" width="112" height="28" rx="5"/><text class="t" x="294.8" y="109.0">RESET</text>
+<rect class="to" x="114.8" y="90.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="109.0">RADIO 10</text>
+</g>
+<g id="UEXT1-9"><title>UEXT1 pin 9: GPIO4, SPI SCK, SDIO CLK, RADIO 9</title><path class="ws" d="M756.0,538.4 H740.7 V138.0 H170.8"/>
+<rect class="pin" x="486.8" y="124.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="143.0">GPIO4</text>
+<rect class="spi" x="362.8" y="124.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="143.0">SPI SCK</text>
+<rect class="sdio" x="238.8" y="124.0" width="112" height="28" rx="5"/><text class="t" x="294.8" y="143.0">SDIO CLK</text>
+<rect class="to" x="114.8" y="124.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="143.0">RADIO 9</text>
+</g>
+<g id="UEXT1-8"><title>UEXT1 pin 8: GPIO53, SPI MOSI, SDIO D0, RADIO 8</title><path class="ws" d="M725.5,495.2 V172.0 H170.8"/>
+<rect class="pin" x="486.8" y="158.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="177.0">GPIO53</text>
+<rect class="spi" x="362.8" y="158.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="177.0">SPI MOSI</text>
+<rect class="sdio" x="238.8" y="158.0" width="112" height="28" rx="5"/><text class="t" x="294.8" y="177.0">SDIO D0</text>
+<rect class="to" x="114.8" y="158.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="177.0">RADIO 8</text>
+</g>
+<g id="UEXT1-7"><title>UEXT1 pin 7: GPIO54, SPI MISO, SDIO CMD, RADIO 7</title><path class="ws" d="M725.5,538.4 H710.2 V206.0 H170.8"/>
+<rect class="pin" x="486.8" y="192.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="211.0">GPIO54</text>
+<rect class="spi" x="362.8" y="192.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="211.0">SPI MISO</text>
+<rect class="sdio" x="238.8" y="192.0" width="112" height="28" rx="5"/><text class="t" x="294.8" y="211.0">SDIO CMD</text>
+<rect class="to" x="114.8" y="192.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="211.0">RADIO 7</text>
+</g>
+<g id="UEXT1-6"><title>UEXT1 pin 6: GPIO22, I2C SDA</title><path class="l" d="M695.0,495.2 V240.0 H418.8"/>
+<rect class="pin" x="486.8" y="226.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="245.0">GPIO22</text>
+<rect class="i2c" x="362.8" y="226.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="245.0">I2C SDA</text>
+</g>
+<g id="UEXT1-5"><title>UEXT1 pin 5: GPIO23, I2C SCL</title><path class="l" d="M695.0,538.4 H679.8 V274.0 H418.8"/>
+<rect class="pin" x="486.8" y="260.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="279.0">GPIO23</text>
+<rect class="i2c" x="362.8" y="260.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="279.0">I2C SCL</text>
+</g>
+<g id="UEXT1-4"><title>UEXT1 pin 4: GPIO38, U0RXD, SDIO D1, RADIO 3</title><path class="ws" d="M664.5,495.2 V308.0 H170.8"/>
+<rect class="pin" x="486.8" y="294.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="313.0">GPIO38</text>
+<rect class="uart" x="362.8" y="294.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="313.0">U0RXD</text>
+<rect class="sdio" x="238.8" y="294.0" width="112" height="28" rx="5"/><text class="t" x="294.8" y="313.0">SDIO D1</text>
+<rect class="to" x="114.8" y="294.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="313.0">RADIO 3</text>
+</g>
+<g id="UEXT1-3"><title>UEXT1 pin 3: GPIO37, U0TXD</title><path class="l" d="M664.5,538.4 H649.3 V342.0 H418.8"/>
+<rect class="pin" x="486.8" y="328.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="347.0">GPIO37</text>
+<rect class="uart" x="362.8" y="328.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="347.0">U0TXD</text>
+</g>
+<g id="UEXT1-2"><title>UEXT1 pin 2: GND, RADIO 2</title><path class="wg" d="M634.0,495.2 V376.0 H170.8"/>
+<rect class="gnd" x="486.8" y="362.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="381.0">GND</text>
+<rect class="to" x="114.8" y="362.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="381.0">RADIO 2</text>
+</g>
+<g id="UEXT1-1"><title>UEXT1 pin 1: 3V3, RADIO 1</title><path class="wr" d="M634.0,538.4 H618.8 V410.0 H170.8"/>
+<rect class="pwr" x="486.8" y="396.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="415.0">3V3</text>
+<rect class="to" x="114.8" y="396.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="415.0">RADIO 1</text>
+</g>
+<g id="EXT1-1"><title>EXT1 pin 1: 3V3</title><path class="l" d="M830.2,1139.2 V1234.0 H655.0"/>
+<rect class="pwr" x="599.0" y="1220.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1239.0">3V3</text>
+</g>
+<g id="EXT1-2"><title>EXT1 pin 2: 5V, DISPLAY 5V</title><path class="wr" d="M830.2,1108.8 H845.5 V1268.0 H407.0"/>
+<rect class="pwr" x="599.0" y="1254.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1273.0">5V</text>
+<rect class="to" x="351.0" y="1254.0" width="112" height="28" rx="5"/><text class="tt" x="407.0" y="1273.0">DISPLAY 5V</text>
+</g>
+<g id="EXT1-3"><title>EXT1 pin 3: GND, DISPLAY GND</title><path class="wg" d="M860.7,1139.2 V1302.0 H407.0"/>
+<rect class="gnd" x="599.0" y="1288.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1307.0">GND</text>
+<rect class="to" x="351.0" y="1288.0" width="112" height="28" rx="5"/><text class="tt" x="407.0" y="1307.0">DISPLAY GND</text>
+</g>
+<g id="EXT1-4"><title>EXT1 pin 4: GPIO26, USB1P1_N</title><path class="l" d="M860.7,1108.8 H876.0 V1336.0 H531.0"/>
+<rect class="pin" x="599.0" y="1322.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1341.0">GPIO26</text>
+<rect class="usb" x="475.0" y="1322.0" width="112" height="28" rx="5"/><text class="t" x="531.0" y="1341.0">USB1P1_N</text>
+</g>
+<g id="EXT1-5"><title>EXT1 pin 5: ESP_EN</title><path class="l" d="M891.2,1139.2 V1370.0 H655.0"/>
+<rect class="sys" x="599.0" y="1356.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1375.0">ESP_EN</text>
+</g>
+<g id="EXT1-6"><title>EXT1 pin 6: GPIO27, USB1P1_P</title><path class="l" d="M891.2,1108.8 H906.4 V1404.0 H531.0"/>
+<rect class="pin" x="599.0" y="1390.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1409.0">GPIO27</text>
+<rect class="usb" x="475.0" y="1390.0" width="112" height="28" rx="5"/><text class="t" x="531.0" y="1409.0">USB1P1_P</text>
+</g>
+<g id="EXT1-7"><title>EXT1 pin 7: GPIO2, USER_LED</title><path class="l" d="M921.7,1139.2 V1438.0 H531.0"/>
+<rect class="pin" x="599.0" y="1424.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1443.0">GPIO2</text>
+<rect class="per" x="475.0" y="1424.0" width="112" height="28" rx="5"/><text class="t" x="531.0" y="1443.0">USER_LED</text>
+</g>
+<g id="EXT1-8"><title>EXT1 pin 8: GPIO14</title><path class="l" d="M921.7,1108.8 H936.9 V1472.0 H655.0"/>
+<rect class="pin" x="599.0" y="1458.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1477.0">GPIO14</text>
+</g>
+<g id="EXT1-9"><title>EXT1 pin 9: GPIO15, TRACE, SLOGIC D2</title><path class="wu" d="M952.2,1139.2 V1506.0 H407.0"/>
+<rect class="pin" x="599.0" y="1492.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1511.0">GPIO15</text>
+<rect class="uart" x="475.0" y="1492.0" width="112" height="28" rx="5"/><text class="t" x="531.0" y="1511.0">TRACE</text>
+<rect class="to" x="351.0" y="1492.0" width="112" height="28" rx="5"/><text class="tt" x="407.0" y="1511.0">SLOGIC D2</text>
+</g>
+<g id="EXT1-10"><title>EXT1 pin 10: GPIO16</title><path class="l" d="M952.2,1108.8 H967.4 V1540.0 H655.0"/>
+<rect class="pin" x="599.0" y="1526.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1545.0">GPIO16</text>
+</g>
+<g id="EXT1-11"><title>EXT1 pin 11: GPIO17</title><path class="l" d="M982.6,1139.2 V1540.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1526.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1545.0">GPIO17</text>
+</g>
+<g id="EXT1-12"><title>EXT1 pin 12: GPIO18</title><path class="l" d="M982.6,1108.8 H997.9 V1506.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1492.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1511.0">GPIO18</text>
+</g>
+<g id="EXT1-13"><title>EXT1 pin 13: GPIO19</title><path class="l" d="M1013.1,1139.2 V1472.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1458.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1477.0">GPIO19</text>
+</g>
+<g id="EXT1-14"><title>EXT1 pin 14: GPIO20, BAT_SENSE</title><path class="l" d="M1013.1,1108.8 H1028.4 V1438.0 H1429.0"/>
+<rect class="pin" x="1249.0" y="1424.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1443.0">GPIO20</text>
+<rect class="sys" x="1373.0" y="1424.0" width="112" height="28" rx="5"/><text class="t" x="1429.0" y="1443.0">BAT_SENSE</text>
+</g>
+<g id="EXT1-15"><title>EXT1 pin 15: GPIO32, EXT_PWR</title><path class="l" d="M1043.6,1139.2 V1404.0 H1429.0"/>
+<rect class="pin" x="1249.0" y="1390.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1409.0">GPIO32</text>
+<rect class="sys" x="1373.0" y="1390.0" width="112" height="28" rx="5"/><text class="t" x="1429.0" y="1409.0">EXT_PWR</text>
+</g>
+<g id="EXT1-16"><title>EXT1 pin 16: GPIO33</title><path class="l" d="M1043.6,1108.8 H1058.8 V1370.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1356.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1375.0">GPIO33</text>
+</g>
+<g id="EXT1-17"><title>EXT1 pin 17: GPIO36</title><path class="l" d="M1074.1,1139.2 V1336.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1322.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1341.0">GPIO36</text>
+</g>
+<g id="EXT1-18"><title>EXT1 pin 18: GPIO46</title><path class="l" d="M1074.1,1108.8 H1089.3 V1302.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1288.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1307.0">GPIO46</text>
+</g>
+<g id="EXT1-19"><title>EXT1 pin 19: GPIO47</title><path class="l" d="M1104.6,1139.2 V1268.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1254.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1273.0">GPIO47</text>
+</g>
+<g id="EXT1-20"><title>EXT1 pin 20: GPIO48</title><path class="l" d="M1104.6,1108.8 H1119.8 V1234.0 H1305.0"/>
+<rect class="pin" x="1249.0" y="1220.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1239.0">GPIO48</text>
+</g>
+<rect class="pad" x="820.2" y="1129.2" width="20" height="20" rx="2"/>
+<text x="830.2" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">1</text>
+<circle class="pad" cx="830.2" cy="1108.8" r="10"/>
+<text x="830.2" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">2</text>
+<circle class="pad" cx="860.7" cy="1139.2" r="10"/>
+<text x="860.7" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">3</text>
+<circle class="pad" cx="860.7" cy="1108.8" r="10"/>
+<text x="860.7" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">4</text>
+<circle class="pad" cx="891.2" cy="1139.2" r="10"/>
+<text x="891.2" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">5</text>
+<circle class="pad" cx="891.2" cy="1108.8" r="10"/>
+<text x="891.2" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">6</text>
+<circle class="pad" cx="921.7" cy="1139.2" r="10"/>
+<text x="921.7" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">7</text>
+<circle class="pad" cx="921.7" cy="1108.8" r="10"/>
+<text x="921.7" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">8</text>
+<circle class="pad" cx="952.2" cy="1139.2" r="10"/>
+<text x="952.2" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">9</text>
+<circle class="pad" cx="952.2" cy="1108.8" r="10"/>
+<text x="952.2" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">10</text>
+<circle class="pad" cx="982.6" cy="1139.2" r="10"/>
+<text x="982.6" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">11</text>
+<circle class="pad" cx="982.6" cy="1108.8" r="10"/>
+<text x="982.6" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">12</text>
+<circle class="pad" cx="1013.1" cy="1139.2" r="10"/>
+<text x="1013.1" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">13</text>
+<circle class="pad" cx="1013.1" cy="1108.8" r="10"/>
+<text x="1013.1" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">14</text>
+<circle class="pad" cx="1043.6" cy="1139.2" r="10"/>
+<text x="1043.6" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">15</text>
+<circle class="pad" cx="1043.6" cy="1108.8" r="10"/>
+<text x="1043.6" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">16</text>
+<circle class="pad" cx="1074.1" cy="1139.2" r="10"/>
+<text x="1074.1" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">17</text>
+<circle class="pad" cx="1074.1" cy="1108.8" r="10"/>
+<text x="1074.1" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">18</text>
+<circle class="pad" cx="1104.6" cy="1139.2" r="10"/>
+<text x="1104.6" y="1142.8" font-size="10" fill="#3b2c08" text-anchor="middle">19</text>
+<circle class="pad" cx="1104.6" cy="1108.8" r="10"/>
+<text x="1104.6" y="1112.4" font-size="10" fill="#3b2c08" text-anchor="middle">20</text>
+<rect class="pad" x="624.0" y="528.4" width="20" height="20" rx="2"/>
+<text x="634.0" y="542.0" font-size="10" fill="#3b2c08" text-anchor="middle">1</text>
+<circle class="pad" cx="634.0" cy="495.2" r="10"/>
+<text x="634.0" y="498.8" font-size="10" fill="#3b2c08" text-anchor="middle">2</text>
+<circle class="pad" cx="664.5" cy="538.4" r="10"/>
+<text x="664.5" y="542.0" font-size="10" fill="#3b2c08" text-anchor="middle">3</text>
+<circle class="pad" cx="664.5" cy="495.2" r="10"/>
+<text x="664.5" y="498.8" font-size="10" fill="#3b2c08" text-anchor="middle">4</text>
+<circle class="pad" cx="695.0" cy="538.4" r="10"/>
+<text x="695.0" y="542.0" font-size="10" fill="#3b2c08" text-anchor="middle">5</text>
+<circle class="pad" cx="695.0" cy="495.2" r="10"/>
+<text x="695.0" y="498.8" font-size="10" fill="#3b2c08" text-anchor="middle">6</text>
+<circle class="pad" cx="725.5" cy="538.4" r="10"/>
+<text x="725.5" y="542.0" font-size="10" fill="#3b2c08" text-anchor="middle">7</text>
+<circle class="pad" cx="725.5" cy="495.2" r="10"/>
+<text x="725.5" y="498.8" font-size="10" fill="#3b2c08" text-anchor="middle">8</text>
+<circle class="pad" cx="756.0" cy="538.4" r="10"/>
+<text x="756.0" y="542.0" font-size="10" fill="#3b2c08" text-anchor="middle">9</text>
+<circle class="pad" cx="756.0" cy="495.2" r="10"/>
+<text x="756.0" y="498.8" font-size="10" fill="#3b2c08" text-anchor="middle">10</text>
+<circle class="pad" cx="446.0" cy="476.0" r="10"/>
+<text x="446.0" y="479.6" font-size="10" fill="#3b2c08" text-anchor="middle">2</text>
+<circle class="pad" cx="482.0" cy="476.0" r="10"/>
+<text x="482.0" y="479.6" font-size="10" fill="#3b2c08" text-anchor="middle">3</text>
+<circle class="pad" cx="530.0" cy="476.0" r="10"/>
+<text x="530.0" y="479.6" font-size="10" fill="#3b2c08" text-anchor="middle">4</text>
+<rect class="pad" x="536.8" y="550.0" width="20" height="20" rx="2"/>
+<text x="546.8" y="563.6" font-size="10" fill="#3b2c08" text-anchor="middle">1</text>
+<path class="l" d="M731.0,1112.0 V1200 H655.0"/>
+<circle class="d" cx="731.0" cy="1112.0" r="3.4"/>
+<rect class="pwr" x="599.0" y="1186.0" width="112" height="28" rx="5"/><text class="t" x="655.0" y="1205.0">POE</text>
+<path class="l" d="M1229.0,1076.0 V1200 H1305.0"/>
+<circle class="d" cx="1229.0" cy="1076.0" r="3.4"/>
+<rect class="per" x="1249.0" y="1186.0" width="112" height="28" rx="5"/><text class="t" x="1305.0" y="1205.0">MICRO SD</text>
+<path class="l" d="M917.0,492.8 V376"/>
+<circle class="d" cx="917.0" cy="492.8" r="3.4"/>
+<rect class="per" x="861.0" y="396.0" width="112" height="28" rx="5"/><text class="t" x="917.0" y="415.0">DSI</text>
+<rect class="to" x="861.0" y="362.0" width="112" height="28" rx="5"/><text class="tt" x="917.0" y="381.0">DISPLAY</text>
+<path class="l" d="M1043.0,588.8 V410"/>
+<circle class="d" cx="1043.0" cy="588.8" r="3.4"/>
+<rect class="per" x="987.0" y="396.0" width="112" height="28" rx="5"/><text class="t" x="1043.0" y="415.0">CSI</text>
+<path class="l" d="M1182.2,495.2 V410"/>
+<circle class="d" cx="1182.2" cy="495.2" r="3.4"/>
+<rect class="pwr" x="1126.2" y="396.0" width="112" height="28" rx="5"/><text class="t" x="1182.2" y="415.0">BATTERY</text>
+<path class="l" d="M455,770.0 H285"/>
+<circle class="d" cx="455.0" cy="770.0" r="3.4"/>
+<rect class="per" x="229.0" y="756.0" width="112" height="28" rx="5"/><text class="t" x="285.0" y="775.0">HDMI</text>
+<path class="l" d="M479,1046.0 H285"/>
+<circle class="d" cx="479.0" cy="1046.0" r="3.4"/>
+<rect class="per" x="229.0" y="1032.0" width="112" height="28" rx="5"/><text class="t" x="285.0" y="1051.0">ETHERNET</text>
+<path class="l" d="M1415,554.0 H1561"/>
+<circle class="d" cx="1415.0" cy="554.0" r="3.4"/>
+<rect class="usb" x="1505.0" y="540.0" width="112" height="28" rx="5"/><text class="t" x="1561.0" y="559.0">USB 3, 4</text>
+<path class="l" d="M1415,836 H1561"/>
+<circle class="d" cx="1415.0" cy="836.0" r="3.4"/>
+<rect class="usb" x="1505.0" y="822.0" width="112" height="28" rx="5"/><text class="t" x="1561.0" y="841.0">USB 1, 2</text>
+<path class="l" d="M1415,1082.0 H1685"/>
+<circle class="d" cx="1415.0" cy="1082.0" r="3.4"/>
+<rect class="usb" x="1505.0" y="1068.0" width="112" height="28" rx="5"/><text class="t" x="1561.0" y="1087.0">USB-C</text>
+<rect class="to" x="1629.0" y="1068.0" width="112" height="28" rx="5"/><text class="tt" x="1685.0" y="1087.0">MAC</text>
+<text class="h" x="821.0" y="62">Olimex ESP32-P4-PC Rev D, component side</text>
+<rect class="pwr" x="821.0" y="158.0" width="112" height="28" rx="5"/><text class="t" x="877.0" y="177.0">POWER</text>
+<rect class="gnd" x="945.0" y="158.0" width="112" height="28" rx="5"/><text class="t" x="1001.0" y="177.0">GND</text>
+<rect class="pin" x="1069.0" y="158.0" width="112" height="28" rx="5"/><text class="t" x="1125.0" y="177.0">PIN NAME</text>
+<rect class="uart" x="1193.0" y="158.0" width="112" height="28" rx="5"/><text class="t" x="1249.0" y="177.0">UART</text>
+<rect class="i2c" x="1317.0" y="158.0" width="112" height="28" rx="5"/><text class="t" x="1373.0" y="177.0">I2C</text>
+<rect class="spi" x="1441.0" y="158.0" width="112" height="28" rx="5"/><text class="t" x="1497.0" y="177.0">SPI</text>
+<rect class="sdio" x="821.0" y="192.0" width="112" height="28" rx="5"/><text class="t" x="877.0" y="211.0">SDIO</text>
+<rect class="usb" x="945.0" y="192.0" width="112" height="28" rx="5"/><text class="t" x="1001.0" y="211.0">USB</text>
+<rect class="per" x="1069.0" y="192.0" width="112" height="28" rx="5"/><text class="t" x="1125.0" y="211.0">PERIPHERAL</text>
+<rect class="sys" x="1193.0" y="192.0" width="112" height="28" rx="5"/><text class="t" x="1249.0" y="211.0">SYSTEM</text>
+<rect class="to" x="1317.0" y="192.0" width="112" height="28" rx="5"/><text class="tt" x="1373.0" y="211.0">WIRE TO</text>
+</svg>

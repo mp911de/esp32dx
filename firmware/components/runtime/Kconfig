@@ -1,0 +1,7 @@
+menu "esp386dx start"
+
+config ESP386_QUIET_START
+	bool "Start with low volume and a dim display"
+	default n
+
+endmenu

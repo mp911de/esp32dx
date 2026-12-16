@@ -47,6 +47,13 @@ Mac first::
 Guest behaviour is developed on a native Mac build of the same emulator core.
 The Device is used for hardware questions.
 
+Time-critical work::
+Timing on the Device is measured at its pins with the logic analyzer.
+This covers clocks, gaps, clicks, latency and the order of events.
+The plan names the logic analyzer and the signals it needs before the work starts.
+link:logicanalyzer.md[Logic analyzer] has the fixed wiring and the usage.
+It is a tool of the bench. A Gate that needs it reports "not run" when it is not connected.
+
 CPU core::
 A public 386 CPU test suite runs against the core.
 Failures are reported before stage 3.

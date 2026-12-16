@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2252" height="1520" viewBox="0 0 1126 760">
+<title>EXT1 of the Device, an Olimex ESP32-P4-PC, with the wires to the display and the logic analyzer</title>
+<style>
+text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font-weight:700}
+.t{font-size:15px;fill:#fff;text-anchor:middle}
+.tt{font-size:15px;fill:#2f3437;text-anchor:middle}
+.n{font-size:11px;fill:#3b2c08;text-anchor:middle}
+.h{font-size:22px;fill:#2f3437;text-anchor:middle}
+.sub{font-size:13px;fill:#7b878d;text-anchor:middle}
+.l{fill:none;stroke:#9aa5ab;stroke-width:1.4}
+.pad{fill:#e2b34a;stroke:#b98a25;stroke-width:1.2}
+.pin{fill:#7a564a}.pwr{fill:#e5484d}.gnd{fill:#2f3437}.uart{fill:#1fa598}.usb{fill:#2196d9}.per{fill:#0b4a6b}.sys{fill:#7890a0}
+.to{fill:#fff;stroke:#2f3437;stroke-width:1.6}
+</style>
+<rect width="100%" height="100%" fill="#fff"/>
+<text class="h" x="563" y="62">EXT1</text><text class="sub" x="563" y="84">Olimex ESP32-P4-PC Rev D, beside the SD card slot</text>
+<rect x="516.9" y="131.5" width="92.2" height="382.9" rx="6" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
+<g id="EXT1-1"><title>EXT1 pin 1: 3V3</title>
+<path class="l" d="M531.0,151.5 H453.3"/>
+<rect class="pad" x="531.0" y="138.5" width="26" height="26" rx="3"/>
+<text class="n" x="544.0" y="155.5">1</text>
+<rect class="pwr" x="397.3" y="137.5" width="112" height="28" rx="5"/><text class="t" x="453.3" y="156.5">3V3</text>
+</g>
+<g id="EXT1-2"><title>EXT1 pin 2: 5V, DISPLAY</title>
+<path class="l" d="M595.0,151.5 H920.7"/>
+<circle class="pad" cx="582.0" cy="151.5" r="13"/>
+<text class="n" x="582.0" y="155.5">2</text>
+<rect class="pwr" x="616.7" y="137.5" width="112" height="28" rx="5"/><text class="t" x="672.7" y="156.5">5V</text>
+<rect class="to" x="864.7" y="137.5" width="112" height="28" rx="5"/><text class="tt" x="920.7" y="156.5">DISPLAY</text>
+</g>
+<g id="EXT1-3"><title>EXT1 pin 3: GND, DISPLAY</title>
+<path class="l" d="M531.0,189.6 H205.3"/>
+<circle class="pad" cx="544.0" cy="189.6" r="13"/>
+<text class="n" x="544.0" y="193.6">3</text>
+<rect class="gnd" x="397.3" y="175.6" width="112" height="28" rx="5"/><text class="t" x="453.3" y="194.6">GND</text>
+<rect class="to" x="149.3" y="175.6" width="112" height="28" rx="5"/><text class="tt" x="205.3" y="194.6">DISPLAY</text>
+</g>
+<g id="EXT1-4"><title>EXT1 pin 4: GPIO26, USB1P1_N</title>
+<path class="l" d="M595.0,189.6 H796.7"/>
+<circle class="pad" cx="582.0" cy="189.6" r="13"/>
+<text class="n" x="582.0" y="193.6">4</text>
+<rect class="pin" x="616.7" y="175.6" width="112" height="28" rx="5"/><text class="t" x="672.7" y="194.6">GPIO26</text>
+<rect class="usb" x="740.7" y="175.6" width="112" height="28" rx="5"/><text class="t" x="796.7" y="194.6">USB1P1_N</text>
+</g>
+<g id="EXT1-5"><title>EXT1 pin 5: ESP_EN</title>
+<path class="l" d="M531.0,227.7 H453.3"/>
+<circle class="pad" cx="544.0" cy="227.7" r="13"/>
+<text class="n" x="544.0" y="231.7">5</text>
+<rect class="sys" x="397.3" y="213.7" width="112" height="28" rx="5"/><text class="t" x="453.3" y="232.7">ESP_EN</text>
+</g>
+<g id="EXT1-6"><title>EXT1 pin 6: GPIO27, USB1P1_P</title>
+<path class="l" d="M595.0,227.7 H796.7"/>
+<circle class="pad" cx="582.0" cy="227.7" r="13"/>
+<text class="n" x="582.0" y="231.7">6</text>
+<rect class="pin" x="616.7" y="213.7" width="112" height="28" rx="5"/><text class="t" x="672.7" y="232.7">GPIO27</text>
+<rect class="usb" x="740.7" y="213.7" width="112" height="28" rx="5"/><text class="t" x="796.7" y="232.7">USB1P1_P</text>
+</g>
+<g id="EXT1-7"><title>EXT1 pin 7: GPIO2, USER_LED</title>
+<path class="l" d="M531.0,265.8 H329.3"/>
+<circle class="pad" cx="544.0" cy="265.8" r="13"/>
+<text class="n" x="544.0" y="269.8">7</text>
+<rect class="pin" x="397.3" y="251.8" width="112" height="28" rx="5"/><text class="t" x="453.3" y="270.8">GPIO2</text>
+<rect class="per" x="273.3" y="251.8" width="112" height="28" rx="5"/><text class="t" x="329.3" y="270.8">USER_LED</text>
+</g>
+<g id="EXT1-8"><title>EXT1 pin 8: GPIO14</title>
+<path class="l" d="M595.0,265.8 H672.7"/>
+<circle class="pad" cx="582.0" cy="265.8" r="13"/>
+<text class="n" x="582.0" y="269.8">8</text>
+<rect class="pin" x="616.7" y="251.8" width="112" height="28" rx="5"/><text class="t" x="672.7" y="270.8">GPIO14</text>
+</g>
+<g id="EXT1-9"><title>EXT1 pin 9: GPIO15, TRACE, SLOGIC D2</title>
+<path class="l" d="M531.0,303.9 H205.3"/>
+<circle class="pad" cx="544.0" cy="303.9" r="13"/>
+<text class="n" x="544.0" y="307.9">9</text>
+<rect class="pin" x="397.3" y="289.9" width="112" height="28" rx="5"/><text class="t" x="453.3" y="308.9">GPIO15</text>
+<rect class="uart" x="273.3" y="289.9" width="112" height="28" rx="5"/><text class="t" x="329.3" y="308.9">TRACE</text>
+<rect class="to" x="149.3" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="205.3" y="308.9">SLOGIC D2</text>
+</g>
+<g id="EXT1-10"><title>EXT1 pin 10: GPIO16</title>
+<path class="l" d="M595.0,303.9 H672.7"/>
+<circle class="pad" cx="582.0" cy="303.9" r="13"/>
+<text class="n" x="582.0" y="307.9">10</text>
+<rect class="pin" x="616.7" y="289.9" width="112" height="28" rx="5"/><text class="t" x="672.7" y="308.9">GPIO16</text>
+</g>
+<g id="EXT1-11"><title>EXT1 pin 11: GPIO17</title>
+<path class="l" d="M531.0,342.0 H453.3"/>
+<circle class="pad" cx="544.0" cy="342.0" r="13"/>
+<text class="n" x="544.0" y="346.0">11</text>
+<rect class="pin" x="397.3" y="328.0" width="112" height="28" rx="5"/><text class="t" x="453.3" y="347.0">GPIO17</text>
+</g>
+<g id="EXT1-12"><title>EXT1 pin 12: GPIO18</title>
+<path class="l" d="M595.0,342.0 H672.7"/>
+<circle class="pad" cx="582.0" cy="342.0" r="13"/>
+<text class="n" x="582.0" y="346.0">12</text>
+<rect class="pin" x="616.7" y="328.0" width="112" height="28" rx="5"/><text class="t" x="672.7" y="347.0">GPIO18</text>
+</g>
+<g id="EXT1-13"><title>EXT1 pin 13: GPIO19</title>
+<path class="l" d="M531.0,380.1 H453.3"/>
+<circle class="pad" cx="544.0" cy="380.1" r="13"/>
+<text class="n" x="544.0" y="384.1">13</text>
+<rect class="pin" x="397.3" y="366.1" width="112" height="28" rx="5"/><text class="t" x="453.3" y="385.1">GPIO19</text>
+</g>
+<g id="EXT1-14"><title>EXT1 pin 14: GPIO20, BAT_SENSE</title>
+<path class="l" d="M595.0,380.1 H796.7"/>
+<circle class="pad" cx="582.0" cy="380.1" r="13"/>
+<text class="n" x="582.0" y="384.1">14</text>
+<rect class="pin" x="616.7" y="366.1" width="112" height="28" rx="5"/><text class="t" x="672.7" y="385.1">GPIO20</text>
+<rect class="sys" x="740.7" y="366.1" width="112" height="28" rx="5"/><text class="t" x="796.7" y="385.1">BAT_SENSE</text>
+</g>
+<g id="EXT1-15"><title>EXT1 pin 15: GPIO32, EXT_PWR</title>
+<path class="l" d="M531.0,418.2 H329.3"/>
+<circle class="pad" cx="544.0" cy="418.2" r="13"/>
+<text class="n" x="544.0" y="422.2">15</text>
+<rect class="pin" x="397.3" y="404.2" width="112" height="28" rx="5"/><text class="t" x="453.3" y="423.2">GPIO32</text>
+<rect class="sys" x="273.3" y="404.2" width="112" height="28" rx="5"/><text class="t" x="329.3" y="423.2">EXT_PWR</text>
+</g>
+<g id="EXT1-16"><title>EXT1 pin 16: GPIO33</title>
+<path class="l" d="M595.0,418.2 H672.7"/>
+<circle class="pad" cx="582.0" cy="418.2" r="13"/>
+<text class="n" x="582.0" y="422.2">16</text>
+<rect class="pin" x="616.7" y="404.2" width="112" height="28" rx="5"/><text class="t" x="672.7" y="423.2">GPIO33</text>
+</g>
+<g id="EXT1-17"><title>EXT1 pin 17: GPIO36</title>
+<path class="l" d="M531.0,456.3 H453.3"/>
+<circle class="pad" cx="544.0" cy="456.3" r="13"/>
+<text class="n" x="544.0" y="460.3">17</text>
+<rect class="pin" x="397.3" y="442.3" width="112" height="28" rx="5"/><text class="t" x="453.3" y="461.3">GPIO36</text>
+</g>
+<g id="EXT1-18"><title>EXT1 pin 18: GPIO46</title>
+<path class="l" d="M595.0,456.3 H672.7"/>
+<circle class="pad" cx="582.0" cy="456.3" r="13"/>
+<text class="n" x="582.0" y="460.3">18</text>
+<rect class="pin" x="616.7" y="442.3" width="112" height="28" rx="5"/><text class="t" x="672.7" y="461.3">GPIO46</text>
+</g>
+<g id="EXT1-19"><title>EXT1 pin 19: GPIO47</title>
+<path class="l" d="M531.0,494.4 H453.3"/>
+<circle class="pad" cx="544.0" cy="494.4" r="13"/>
+<text class="n" x="544.0" y="498.4">19</text>
+<rect class="pin" x="397.3" y="480.4" width="112" height="28" rx="5"/><text class="t" x="453.3" y="499.4">GPIO47</text>
+</g>
+<g id="EXT1-20"><title>EXT1 pin 20: GPIO48</title>
+<path class="l" d="M595.0,494.4 H672.7"/>
+<circle class="pad" cx="582.0" cy="494.4" r="13"/>
+<text class="n" x="582.0" y="498.4">20</text>
+<rect class="pin" x="616.7" y="480.4" width="112" height="28" rx="5"/><text class="t" x="672.7" y="499.4">GPIO48</text>
+</g>
+<rect class="pwr" x="73.0" y="598.0" width="112" height="28" rx="5"/><text class="t" x="129.0" y="617.0">POWER</text>
+<rect class="gnd" x="197.0" y="598.0" width="112" height="28" rx="5"/><text class="t" x="253.0" y="617.0">GND</text>
+<rect class="pin" x="321.0" y="598.0" width="112" height="28" rx="5"/><text class="t" x="377.0" y="617.0">PIN NAME</text>
+<rect class="uart" x="445.0" y="598.0" width="112" height="28" rx="5"/><text class="t" x="501.0" y="617.0">UART</text>
+<rect class="usb" x="569.0" y="598.0" width="112" height="28" rx="5"/><text class="t" x="625.0" y="617.0">USB</text>
+<rect class="per" x="693.0" y="598.0" width="112" height="28" rx="5"/><text class="t" x="749.0" y="617.0">PERIPHERAL</text>
+<rect class="sys" x="817.0" y="598.0" width="112" height="28" rx="5"/><text class="t" x="873.0" y="617.0">SYSTEM</text>
+<rect class="to" x="941.0" y="598.0" width="112" height="28" rx="5"/><text class="tt" x="997.0" y="617.0">WIRE TO</text>
+</svg>

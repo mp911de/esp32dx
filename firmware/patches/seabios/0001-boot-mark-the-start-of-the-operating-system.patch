@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0100
+Subject: [PATCH] boot: mark the start of the operating system
+
+The machine cannot tell when SeaBIOS is done and the boot sector takes
+over. The debug port only carries text meant for a person.
+
+Write the number of the boot drive to port 8910h right before the jump.
+A build without the trace option ignores the port.
+
+Gate: check-vga-boot.sh
+---
+diff --git a/src/boot.c b/src/boot.c
+--- a/src/boot.c
++++ b/src/boot.c
+@@ -867,6 +867,7 @@
+ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
+ {
+     dprintf(1, "Booting from %04x:%04x\n", bootsegip.seg, bootsegip.offset);
++    outb(bootdrv, 0x8910);
+     struct bregs br;
+     memset(&br, 0, sizeof(br));
+     br.flags = F_IF;

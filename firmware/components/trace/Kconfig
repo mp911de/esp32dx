@@ -1,0 +1,7 @@
+menu "esp386dx trace"
+
+config ESP386_TRACE
+	bool "Send timing events on GPIO15 for the logic analyzer"
+	default n
+
+endmenu
