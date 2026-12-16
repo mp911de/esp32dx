@@ -1,8 +1,14 @@
 #include "sound.h"
 
-enum { PHASE = 65536, MAX_NUDGE = 328 };
+enum { PHASE = 65536, MAX_NUDGE = 328, GAIN_0_DB = 191, GAIN_3_DB = 6 };
 
-uint8_t sound_gain(unsigned percent) { return (uint8_t)(91 + percent); }
+uint8_t sound_gain(unsigned level) {
+	if (level == 0) {
+		return 0;
+	}
+	const unsigned below = level < SOUND_LEVELS ? SOUND_LEVELS - level : 0;
+	return (uint8_t)(GAIN_0_DB - below * GAIN_3_DB);
+}
 
 void sound_mono(int16_t* stereo, size_t frames) {
 	for (size_t i = 0; i < frames; i++) {

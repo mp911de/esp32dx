@@ -4,6 +4,7 @@
 
 #include "app-framebuffer.h"
 #include "app-splash.h"
+#include "capture.h"
 #include "debug-console.h"
 #include "device-status.h"
 #include "driver/gpio.h"
@@ -11,8 +12,11 @@
 #include "esp_mac.h"
 #include "esp_system.h"
 #include "ethernet.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "guest-service.h"
 #include "input_usb.h"
+#include "levels.h"
 #include "machine.h"
 #include "memory-budget.h"
 #include "openrazer.h"
@@ -33,7 +37,14 @@ extern const uint8_t _binary_bios_bin_end[];
 extern const uint8_t _binary_vgabios_bin_start[];
 extern const uint8_t _binary_vgabios_bin_end[];
 
+_Static_assert((int)LEVELS_BRIGHTNESS_START == (int)DISPLAY_LEVEL_START,
+			   "brightness starts at the level of the display");
+_Static_assert((int)LEVELS_VOLUME_START == (int)SOUND_LEVEL_START,
+			   "volume starts at the level of the codec");
+
 static _Atomic(const ServiceSystem*) running;
+static portMUX_TYPE levels_lock = portMUX_INITIALIZER_UNLOCKED;
+static Levels levels;
 
 static void report(const char* part, esp_err_t result) {
 	service_console_printf(
@@ -98,6 +109,19 @@ static void mouse(void* context, int dx, int dy, int wheel, unsigned buttons) {
 	}
 }
 
+static void media(InputMediaKey pressed) {
+	taskENTER_CRITICAL(&levels_lock);
+	levels_press(&levels, pressed);
+	const Levels now = levels;
+	taskEXIT_CRITICAL(&levels_lock);
+	if (pressed == INPUT_BRIGHTNESS_UP || pressed == INPUT_BRIGHTNESS_DOWN) {
+		display_port_brightness(now.brightness);
+	} else {
+		sound_port_volume(now.muted ? 0 : now.volume);
+		display_port_volume(now.volume, now.muted);
+	}
+}
+
 static void usb_started(esp_err_t result) { report("USB input", result); }
 
 void app_main(void) {
@@ -107,7 +131,8 @@ void app_main(void) {
 		.storage_root = "/sdcard",
 		.status = device_console_status,
 		.display = device_display_status,
-		.reboot = reboot};
+		.reboot = reboot,
+		.record = sound_capture};
 	report("Settings", console_init(&console));
 	(void)console_bind(NULL);
 	report("Debug console", console_usb_start());
@@ -117,7 +142,9 @@ void app_main(void) {
 	input_key_state_init();
 	Framebuffer* framebuffer = app_framebuffer_create();
 	openrazer_start(framebuffer, app_splash_years);
-	input_usb_start((InputSink){.key = key, .mouse = mouse}, usb_started);
+	levels = levels_start;
+	const InputSink sink = {.key = key, .mouse = mouse, .media = media};
+	input_usb_start(sink, usb_started);
 	const bool display_on = display_port_start(framebuffer);
 	device_display_status(NULL);
 	if (display_on && !settings.safe) {
@@ -131,7 +158,7 @@ void app_main(void) {
 	const esp_err_t sound_result = sound_port_start();
 	report("Sound", sound_result);
 #if CONFIG_ESP_HOSTED
-	report("Bluetooth input", bluetooth_start(key, mouse, NULL));
+	report("Bluetooth input", bluetooth_start(sink));
 #endif
 	machine_roms(_binary_bios_bin_start,
 				 (size_t)((uintptr_t)_binary_bios_bin_end -

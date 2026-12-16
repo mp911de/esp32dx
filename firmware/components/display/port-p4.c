@@ -21,13 +21,22 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "level-bar.h"
 #include "overlay.h"
 #include "port-display.h"
 #include "priority.h"
 #include "psram.h"
 #include "task-stacks.h"
 
-enum { IDLE_MS = 16, CONVERT_TIMEOUT_MS = 100, PANEL_BACKLIGHT_DUTY = 15 };
+enum {
+	IDLE_MS = 16,
+	CONVERT_TIMEOUT_MS = 100,
+	BAR_US = 1500000,
+	BAR_LEVEL = 0xff,
+	BAR_MUTED = 0x100,
+	BAR_KIND_SHIFT = 12,
+	BAR_SERIAL = 0x10000
+};
 
 static const char* const tag = "display";
 static const DisplayMode hdmi = {.name = "HDMI",
@@ -63,6 +72,9 @@ static SemaphoreHandle_t converted;
 static bool converting;
 static TaskHandle_t display_task;
 static _Atomic uint32_t dma_frames;
+static _Atomic uint32_t bar_request;
+static atomic_uint brightness = DISPLAY_LEVEL_START;
+static LevelBar level_bar;
 
 static bool IRAM_ATTR frame_complete(esp_lcd_panel_handle_t completed_panel,
 									 esp_lcd_dpi_panel_event_data_t* event,
@@ -240,8 +252,84 @@ static esp_err_t render(const FramebufferView* view,
 						  frame);
 }
 
+static void request_bar(const LevelBar* bar) {
+	const uint32_t shape = (bar->level & BAR_LEVEL) |
+						   (bar->muted ? BAR_MUTED : 0U) |
+						   ((uint32_t)bar->kind << BAR_KIND_SHIFT);
+	uint32_t old = atomic_load(&bar_request);
+	while (!atomic_compare_exchange_weak(
+		&bar_request, &old,
+		((old & ~(BAR_SERIAL - 1U)) + BAR_SERIAL) | shape)) {
+	}
+}
+
+void display_port_brightness(unsigned int level) {
+	atomic_store(&brightness, level);
+	request_bar(&(LevelBar){.kind = LEVEL_BAR_BRIGHTNESS, .level = level});
+}
+
+void display_port_volume(unsigned int level, bool muted) {
+	request_bar(
+		&(LevelBar){.kind = LEVEL_BAR_VOLUME, .level = level, .muted = muted});
+}
+
+static void update_backlight(void) {
+	static unsigned int applied = DISPLAY_LEVEL_START;
+	const unsigned int level = atomic_load(&brightness);
+	if (attached == NULL || level == applied) {
+		return;
+	}
+	applied = level;
+	const esp_err_t result =
+		display_panel_backlight(display_backlight_duty(level));
+	if (result != ESP_OK) {
+		ESP_LOGE(tag, "Backlight level %u failed: %s", level,
+				 esp_err_to_name(result));
+	}
+}
+
+static bool level_bar_changed(void) {
+	static uint32_t seen;
+	static int64_t hide_at;
+	const int64_t now = esp_timer_get_time();
+	const uint32_t request = atomic_load(&bar_request);
+	if (request != seen) {
+		seen = request;
+		const LevelBar wanted = {
+			.kind =
+				(LevelBarKind)((request & (BAR_SERIAL - 1U)) >> BAR_KIND_SHIFT),
+			.level = request & BAR_LEVEL,
+			.muted = (request & BAR_MUTED) != 0};
+		if (wanted.kind != LEVEL_BAR_BRIGHTNESS || attached != NULL) {
+			level_bar = wanted;
+			hide_at = now + BAR_US;
+			return true;
+		}
+	}
+	if (level_bar.kind == LEVEL_BAR_HIDDEN || now < hide_at) {
+		return false;
+	}
+	level_bar.kind = LEVEL_BAR_HIDDEN;
+	return true;
+}
+
+static void draw_level_bar(uint16_t* frame) {
+	const LevelBarSpan span =
+		level_bar_draw(&level_bar, frame, output, mode->rotation);
+	if (span.count == 0) {
+		return;
+	}
+	const esp_err_t result = esp_cache_msync(
+		frame + span.first, span.count * sizeof(*frame),
+		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+	if (result != ESP_OK) {
+		ESP_LOGE(tag, "Level bar sync failed: %s", esp_err_to_name(result));
+	}
+}
+
 static void run(void* context) {
 	(void)context;
+	bool redraw = false;
 	unsigned int front = 0;
 #if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	uint32_t rendered = 0;
@@ -258,6 +346,8 @@ static void run(void* context) {
 					 mode->name);
 			paused = false;
 		}
+		update_backlight();
+		redraw |= level_bar_changed();
 		FramebufferView view;
 		if (!framebuffer_read_begin(source, &view)) {
 			xSemaphoreTake(published, 1);
@@ -265,7 +355,8 @@ static void run(void* context) {
 		}
 		DisplayPlacement placement;
 		const DisplayStep step =
-			display_step(&view, shown, output, mode->rotation, &placement);
+			display_step(&view, redraw ? view.number - 1U : shown, output,
+						 mode->rotation, &placement);
 		if (step == DISPLAY_KEEP) {
 			framebuffer_read_end(source);
 #if CONFIG_ESP386_DISPLAY_FPS
@@ -300,10 +391,12 @@ static void run(void* context) {
 			continue;
 		}
 		shown = view.number;
+		redraw = false;
 		if (result != ESP_OK) {
 			ESP_LOGE(tag, "Render failed: %s", esp_err_to_name(result));
 			continue;
 		}
+		draw_level_bar(frames[back]);
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t render_us = esp_timer_get_time() - started;
 #endif
@@ -605,7 +698,8 @@ static esp_err_t open_port(void) {
 	if (attached) {
 		result = display_panel_on();
 		if (result == ESP_OK) {
-			result = display_panel_backlight(PANEL_BACKLIGHT_DUTY);
+			result = display_panel_backlight(
+				display_backlight_duty(DISPLAY_LEVEL_START));
 		}
 		if (result != ESP_OK) {
 			return result;

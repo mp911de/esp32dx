@@ -1,32 +1,14 @@
+#include "descriptor.h"
 #include "input.h"
 
 enum {
 	PAGE_DESKTOP = 0x01,
 	PAGE_BUTTON = 0x09,
-	USAGE_MOUSE = 0x02,
 	USAGE_X = 0x30,
 	USAGE_Y = 0x31,
 	USAGE_WHEEL = 0x38,
-	USAGES = 16,
+	APPLICATION_MOUSE = 0x00010002,
 	FIELD_BITS_MAX = 16,
-	MAIN_INPUT = 0x80,
-	MAIN_COLLECTION = 0xA0,
-	MAIN_END = 0xC0,
-	GLOBAL_PAGE = 0x04,
-	GLOBAL_MINIMUM = 0x14,
-	GLOBAL_SIZE = 0x74,
-	GLOBAL_ID = 0x84,
-	GLOBAL_COUNT = 0x94,
-	GLOBAL_PUSH = 0xA4,
-	GLOBAL_POP = 0xB4,
-	LOCAL_USAGE = 0x08,
-	LOCAL_MINIMUM = 0x18,
-	LOCAL_MAXIMUM = 0x28,
-	LONG_ITEM = 0xFE,
-	INPUT_CONSTANT = 0x01,
-	INPUT_VARIABLE = 0x02,
-	INPUT_RELATIVE = 0x04,
-	APPLICATION = 0x01,
 };
 
 const InputMouseLayout input_boot_mouse = {
@@ -37,65 +19,18 @@ const InputMouseLayout input_boot_mouse = {
 	.bits = 24,
 };
 
-typedef struct {
-	uint16_t page;
-	int32_t minimum;
-	uint32_t size;
-	uint32_t count;
-	uint8_t id;
-	uint32_t usages[USAGES];
-	uint32_t usage_count;
-	uint32_t usage_minimum;
-	uint32_t usage_maximum;
-	bool range;
-	int depth;
-	bool in_mouse;
-	uint32_t offsets[256];
-} Parser;
-
-static uint32_t unsigned_value(const uint8_t* data, int size) {
-	uint32_t value = 0;
-	for (int index = 0; index < size; index++) {
-		value |= (uint32_t)data[index] << (8 * index);
-	}
-	return value;
-}
-
-static int32_t signed_value(const uint8_t* data, int size) {
-	const uint32_t value = unsigned_value(data, size);
-	if (size == 0 || size == 4) {
-		return (int32_t)value;
-	}
-	const uint32_t sign = 1U << (8 * size - 1);
-	return (int32_t)((value ^ sign) - sign);
-}
-
-static uint32_t usage_at(const Parser* parser, uint32_t index) {
-	uint32_t usage = 0;
-	if (parser->range) {
-		usage = parser->usage_minimum + index;
-		if (usage > parser->usage_maximum) {
-			return 0;
-		}
-	} else if (parser->usage_count != 0) {
-		usage =
-			parser
-				->usages[index < parser->usage_count ? index
-													 : parser->usage_count - 1];
-	}
-	return usage > 0xFFFF ? usage : ((uint32_t)parser->page << 16) | usage;
-}
-
-static bool map_mouse_field(InputMouseLayout* layout, const Parser* parser,
-							uint32_t usage, uint32_t offset, uint8_t flags) {
+static bool map_mouse_field(InputMouseLayout* layout,
+							const DescriptorInput* input, uint32_t index) {
+	const uint32_t usage = descriptor_usage(input, index);
+	const uint32_t offset = input->offset + index * input->size;
 	const uint16_t page = (uint16_t)(usage >> 16);
 	const uint16_t id = (uint16_t)usage;
 	InputField field = {.offset = (uint16_t)offset,
-						.size = (uint8_t)parser->size,
-						.is_signed = parser->minimum < 0};
+						.size = (uint8_t)input->size,
+						.is_signed = input->minimum < 0};
 	InputField* target = NULL;
 	if (page == PAGE_BUTTON && id >= 1 && id <= INPUT_MOUSE_BUTTONS &&
-		parser->size == 1) {
+		input->size == 1) {
 		layout->buttons[id - 1] = (uint16_t)offset;
 		if (id > layout->button_count) {
 			layout->button_count = (uint8_t)id;
@@ -114,127 +49,45 @@ static bool map_mouse_field(InputMouseLayout* layout, const Parser* parser,
 	} else {
 		return true;
 	}
-	if (!(flags & INPUT_RELATIVE) || parser->size < 2 ||
-		parser->size > FIELD_BITS_MAX) {
+	if (!(input->flags & DESCRIPTOR_RELATIVE) || input->size < 2 ||
+		input->size > FIELD_BITS_MAX) {
 		return false;
 	}
 	*target = field;
 	return true;
 }
 
-static bool parse_input_item(InputMouseLayout* layout, Parser* parser,
-							 uint8_t flags) {
-	uint32_t* offset = &parser->offsets[parser->id];
+static bool visit_mouse_input(void* context, const DescriptorInput* input) {
+	InputMouseLayout* layout = context;
 	const bool wanted =
-		parser->in_mouse && !(flags & INPUT_CONSTANT) &&
-		(flags & INPUT_VARIABLE) &&
-		(layout->x.size == 0 || layout->report_id == parser->id);
+		input->application == APPLICATION_MOUSE &&
+		!(input->flags & DESCRIPTOR_CONSTANT) &&
+		(input->flags & DESCRIPTOR_VARIABLE) &&
+		(layout->x.size == 0 || layout->report_id == input->report_id);
 	if (wanted) {
-		for (uint32_t index = 0; index < parser->count; index++) {
+		for (uint32_t index = 0; index < input->count; index++) {
 			const uint32_t before = layout->x.size;
-			if (!map_mouse_field(layout, parser, usage_at(parser, index),
-								 *offset + index * parser->size, flags)) {
+			if (!map_mouse_field(layout, input, index)) {
 				return false;
 			}
 			if (before == 0 && layout->x.size != 0) {
-				layout->report_id = parser->id;
+				layout->report_id = input->report_id;
 			}
 		}
 	}
-	*offset += parser->size * parser->count;
-	return *offset <= 0xFFFF;
+	if (layout->x.size != 0 && layout->report_id == input->report_id) {
+		layout->bits = (uint16_t)(input->offset + input->size * input->count);
+	}
+	return true;
 }
 
 bool input_mouse_layout(InputMouseLayout* layout, const uint8_t* descriptor,
 						size_t length) {
-	Parser parser = {0};
 	InputMouseLayout found = {0};
-	size_t position = 0;
-	while (position < length) {
-		const uint8_t prefix = descriptor[position];
-		if (prefix == LONG_ITEM) {
-			return false;
-		}
-		const int size = (prefix & 3) == 3 ? 4 : prefix & 3;
-		if (position + 1 + (size_t)size > length) {
-			return false;
-		}
-		const uint8_t* data = descriptor + position + 1;
-		const uint32_t value = unsigned_value(data, size);
-		position += 1 + (size_t)size;
-		switch (prefix & 0xFC) {
-			case GLOBAL_PAGE:
-				parser.page = (uint16_t)value;
-				break;
-			case GLOBAL_MINIMUM:
-				parser.minimum = signed_value(data, size);
-				break;
-			case GLOBAL_SIZE:
-				parser.size = value;
-				break;
-			case GLOBAL_COUNT:
-				parser.count = value;
-				break;
-			case GLOBAL_ID:
-				if (value == 0 || value > 255) {
-					return false;
-				}
-				parser.id = (uint8_t)value;
-				break;
-			case GLOBAL_PUSH:
-			case GLOBAL_POP:
-				return false;
-			case LOCAL_USAGE:
-				if (parser.usage_count < USAGES) {
-					parser.usages[parser.usage_count++] =
-						size == 4 ? value
-								  : ((uint32_t)parser.page << 16) | value;
-				}
-				break;
-			case LOCAL_MINIMUM:
-				parser.usage_minimum = value;
-				parser.range = true;
-				break;
-			case LOCAL_MAXIMUM:
-				parser.usage_maximum = value;
-				parser.range = true;
-				break;
-			case MAIN_COLLECTION:
-				if (parser.depth == 0 && value == APPLICATION) {
-					parser.in_mouse =
-						usage_at(&parser, 0) ==
-						(((uint32_t)PAGE_DESKTOP << 16) | USAGE_MOUSE);
-				}
-				parser.depth++;
-				break;
-			case MAIN_END:
-				if (parser.depth == 0) {
-					return false;
-				}
-				parser.depth--;
-				if (parser.depth == 0) {
-					parser.in_mouse = false;
-				}
-				break;
-			case MAIN_INPUT:
-				if (!parse_input_item(&found, &parser, (uint8_t)value)) {
-					return false;
-				}
-				break;
-			default:
-				break;
-		}
-		if ((prefix & 0x0C) == 0x00) {
-			parser.usage_count = 0;
-			parser.range = false;
-			parser.usage_minimum = 0;
-			parser.usage_maximum = 0;
-		}
-	}
-	if (found.x.size == 0 || found.y.size == 0 || found.button_count == 0) {
+	if (!descriptor_walk(descriptor, length, visit_mouse_input, &found) ||
+		found.x.size == 0 || found.y.size == 0 || found.button_count == 0) {
 		return false;
 	}
-	found.bits = (uint16_t)parser.offsets[found.report_id];
 	*layout = found;
 	return true;
 }

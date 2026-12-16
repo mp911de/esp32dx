@@ -75,17 +75,6 @@ static bool inked(unsigned int x, unsigned int y) {
 	return rows && (rows[y - PAD] >> (GLYPH_WIDTH - 1U - column)) & 1U;
 }
 
-static size_t place(DisplaySize output, DisplayRotation rotation,
-					unsigned int x, unsigned int y) {
-	if (rotation == DISPLAY_ROTATION_90) {
-		return (size_t)x * output.width + (output.width - 1U - y);
-	}
-	if (rotation == DISPLAY_ROTATION_270) {
-		return (size_t)(output.height - 1U - x) * output.width + y;
-	}
-	return (size_t)y * output.width + x;
-}
-
 static void format(uint32_t fps) {
 	const uint32_t tenths = (last_render_us + 50U) / 100U;
 	const unsigned int whole =
@@ -127,7 +116,8 @@ static void stamp(uint16_t* frame, DisplaySize output,
 	size_t last = 0;
 	for (unsigned int y = 0; y < BOX_HEIGHT; y++) {
 		for (unsigned int x = 0; x < BOX_WIDTH; x++) {
-			const size_t at = place(output, rotation, MARGIN + x, MARGIN + y);
+			const size_t at =
+				display_pixel(output, rotation, MARGIN + x, MARGIN + y);
 			frame[at] = inked(x / SCALE, y / SCALE) ? ink : paper;
 			first = at < first ? at : first;
 			last = at > last ? at : last;

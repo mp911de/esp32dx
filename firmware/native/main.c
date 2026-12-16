@@ -116,6 +116,7 @@ int main(int argc, char** argv) {
 			continue;
 		}
 		next_capture_at = elapsed + 16384;
+		vga_refresh(pc->vga, pc->redraw, pc->redraw_data, 1);
 		machine_capture_text(machine, &screen);
 		int result = actions_run(&actions, elapsed);
 		if (result) {

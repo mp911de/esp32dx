@@ -27,7 +27,13 @@ enum {
 	PS2_LED_BITS = 7,
 	LED_BUFFER = 64,
 	FEATURE_BUFFER = 128,
+	MEDIA_INTERFACES = 4,
 };
+
+typedef struct {
+	InputUsbDevice device;
+	InputMedia media;
+} MediaInterface;
 
 static const char* const TAG = "input";
 static const char* const SPEEDS[] = {"full", "low", "high"};
@@ -42,6 +48,8 @@ static InputUsbDevice keyboard_interface;
 static InputUsbDevice mouse_interface;
 static InputUsbDevice keyboard_pending;
 static InputUsbDevice mouse_pending;
+static InputKeyboardSetup keyboard_setup;
+static MediaInterface media_interfaces[MEDIA_INTERFACES];
 static atomic_uint leds;
 static usb_phy_handle_t phy;
 CFG_TUH_MEM_ALIGN static uint8_t led_report[LED_BUFFER];
@@ -72,15 +80,61 @@ static void request_hid_report(uint8_t address, uint8_t index) {
 	}
 }
 
-static void attach_keyboard(uint8_t address, uint8_t index) {
+static void attach_keyboard(uint8_t address, uint8_t index, bool reports) {
+	uint16_t vendor = 0;
+	uint16_t product = 0;
+	(void)tuh_vid_pid_get(address, &vendor, &product);
 	xSemaphoreTake(lock, portMAX_DELAY);
 	input_keyboard_start(&keyboard, (InputSink){.key = merge_usb_key_event,
+												.media = sink.media,
 												.context = sink.context});
+	if (reports) {
+		input_keyboard_layout(&keyboard, &keyboard_setup.layout);
+	}
 	keyboard_interface = (InputUsbDevice){address, index};
 	xSemaphoreGive(lock);
 	atomic_fetch_or(&leds, LEDS_UNSENT);
-	ESP_LOGI(TAG, "USB keyboard at address %u, interface %u", address, index);
+	ESP_LOGI(TAG,
+			 "USB keyboard at address %u, interface %u, %s protocol, "
+			 "%04x:%04x, %s: %s",
+			 address, index, reports ? "report" : "boot", vendor, product,
+			 input_keyboard_type_name(keyboard_setup.type),
+			 keyboard_setup.reason);
 	request_hid_report(address, index);
+}
+
+static MediaInterface* find_media_interface(uint8_t address, uint8_t index) {
+	for (size_t slot = 0; slot < MEDIA_INTERFACES; slot++) {
+		if (interface_matches(media_interfaces[slot].device, address, index)) {
+			return &media_interfaces[slot];
+		}
+	}
+	return NULL;
+}
+
+static bool attach_media(uint8_t address, uint8_t index,
+						 const uint8_t* descriptor, uint16_t length) {
+	InputMediaLayout layout;
+	MediaInterface* slot = find_media_interface(0, 0);
+	if (slot == NULL || descriptor == NULL ||
+		!input_media_layout(&layout, descriptor, length)) {
+		return false;
+	}
+	xSemaphoreTake(lock, portMAX_DELAY);
+	input_media_start(&slot->media, sink.media, &layout);
+	slot->device = (InputUsbDevice){address, index};
+	xSemaphoreGive(lock);
+	ESP_LOGI(TAG, "USB media keys at address %u, interface %u", address, index);
+	return true;
+}
+
+static uint8_t take_report_id(const InputMediaLayout* layout,
+							  const uint8_t** report, uint16_t* length) {
+	if (!layout->numbered || *length == 0) {
+		return 0;
+	}
+	(*length)--;
+	return *(*report)++;
 }
 
 static void attach_mouse(uint8_t address, uint8_t index,
@@ -158,21 +212,36 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* report_desc,
 		if (keyboard_interface.address != 0 || keyboard_pending.address != 0) {
 			log_ignored_interface(dev_addr, idx,
 								  "a keyboard is already in use");
-		} else if (tuh_hid_set_protocol(dev_addr, idx, HID_PROTOCOL_BOOT)) {
+			return;
+		}
+		InputDevice device = {.descriptor = report_desc, .length = desc_len};
+		(void)tuh_vid_pid_get(dev_addr, &device.vendor, &device.product);
+		input_keyboard_detect(&keyboard_setup, &device);
+		const bool reports = keyboard_setup.protocol == INPUT_PROTOCOL_REPORT;
+		if (tuh_hid_set_protocol(
+				dev_addr, idx,
+				reports ? HID_PROTOCOL_REPORT : HID_PROTOCOL_BOOT)) {
 			keyboard_pending = (InputUsbDevice){dev_addr, idx};
+		} else if (keyboard_setup.layout.typing) {
+			attach_keyboard(dev_addr, idx, true);
 		} else {
 			log_ignored_interface(dev_addr, idx, "Set Protocol not sent");
 		}
 		return;
 	}
-	if (mouse_interface.address != 0 || mouse_pending.address != 0) {
-		log_ignored_interface(dev_addr, idx, "a mouse is already in use");
-		return;
-	}
+	const bool mouse_used =
+		mouse_interface.address != 0 || mouse_pending.address != 0;
 	InputMouseLayout layout = input_boot_mouse;
-	if (report_desc != NULL &&
-		input_mouse_layout(&layout, report_desc, desc_len)) {
+	const bool is_mouse = report_desc != NULL &&
+						  input_mouse_layout(&layout, report_desc, desc_len);
+	const bool has_media = (is_mouse || protocol != HID_ITF_PROTOCOL_MOUSE) &&
+						   attach_media(dev_addr, idx, report_desc, desc_len);
+	if (is_mouse && !mouse_used) {
 		attach_mouse(dev_addr, idx, &layout, true);
+	} else if (has_media) {
+		request_hid_report(dev_addr, idx);
+	} else if (mouse_used) {
+		log_ignored_interface(dev_addr, idx, "a mouse is already in use");
 	} else if (protocol != HID_ITF_PROTOCOL_MOUSE) {
 		log_ignored_interface(dev_addr, idx,
 							  "neither a Boot protocol keyboard nor a mouse");
@@ -188,8 +257,10 @@ void tuh_hid_set_protocol_complete_cb(uint8_t dev_addr, uint8_t idx,
 									  uint8_t protocol) {
 	if (interface_matches(keyboard_pending, dev_addr, idx)) {
 		keyboard_pending = (InputUsbDevice){0};
-		if (protocol == HID_PROTOCOL_BOOT) {
-			attach_keyboard(dev_addr, idx);
+		const bool boot = keyboard_setup.protocol == INPUT_PROTOCOL_BOOT &&
+						  protocol == HID_PROTOCOL_BOOT;
+		if (boot || keyboard_setup.layout.typing) {
+			attach_keyboard(dev_addr, idx, !boot);
 		} else {
 			log_ignored_interface(dev_addr, idx,
 								  "keyboard refused the Boot protocol");
@@ -224,6 +295,10 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx) {
 		mouse_interface = (InputUsbDevice){0};
 		ESP_LOGI(TAG, "USB mouse unplugged, held buttons released");
 	}
+	MediaInterface* media = find_media_interface(dev_addr, idx);
+	if (media != NULL) {
+		*media = (MediaInterface){0};
+	}
 	xSemaphoreGive(lock);
 }
 
@@ -234,13 +309,22 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx,
 	const bool is_keyboard =
 		interface_matches(keyboard_interface, dev_addr, idx);
 	const bool is_mouse = interface_matches(mouse_interface, dev_addr, idx);
-	if (is_keyboard) {
+	MediaInterface* media = find_media_interface(dev_addr, idx);
+	if (is_keyboard && keyboard.protocol == INPUT_PROTOCOL_REPORT) {
+		const uint8_t id =
+			take_report_id(&keyboard.media.layout, &report, &len);
+		(void)input_keyboard_full_report(&keyboard, id, report, len, now_us());
+	} else if (is_keyboard) {
 		(void)input_keyboard_report(&keyboard, report, len, now_us());
 	} else if (is_mouse) {
 		input_mouse_report(&mouse, report, len, now_us());
 	}
+	if (media != NULL) {
+		const uint8_t id = take_report_id(&media->media.layout, &report, &len);
+		input_media_report(&media->media, id, report, len, now_us());
+	}
 	xSemaphoreGive(lock);
-	if (is_keyboard || is_mouse) {
+	if (is_keyboard || is_mouse || media != NULL) {
 		request_hid_report(dev_addr, idx);
 	}
 }
@@ -298,14 +382,16 @@ bool input_usb_feature_read(InputUsbDevice device, size_t size) {
 							  (uint16_t)size);
 }
 
-static void send_leds(InputUsbDevice target) {
+static void send_leds(InputUsbDevice target, uint8_t report_id) {
 	const unsigned pending = atomic_fetch_and(&leds, ~(unsigned)LEDS_UNSENT);
 	if ((pending & LEDS_UNSENT) == 0 || target.address == 0) {
 		return;
 	}
-	led_report[0] = input_keyboard_leds(pending & PS2_LED_BITS);
-	if (!tuh_hid_set_report(target.address, target.index, 0,
-							HID_REPORT_TYPE_OUTPUT, led_report, 1)) {
+	const uint16_t size = report_id != 0 ? 2 : 1;
+	led_report[0] = report_id;
+	led_report[size - 1] = input_keyboard_leds(pending & PS2_LED_BITS);
+	if (!tuh_hid_set_report(target.address, target.index, report_id,
+							HID_REPORT_TYPE_OUTPUT, led_report, size)) {
 		atomic_fetch_or(&leds, LEDS_UNSENT);
 	}
 }
@@ -317,9 +403,13 @@ static void usb_host_task(void* unused) {
 		xSemaphoreTake(lock, portMAX_DELAY);
 		input_keyboard_repeat(&keyboard, now_us());
 		input_mouse_poll(&mouse, now_us());
+		for (size_t slot = 0; slot < MEDIA_INTERFACES; slot++) {
+			input_media_repeat(&media_interfaces[slot].media, now_us());
+		}
 		const InputUsbDevice target = keyboard_interface;
+		const uint8_t report_id = keyboard.media.layout.typing_report;
 		xSemaphoreGive(lock);
-		send_leds(target);
+		send_leds(target, report_id);
 	}
 }
 

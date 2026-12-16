@@ -6,8 +6,10 @@ enum {
 	FIRST_USAGE = 0x04,
 	LAST_USAGE = 0x65,
 	ERROR_USAGE_LAST = 0x03,
-	BOOT_REPORT = 2 + INPUT_BOOT_KEYS,
+	KEYS_OFFSET = 2,
+	BOOT_REPORT = KEYS_OFFSET + INPUT_BOOT_KEYS,
 	KEY_PAUSE = 119,
+	USAGE_MUTE = 0x7F,
 };
 
 static const uint8_t usage_codes[LAST_USAGE - FIRST_USAGE + 1] = {
@@ -29,6 +31,54 @@ static int hid_usage_to_keycode(uint8_t usage) {
 	return usage_codes[usage - FIRST_USAGE];
 }
 
+static bool usage_to_media_key(const InputMediaLayout* layout, uint8_t usage,
+							   bool fn, InputMediaKey* key) {
+	const uint8_t mute = layout->mute_usage;
+	const uint8_t usages[][2] = {{0x3A, INPUT_BRIGHTNESS_DOWN},
+								 {0x3B, INPUT_BRIGHTNESS_UP},
+								 {mute, INPUT_MUTE},
+								 {(uint8_t)(mute + 1), INPUT_VOLUME_DOWN},
+								 {(uint8_t)(mute + 2), INPUT_VOLUME_UP},
+								 {USAGE_MUTE, INPUT_MUTE},
+								 {0x80, INPUT_VOLUME_UP},
+								 {0x81, INPUT_VOLUME_DOWN}};
+	for (size_t index = 0; index < sizeof(usages) / sizeof(usages[0]);
+		 index++) {
+		if (usages[index][0] == usage && (fn || usage >= USAGE_MUTE)) {
+			*key = (InputMediaKey)usages[index][1];
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool press_media_usage(InputKeyboard* keyboard, uint8_t usage,
+							  uint64_t now_us) {
+	InputMediaKey key = INPUT_MEDIA_KEYS;
+	uint8_t* slot = memchr(keyboard->media_usages, 0, INPUT_BOOT_KEYS);
+	if (slot == NULL ||
+		!usage_to_media_key(&keyboard->media.layout, usage,
+							input_media_fn(&keyboard->media), &key)) {
+		return false;
+	}
+	*slot = usage;
+	input_media_hold(&keyboard->media, key, true, now_us);
+	return true;
+}
+
+static bool release_media_usage(InputKeyboard* keyboard, uint8_t usage,
+								uint64_t now_us) {
+	InputMediaKey key = INPUT_MEDIA_KEYS;
+	uint8_t* slot = memchr(keyboard->media_usages, usage, INPUT_BOOT_KEYS);
+	if (slot == NULL ||
+		!usage_to_media_key(&keyboard->media.layout, usage, true, &key)) {
+		return false;
+	}
+	*slot = 0;
+	input_media_hold(&keyboard->media, key, false, now_us);
+	return true;
+}
+
 static bool report_contains_usage(const uint8_t* keys, uint8_t usage) {
 	return memchr(keys, usage, INPUT_BOOT_KEYS) != NULL;
 }
@@ -40,7 +90,7 @@ static void emit_key_event(InputKeyboard* keyboard, int code, bool down) {
 }
 
 void input_keyboard_start(InputKeyboard* keyboard, InputSink sink) {
-	*keyboard = (InputKeyboard){.sink = sink};
+	*keyboard = (InputKeyboard){.sink = sink, .media.press = sink.media};
 }
 
 void input_keyboard_protocol(InputKeyboard* keyboard, InputProtocol protocol) {
@@ -58,7 +108,8 @@ static void decode_boot_report(InputKeyboard* keyboard, const uint8_t* report,
 	}
 	for (int slot = 0; slot < INPUT_BOOT_KEYS; slot++) {
 		const uint8_t usage = keyboard->keys[slot];
-		if (usage != 0 && !report_contains_usage(keys, usage)) {
+		if (usage != 0 && !report_contains_usage(keys, usage) &&
+			!release_media_usage(keyboard, usage, now_us)) {
 			const int code = hid_usage_to_keycode(usage);
 			emit_key_event(keyboard, code, false);
 			if (code == keyboard->repeat_code) {
@@ -78,7 +129,8 @@ static void decode_boot_report(InputKeyboard* keyboard, const uint8_t* report,
 	}
 	for (int slot = 0; slot < INPUT_BOOT_KEYS; slot++) {
 		const uint8_t usage = keys[slot];
-		if (usage != 0 && !report_contains_usage(keyboard->keys, usage)) {
+		if (usage != 0 && !report_contains_usage(keyboard->keys, usage) &&
+			!press_media_usage(keyboard, usage, now_us)) {
 			const int code = hid_usage_to_keycode(usage);
 			emit_key_event(keyboard, code, true);
 			if (code != 0 && code != KEY_PAUSE) {
@@ -103,7 +155,31 @@ bool input_keyboard_report(InputKeyboard* keyboard, const uint8_t* report,
 	return true;
 }
 
+void input_keyboard_layout(InputKeyboard* keyboard,
+						   const InputMediaLayout* layout) {
+	keyboard->protocol = INPUT_PROTOCOL_REPORT;
+	input_media_start(&keyboard->media, keyboard->sink.media, layout);
+}
+
+bool input_keyboard_full_report(InputKeyboard* keyboard, uint8_t report_id,
+								const uint8_t* report, size_t length,
+								uint64_t now_us) {
+	input_media_report(&keyboard->media, report_id, report, length, now_us);
+	const InputMediaLayout* layout = &keyboard->media.layout;
+	if (report_id != layout->typing_report) {
+		return true;
+	}
+	const size_t typed = KEYS_OFFSET + layout->typing_keys;
+	if (length < typed) {
+		return false;
+	}
+	uint8_t boot[BOOT_REPORT] = {0};
+	memcpy(boot, report, typed);
+	return input_keyboard_report(keyboard, boot, sizeof(boot), now_us);
+}
+
 void input_keyboard_repeat(InputKeyboard* keyboard, uint64_t now_us) {
+	input_media_repeat(&keyboard->media, now_us);
 	if (keyboard->repeat_code == 0 || now_us < keyboard->repeat_at) {
 		return;
 	}
@@ -117,6 +193,7 @@ void input_keyboard_repeat(InputKeyboard* keyboard, uint64_t now_us) {
 void input_keyboard_release(InputKeyboard* keyboard) {
 	static const uint8_t none[BOOT_REPORT] = {0};
 	decode_boot_report(keyboard, none, 0);
+	input_media_release(&keyboard->media);
 }
 
 uint8_t input_keyboard_leds(unsigned ps2_leds) {

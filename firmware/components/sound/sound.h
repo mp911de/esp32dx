@@ -9,7 +9,9 @@ enum {
 	SOUND_BLOCK = 128,
 	SOUND_CAPACITY = 1024,
 	SOUND_TARGET = 512,
-	SOUND_FADE = 64
+	SOUND_FADE = 64,
+	SOUND_LEVELS = 16,
+	SOUND_LEVEL_START = 12
 };
 
 typedef struct {
@@ -38,4 +40,4 @@ typedef struct {
 void sound_write(Sound* sound, const int16_t* stereo, size_t frames);
 void sound_read(Sound* sound, int16_t* stereo, size_t frames);
 void sound_mono(int16_t* stereo, size_t frames);
-uint8_t sound_gain(unsigned percent);
+uint8_t sound_gain(unsigned level);
