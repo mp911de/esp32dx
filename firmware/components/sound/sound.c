@@ -1,13 +1,29 @@
 #include "sound.h"
 
-enum { PHASE = 65536, MAX_NUDGE = 328, GAIN_0_DB = 191, GAIN_3_DB = 6 };
+#include <string.h>
+
+enum { PHASE = 65536, MAX_NUDGE = 328, LEVEL_SMOOTHING = 128, GAIN_0_DB = 191 };
+
+static const int full_volume_gain = GAIN_0_DB + (int)(SOUND_FULL_VOLUME_DB * 2);
+static const int8_t step_db[SOUND_LEVELS + 1] = {0,   -30, -28, -26, -24, -22,
+												 -20, -18, -16, -14, -12, -10,
+												 -8,  -6,  -4,  -2,  0};
 
 uint8_t sound_gain(unsigned level) {
 	if (level == 0) {
 		return 0;
 	}
-	const unsigned below = level < SOUND_LEVELS ? SOUND_LEVELS - level : 0;
-	return (uint8_t)(GAIN_0_DB - below * GAIN_3_DB);
+	const unsigned known = level < SOUND_LEVELS ? level : SOUND_LEVELS;
+	return (uint8_t)(full_volume_gain + step_db[known] * 2);
+}
+
+bool sound_silent(const int16_t* stereo, size_t frames) {
+	for (size_t i = 0; i < frames * 2; i++) {
+		if (stereo[i] != 0) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void sound_mono(int16_t* stereo, size_t frames) {
@@ -16,6 +32,41 @@ void sound_mono(int16_t* stereo, size_t frames) {
 			(int16_t)(((int32_t)stereo[i * 2] + stereo[i * 2 + 1]) / 2);
 		stereo[i * 2] = mono;
 		stereo[i * 2 + 1] = mono;
+	}
+}
+
+void sound_play(SoundVoice* voices, const uint8_t* pcm, size_t bytes) {
+	SoundVoice* voice = voices;
+	for (size_t i = 1; i < SOUND_VOICES; i++) {
+		if (voices[i].left < voice->left) {
+			voice = &voices[i];
+		}
+	}
+	*voice = (SoundVoice){.next = pcm, .left = bytes / sizeof(int16_t)};
+}
+
+static int16_t limit(int32_t sample) {
+	if (sample > INT16_MAX) {
+		return INT16_MAX;
+	}
+	return (int16_t)(sample < INT16_MIN ? INT16_MIN : sample);
+}
+
+void sound_mix(SoundVoice* voices, int16_t* stereo, size_t frames) {
+	for (size_t v = 0; v < SOUND_VOICES; v++) {
+		SoundVoice* const voice = &voices[v];
+		const size_t count = voice->left < frames ? voice->left : frames;
+		for (size_t i = 0; i < count; i++) {
+			int16_t sample = 0;
+			memcpy(&sample, voice->next + i * sizeof(sample), sizeof(sample));
+			const int32_t quiet = sample * SOUND_FEEDBACK_PERCENT / 100;
+			stereo[i * 2] = limit(stereo[i * 2] + quiet);
+			stereo[i * 2 + 1] = limit(stereo[i * 2 + 1] + quiet);
+		}
+		if (count != 0) {
+			voice->next += count * sizeof(int16_t);
+			voice->left -= count;
+		}
 	}
 }
 
@@ -51,7 +102,14 @@ void sound_write(Sound* sound, const int16_t* stereo, size_t frames) {
 }
 
 void sound_read(Sound* sound, int16_t* stereo, size_t frames) {
-	int correction = ((int)sound->count - SOUND_TARGET) * 2;
+	if (!sound->playing) {
+		sound->level = SOUND_TARGET * LEVEL_SMOOTHING;
+	} else {
+		sound->level +=
+			((int32_t)sound->count * LEVEL_SMOOTHING - sound->level) /
+			LEVEL_SMOOTHING;
+	}
+	int correction = (sound->level / LEVEL_SMOOTHING - SOUND_TARGET) * 2;
 	if (correction > MAX_NUDGE) {
 		correction = MAX_NUDGE;
 	} else if (correction < -MAX_NUDGE) {

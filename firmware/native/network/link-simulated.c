@@ -104,10 +104,11 @@ static void reject(const Simulated* device) {
 static bool connect(Simulated* device) {
 	device->bonded = true;
 	device->connected = true;
-	if (bluetooth_connected(
-			device->device.address, true,
-			device->descriptor_length != 0 ? device->descriptor : NULL,
-			device->descriptor_length)) {
+	const InputDevice input = {.descriptor = device->descriptor,
+							   .length = device->descriptor_length};
+	InputKeyboardSetup setup;
+	input_keyboard_detect(&setup, &input);
+	if (bluetooth_connected(device->device.address, true, &input, &setup)) {
 		if (device->device.kind == PAIRING_KEYBOARD) {
 			bluetooth_protocol(device->device.address, !device->noboot);
 		}
@@ -247,7 +248,7 @@ static void perform(char* line) {
 		device->noboot = true;
 	} else if (strcmp(verb, "off") == 0 && device->connected) {
 		device->connected = false;
-		bluetooth_connected(device->device.address, false, NULL, 0);
+		bluetooth_connected(device->device.address, false, NULL, NULL);
 	} else if (strcmp(verb, "on") == 0 && device->bonded &&
 			   !device->connected) {
 		connect(device);
@@ -340,7 +341,7 @@ static void answer(uint64_t now) {
 			break;
 		case OUTCOME_GONE:
 			pairing = NULL;
-			bluetooth_connected(address, false, NULL, 0);
+			bluetooth_connected(address, false, NULL, NULL);
 			break;
 		default:
 			break;

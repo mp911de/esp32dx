@@ -16,7 +16,6 @@ cd "$ROOT"
 for years in 0 16 33; do
   "$ROOT/build/native/preboot-test" splash "$years" "$OUT/splash-$years.ppm"
 done
-(cd "$OUT" && shasum -a 256 -c "$ROOT/native/preboot.sha256" > /dev/null)
-echo 'ok   the Pre-boot screen and Splash screen frames match their pins'
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/preboot.claims" "$OUT" "$ROOT/build/native/read-text"
 python3 "$ROOT/native/preboot-check.py" "$ROOT/build/mac/esp386dx.elf" "$OUT" \
   "$ROOT/build/native/machine/probe-reset.img" "$ROOT/build/native/freedos.img"

@@ -144,6 +144,34 @@ class PictureClaims(Case):
         self.fails(self.picture(self.HALF, "is in mode 03 with 2 colours"), "mode 04 with 4 colours")
 
 
+class Warnings(Case):
+    def test_a_warning_never_fails(self):
+        import contextlib
+        import io
+        from unittest import mock
+        (self.folder / "a.txt").write_text("one")
+        for lines, code, said in (('warn a.txt reads "two"', 0, "WARN a.txt"), ('a.txt reads "two"', 1, "FAIL a.txt")):
+            (self.folder / "x.claims").write_text(lines + "\n")
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["claims.py", str(self.folder / "x.claims"), str(self.folder), "none"]), contextlib.redirect_stdout(out):
+                self.assertEqual(claims.main(), code)
+            self.assertIn(said, out.getvalue())
+
+
+class OtherFiles(Case):
+    def test_text(self):
+        (self.folder / "a.txt").write_text("one\n  two\n")
+        self.holds(self.judge("a.txt", 'reads "one two"'))
+        self.fails(self.judge("a.txt", 'reads "three"'), "one two")
+
+    def test_packed_pixels(self):
+        self.picture(WHITE * 4, "is 2x2", 2, 2)
+        (self.folder / "a.ppm.rgb565").write_bytes(b"\xff" * 8)
+        self.holds(self.judge("a.ppm.rgb565", "is a.ppm in RGB565"))
+        (self.folder / "a.ppm.rgb565").write_bytes(b"\xff" * 6 + b"\xfe\xff")
+        self.fails(self.judge("a.ppm.rgb565", "is a.ppm in RGB565"), "another pixel at 1,1")
+
+
 class Sentences(Case):
     def test_reason_and_quoted_colon(self):
         (self.folder / "a.ppm.txt").write_text("pushes: 0028\n")

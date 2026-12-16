@@ -1,6 +1,6 @@
 ---
 name: verify-esp386dx
-description: Drive the esp386dx 80386 PC emulator on the Mac and prove what the Guest does with frames, screen text and sound. Use when a change to the emulator core, its patches, the BIOS build, the native front end, the Pre-boot screen or the Service interface needs proof, or when a result has to be shown with a proof sheet. Covers the headless front end and the Mac process. On the Device it covers only the clock rate during TopBench.
+description: Drive the esp386dx 80386 PC emulator on the Mac and prove what the Guest does with frames, screen text and sound. Use when a change to the emulator core, its patches, the BIOS build, the native front end, the Pre-boot screen or the Service interface needs proof, or when a result has to be shown with a proof sheet. Covers the headless front end, the Mac process, and on the Device the Gates that take a HOST and how to flash a test image and put the old one back.
 ---
 
 # Verify esp386dx
@@ -15,7 +15,7 @@ All commands below run from the repository root.
 
 ## What this does not cover
 
-- The firmware on the Device, except its clock rate. `firmware/tools/check-build.sh` proves only that it compiles. `firmware/tools/check-perf.sh --speed 16mhz HOST:PORT` measures the clock rate on the Device, see [features/device-performance.md](features/device-performance.md).
+- The firmware on the Device, except what [On the Device](#on-the-device) lists. `firmware/tools/check-build.sh` proves only that it compiles.
 - The window front end `firmware/build/native/esp386dx-window`. It opens a window and a sound device for the owner. Do not start it unless the owner asks.
 - The pages of the Virtual console in a browser. The Gates drive them with Chrome.
 
@@ -147,11 +147,30 @@ cmake --workflow --preset native
 ctest --preset gates -R '^NAME$'
 ```
 
-Do not call a `check-NAME.sh` script directly. It builds nothing, so it can pass on an old binary.
+Do not call a `check-NAME.sh` script directly. It builds nothing, so it can pass on an old binary. The exception is a Gate with a HOST, because `ctest` passes none. Build first, then call it.
 
 A Gate writes into a fixed folder and makes the built Guest images read-only while it runs. Do not run the Gates twice at once, and do not run them while a drive runs.
 
 In a sandbox that cannot start a browser, list processes or mount a disk image, only the Gates of the headless front end can be judged. Report the others as not run, not as failed.
+
+## On the Device
+
+These Gates take the address of the Device. They reset the Guest and leave drive A: empty. `check-capture.sh` and `check-sync.sh` refuse to run while drive A: is in use.
+
+| Gate | Claim |
+|---|---|
+| `check-perf.sh --speed 16mhz HOST` | The clock rate, see [features/device-performance.md](features/device-performance.md). |
+| `check-capture.sh [--line-out INPUT] HOST` | The recorded Guest sound is complete and in time. |
+| `check-sync.sh HOST` | Picture and sound stay together in the Remote desktop. |
+
+A Gate with a HOST tests the image that is on the Device. To test a change, flash it:
+
+1. Ask the owner for each flash. One yes covers one flash and the restore after it.
+2. Ask the other sessions whether one uses the board, and wait for its answer. Get the path of the image that is on it.
+3. Compare two files with the flash: `firmware/tools/idf-run.sh esptool verify-flash 0x8000 BUILD/partition_table/partition-table.bin 0x10000 OLD_IMAGE`. `BUILD` is the build folder of the test image. This restarts the Device. Stop when one differs: without the same partition table the test image may not start, and without the old image you cannot put it back.
+4. Write only the application, `esptool write-flash 0x10000 FILE`. This keeps the settings on the Device. Wait until `GET status` answers.
+5. Run the check.
+6. Write the old image back, verify it, and check that `GET status` shows the disk, the drive and the Clock as before. Tell the other sessions.
 
 ## Evidence
 
@@ -169,7 +188,7 @@ Proof standards:
 - Assert the output itself. In text modes that is a line of the text screen. In graphics modes it is what the frame shows: the video mode, and named areas with their colours. In a recording it is what can be heard: presence, gaps, pitch and length. "It started" proves nothing.
 - A change on the disk counts only after a second run that boots the first run's `guest.img` and shows it. Pass that path as `BASE`.
 - Report a result with its `Proof:` path, or with the saved picture of a `drive.sh mac` run. Open it and look at it before you report.
-- State the claim first and assert only that. Do not compare an image or a recording with a hash or a stored copy. Recipes that still do are converted one at a time, see `docs/adr/0008-proofs-assert-claims-not-hashes.md`.
+- State the claim first and assert only that. Do not compare an image or a recording with a hash or a stored copy. See `docs/adr/0008-proofs-assert-claims-not-hashes.md`.
 - A claim that fails is a finding. Do not loosen it to make a run pass.
 
 ## Cleanup

@@ -7,6 +7,30 @@ uint64_t cpu_clock(const MachineCpu* cpu) {
 		   ((uint32_t)*cpu->timers.counter - cpu->timers.start);
 }
 
+#ifndef I386_TIMING
+enum { CATCH_UP = 1 };
+
+static uint64_t lag_at(const MachineCpu* cpu, uint64_t now_us) {
+	const uint64_t caught_up = (now_us - cpu->lag_since_us) * CATCH_UP;
+	return cpu->lag_us > caught_up ? cpu->lag_us - caught_up : 0;
+}
+
+uint64_t cpu_elapsed_us(const MachineCpu* cpu) {
+	const uint64_t now_us = machine_clock_us();
+	return now_us - cpu->wall_us - lag_at(cpu, now_us);
+}
+
+bool cpu_is_catching_up(const MachineCpu* cpu) {
+	return lag_at(cpu, machine_clock_us()) != 0;
+}
+
+void cpu_stood_still(MachineCpu* cpu, uint64_t since_us) {
+	const uint64_t now_us = machine_clock_us();
+	cpu->lag_us = lag_at(cpu, since_us) + now_us - since_us;
+	cpu->lag_since_us = now_us;
+}
+#endif
+
 static uint64_t read_clock(void* opaque) {
 	const Machine* machine = opaque;
 	const uint64_t clocks = cpu_clock(&machine->cpu);
@@ -17,8 +41,7 @@ static uint64_t read_clock(void* opaque) {
 #else
 	(void)clocks;
 	(void)hz;
-	return machine->cpu.time_base_ns +
-		   (machine_clock_us() - machine->cpu.wall_us) * 1000;
+	return machine->cpu.time_base_ns + cpu_elapsed_us(&machine->cpu) * 1000;
 #endif
 }
 
@@ -27,8 +50,7 @@ static uint64_t deadline(const MachineCpu* cpu, uint64_t due) {
 	const uint64_t base = cpu->time_base_ns;
 	const uint64_t clocks = 0;
 #else
-	const uint64_t base =
-		cpu->time_base_ns + (machine_clock_us() - cpu->wall_us) * 1000;
+	const uint64_t base = cpu->time_base_ns + cpu_elapsed_us(cpu) * 1000;
 	const uint64_t clocks = cpu_clock(cpu);
 #endif
 	if (due <= base) {
@@ -175,8 +197,6 @@ enum { MACHINE_LAG_US = 10000, HALT_WAIT_US = 1000 };
 
 void cpu_wait_for_slice(Machine* machine, uint64_t sliced) {
 	machine->cpu.slices++;
-	extern uint64_t profile_wait_us, profile_waits;
-	const uint64_t waited = machine_clock_us();
 #ifdef I386_TIMING
 	const uint64_t due_us =
 		machine->cpu.start_us + machine->cpu.slices * machine->cpu.slice_us;
@@ -194,17 +214,13 @@ void cpu_wait_for_slice(Machine* machine, uint64_t sliced) {
 		machine_clock_wait(machine_clock_us() + HALT_WAIT_US);
 	}
 #endif
-	const uint64_t done = machine_clock_us();
-	if (done - waited > 50) {
-		profile_waits++;
-	}
-	profile_wait_us += done - waited;
 }
 
 void cpu_clock_reset(Machine* machine, uint64_t hz) {
 	GuestClock* timers = &machine->cpu.timers;
 	machine->cpu.time_base_ns = clock_now(timers);
 	machine->cpu.wall_us = machine_clock_us();
+	machine->cpu.lag_us = 0;
 	machine->cpu.halted = false;
 	machine->cpu.nominal_hz = hz;
 	set_slice_clocks(&machine->cpu, hz);

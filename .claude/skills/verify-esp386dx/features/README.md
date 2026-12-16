@@ -23,7 +23,7 @@ This folder is the maintained source for verifying what a user of the emulator s
 
 - A recipe is proven when `drive.sh` prints `verify-NAME passed` and every assertion listed in the recipe holds.
 - Text proof is a line in a `*.ppm.txt` file or in `guest.log`. For a `drive.sh mac` run it is a line in a file the recipe saved from the Service interface.
-- Graphics proof is a frame that shows what the recipe claims. Recipes that still give a `shasum` command wait for their conversion.
+- Graphics proof is a frame that shows what the recipe claims.
 - Sound proof is the `Speaker:` line and what the recorded WAV contains.
 - Record the run name and the `Proof:` path with every result.
 - Report a recipe that cannot run with the command tried and the precondition that was not met. A missing file in `software/` is such a precondition.
@@ -59,6 +59,8 @@ Each of these has a Gate under `firmware/tools`. Run the Gate.
 - Maniac Mansion: `check-maniac.sh`.
 - Monkey Island: `check-monkey.sh`.
 - The chat program on Windows 3.11: `check-claude.sh`.
+- Recorded Guest sound on the SD card: `check-capture.sh`. With `--line-out INPUT HOST` it compares the line-out of a Device with the captures.
+- Picture and sound staying together: `check-sync.sh`, with a HOST on a Device. `native/camera-check.py VIDEO` checks the panel and the line-out from a film.
 - Sound Blaster and AdLib sound: `check-sound.sh`. It runs test programs of its own, not the front end.
 - Video modes and the placement on the panel and on HDMI: `check-display.sh`.
 - The Exchange disc under MS-DOS: `check-exchange.sh`.

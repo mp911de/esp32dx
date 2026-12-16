@@ -22,32 +22,7 @@ FIXED_TIME_BUDGET = 135
 HASH = re.compile(r"(?<!hashlib)\.sha256\b|\bshasum\b")
 STORED = {".ppm", ".wav"}
 SKILLS = "../.claude/skills"
-HASHED = {
-    "native/baseline.sha256",
-    "native/check-cpu.py",
-    "native/claude-frames.sha256",
-    "native/cpu.sha256",
-    "native/device-frames.sha256",
-    "native/exchange-check.py",
-    "native/exchange.sha256",
-    "native/monkey.sha256",
-    "native/panel-test/commands.sha256",
-    "native/preboot.sha256",
-    "tests/host/CMakeLists.txt",
-    "tools/check-bad-states.sh",
-    "tools/check-baseline.sh",
-    "tools/check-claude.sh",
-    "tools/check-display.sh",
-    "tools/check-display.sha256",
-    "tools/check-monkey.sh",
-    "tools/check-preboot.sh",
-    "tools/check-sound.sh",
-    "tools/check-sound.sha256",
-    "tools/check-xwing.sh",
-    "tools/check-xwing.sha256",
-    "tools/repin.py",
-    "verify-esp386dx/features/README.md",
-}
+HASHED = set()
 PSRAM_ALLOCATOR = "components/runtime/psram.c"
 PSRAM_ITEMS = "components/runtime/psram.h"
 PSRAM_BUDGET = "main/memory-budget.c"

@@ -137,11 +137,15 @@ def choices(binary, output, probe, freedos):
                        "Starts in", "Tab next list", re.escape(device.base), r"SD Card \(\d+ GB\): \d+ [GM]B free",
                        "Firmware Mac", "Guest RAM"):
             assert re.search(wanted, text), f"FAIL the Pre-boot screen lacks {wanted!r}:\n{text}"
+        for speed in ("16 MHz", "33 MHz", "40 MHz"):
+            assert (speed in text) == device.timed, f"FAIL the Clock list and ESP386_SPEED_SELECTION disagree on {speed}:\n{text}"
         ok("the Pre-boot screen shows three lists, the countdown and the service facts")
+        ok(f"the Clock list offers {'16, 33 and 40 MHz and Full speed' if device.timed else 'Full speed only'}")
         device.press(DOWN, TAB, UP, TAB, UP, ENTER)
         device.state("running", 5)
-        device.log_line(r"Guest started\. Processor 386 with 387, Clock 40mhz, hard disk .*/ONE\.img\.")
-        ok("Down, Tab, Up and Enter chose 386 with 387, 40 MHz and ONE.img")
+        clock = device.clock("40mhz")
+        device.log_line(rf"Guest started\. Processor 386 with 387, Clock {clock}, hard disk .*/ONE\.img\.")
+        ok(f"Down, Tab, Up and Enter chose 386 with 387, Clock {clock} and ONE.img")
         device.shows("387 present")
         fast = loops(device)
         ok(f"the probe reports 387 present and {fast} loops in 36 BIOS ticks")
@@ -154,10 +158,13 @@ def choices(binary, output, probe, freedos):
         device.state("running", 5)
         device.shows("387 absent")
         slow = loops(device)
-        fewer = TICKS * (tick_clocks(FAST_HZ) - tick_clocks(SLOW_HZ)) / LOOP_CLOCKS
-        assert abs(fast - slow - fewer) <= COUNT_ROUNDING, f"FAIL 16 MHz counted {fast - slow} loops fewer than 40 MHz, not {float(fewer):.1f}"
-        ok(f"the probe reports 387 absent and {slow} loops: {fast - slow} fewer than at 40 MHz, derived {float(fewer):.1f} "
-           f"from {TICKS} ticks of {PIT_COUNTS}/{PIT_HZ} s, one ISA port write of the BIOS per tick and {LOOP_CLOCKS} clocks a loop")
+        if device.timed:
+            fewer = TICKS * (tick_clocks(FAST_HZ) - tick_clocks(SLOW_HZ)) / LOOP_CLOCKS
+            assert abs(fast - slow - fewer) <= COUNT_ROUNDING, f"FAIL 16 MHz counted {fast - slow} loops fewer than 40 MHz, not {float(fewer):.1f}"
+            ok(f"the probe reports 387 absent and {slow} loops: {fast - slow} fewer than at 40 MHz, derived {float(fewer):.1f} "
+               f"from {TICKS} ticks of {PIT_COUNTS}/{PIT_HZ} s, one ISA port write of the BIOS per tick and {LOOP_CLOCKS} clocks a loop")
+        else:
+            ok("the probe reports 387 absent")
         assert (media / "images" / ".active").read_text() == "ONE.img\n", "FAIL the Disk image choice was not recorded"
         mark = len(device.logged())
         device.keys(4, -4)
@@ -169,13 +176,13 @@ def choices(binary, output, probe, freedos):
     with Process(binary, output, "restarted", media, floppy=freedos) as device:
         device.state("preboot", 5)
         system = device.system()
-        assert system["speed"] == "33mhz" and system["fpu"], f"FAIL the choice did not survive a restart: {system}"
+        assert system["speed"] == device.clock("33mhz") and system["fpu"], f"FAIL the choice did not survive a restart: {system}"
         device.wait(lambda: not device.system()["led"], "the user LED was not off at the Pre-boot screen", 5)
         assert device.system()["accesses"] == 0, "FAIL the user LED counted access before the Guest ran"
         ok("the user LED is off and has counted no access at the Pre-boot screen")
         mark = len(device.logged())
         device.press(ENTER)
-        device.log_line(r"Guest started\. Processor 386 with 387, Clock 33mhz, hard disk .*/TWO\.img\.", mark)
+        device.log_line(rf"Guest started\. Processor 386 with 387, Clock {device.clock('33mhz')}, hard disk .*/TWO\.img\.", mark)
         ok("the choice of Processor, Clock and Disk image survives a process restart")
         led(device)
         device.shows("FreeDOS", 5)
@@ -194,8 +201,10 @@ def live(device, media):
     device.wait(lambda: not device.system()["counting"], "an outside change did not stop the countdown", 5)
     mark = len(device.logged())
     device.press(ENTER)
-    device.log_line(r"Guest started\. Processor 386 with 387, Clock 33mhz, hard disk .*/TWO\.img\.", mark, 5)
-    ok("speed and 387 from the Debug console and the Active image from the Service interface win on the screen")
+    device.log_line(rf"Guest started\. Processor 386 with 387, Clock {device.clock('33mhz')}, hard disk .*/TWO\.img\.", mark, 5)
+    assert "speed=33mhz" in (media.parent / "settings").read_text().splitlines(), "FAIL the start changed the saved speed"
+    ok(f"387 from the Debug console and the Active image from the Service interface win on the screen, "
+       f"and the saved speed 33mhz is {'used' if device.timed else 'ignored and kept'}")
     device.reset()
     device.state("preboot", 5)
     device.taken(device.press(TAB), 1)

@@ -176,6 +176,15 @@ static bool countdown(const char* argument) {
 	return true;
 }
 
+static bool record(const char* argument) {
+	bool on = false;
+	if (configuration.record == NULL || !toggle(argument, &on)) {
+		return false;
+	}
+	configuration.record(configuration.storage_root, on);
+	return true;
+}
+
 static void forget(void) {
 	const esp_err_t result =
 		console_settings_forget(configuration.settings_path);
@@ -241,6 +250,7 @@ static const Command commands[] = {
 	{"safe", "on|off", .apply = safe},
 	{"preboot", "on|off", .apply = preboot},
 	{"countdown", "SECONDS", .apply = countdown},
+	{"record", "on|off", .apply = record},
 	{"forget", .run = forget},
 	{"reset", .run = reset},
 	{"floppy", "PATH|-", .apply = floppy},

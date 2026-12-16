@@ -11,45 +11,11 @@ static unsigned int read_register(VGAState* vga, unsigned int port,
 	return value;
 }
 
-static int visible(const uint32_t* pixels, int x, int y, int width, int height,
-				   int cursor_first, int cursor_last, int stride) {
-	uint32_t first = 0;
-	int have_first = 0;
-	for (int line = 0; line < height; line++) {
-		if (line >= cursor_first && line <= cursor_last) {
-			continue;
-		}
-		for (int column = 0; column < width; column++) {
-			uint32_t pixel = pixels[(y + line) * stride + x + column];
-			if (have_first && pixel != first) {
-				return 1;
-			}
-			first = pixel;
-			have_first = 1;
-		}
-	}
-	return 0;
-}
-
-static void record_redraw(void* opaque, int x, int y, int width, int height) {
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
-	*(int*)opaque = 1;
-}
-
-void capture_text(PC* pc, const uint32_t* pixels, TextScreen* screen) {
-	capture_text_sized(pc, pixels, WIDTH, HEIGHT, screen);
-}
-
-void capture_text_sized(PC* pc, const uint32_t* pixels, int canvas_width,
-						int canvas_height, TextScreen* screen) {
+void capture_text(PC* pc, int canvas_width, int canvas_height,
+				  TextScreen* screen) {
 	memset(screen, 0, sizeof(*screen));
 	VGAState* vga = pc->vga;
-	int drawn = 0;
-	vga_refresh(vga, record_redraw, &drawn, 1);
-	if (!drawn || (read_register(vga, 0x3ce, 6) & 1)) {
+	if (!vga_text_shown(vga)) {
 		return;
 	}
 	unsigned int port = vga_ioport_read(vga, 0x3cc) & 1 ? 0x3d4 : 0x3b4;
@@ -79,8 +45,8 @@ void capture_text_sized(PC* pc, const uint32_t* pixels, int canvas_width,
 	screen->height = height;
 	unsigned int start = (cr[0xc] << 8) | cr[0xd];
 	unsigned int cursor = (cr[0xe] << 8) | cr[0xf];
-	int left = (canvas_width - width * cell_width) / 2;
-	int top = (canvas_height - lines) / 2;
+	uint32_t palette[16] = {0};
+	vga_text_palette(vga, palette);
 	for (int y = 0; y < height; y++) {
 		for (int x = 0; x < width; x++) {
 			unsigned int address = start * 4 + (unsigned int)y * cr[0x13] * 8 +
@@ -94,14 +60,13 @@ void capture_text_sized(PC* pc, const uint32_t* pixels, int canvas_width,
 			int cursor_first = -1;
 			int cursor_last = -1;
 			if (address == cursor * 4 && !(cr[0xa] & 0x20)) {
-				cursor_first = (int)(cr[0xa] & 31) - first;
-				cursor_last = (int)(cr[0xb] & 31) - first;
+				cursor_first = (int)(cr[0xa] & 31);
+				cursor_last = (int)(cr[0xb] & 31);
 			}
 			screen->rows[y][x] =
-				character != 0 && visible(pixels, left + x * cell_width,
-										  top + cell_top + first, cell_width,
-										  last - first, cursor_first,
-										  cursor_last, canvas_width)
+				character != 0 &&
+						vga_text_visible(vga, palette, address, first, last,
+										 cursor_first, cursor_last)
 					? (char)character
 					: ' ';
 		}

@@ -32,6 +32,7 @@ enum {
 	IDLE_MS = 16,
 	CONVERT_TIMEOUT_MS = 100,
 	BAR_US = 1500000,
+	LEVELS_LATE_US = 200000,
 	BAR_LEVEL = 0xff,
 	BAR_MUTED = 0x100,
 	BAR_KIND_SHIFT = 12,
@@ -74,7 +75,11 @@ static TaskHandle_t display_task;
 static _Atomic uint32_t dma_frames;
 static _Atomic uint32_t bar_request;
 static atomic_uint brightness = DISPLAY_LEVEL_START;
+static atomic_uint volume;
+static DisplayVolume* _Atomic volume_changed;
 static LevelBar level_bar;
+static uint32_t bar_seen;
+static uint32_t levels_applied;
 
 static bool IRAM_ATTR frame_complete(esp_lcd_panel_handle_t completed_panel,
 									 esp_lcd_dpi_panel_event_data_t* event,
@@ -268,7 +273,15 @@ void display_port_brightness(unsigned int level) {
 	request_bar(&(LevelBar){.kind = LEVEL_BAR_BRIGHTNESS, .level = level});
 }
 
-void display_port_volume(unsigned int level, bool muted) {
+void display_port_volume(unsigned int level, bool muted,
+						 DisplayVolume* changed) {
+	const unsigned int wanted = muted ? 0 : level;
+	if (display_task == NULL) {
+		changed(wanted);
+		return;
+	}
+	atomic_store(&volume, wanted);
+	atomic_store(&volume_changed, changed);
 	request_bar(
 		&(LevelBar){.kind = LEVEL_BAR_VOLUME, .level = level, .muted = muted});
 }
@@ -288,13 +301,43 @@ static void update_backlight(void) {
 	}
 }
 
+static void apply_levels(uint32_t request) {
+	if (request == levels_applied) {
+		return;
+	}
+	levels_applied = request;
+	update_backlight();
+	DisplayVolume* const changed = atomic_load(&volume_changed);
+	if (changed != NULL) {
+		changed(atomic_load(&volume));
+	}
+}
+
+static void apply_late_levels(void) {
+	static int64_t waiting_since;
+	const int64_t now = esp_timer_get_time();
+	const uint32_t request = atomic_load(&bar_request);
+	if (request == levels_applied) {
+		waiting_since = 0;
+	} else if (waiting_since == 0) {
+		waiting_since = now;
+	} else if (now - waiting_since >= LEVELS_LATE_US) {
+		apply_levels(request);
+	}
+}
+
+static void wait_for_frame(uint32_t frame) {
+	while ((int32_t)(atomic_load(&dma_frames) - frame) < 0) {
+		xSemaphoreTake(frame_done, portMAX_DELAY);
+	}
+}
+
 static bool level_bar_changed(void) {
-	static uint32_t seen;
 	static int64_t hide_at;
 	const int64_t now = esp_timer_get_time();
 	const uint32_t request = atomic_load(&bar_request);
-	if (request != seen) {
-		seen = request;
+	if (request != bar_seen) {
+		bar_seen = request;
 		const LevelBar wanted = {
 			.kind =
 				(LevelBarKind)((request & (BAR_SERIAL - 1U)) >> BAR_KIND_SHIFT),
@@ -338,6 +381,7 @@ static void run(void* context) {
 	uint32_t reusable = 0;
 	bool paused = false;
 	while (true) {
+		apply_late_levels();
 		if (!conversion_finished(pdMS_TO_TICKS(IDLE_MS))) {
 			continue;
 		}
@@ -346,7 +390,6 @@ static void run(void* context) {
 					 mode->name);
 			paused = false;
 		}
-		update_backlight();
 		redraw |= level_bar_changed();
 		FramebufferView view;
 		if (!framebuffer_read_begin(source, &view)) {
@@ -366,9 +409,7 @@ static void run(void* context) {
 			continue;
 		}
 		unsigned int back = mode->frames == 1 ? 0U : 1U - front;
-		while ((int32_t)(atomic_load(&dma_frames) - reusable) < 0) {
-			xSemaphoreTake(frame_done, portMAX_DELAY);
-		}
+		wait_for_frame(reusable);
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t started = esp_timer_get_time();
 #endif
@@ -412,6 +453,10 @@ static void run(void* context) {
 		}
 		reusable = atomic_load(&dma_frames) + 2U;
 		front = back;
+		if (bar_seen != levels_applied) {
+			wait_for_frame(reusable);
+			apply_levels(bar_seen);
+		}
 #if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		rendered++;
 		if (rendered % 300U == 0) {

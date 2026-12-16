@@ -76,7 +76,7 @@ bool machine_claim_guest_audio_block(Machine* machine) {
 		machine->cpu.slices * machine->cpu.slice_us);
 #else
 	if (!machine_claim_audio_block(&machine->audio.produced_frames,
-								   machine_clock_us() - machine->cpu.wall_us)) {
+								   cpu_elapsed_us(&machine->cpu))) {
 		return false;
 	}
 	timer_dispatch(&machine->cpu.timers);

@@ -167,7 +167,7 @@ static int expected(int64_t frame, int rate, int bits, bool reload, bool mask,
 }
 
 static int probe(int bits, int rate, int block, bool reload, bool mask,
-				 int new_rate) {
+				 int new_rate, bool late) {
 	char ram[SAMPLES * 2];
 	bool wide = bits == 16;
 	for (int i = 0; i < SAMPLES; i++) {
@@ -207,6 +207,9 @@ static int probe(int bits, int rate, int block, bool reload, bool mask,
 	bool in_gap = false;
 	for (int us = 0; us <= 150000; us += 500) {
 		clock.now = origin + (START_US + us) * 1000;
+		if (late) {
+			sb16_dma_sync(pc.sb16);
+		}
 		timer_dispatch(&clock);
 		sb16_dma_sync(pc.sb16);
 		if (mask && (us == MASK_US || us == RESUME_US)) {
@@ -241,10 +244,11 @@ static int probe(int bits, int rate, int block, bool reload, bool mask,
 		}
 	}
 	printf(
-		"%d-bit %d Hz block=%d %s mask=%d new_rate=%d frames=%d gaps=%d "
+		"%d-bit %d Hz block=%d %s mask=%d new_rate=%d late=%d frames=%d "
+		"gaps=%d "
 		"mismatches=%d\n",
-		bits, rate, block, reload ? "auto" : "single", mask, new_rate, frames,
-		gaps, errors);
+		bits, rate, block, reload ? "auto" : "single", mask, new_rate, late,
+		frames, gaps, errors);
 	free(pc.sb16);
 	free(pc.isa_dma);
 	free(pc.isa_hdma);
@@ -258,10 +262,11 @@ static int waveforms(void) {
 	for (int bits = 8; bits <= 16; bits += 8) {
 		for (size_t r = 0; r < sizeof(rates) / sizeof(*rates); r++) {
 			for (size_t b = 0; b < sizeof(blocks) / sizeof(*blocks); b++) {
-				for (int mode = 0; mode < 8; mode++) {
-					failures += probe(
-						bits, rates[r], blocks[b], mode & 1, mode & 2,
-						mode & 4 ? (rates[r] == 44100 ? 8000 : 44100) : 0);
+				for (int mode = 0; mode < 16; mode++) {
+					failures +=
+						probe(bits, rates[r], blocks[b], mode & 1, mode & 2,
+							  mode & 4 ? (rates[r] == 44100 ? 8000 : 44100) : 0,
+							  mode & 8);
 				}
 			}
 		}

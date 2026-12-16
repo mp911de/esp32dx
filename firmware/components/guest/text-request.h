@@ -5,12 +5,11 @@
 #include "machine.h"
 static inline bool guest_serve_text_request(
 	Machine* machine, _Atomic(struct TextScreen*)* request) {
-	if (!atomic_load(request) ||
-		!framebuffer_draw_begin(machine_framebuffer(machine))) {
+	struct TextScreen* screen = atomic_exchange(request, NULL);
+	if (screen == NULL) {
 		return false;
 	}
-	struct TextScreen* screen = atomic_exchange(request, NULL);
-	machine_finish_text_capture(machine, screen);
-	return screen != NULL;
+	machine_capture_text(machine, screen);
+	return true;
 }
 #endif

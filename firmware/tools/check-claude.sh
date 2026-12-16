@@ -19,6 +19,6 @@ python3 -I "$ROOT/native/claude-wire.py" "$CLAUDE/chat.pcap" | tee "$CLAUDE/chat
 python3 -I "$ROOT/native/claude-store.py" "$CLAUDE/reopen.img" "$CLAUDE" | tee "$CLAUDE/store.txt"
 grep -q '^Stored chats: 2$' "$CLAUDE/store.txt"
 cmp "$CLAUDE/chat-new.ppm" "$CLAUDE/chat-new-later.ppm"
-(cd "$CLAUDE" && shasum -a 256 -c "$ROOT/native/claude-frames.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/claude.claims" "$CLAUDE" "$BUILD/read-text"
 echo 'Claude for Windows 3.11 passed: host codec and session tests, five exchanges over Guest TCP with the canned gateway, stored turns after restart, failed sends stored nothing, steady caret, missing Winsock'
 echo 'The real gateway path runs only in the Mac process. Its proof is manual: see the report.'

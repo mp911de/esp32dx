@@ -28,7 +28,8 @@ const RELEASE_HINT = "Ctrl+Alt+G releases keyboard and mouse.";
 const CAPTURE_HINT = "Click the screen to control the Guest.";
 const OFFLINE_HINT = "Connecting to the Device.";
 const SOUND_RATE = 44100;
-const SOUND_LEAD_S = 0.08;
+const SOUND_SETTLE_S = 0.2;
+const SOUND_LEAD_S = 0.045;
 const SOUND_LAG_MAX_S = 0.4;
 const RETRY_MS = 1500;
 const SCROLLBACK = 200000;
@@ -311,6 +312,10 @@ function sound() {
 	let stream = null;
 	let next = 0;
 	const play = (data) => {
+		const now = context.currentTime;
+		if (now < SOUND_SETTLE_S) {
+			return;
+		}
 		const samples = new Int16Array(data);
 		const frames = samples.length / 2;
 		const buffer = context.createBuffer(2, frames, SOUND_RATE);
@@ -320,7 +325,6 @@ function sound() {
 				out[frame] = samples[frame * 2 + channel] / 32768;
 			}
 		}
-		const now = context.currentTime;
 		if (next < now || next > now + SOUND_LAG_MAX_S) {
 			next = now + SOUND_LEAD_S;
 		}

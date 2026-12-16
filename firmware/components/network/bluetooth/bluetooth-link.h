@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "input.h"
 #include "pairing.h"
 
 typedef enum { LINK_ABSENT, LINK_SILENT, LINK_READY } LinkStart;
@@ -32,6 +33,7 @@ void bluetooth_authenticated(const uint8_t address[PAIRING_ADDRESS]);
 void bluetooth_protocol(const uint8_t address[PAIRING_ADDRESS], bool boot);
 void bluetooth_transport(LinkEvent event);
 bool bluetooth_connected(const uint8_t address[PAIRING_ADDRESS], bool connected,
-						 const uint8_t* descriptor, size_t length);
+						 const InputDevice* device,
+						 const InputKeyboardSetup* setup);
 void bluetooth_report(const uint8_t address[PAIRING_ADDRESS], PairingKind usage,
 					  uint8_t report_id, const uint8_t* data, size_t length);

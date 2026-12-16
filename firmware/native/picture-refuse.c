@@ -3,13 +3,20 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+static const char* exact;
+static const char* above;
+static const char* armed;
+
+__attribute__((constructor)) static void read_settings(void) {
+	exact = getenv("PICTURE_REFUSE_BYTES");
+	above = getenv("PICTURE_REFUSE_ABOVE");
+	armed = getenv("PICTURE_REFUSE_WHEN");
+}
+
 static bool refused(size_t size) {
-	const char* exact = getenv("PICTURE_REFUSE_BYTES");
 	if (exact != NULL && size == strtoul(exact, NULL, 10)) {
 		return true;
 	}
-	const char* above = getenv("PICTURE_REFUSE_ABOVE");
-	const char* armed = getenv("PICTURE_REFUSE_WHEN");
 	return above != NULL && armed != NULL &&
 		   size > strtoul(above, NULL, 10) && access(armed, F_OK) == 0;
 }

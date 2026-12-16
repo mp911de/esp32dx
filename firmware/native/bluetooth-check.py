@@ -24,6 +24,12 @@ STEPS = [
     ("right press", 1, 2, 0, 0, 0),
     ("right release", 1, 0, 0, 0, 0),
 ]
+FN_DESCRIPTOR = (
+    "05010906a1018501050719e029e71500250175019508810295017508810195057501050819012905910295017503"
+    "910195067508150026ff000507190029ff8100050c7501950109b815002501810205ff0903750795018102c0"
+)
+FN_F1 = ["0100003A000000000002", "01000000000000000002", "01000000000000000000"]
+PLAIN_F1 = ["0100003A000000000000", "01000000000000000000"]
 
 
 def mouse_reports():
@@ -187,11 +193,16 @@ def main():
         print(cut(sys.argv[2]))
     elif command == ["a-key"] and len(sys.argv) == 3:
         print(INPUT.keyboard_report(4, sys.argv[2] == "down"))
+    elif command == ["fn-descriptor"]:
+        print(FN_DESCRIPTOR)
+    elif command == ["fn-reports"]:
+        print(",".join(FN_F1 + PLAIN_F1))
     elif command == ["ppm"] and len(sys.argv) == 4:
         png_to_ppm(sys.argv[2], sys.argv[3])
     else:
         sys.exit("Usage: bluetooth-check.py mouse-reports | mouse-descriptor | mouse-verify SCREEN.txt"
                  " | german-reports TEXT | caps-reports | a-key down|up | names STATUS.json NAME..."
+                 " | fn-descriptor | fn-reports"
                  " | codes BASE SCREEN.txt CODE... | lease BASE SCREEN.txt CODE MAKE [CODE...]"
                  " | hold BASE CODE | unpaired STATUS.json ADDRESS | cut NAME | ppm IN.png OUT.ppm")
 

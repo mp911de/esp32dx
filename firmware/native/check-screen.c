@@ -16,9 +16,10 @@ static void redraw(void* opaque, int x, int y, int width, int height) {
 	(void)height;
 }
 
-static void check(PC* pc, uint32_t* pixels, TextScreen* screen,
+static void check(PC* pc, TextScreen* screen,
 				  const char* name, int expected) {
-	capture_text(pc, pixels, screen);
+	vga_refresh(pc->vga, redraw, NULL, 1);
+	capture_text(pc, WIDTH, HEIGHT, screen);
 	int actual = text_contains(screen, "A:\\>");
 	printf("%s text visibility %s: match=%d\n",
 		   actual == expected ? "ok  " : "FAIL", name, actual);
@@ -147,30 +148,30 @@ int main(void) {
 	for (int x = 0; text[x]; x++) {
 		pc->vga_mem[x * 4] = text[x];
 	}
-	check(pc, pixels, &screen, "text mode", 1);
+	check(pc, &screen, "text mode", 1);
 	vga_ioport_write(pc->vga, 0x3ce, 6);
 	vga_ioport_write(pc->vga, 0x3cf, 0x0f);
-	check(pc, pixels, &screen, "graphics mode", 0);
+	check(pc, &screen, "graphics mode", 0);
 	vga_ioport_write(pc->vga, 0x3cf, 0x0e);
-	check(pc, pixels, &screen, "text restored", 1);
+	check(pc, &screen, "text restored", 1);
 	vga_ioport_write(pc->vga, 0x3d4, 0x0d);
 	vga_ioport_write(pc->vga, 0x3d5, 80);
-	check(pc, pixels, &screen, "scrolled away", 0);
+	check(pc, &screen, "scrolled away", 0);
 	vga_ioport_write(pc->vga, 0x3d5, 0);
-	check(pc, pixels, &screen, "page restored", 1);
+	check(pc, &screen, "page restored", 1);
 	(void)vga_ioport_read(pc->vga, 0x3da);
 	vga_ioport_write(pc->vga, 0x3c0, 0);
-	check(pc, pixels, &screen, "blanked", 0);
+	check(pc, &screen, "blanked", 0);
 	(void)vga_ioport_read(pc->vga, 0x3da);
 	vga_ioport_write(pc->vga, 0x3c0, 0x20);
 	vga_ioport_write(pc->vga, 0x3c0, 0);
-	check(pc, pixels, &screen, "unblanked", 1);
+	check(pc, &screen, "unblanked", 1);
 	const char cp437[] = "f\x81r \xc4\x10";
 	for (int x = 0; cp437[x]; x++) {
 		pc->vga_mem[320 + x * 4] = cp437[x];
 		pc->vga_mem[320 + x * 4 + 1] = 0x07;
 	}
-	capture_text(pc, pixels, &screen);
+	capture_text(pc, WIDTH, HEIGHT, &screen);
 	char utf8[32];
 	const size_t size =
 		cp437_to_utf8(screen.rows[1], strlen(cp437), utf8, sizeof(utf8));
@@ -185,8 +186,8 @@ int main(void) {
 	for (int x = 0; text[x]; x++) {
 		pc->vga_mem[x * 4 + 1] = (char)0x87;
 	}
-	check(pc, pixels, &screen, "blink on", 1);
+	check(pc, &screen, "blink on", 1);
 	machine_clock_wait(machine_clock_us() + 131 * 1024);
-	check(pc, pixels, &screen, "blink off", 0);
+	check(pc, &screen, "blink off", 0);
 	return 0;
 }

@@ -75,22 +75,16 @@ static void acknowledge(unsigned int stage, bool held) {
 			"no retrace came while the reader held the picture");
 	require(canvas_hash() == before, stage,
 			"the Guest wrote the canvas while a reader held it");
-	require(!machine_capture_text(machine, &text), stage,
-			"the text capture took a held picture");
-	require(canvas_hash() == before, stage,
-			"the text capture wrote the canvas while a reader held it");
 	_Atomic(TextScreen*) request = &text;
-	require(!guest_serve_text_request(machine, &request) && request == &text, stage,
-			"a text request was taken while a reader held the picture");
+	require(guest_serve_text_request(machine, &request) && request == NULL, stage,
+			"a text request waited for a reader of the picture");
+	require(!guest_serve_text_request(machine, &request), stage,
+			"a served text request was served twice");
+	require(canvas_hash() == before, stage,
+			"the text request wrote the canvas while a reader held it");
 	framebuffer_read_end(framebuffer);
 	require(step() == MACHINE_RUNNING && drawn() == drawn_before + 1, stage,
 			"the due picture was not drawn on the first step after release");
-	require(machine_capture_text(machine, &text), stage,
-			"the text capture was refused after release");
-	require(guest_serve_text_request(machine, &request) && request == NULL, stage,
-			"a text request was not served after release");
-	require(!guest_serve_text_request(machine, &request), stage,
-			"a served text request was served twice");
 }
 
 int main(int argc, char** argv) {

@@ -15,6 +15,7 @@ ADLIB_HZ = 408 * 49716 / 65536
 WINDOW = 24
 KEY = 40
 LATENCY = 14
+LIVE_LATENCY = 44
 SHORTEST = 22
 BLOCK = 128
 RELEASE = 150
@@ -22,7 +23,7 @@ QUIET = 56
 SETTLED = 4
 TRIALS = 20
 OPL_ROUNDING = 80
-USAGE = "Usage: sound-signal.py speaker|sb|adlib WAV... | sound-signal.py --self-test speaker|sb|adlib WAV"
+USAGE = "Usage: sound-signal.py speaker|live|sb|adlib WAV... | sound-signal.py --self-test speaker|sb|adlib WAV"
 
 
 def states(count):
@@ -83,11 +84,15 @@ def clocked(edges, spacing, tolerance):
     return f"{len(edges) - first} changes in place, worst {worst / RATE * 1000:.2f} ms"
 
 
-def speaker(samples):
+def speaker(samples, latency=LATENCY):
     if not set(samples) <= {0, 3072}:
         raise ValueError(f"levels {sorted(set(samples))[:8]}")
     edges = [(i, int(samples[i] > 0)) for i in range(1, len(samples)) if samples[i] != samples[i - 1]]
-    return clocked(edges, TICK, LATENCY)
+    return clocked(edges, TICK, latency)
+
+
+def live(samples):
+    return speaker(samples, LIVE_LATENCY)
 
 
 def sb(samples):
@@ -151,7 +156,7 @@ def adlib(samples):
     return f"{result}, pitch {pitch:.2f} Hz"
 
 
-CHECKS = {"speaker": speaker, "sb": sb, "adlib": adlib}
+CHECKS = {"speaker": speaker, "live": live, "sb": sb, "adlib": adlib}
 
 
 def read(path):

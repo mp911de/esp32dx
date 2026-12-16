@@ -62,7 +62,7 @@ rc=0
 "${commands[@]}" --run-for 6 --at-ms 4500 --key-events 28,-28 > "$OUTPUT/unknown.log" 2>&1 || rc=$?
 [ "$rc" -eq 2 ]
 grep '^Unsupported sound' "$OUTPUT/unknown.log" > "$OUTPUT/unknown.txt"
-(cd "$OUTPUT" && shasum -a 256 -c "$HERE/check-sound.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/sound.claims" "$OUTPUT" "$BUILD/read-text"
 ramps=()
 for speed in default 16mhz 33mhz 40mhz; do
   for slice in 64 512; do

@@ -19,6 +19,7 @@ typedef struct {
 	void (*status)(void* context);
 	void (*display)(void* context);
 	void (*reboot)(void* context);
+	void (*record)(const char* storage_root, bool on);
 	void* context;
 } ConsoleConfig;
 

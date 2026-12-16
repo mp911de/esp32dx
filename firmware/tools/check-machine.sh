@@ -10,6 +10,7 @@ trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-machine.sh'; exit 2; }
 "$BUILD/check-screen"
+"$BUILD/text-visible-test"
 
 boot() {
   local name="$1" probe="$2"

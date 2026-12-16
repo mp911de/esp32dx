@@ -566,17 +566,19 @@ static void level_tests(void) {
 	press_times(&levels, INPUT_BRIGHTNESS_UP, 40);
 	check("brightness stops at 16", levels.brightness == LEVELS_MAX);
 	levels_press(&levels, INPUT_MUTE);
-	check("mute keeps the volume", levels.muted && levels.volume == 12);
+	check("mute keeps the volume",
+		  levels.muted && levels.volume == LEVELS_VOLUME_START);
 	levels_press(&levels, INPUT_MUTE);
-	check("unmute restores the volume", !levels.muted && levels.volume == 12);
+	check("unmute restores the volume",
+		  !levels.muted && levels.volume == LEVELS_VOLUME_START);
 	levels_press(&levels, INPUT_MUTE);
 	levels_press(&levels, INPUT_VOLUME_DOWN);
 	check("volume down while muted stays silent",
-		  levels.muted && levels.volume == 11);
+		  levels.muted && levels.volume == LEVELS_VOLUME_START - 1);
 	levels_press(&levels, INPUT_VOLUME_UP);
 	check("volume up while muted restores the volume",
-		  !levels.muted && levels.volume == 11);
-	press_times(&levels, INPUT_VOLUME_DOWN, 11);
+		  !levels.muted && levels.volume == LEVELS_VOLUME_START - 1);
+	press_times(&levels, INPUT_VOLUME_DOWN, LEVELS_VOLUME_START - 1);
 	check("volume 0 is mute", levels.muted);
 	levels_press(&levels, INPUT_VOLUME_UP);
 	check("volume up from 0 gives 1", !levels.muted && levels.volume == 1);

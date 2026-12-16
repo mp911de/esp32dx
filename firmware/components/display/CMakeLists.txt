@@ -1,7 +1,7 @@
 if(IDF_TARGET STREQUAL "linux")
     idf_component_register(SRCS "display.c" INCLUDE_DIRS "." REQUIRES framebuffer)
 else()
-    set(sources "display.c" "port-p4.c" "board-lt8912b.c")
+    set(sources "display.c" "level-bar.c" "port-p4.c" "board-lt8912b.c")
     if(CONFIG_ESP386_DISPLAY_ALTERNATE_PANEL)
         list(APPEND sources "alternate/panel.c" "alternate/program.c" "panel-data-gpl.c")
     else()

@@ -17,7 +17,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | Rule | Enforced by |
 |---|---|
 | Every pin and download address lives in `firmware/cmake/dependencies.json`. | Host check lint.pins |
-| No Gate, test or recipe compares an image, a recording or other binary test output with a stored hash or a stored copy. Checksums of downloads and supplied media stay. See [ADR 0008](docs/adr/0008-proofs-assert-claims-not-hashes.md). | Host check lint.hashes. Its list of files still to convert only shrinks |
+| No Gate, test or recipe compares an image, a recording or other binary test output with a stored hash or a stored copy. Checksums of downloads and supplied media stay. See [ADR 0008](docs/adr/0008-proofs-assert-claims-not-hashes.md). | Host check lint.hashes |
 | A proof states its claim, what must be visible or audible, and asserts that claim only. Measured values may miss by 5% unless the claim gives its own limit. Text, video mode, sample rate and channel count hold exactly. | Review |
 | A Gate script calls presets, targets and the front end. It holds no inline program, hash, address or path into the owner's media. | Host check lint.gates |
 | Upstream code changes only through a patch file in `firmware/patches`, numbered per component, in mail format, with one `Gate:` trailer. | Host check lint.patches |

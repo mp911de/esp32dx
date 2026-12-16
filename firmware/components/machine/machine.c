@@ -1,4 +1,3 @@
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -106,116 +105,6 @@ Machine* machine_new(const MachineConfig* config, MachineRedraw* redraw,
 	return machine;
 }
 
-uint64_t profile_wait_us, profile_waits, profile_slices;
-typedef struct {
-	uint32_t cs;
-	uint32_t ip;
-	uint32_t count;
-	uint8_t real;
-	uint8_t code[8];
-} ProfileSpot;
-enum { PROFILE_SPOTS = 1024, PROFILE_NEXT_IP_WORD = 9 };
-static ProfileSpot profile_spots[PROFILE_SPOTS];
-static uint32_t profile_other;
-
-static const uint8_t* profile_at(Machine* machine, const CPUI386_State* state,
-								 uint32_t linear, uint32_t size) {
-	const uint8_t* memory = (const uint8_t*)machine->pc->phys_mem;
-	const uint32_t limit = (uint32_t)machine->pc->phys_mem_size;
-	uint32_t physical = linear;
-	if (state->cr0 & 0x80000000U) {
-		const uint32_t directory = (state->cr3 & ~0xfffU) + (linear >> 22) * 4;
-		if (directory + 4 > limit) {
-			return NULL;
-		}
-		uint32_t entry = 0;
-		memcpy(&entry, memory + directory, 4);
-		if (!(entry & 1)) {
-			return NULL;
-		}
-		const uint32_t table = (entry & ~0xfffU) + ((linear >> 12) & 0x3ff) * 4;
-		if (table + 4 > limit) {
-			return NULL;
-		}
-		memcpy(&entry, memory + table, 4);
-		if (!(entry & 1)) {
-			return NULL;
-		}
-		physical = (entry & ~0xfffU) | (linear & 0xfff);
-	}
-	return physical + size <= limit ? memory + physical : NULL;
-}
-
-static void profile_sample(Machine* machine) {
-	CPUI386_State state;
-	cpui386_get_state(machine->pc->cpu, &state);
-	state.ip = ((const uint32_t*)machine->pc->cpu)[PROFILE_NEXT_IP_WORD];
-	profile_slices++;
-	const uint32_t cs = state.seg[1] & 0xffff;
-	uint32_t at = (cs * 31 + state.ip) & (PROFILE_SPOTS - 1);
-	for (int probe = 0; probe < 16; probe++) {
-		ProfileSpot* spot = &profile_spots[(at + probe) & (PROFILE_SPOTS - 1)];
-		if (spot->count != 0 && spot->cs == cs && spot->ip == state.ip) {
-			spot->count++;
-			return;
-		}
-		if (spot->count == 0) {
-			spot->cs = cs;
-			spot->ip = state.ip;
-			spot->count = 1;
-			spot->real = !(state.cr0 & 1) || (state.flags & 0x20000);
-			uint32_t base = cs << 4;
-			if (!spot->real) {
-				const uint8_t* descriptor =
-					(cs & 4) ? NULL
-							 : profile_at(machine, &state,
-										  state.gdt_base + (cs & ~7U), 8);
-				base = descriptor == NULL ? 0xffffffffU
-										  : descriptor[2] | descriptor[3] << 8 |
-												descriptor[4] << 16 |
-												(uint32_t)descriptor[7] << 24;
-			}
-			const uint8_t* code =
-				base == 0xffffffffU
-					? NULL
-					: profile_at(machine, &state, base + state.ip, 8);
-			if (code != NULL) {
-				memcpy(spot->code, code, 8);
-			}
-			return;
-		}
-	}
-	profile_other++;
-}
-
-void profile_report(void) {
-	for (int rank = 0; rank < 6; rank++) {
-		ProfileSpot* best = NULL;
-		for (int i = 0; i < PROFILE_SPOTS; i++) {
-			if (profile_spots[i].count != 0 &&
-				(best == NULL || profile_spots[i].count > best->count)) {
-				best = &profile_spots[i];
-			}
-		}
-		if (best == NULL || best->count == 0) {
-			break;
-		}
-		const uint8_t* c = best->code;
-		printf(
-			"PROF spot %04lx:%08lx %s n=%lu %02x %02x %02x %02x %02x %02x %02x "
-			"%02x\n",
-			(unsigned long)best->cs, (unsigned long)best->ip,
-			best->real ? "rm" : "pm", (unsigned long)best->count, c[0], c[1],
-			c[2], c[3], c[4], c[5], c[6], c[7]);
-		best->count = 0;
-	}
-	memset(profile_spots, 0, sizeof(profile_spots));
-	if (profile_other) {
-		printf("PROF spot other n=%lu\n", (unsigned long)profile_other);
-	}
-	profile_other = 0;
-}
-
 MachineState machine_step(Machine* machine) {
 	if (machine->state != MACHINE_RUNNING) {
 		return machine->state;
@@ -224,7 +113,6 @@ MachineState machine_step(Machine* machine) {
 	const bool aborted = machine_guard(cpu_run_slice, machine);
 	const uint64_t sliced = machine_clock_us();
 	machine->load.slice_us += sliced - began;
-	profile_sample(machine);
 	if (aborted) {
 		CPUI386_State state;
 		cpui386_get_state(machine->pc->cpu, &state);

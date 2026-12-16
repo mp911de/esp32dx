@@ -1,0 +1,9 @@
+= Feedback sounds
+
+`brightness.pcm` is `zen/hover.ogg` and `volume.pcm` is `zen/volume-change.ogg` of https://github.com/romainsimon/uisfx[uisfx] 0.4.0 by Yuki Capital, licensed under link:LICENSE-AUDIO[CC0 1.0]. Both are signed 16 bit little-endian mono at 44100 Hz, raised to almost full scale.
+
+[source,sh]
+----
+ffmpeg -i hover.ogg -af volume=15.5dB -ar 44100 -ac 1 -f s16le brightness.pcm
+ffmpeg -i volume-change.ogg -af volume=10dB -ar 44100 -ac 1 -f s16le volume.pcm
+----

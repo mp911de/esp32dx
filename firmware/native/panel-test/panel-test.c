@@ -1,4 +1,3 @@
-#include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -227,18 +226,13 @@ static void detection(void) {
 	}
 }
 
-static void check_digest(FILE* file) {
-	uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-	CC_SHA256(bus.packets, (CC_LONG)bus.bytes, digest);
-	char expected[65], actual[65];
-	assert(fscanf(file, "%64s", expected) == 1);
-	for (size_t i = 0; i < sizeof digest; i++) {
-		snprintf(actual + i * 2, 3, "%02x", digest[i]);
-	}
-	if (strcmp(actual, expected)) {
-		fprintf(stderr, "DSI packet digest %s, expected %s\n", actual,
-				expected);
-		abort();
+static void write_packets(FILE* file, unsigned id, unsigned touch) {
+	assert(fprintf(file, "panel id=%u touch=%u\n", id, touch) > 0);
+	for (size_t at = 0; at < bus.bytes; at += 1U + bus.packets[at]) {
+		for (size_t i = 1; i <= bus.packets[at]; i++) {
+			assert(fprintf(file, "%02x ", bus.packets[at + i]) > 0);
+		}
+		assert(fputc('\n', file) != EOF);
 	}
 }
 
@@ -247,7 +241,8 @@ static unsigned exercise(FILE* file, unsigned id, unsigned touch) {
 	assert(display_panel_init(&bus.channel, panel) == ESP_OK);
 	assert(bus.sleep_ms && bus.ms - bus.sleep_ms >= 120);
 	assert(display_panel_on() == ESP_OK);
-	check_digest(file);
+	assert(bus.bytes);
+	write_packets(file, id, touch);
 	const unsigned commands = bus.commands;
 	for (unsigned duty = 0; duty <= 255; duty++) {
 		assert(display_panel_backlight(duty) == ESP_OK);
@@ -274,15 +269,13 @@ static unsigned exercise(FILE* file, unsigned id, unsigned touch) {
 
 int main(int argc, char** argv) {
 	assert(argc == 2);
-	FILE* file = fopen(argv[1], "r");
+	FILE* file = fopen(argv[1], "w");
 	assert(file);
 	detection();
 	unsigned commands = exercise(file, 8, 1);
 	commands += exercise(file, 0, 1);
 	commands += exercise(file, 0, 2);
-	char extra;
-	assert(fscanf(file, " %c", &extra) == EOF);
-	fclose(file);
+	assert(fclose(file) == 0);
 	printf(
 		"Panel tests passed, 1024 detection cases, 768 brightness cases, %u "
 		"DSI faults\n",

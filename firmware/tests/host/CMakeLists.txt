@@ -13,8 +13,12 @@ foreach(driver original alternate)
     target_sources(panel-${driver} PRIVATE "${panel_test}/panel-test.c")
     target_include_directories(panel-${driver} PRIVATE "${panel_test}" "${display}" "${FIRMWARE}/components/framebuffer")
     target_compile_options(panel-${driver} PRIVATE -Wall -Wextra -Werror -UNDEBUG)
-    add_test(NAME panel.${driver} COMMAND panel-${driver} "${panel_test}/commands.sha256")
+    add_test(NAME panel.${driver} COMMAND panel-${driver} "${CMAKE_BINARY_DIR}/panel-${driver}.txt")
+    set_tests_properties(panel.${driver} PROPERTIES FIXTURES_SETUP panel)
 endforeach()
+add_test(NAME panel.same COMMAND "${CMAKE_COMMAND}" -E compare_files
+    "${CMAKE_BINARY_DIR}/panel-original.txt" "${CMAKE_BINARY_DIR}/panel-alternate.txt")
+set_tests_properties(panel.same PROPERTIES FIXTURES_REQUIRED panel)
 
 add_test(NAME firmware.includes
         COMMAND "${CMAKE_COMMAND}" "-DFIRMWARE=${FIRMWARE}" -P "${CMAKE_CURRENT_LIST_DIR}/includes.cmake")

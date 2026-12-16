@@ -56,7 +56,8 @@ int report_finish(const Options* options, PC* pc, uint32_t* pixels,
 				  int virtual8086_seen, int paging_seen,
 				  int paged_virtual8086_seen, const SpeakerStats* speaker) {
 	if (options->run_for || !matched) {
-		capture_text(pc, pixels, screen);
+		vga_refresh(pc->vga, pc->redraw, pc->redraw_data, 1);
+		capture_text(pc, WIDTH, HEIGHT, screen);
 	}
 	print_screen(screen);
 	const CPUI386_State state = print_frame(pc, pixels);

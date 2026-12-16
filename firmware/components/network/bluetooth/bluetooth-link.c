@@ -18,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "input.h"
 #include "nvs.h"
 #include "radio.h"
 
@@ -254,9 +255,24 @@ static void opened_event(esp_hidh_event_data_t* event) {
 	const bool keyboard = read_keyboard_reports(dev, &slot);
 	size_t maps = 0;
 	esp_hid_raw_report_map_t* map = NULL;
-	const bool described =
-		!keyboard && esp_hidh_dev_report_maps_get(dev, &maps, &map) == ESP_OK &&
-		maps > 0;
+	const bool mapped =
+		esp_hidh_dev_report_maps_get(dev, &maps, &map) == ESP_OK && maps > 0;
+	InputDevice device = {.vendor = esp_hidh_dev_vendor_id_get(dev),
+						  .product = esp_hidh_dev_product_id_get(dev),
+						  .descriptor = mapped ? map[0].data : NULL,
+						  .length = mapped ? map[0].len : 0};
+	InputKeyboardSetup setup;
+	input_keyboard_detect(&setup, &device);
+	const bool reports = keyboard && setup.protocol == INPUT_PROTOCOL_REPORT;
+	if (keyboard) {
+		ESP_LOGI(TAG, "Bluetooth keyboard %04x:%04x, %s: %s", device.vendor,
+				 device.product, input_keyboard_type_name(setup.type),
+				 setup.reason);
+	}
+	if (keyboard && !reports) {
+		device.descriptor = NULL;
+		device.length = 0;
+	}
 	xSemaphoreTake(lock, portMAX_DELAY);
 	HidDevice* kept = find_free_device_slot();
 	if (kept != NULL) {
@@ -264,9 +280,7 @@ static void opened_event(esp_hidh_event_data_t* event) {
 	}
 	xSemaphoreGive(lock);
 	const bool accepted =
-		kept != NULL &&
-		bluetooth_connected(address, true, described ? map[0].data : NULL,
-							described ? map[0].len : 0);
+		kept != NULL && bluetooth_connected(address, true, &device, &setup);
 	if (!accepted) {
 		ESP_LOGW(TAG, "Closing a connection nobody is pairing");
 		xSemaphoreTake(lock, portMAX_DELAY);
@@ -275,12 +289,12 @@ static void opened_event(esp_hidh_event_data_t* event) {
 		}
 		xSemaphoreGive(lock);
 		(void)esp_hidh_dev_close(dev);
-		esp_bd_addr_t device;
-		memcpy(device, address, sizeof(device));
-		(void)esp_bt_gap_remove_bond_device(device);
+		esp_bd_addr_t bonded;
+		memcpy(bonded, address, sizeof(bonded));
+		(void)esp_bt_gap_remove_bond_device(bonded);
 		return;
 	}
-	if (keyboard &&
+	if (keyboard && !reports &&
 		esp_hidh_dev_set_protocol(dev, ESP_HID_PROTOCOL_MODE_BOOT) != ESP_OK) {
 		bluetooth_protocol(address, false);
 	}
@@ -308,7 +322,7 @@ static void closed_event(esp_hidh_event_data_t* event) {
 	}
 	(void)esp_hidh_dev_free(event->close.dev);
 	xSemaphoreGive(lock);
-	bluetooth_connected(address, false, NULL, 0);
+	bluetooth_connected(address, false, NULL, NULL);
 }
 
 static void input_event(esp_hidh_event_data_t* event) {
@@ -319,7 +333,7 @@ static void input_event(esp_hidh_event_data_t* event) {
 	} else if (event->input.usage == ESP_HID_USAGE_MOUSE) {
 		usage = PAIRING_MOUSE;
 	}
-	if (bda != NULL && usage != PAIRING_OTHER) {
+	if (bda != NULL) {
 		bluetooth_report(bda, usage, (uint8_t)event->input.report_id,
 						 event->input.data, event->input.length);
 	}

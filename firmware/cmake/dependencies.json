@@ -191,6 +191,12 @@
 		"sha256": "6879c4babc9c1b8888dec9a019c497980f660395950cbb0a342f95d1cbc591f0",
 		"license": "Apache-2.0"
 	},
+	"esp_codec_dev": {
+		"url": "https://components-file.espressif.com/components/espressif/esp_codec_dev/1.6.2/espressif__esp_codec_dev-v1.6.2.zip",
+		"file": "espressif__esp_codec_dev-v1.6.2.zip",
+		"sha256": "50b5d2b7687fd7f6e93fda110aecf00cfe12e2bd34d77b90a01efb6dd904d88d",
+		"license": "Apache-2.0"
+	},
 	"openwatcom": {
 		"url": "https://github.com/open-watcom/open-watcom-v2/releases/download/2026-12-05-Build/ow-snapshot.tar.xz",
 		"file": "ow-snapshot-2026-12-05.tar.xz",

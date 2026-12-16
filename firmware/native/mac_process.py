@@ -75,6 +75,7 @@ class Mac:
     def __init__(self, binary, environment, log_path, boot_guest=True):
         self.path = Path(log_path)
         self.path.write_text("")
+        self.timed = "CONFIG_ESP386_SPEED_SELECTION=y" in (Path(binary).parent / "sdkconfig").read_text().splitlines()
         self.process, self.log, self.base = start(binary, environment, log_path)
         try:
             if boot_guest:
@@ -82,6 +83,9 @@ class Mac:
         except BaseException:
             self.close()
             raise
+
+    def clock(self, name):
+        return name if self.timed else "default"
 
     def close(self):
         try:

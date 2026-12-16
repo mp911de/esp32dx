@@ -116,9 +116,10 @@ static void media(InputMediaKey pressed) {
 	taskEXIT_CRITICAL(&levels_lock);
 	if (pressed == INPUT_BRIGHTNESS_UP || pressed == INPUT_BRIGHTNESS_DOWN) {
 		display_port_brightness(now.brightness);
+		sound_port_feedback(SOUND_FEEDBACK_BRIGHTNESS);
 	} else {
-		sound_port_volume(now.muted ? 0 : now.volume);
-		display_port_volume(now.volume, now.muted);
+		display_port_volume(now.volume, now.muted, sound_port_volume);
+		sound_port_feedback(SOUND_FEEDBACK_VOLUME);
 	}
 }
 

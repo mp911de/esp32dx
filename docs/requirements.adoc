@@ -34,6 +34,10 @@ All sources feed the PS/2 bridge.
 * One USB keyboard and one USB mouse.
 * A Bluetooth keyboard and a Bluetooth mouse, as an alternative to USB.
 * Keyboard and mouse input submitted through the Service interface.
+* Brightness, volume and mute keys of a keyboard act on the Device and never reach the Guest. Apple keyboards need Fn held.
+* Each keyboard is detected when it connects. An Apple ID with an Fn key in the descriptor gives Apple keys, other media keys in the descriptor come next, otherwise the keyboard only types.
+* Brightness has 16 levels and is never off. It acts on a panel only, HDMI has no control. Volume has 16 levels and 0 is mute. Unmute restores the volume. No level is stored.
+* Each brightness key and each volume or mute key plays its own short feedback sound on the Device. It follows the volume and is not part of the remote desktop sound or of recordings.
 
 == Splash screen
 
@@ -107,6 +111,8 @@ HTTP API::
 * WebSocket streams for keyboard, mouse and debug events.
 * A screen capture endpoint that returns one frame of the Guest screen as a JPEG, encoded by the hardware JPEG codec of the P4. It is the cheap check: no sound, no motion.
 * A live stream of the Guest screen, encoded by the hardware H.264 encoder of the P4, together with the Guest sound. The Remote desktop shows it. A recorder saves it as the proof videos.
+* In the Remote desktop the sound is at most 125 ms behind the picture and at most 45 ms ahead of it. These are the limits from ITU-R BT.1359-1 at which people notice. `check-sync.sh` measures it on the Mac, and on a Device when it gets its address.
+* The Debug console command `record on` records the Guest sound to the folder `audio-capture` on the SD card, in captures of 10 s. The last 10 captures stay and the oldest goes first. `record off` ends it. Recording is off after a start of the Device. `check-capture.sh` verifies that no frame is lost, and compares a line-out recording with the captures when it gets an audio input.
 * Endpoints to submit mouse and keyboard input.
 
 Virtual console::

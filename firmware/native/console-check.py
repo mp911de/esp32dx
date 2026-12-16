@@ -131,8 +131,8 @@ def main():
                 *command("safe off", "Settings saved."))
     with Device(binary, output, 3) as device:
         system = status(device.base)["system"]
-        assert system["name"] == "guest" and system["speed"] == "16mhz" and system["fpu"], system
-        browser(device.base, *command("status", "Guest running. Speed 16mhz"),
+        assert system["name"] == "guest" and system["speed"] == device.clock("16mhz") and system["fpu"], system
+        browser(device.base, *command("status", f"Guest running. Speed {device.clock('16mhz')}"),
                 *command("speed 33mhz", "Settings saved."), *command("status", "  Speed: 33mhz"),
                 *command("speed 40mhz", "> speed 40mhz"), *command("status", "  Speed: 40mhz"),
                 *command("forget", "Settings forgotten."))
@@ -145,7 +145,7 @@ def main():
                 "--click", "#console-input", "--text", "reboot", "--key", "Enter")
         assert device.process.wait(timeout=5) == 0, "Debug console reboot did not exit Mac process"
         assert "Device rebooting." in device.path.read_text(), "Reboot output did not reach serial stdout"
-    native = Path(binary).resolve().parent.parent / "native"
+    native = Path(__file__).resolve().parent.parent / "build" / "native"
     floppy = storage / "freedos.img"
     shutil.copyfile(native / "freedos.img", floppy)
     payload = random.Random(386).randbytes(128 * 1024 * 1024)

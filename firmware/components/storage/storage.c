@@ -54,7 +54,7 @@ static pthread_mutex_t mutex;
 static File* files;
 static StorageHold* holds;
 static char* root;
-static bool available = true;
+static atomic_bool available = true;
 static const char* sentence = "Storage is ready.";
 static StorageStats statistics;
 static atomic_bool touched;
@@ -83,6 +83,10 @@ void storage_lock(void) {
 	(void)xSemaphoreTakeRecursive(mutex, portMAX_DELAY);
 }
 
+static bool storage_try_lock(void) {
+	return mutex != NULL && xSemaphoreTakeRecursive(mutex, 0) == pdTRUE;
+}
+
 void storage_unlock(void) { (void)xSemaphoreGiveRecursive(mutex); }
 #else
 static void initialize(void) {
@@ -96,6 +100,11 @@ static void initialize(void) {
 void storage_lock(void) {
 	(void)pthread_once(&once, initialize);
 	(void)pthread_mutex_lock(&mutex);
+}
+
+static bool storage_try_lock(void) {
+	(void)pthread_once(&once, initialize);
+	return pthread_mutex_trylock(&mutex) == 0;
 }
 
 void storage_unlock(void) { (void)pthread_mutex_unlock(&mutex); }
@@ -136,7 +145,9 @@ int storage_init(const char* path) {
 const char* storage_root(void) { return root; }
 
 bool storage_available(void) {
-	storage_lock();
+	if (!storage_try_lock()) {
+		return atomic_load(&available);
+	}
 	const bool result = ready();
 	storage_unlock();
 	return result;
@@ -974,15 +985,8 @@ static size_t transfer(void* data, size_t size, size_t count, FILE* file,
 	return done / size;
 }
 
-uint64_t machine_clock_us(void);
-uint64_t profile_reads, profile_read_bytes, profile_read_us;
 size_t storage_fread(void* data, size_t size, size_t count, FILE* file) {
-	const uint64_t began = machine_clock_us();
-	const size_t done = transfer(data, size, count, file, false);
-	profile_read_us += machine_clock_us() - began;
-	profile_reads++;
-	profile_read_bytes += (uint64_t)done * size;
-	return done;
+	return transfer(data, size, count, file, false);
 }
 
 size_t storage_fwrite(const void* data, size_t size, size_t count, FILE* file) {

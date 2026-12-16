@@ -8,5 +8,4 @@ trap 'python3 "$HERE/gate-proof.py" check-bad-states $? "$PROOF_SINCE" "$BUILD/d
 trap 'exit 143' TERM
 [ "$#" -eq 0 ] || { echo 'Usage: check-bad-states.sh'; exit 2; }
 "$ROOT/native/device-frames.sh" "$BUILD"
-(cd "$BUILD/device" && shasum -a 256 -c "$ROOT/native/device-frames.sha256" > /dev/null)
-echo 'ok   the bad-state frames match their pins'
+python3 -I "$ROOT/native/device-suite.py" table --build "$BUILD" --folder device

@@ -627,6 +627,8 @@ def table(arguments):
             frames.setdefault(frame, []).append(name)
     for frame in data.get("other_frames", []):
         frames.setdefault(frame, [])
+    if arguments.folder:
+        frames = {frame: owners for frame, owners in frames.items() if frame.startswith(f"{arguments.folder}/")}
     findings = []
     missing = [frame for frame in frames if not (build / frame).exists()]
     rows = []
@@ -839,6 +841,8 @@ def main():
     for name in ("table", "sheet", "propose"):
         command = commands.add_parser(name)
         command.add_argument("--build", type=Path, default=FIRMWARE / "build" / "native")
+        if name == "table":
+            command.add_argument("--folder")
         if name == "sheet":
             command.add_argument("--output", type=Path, required=True)
         if name == "propose":

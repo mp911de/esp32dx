@@ -74,7 +74,8 @@ endfunction()
 native_executable(esp386dx-native "main.c;actions.c;text-match.c;report.c;audio.c;net-native.c" tiny386_fast)
 native_executable(check-screen "check-screen.c;text-match.c;../components/guest/text-stream.c" tiny386_fast)
 target_include_directories(check-screen PRIVATE ../components/guest/include ../components/service/include picture-heap)
-add_library(input STATIC ../components/input/keyboard.c ../components/input/mouse.c)
+add_library(input STATIC ../components/input/keyboard.c ../components/input/mouse.c ../components/input/media.c
+  ../components/input/levels.c ../components/input/descriptor.c)
 target_include_directories(input PUBLIC ../components/input/include)
 target_compile_options(input PRIVATE -Wall -Wextra -Werror -pedantic)
 target_link_libraries(esp386dx-native PRIVATE input)
@@ -102,7 +103,8 @@ native_executable(test386-native-fast cpu.c tiny386_fast)
 native_executable(cpu-test cpu-test.c tiny386)
 native_executable(cpu-test-fast cpu-test.c tiny386_fast)
 
-add_library(display STATIC ../components/display/display.c ../components/display/panel-modes.c)
+add_library(display STATIC ../components/display/display.c ../components/display/level-bar.c
+  ../components/display/panel-modes.c)
 target_link_libraries(display PUBLIC framebuffer)
 target_include_directories(display PUBLIC ../components/display)
 target_compile_options(display PRIVATE -Wall -Wextra -Werror -pedantic)
@@ -187,13 +189,14 @@ configure_file("${freedos_SOURCE_DIR}/144m/x86BOOT.img" "${CMAKE_BINARY_DIR}/fre
 configure_file("${freedos_cdrom_SOURCE_DIR}/FD14LITE.img" "${CMAKE_BINARY_DIR}/freedos-cdrom.img" COPYONLY)
 
 find_program(TOUCH_EXECUTABLE touch REQUIRED)
+find_program(HDIUTIL_EXECUTABLE hdiutil REQUIRED)
 function(exchange_disc disc marker label)
   set(folder "${CMAKE_BINARY_DIR}/cdrom/${disc}")
   file(GENERATE OUTPUT "${folder}/${marker}.TXT" CONTENT "${label} Exchange disc\n")
   add_custom_command(OUTPUT "${folder}.iso"
     COMMAND "${TOUCH_EXECUTABLE}" -t 200001010000 "${folder}/${marker}.TXT"
-    COMMAND exchange-iso "${folder}" "${folder}.iso"
-    DEPENDS "${folder}/${marker}.TXT" exchange-iso VERBATIM)
+    COMMAND "${HDIUTIL_EXECUTABLE}" makehybrid -quiet -ov -iso -joliet -o "${folder}.iso" "${folder}"
+    DEPENDS "${folder}/${marker}.TXT" VERBATIM)
 endfunction()
 exchange_disc(first ALPHA First)
 exchange_disc(second BRAVO Second)
@@ -213,7 +216,7 @@ target_compile_options(picture-jpeg-test PRIVATE -Wall -Wextra -Werror -pedantic
 add_executable(picture-psram-test picture-psram-test.c ../components/runtime/psram.c)
 target_include_directories(picture-psram-test PRIVATE ../components/runtime picture-heap)
 target_compile_options(picture-psram-test PRIVATE -Wall -Wextra -Werror -pedantic)
-foreach(configuration "16 1 1" "20 1 0" "24 0 0")
+foreach(configuration "12 1 1" "16 1 0" "20 0 0")
   separate_arguments(configuration)
   list(GET configuration 0 megabytes)
   list(GET configuration 1 desktop)
@@ -223,9 +226,13 @@ foreach(configuration "16 1 1" "20 1 0" "24 0 0")
     EXPECT_DESKTOP=${desktop} EXPECT_DISPLAY=${display})
   target_include_directories(budget-test-${megabytes} PRIVATE ../main ../components/guest/include ../components/machine picture-heap ../components/runtime ../components/framebuffer
     ../components/display ../components/service/include ../components/network/include
-    ../components/media/include ../components/storage ../components/preboot)
+    ../components/media/include ../components/storage ../components/preboot ../components/sound)
   target_compile_options(budget-test-${megabytes} PRIVATE -Wall -Wextra -Werror -pedantic)
 endforeach()
+native_executable(text-visible-test text-visible-test.c tiny386_fast)
+add_library(slow-card SHARED slow-card.c)
+set_target_properties(slow-card PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+target_compile_options(slow-card PRIVATE -Wall -Wextra -Werror -pedantic)
 add_library(picture-refuse SHARED picture-refuse.c)
 set_target_properties(picture-refuse PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_compile_options(picture-refuse PRIVATE -Wall -Wextra -Werror -pedantic)
@@ -340,6 +347,12 @@ native_executable(irq-timing irq-timing.c tiny386_fast)
 add_executable(queue-test queue-test.c "${MACHINE}/guest-timer.c")
 target_include_directories(queue-test PRIVATE "${MACHINE}")
 target_compile_options(queue-test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+add_executable(capture-test capture-test.c ../components/sound/capture-files.c)
+target_include_directories(capture-test PRIVATE ../components/sound)
+target_compile_options(capture-test PRIVATE -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined)
+target_link_options(capture-test PRIVATE -fsanitize=address,undefined)
+add_executable(lineout-compare lineout-compare.c)
+target_compile_options(lineout-compare PRIVATE -Wall -Wextra -Werror -pedantic)
 add_executable(sound-test sound-test.c)
 target_link_libraries(sound-test PRIVATE sound-clock)
 target_compile_options(sound-test PRIVATE -Wall -Wextra -Werror -pedantic)
@@ -406,7 +419,11 @@ foreach(bits 8 16)
             -o "${CMAKE_BINARY_DIR}/stream-${bits}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-stream.asm"
     DEPENDS sound-stream.asm probe.inc VERBATIM)
 endforeach()
-add_custom_target(sound-media DEPENDS "${CMAKE_BINARY_DIR}/stream-8.img" "${CMAKE_BINARY_DIR}/stream-16.img"
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sync-signal.img"
+  COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/"
+          -o "${CMAKE_BINARY_DIR}/sync-signal.img" "${CMAKE_CURRENT_SOURCE_DIR}/sync-signal.asm"
+  DEPENDS sync-signal.asm probe.inc VERBATIM)
+add_custom_target(sound-media DEPENDS "${CMAKE_BINARY_DIR}/sync-signal.img" "${CMAKE_BINARY_DIR}/stream-8.img" "${CMAKE_BINARY_DIR}/stream-16.img"
   "${CMAKE_BINARY_DIR}/sound-sb.img" "${CMAKE_BINARY_DIR}/sound-adlib.img"
   "${CMAKE_BINARY_DIR}/sound-sb8000.img" "${CMAKE_BINARY_DIR}/sound-sb22000.img" "${CMAKE_BINARY_DIR}/sound-e2.img"
   "${CMAKE_BINARY_DIR}/sound-commands.img" "${CMAKE_BINARY_DIR}/sound-card.img" ${signal_media})

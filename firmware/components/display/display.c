@@ -7,6 +7,25 @@ uint16_t display_rgb565(uint32_t pixel) {
 					  ((pixel >> 3) & 0x001f));
 }
 
+uint8_t display_backlight_duty(unsigned int level) {
+	static const uint8_t duties[DISPLAY_LEVELS] = {
+		1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 18, 21, 24, 27, 31};
+	const unsigned int last = DISPLAY_LEVELS - 1U;
+	const unsigned int index = level == 0 ? 0 : level - 1U;
+	return duties[index < last ? index : last];
+}
+
+size_t display_pixel(DisplaySize output, DisplayRotation rotation,
+					 unsigned int x, unsigned int y) {
+	if (rotation == DISPLAY_ROTATION_90) {
+		return (size_t)x * output.width + (output.width - 1U - y);
+	}
+	if (rotation == DISPLAY_ROTATION_270) {
+		return (size_t)(output.height - 1U - x) * output.width + y;
+	}
+	return (size_t)y * output.width + x;
+}
+
 bool display_place(DisplaySize picture, DisplaySize output,
 				   DisplayRotation rotation, DisplayPlacement* placement) {
 	if (!placement || !picture.width || !picture.height || !output.width ||

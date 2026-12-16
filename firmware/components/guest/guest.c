@@ -3,6 +3,7 @@
 
 #include "boot-media.h"
 #include "boot.h"
+#include "capture.h"
 #include "debug-console.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -145,6 +146,7 @@ static void sound(void) {
 	while (machine_claim_guest_audio_block(guest.machine)) {
 		machine_sound(guest.machine, block, MACHINE_SOUND_FRAMES);
 		service_sound_write(block, MACHINE_SOUND_FRAMES);
+		sound_capture_write(block, MACHINE_SOUND_FRAMES);
 		if (sound_sink != NULL) {
 			sound_sink(block, MACHINE_SOUND_FRAMES);
 		}
@@ -196,24 +198,6 @@ static void report_load(uint64_t* since_us, MachineLoad* since,
 		(unsigned long long)((load.draw_us - since->draw_us) * 100 / wall),
 		(unsigned long long)(*frontend_us * 100 / wall),
 		(unsigned long long)(wall / 1000));
-	extern uint64_t profile_wait_us, profile_waits, profile_slices,
-		profile_reads, profile_read_bytes, profile_read_us;
-	extern void profile_report(void);
-	uint64_t guest_us = 0;
-	(void)machine_guest_us(&guest_us);
-	printf(
-		"PROF guest=%llu t=%llu slices=%llu waits=%llu wait_ms=%llu reads=%llu "
-		"read_kb=%llu read_ms=%llu\n",
-		(unsigned long long)(guest_us / 1000),
-		(unsigned long long)(now_us / 1000), (unsigned long long)profile_slices,
-		(unsigned long long)profile_waits,
-		(unsigned long long)(profile_wait_us / 1000),
-		(unsigned long long)profile_reads,
-		(unsigned long long)(profile_read_bytes / 1024),
-		(unsigned long long)(profile_read_us / 1000));
-	profile_wait_us = profile_waits = profile_slices = profile_reads =
-		profile_read_bytes = profile_read_us = 0;
-	profile_report();
 	*since_us = now_us;
 	*since = load;
 	*frontend_us = 0;

@@ -31,6 +31,11 @@ static void publish_framebuffer(Machine* machine) {
 enum { FRAME_US = 1000000 / 50 };
 
 bool machine_draw(Machine* machine) {
+#ifndef I386_TIMING
+	if (cpu_is_catching_up(&machine->cpu)) {
+		return false;
+	}
+#endif
 	const uint64_t drawing = machine_clock_us();
 	if (!machine->video.redraw_pending ||
 		drawing - machine->video.drawn_us < FRAME_US ||
@@ -46,23 +51,15 @@ bool machine_draw(Machine* machine) {
 	}
 	machine->video.redraw_pending = false;
 	publish_framebuffer(machine);
+#ifndef I386_TIMING
+	cpu_stood_still(&machine->cpu, drawing);
+#endif
 	return true;
 }
 
-bool machine_capture_text(Machine* machine, struct TextScreen* screen) {
-	if (!framebuffer_draw_begin(machine->video.framebuffer)) {
-		return false;
-	}
-	machine_finish_text_capture(machine, screen);
-	return true;
-}
-
-void machine_finish_text_capture(Machine* machine, struct TextScreen* screen) {
-	if (screen != NULL) {
-		capture_text_sized(machine->pc, machine->video.framebuffer->canvas,
-						   machine->video.width, machine->video.height, screen);
-	}
-	publish_framebuffer(machine);
+void machine_capture_text(Machine* machine, struct TextScreen* screen) {
+	capture_text(machine->pc, machine->video.width, machine->video.height,
+				 screen);
 }
 
 Framebuffer* machine_framebuffer(Machine* machine) {

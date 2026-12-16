@@ -27,4 +27,4 @@ for mode in 16mhz 25mhz 33mhz 40mhz; do
   grep -q '^RUN completed:  (42.0' "$GAME/$mode.log"
   grep -B1 "^Screenshot: .*/$mode-question.ppm$" "$GAME/$mode.log" | grep -q '^Frame: BIOS_mode=0d '
 done
-(cd "$GAME" && shasum -a 256 -c "$ROOT/native/monkey.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/monkey.claims" "$GAME" "$BUILD/read-text"

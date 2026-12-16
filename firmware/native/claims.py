@@ -250,6 +250,34 @@ def covered(picture, bound, percent, colour, *area):
     return require(held, f"{bound + ' ' if bound else ''}{percent}% {colour}", f"{share:.1f}%")
 
 
+class Text:
+    def __init__(self, path):
+        self.text = " ".join(path.read_bytes().decode("utf-8", "replace").split())
+
+
+def says(text, wanted):
+    return require(" ".join(wanted.split()) in text.text, f'"{wanted}"', f'"{text.text[:200]}"' if text.text else "no text")
+
+
+class Raw:
+    def __init__(self, path):
+        self.path, self.data = path, path.read_bytes()
+
+
+def packed(raw, other):
+    picture = Picture(raw.path.with_name(other), None)
+    pixels = picture.pixels
+    expected = bytearray()
+    for index in range(0, len(pixels), 3):
+        value = (pixels[index] >> 3) << 11 | (pixels[index + 1] >> 2) << 5 | pixels[index + 2] >> 3
+        expected += value.to_bytes(2, "little")
+    where = next((index // 2 for index, pair in enumerate(zip(expected, raw.data)) if pair[0] != pair[1]), None)
+    if len(expected) != len(raw.data):
+        raise Broken(f"expected {len(expected)} bytes, measured {len(raw.data)}")
+    return require(where is None, f"the pixels of {other}",
+                   "the same pixels" if where is None else f"another pixel at {where % picture.width},{where // picture.width}")
+
+
 SOUND = [
     (r"is (\d+) Hz (mono|stereo)", wave_format),
     (rf"lasts {NUMBER} s", lasts),
@@ -268,6 +296,20 @@ PICTURE = [
     (rf'reads "([^"]+)"{AREA}', reads),
     (rf"is (?:(at least|at most) )?{NUMBER}% ([0-9a-f]{{6}}){AREA}", covered),
 ]
+TEXT = [
+    (r'reads "([^"]+)"', says),
+]
+RAW = [
+    (r"is (\S+\.ppm) in RGB565", packed),
+]
+KINDS = {".wav": (Sound, SOUND), ".ppm": (Picture, PICTURE), ".txt": (Text, TEXT), ".rgb565": (Raw, RAW)}
+
+
+def kind(name):
+    ending = Path(name).suffix
+    if ending not in KINDS:
+        sys.exit(f"FAIL {name} is no file this tool can check")
+    return KINDS[ending]
 
 
 def parse(path):
@@ -275,13 +317,15 @@ def parse(path):
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip():
             continue
-        name, _, said = line.strip().partition(" ")
-        for pattern, check in SOUND if name.endswith(".wav") else PICTURE:
+        line = line.strip()
+        level = "warn " if line.startswith("warn ") else ""
+        name, _, said = line.removeprefix("warn ").partition(" ")
+        for pattern, check in kind(name)[1]:
             found = re.fullmatch(rf"{pattern}(?:: .+)?", said)
             if found:
-                stems, _, ending = name.rpartition(".")
+                stems, _, ending = name.partition(".")
                 for stem in stems.split(","):
-                    claims.append((f"{stem}.{ending}", f"{stem}.{ending} {said}", check, found.groups()))
+                    claims.append((f"{stem}.{ending}", f"{level}{stem}.{ending} {said}", check, found.groups()))
                 break
         else:
             sys.exit(f"FAIL {path.name}:{number} says nothing this tool can check: {line}")
@@ -298,7 +342,7 @@ def judge(claims, folder, reader):
             if not path.is_file():
                 raise Broken("expected the file, measured none")
             if name not in loaded:
-                loaded[name] = Sound(path) if name.endswith(".wav") else Picture(path, reader)
+                loaded[name] = Picture(path, reader) if name.endswith(".ppm") else kind(name)[0](path)
             yield True, sentence, check(loaded[name], *values)
         except (Broken, wave.Error, EOFError) as problem:
             yield False, sentence, str(problem)
@@ -307,12 +351,14 @@ def judge(claims, folder, reader):
 def main():
     if len(sys.argv) != 4:
         sys.exit("Usage: claims.py CLAIMS FOLDER TEXT_READER")
-    failed = 0
+    failed = warned = 0
     claims = parse(Path(sys.argv[1]))
     for held, sentence, measured in judge(claims, Path(sys.argv[2]), sys.argv[3]):
-        failed += not held
-        print(f"{'PASS' if held else 'FAIL'} {sentence}  ({measured})")
-    print(f"{len(claims) - failed} of {len(claims)} claims hold")
+        warning = sentence.startswith("warn ")
+        failed += not held and not warning
+        warned += not held and warning
+        print(f"{'PASS' if held else 'WARN' if warning else 'FAIL'} {sentence.removeprefix('warn ')}  ({measured})")
+    print(f"{len(claims) - failed - warned} of {len(claims)} claims hold" + (f", {warned} warnings" if warned else ""))
     return 1 if failed else 0
 
 

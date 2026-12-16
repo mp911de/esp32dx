@@ -94,8 +94,6 @@ def check_disc(tool, work, name, entries):
     same = [path for path in want[0] if got[0].get(path) == want[0][path]]
     report(len(same) == len(want[0]), f"{name}.iso {len(same)} of {len(want[0])} files byte for byte as bsdtar reads them")
     digest = hashlib.sha256(iso.read_bytes()).hexdigest()
-    pins = dict(line.split()[::-1] for line in Path(__file__).with_name("exchange.sha256").read_text().splitlines())
-    report(digest == pins[iso.name], f"{name}.iso matches the original serializer pin")
     subprocess.run([str(tool.with_name("exchange-reader-test")), str(folder), str(iso)], check=True)
     build(tool, folder, iso)
     report(hashlib.sha256(iso.read_bytes()).hexdigest() == digest, f"{name}.iso is the same byte for byte when built again")

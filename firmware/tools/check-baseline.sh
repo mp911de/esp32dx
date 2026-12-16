@@ -12,4 +12,4 @@ trap 'exit 143' TERM
 cd "$ROOT"
 mkdir -p "$OUTPUT"
 python3 -I "$ROOT/native/baseline.py" "$BUILD" --verify
-(cd "$OUTPUT" && shasum -a 256 -c "$ROOT/native/baseline.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/baseline.claims" "$OUTPUT" "$BUILD/read-text"

@@ -242,8 +242,8 @@ static bool queue_command(Command command,
 	return false;
 }
 
-esp_err_t bluetooth_start(InputKey* key, InputMove* move, void* context) {
-	sink = (InputSink){.key = key, .mouse = move, .context = context};
+esp_err_t bluetooth_start(InputSink target) {
+	sink = target;
 	lock = xSemaphoreCreateMutex();
 	commands = xQueueCreate(COMMANDS, sizeof(Command));
 	if (lock == NULL || commands == NULL) {
@@ -419,10 +419,13 @@ void bluetooth_transport(LinkEvent event) {
 void bluetooth_protocol(const uint8_t address[PAIRING_ADDRESS], bool boot) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	Connection* link = find_connection(address);
-	if (link != NULL) {
-		input_keyboard_protocol(
-			&link->keyboard, boot ? INPUT_PROTOCOL_BOOT : INPUT_PROTOCOL_OTHER);
-		if (!boot) {
+	if (link != NULL && link->keyboard.protocol != INPUT_PROTOCOL_REPORT) {
+		const bool typing = link->keyboard.media.layout.typing;
+		const InputProtocol refused =
+			typing ? INPUT_PROTOCOL_REPORT : INPUT_PROTOCOL_OTHER;
+		input_keyboard_protocol(&link->keyboard,
+								boot ? INPUT_PROTOCOL_BOOT : refused);
+		if (!boot && !typing) {
 			pairing_unreadable(&pairing, address);
 		}
 	}
@@ -430,7 +433,8 @@ void bluetooth_protocol(const uint8_t address[PAIRING_ADDRESS], bool boot) {
 }
 
 bool bluetooth_connected(const uint8_t address[PAIRING_ADDRESS], bool connected,
-						 const uint8_t* descriptor, size_t length) {
+						 const InputDevice* device,
+						 const InputKeyboardSetup* setup) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	Connection* link = find_connection(address);
 	bool accepted = true;
@@ -453,18 +457,24 @@ bool bluetooth_connected(const uint8_t address[PAIRING_ADDRESS], bool connected,
 		if (accepted) {
 			pairing_connected(&pairing, address, true);
 			InputMouseLayout layout;
-			if (descriptor == NULL ||
-				!input_mouse_layout(&layout, descriptor, length)) {
+			if (device->descriptor == NULL ||
+				!input_mouse_layout(&layout, device->descriptor,
+									device->length)) {
 				layout = input_boot_mouse;
 			}
 			link->used = true;
 			memcpy(link->address, address, PAIRING_ADDRESS);
 			link->mouse_report = layout.report_id;
 			layout.report_id = 0;
-			input_keyboard_start(
-				&link->keyboard,
-				(InputSink){.key = merge_bluetooth_key_event, .context = link});
-			input_keyboard_protocol(&link->keyboard, INPUT_PROTOCOL_PENDING);
+			input_keyboard_start(&link->keyboard,
+								 (InputSink){.key = merge_bluetooth_key_event,
+											 .media = sink.media,
+											 .context = link});
+			input_keyboard_layout(&link->keyboard, &setup->layout);
+			if (setup->protocol != INPUT_PROTOCOL_REPORT) {
+				input_keyboard_protocol(&link->keyboard,
+										INPUT_PROTOCOL_PENDING);
+			}
 			input_mouse_start(&link->mouse, sink, &layout);
 		}
 	}
@@ -485,12 +495,21 @@ void bluetooth_report(const uint8_t address[PAIRING_ADDRESS], PairingKind usage,
 		mark_device_connected(link);
 	}
 	if (link != NULL && usage == PAIRING_KEYBOARD) {
-		if (!input_keyboard_report(&link->keyboard, data, length, now_us)) {
+		const bool readable =
+			link->keyboard.protocol == INPUT_PROTOCOL_REPORT
+				? input_keyboard_full_report(&link->keyboard, report_id, data,
+											 length, now_us)
+				: input_keyboard_report(&link->keyboard, data, length, now_us);
+		if (!readable) {
 			pairing_unreadable(&pairing, address);
 		}
-	} else if (link != NULL && usage == PAIRING_MOUSE &&
-			   (link->mouse_report == 0 || link->mouse_report == report_id)) {
-		input_mouse_report(&link->mouse, data, length, now_us);
+	} else if (link != NULL) {
+		if (usage == PAIRING_MOUSE &&
+			(link->mouse_report == 0 || link->mouse_report == report_id)) {
+			input_mouse_report(&link->mouse, data, length, now_us);
+		}
+		input_media_report(&link->keyboard.media, report_id, data, length,
+						   now_us);
 	}
 	xSemaphoreGive(lock);
 }

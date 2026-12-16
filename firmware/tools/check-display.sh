@@ -34,5 +34,8 @@ python3 "$ROOT/tools/gate-proof.py" check-display-modes 0 "$PROOF_SINCE" "$OUTPU
     "$BUILD/display-render" - 0 0 "$width" "$height" 1200 1920 90 "$OUTPUT/$index-$size-panel.ppm"
     index=$((index + 1))
   done
+  "$BUILD/display-render" "$BUILD/dos/boot.ppm" 0 40 720 400 1200 1920 90 "$OUTPUT/30-brightness-panel.ppm" brightness 11
+  "$BUILD/display-render" "$BUILD/dos/boot.ppm" 0 40 720 400 1280 1024 0 "$OUTPUT/31-volume-hdmi.ppm" volume 12
+  "$BUILD/display-render" "$BUILD/dos/boot.ppm" 0 40 720 400 720 1280 90 "$OUTPUT/32-muted-panel.ppm" muted 12
 } > "$OUTPUT/placement.txt"
-(cd "$OUTPUT" && shasum -a 256 -c "$HERE/check-display.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/display.claims" "$OUTPUT" "$BUILD/read-text"

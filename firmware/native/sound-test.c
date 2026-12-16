@@ -24,23 +24,31 @@ int main(void) {
 	require(channels[0] == 32767 && channels[2] == -32768 &&
 		channels[4] == 0 && channels[6] == 1000 && channels[7] == 1000,
 		"headphones preserve both channels without overflow");
-	require(sound_gain(100) == 191 && sound_gain(76) == 167 && sound_gain(0) == 91,
-		"volume 0.5dB steps and -12dB default");
+	require(sound_gain(SOUND_LEVELS) == 191 + (int)(SOUND_FULL_VOLUME_DB * 2) && sound_gain(0) == 0,
+		"volume 16 is the full volume constant and 0 is mute");
+	for (unsigned level = 2; level <= SOUND_LEVELS; level++) {
+		require(sound_gain(level) - sound_gain(level - 1) == 4, "every volume step is 2dB");
+	}
+	int16_t hush[8] = {0};
+	require(sound_silent(hush, 4), "zeros are silence");
+	hush[7] = -1;
+	require(!sound_silent(hush, 4), "one sample is not silence");
 	Sound sound = {0};
 	int16_t input[SOUND_BLOCK * 2];
 	int16_t output[SOUND_BLOCK * 2];
 	Sound delay = {0};
-	for (unsigned tick = 0; tick < 20; tick++) {
+	enum { PRIME = SOUND_TARGET / SOUND_BLOCK, AGE = SOUND_TARGET - SOUND_BLOCK };
+	for (unsigned tick = 0; tick < 2 * PRIME; tick++) {
 		for (unsigned i = 0; i < SOUND_BLOCK; i++) {
 			input[i * 2] = (int16_t)(1000 + tick * SOUND_BLOCK + i);
 			input[i * 2 + 1] = input[i * 2];
 		}
 		sound_write(&delay, input, SOUND_BLOCK);
 		sound_read(&delay, output, SOUND_BLOCK);
-		if (tick >= 4) {
+		if (tick >= PRIME) {
 			for (unsigned i = 0; i < SOUND_BLOCK; i++) {
-				require(output[i * 2] == (int16_t)(1000 + tick * SOUND_BLOCK + i - 384),
-					"FIFO output age exactly 384 frames after prime");
+				require(output[i * 2] == (int16_t)(1000 + tick * SOUND_BLOCK + i - AGE),
+					"FIFO output age is the target less one block after prime");
 			}
 		}
 		conservation(&delay);
@@ -71,7 +79,7 @@ int main(void) {
 		}
 		conservation(&sound);
 		if (tick > 100) {
-			require(sound.count < 856, "drift delay below 19.41 ms");
+			require(sound.count < SOUND_TARGET + 344, "drift delay below 66 ms");
 		}
 	}
 	require(audible > 7000000, "audible drift output");
@@ -80,7 +88,7 @@ int main(void) {
 	printf("clock 174.15s wandering +/-2500ppm peak=%zu frames, drops=%llu underruns=%llu\n",
 		   sound.counters.peak, (unsigned long long)sound.counters.dropped,
 		   (unsigned long long)sound.counters.underruns);
-	for (unsigned block = 0; block < 20; block++) {
+	for (unsigned block = 0; block < 2 * SOUND_CAPACITY / SOUND_BLOCK; block++) {
 		sound_read(&sound, output, SOUND_BLOCK);
 		for (unsigned i = 0; i < SOUND_BLOCK; i++) {
 			require(abs(output[i * 2] - previous) < 1100, "underrun fade continuity");
@@ -93,7 +101,7 @@ int main(void) {
 	for (unsigned i = 0; i < SOUND_BLOCK * 2; i++) {
 		require(output[i] == 0, "stopped Guest produces exact silence");
 	}
-	for (unsigned block = 0; block < 20; block++) {
+	for (unsigned block = 0; block < 2 * SOUND_CAPACITY / SOUND_BLOCK; block++) {
 		sound_write(&sound, input, SOUND_BLOCK);
 		conservation(&sound);
 	}
@@ -128,6 +136,43 @@ int main(void) {
 		previous = output[i * 2];
 	}
 	conservation(&jump);
+	Sound drawing = {0};
+	uint64_t made = 0;
+	for (uint64_t frame = 0; frame < 60 * SOUND_RATE; frame += SOUND_BLOCK) {
+		const uint64_t in_picture = frame % (SOUND_RATE * 645 / 10000);
+		while (in_picture >= SOUND_RATE * 45 / 1000 && made + SOUND_BLOCK <= frame) {
+			sound_write(&drawing, input, SOUND_BLOCK);
+			made += SOUND_BLOCK;
+		}
+		sound_read(&drawing, output, SOUND_BLOCK);
+		conservation(&drawing);
+	}
+	printf("drawing 45ms of every 64.5ms: underruns=%llu overruns=%llu\n",
+		(unsigned long long)drawing.counters.underruns, (unsigned long long)drawing.counters.overruns);
+	require(drawing.counters.underruns == 0 && drawing.counters.overruns == 0,
+		"plays on while the Guest draws a picture for 45ms");
+	SoundVoice voices[SOUND_VOICES] = {0};
+	int16_t clip[SOUND_BLOCK + 10];
+	for (unsigned i = 0; i < SOUND_BLOCK + 10; i++) {
+		clip[i] = (int16_t)((i + 1) * 100);
+	}
+	sound_play(voices, (const uint8_t*)clip, sizeof(clip));
+	memset(output, 0, sizeof(output));
+	sound_mix(voices, output, SOUND_BLOCK);
+	for (unsigned i = 0; i < SOUND_BLOCK; i++) {
+		require(output[i * 2] == (int)(i + 1) * SOUND_FEEDBACK_PERCENT && output[i * 2 + 1] == output[i * 2], "feedback reaches both channels at its own level");
+	}
+	sound_play(voices, (const uint8_t*)clip, sizeof(clip));
+	memset(output, 0, sizeof(output));
+	sound_mix(voices, output, SOUND_BLOCK);
+	require(output[0] == (SOUND_BLOCK + 2) * SOUND_FEEDBACK_PERCENT && output[20] == 11 * SOUND_FEEDBACK_PERCENT,
+			"a second press overlaps the first, which ends on its own");
+	const int16_t loud[] = {30000, -30000};
+	int16_t full[] = {30000, 30000, -30000, -30000};
+	memset(voices, 0, sizeof(voices));
+	sound_play(voices, (const uint8_t*)loud, sizeof(loud));
+	sound_mix(voices, full, 2);
+	require(full[0] == 32767 && full[3] == -32768, "feedback over a loud Guest is limited");
 	puts("sound clock passed: continuity, latency, silence, recovery, counters");
 	return 0;
 }

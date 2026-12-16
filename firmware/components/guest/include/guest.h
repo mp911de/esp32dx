@@ -16,7 +16,7 @@ enum {
 };
 
 #ifndef BUDGET_GUEST_MEMORY_MB
-#define BUDGET_GUEST_MEMORY_MB 16
+#define BUDGET_GUEST_MEMORY_MB 12
 #endif
 
 #define GUEST_CORE_BYTES (512U * 1024U)

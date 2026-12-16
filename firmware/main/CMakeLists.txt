@@ -1,5 +1,5 @@
 if(IDF_TARGET STREQUAL "linux")
-    idf_component_register(SRCS "mac.c" "app-framebuffer.c" "../native/diagnostics/diagnostics.c" "memory-budget.c" PRIV_INCLUDE_DIRS "../native/diagnostics" "../native/network" PRIV_REQUIRES debug_console display framebuffer guest log input machine media network preboot runtime recovery service storage)
+    idf_component_register(SRCS "mac.c" "app-framebuffer.c" "../native/diagnostics/diagnostics.c" "memory-budget.c" PRIV_INCLUDE_DIRS "../native/diagnostics" "../native/network" PRIV_REQUIRES debug_console display framebuffer guest log input machine media network preboot runtime recovery service sound storage)
 else()
     idf_build_get_property(radio ESP386_RADIO)
     idf_component_register(SRCS "main.c" "app-splash.c" "app-framebuffer.c" "device-status.c" "memory-budget.c"

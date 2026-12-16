@@ -34,7 +34,6 @@ done
   --after 'a local fixed drive' --capture "$RUN/drive.ppm" \
   --after 'a local fixed drive' --key-events 28,-28 \
   --after 'INSTALLATION DIRECTORY' --capture "$RUN/directory.ppm" \
-  --after 'INSTALLATION DIRECTORY' --change-floppy "$RUN/disk1.img" \
   --at-ms 0 --key-events 28,-28 \
   "${swaps[@]}" \
   --after 'MAIN MENU' --change-floppy "$RUN/disk1.img" \
@@ -126,4 +125,4 @@ for setting in default:100 40mhz:150 33mhz:180 16mhz:370; do
 done
 ESP386DX_TRACE_MIXER=1 flight ems default 100 xwing-ems.img
 python3 -I "$ROOT/native/sound-pcm.py" "$MEDIA/flight-ems/flight.wav"
-(cd "$MEDIA" && shasum -a 256 -c "$HERE/check-xwing.sha256")
+python3 -I "$ROOT/native/claims.py" "$ROOT/native/xwing.claims" "$MEDIA" "$BUILD/read-text"

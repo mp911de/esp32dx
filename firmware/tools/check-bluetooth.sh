@@ -265,6 +265,7 @@ mac_stop
 SCRIPT="$OUT/radio-probe.txt"
 EARLY='5C:F3:70:00:00:0D'
 PLAIN='5C:F3:70:00:00:0E'
+FN='5C:F3:70:00:00:0F'
 {
   echo "device $KEYBOARD keyboard -48 passkey Travel keyboard"
   echo "device $NUMBER keyboard -52 compare Number keyboard"
@@ -273,6 +274,8 @@ PLAIN='5C:F3:70:00:00:0E'
   echo "device $EARLY keyboard -55 unauth Early keyboard"
   echo "device $PLAIN keyboard -57 works Plain keyboard"
   echo "noboot $PLAIN"
+  echo "device $FN keyboard -49 works Fn keyboard"
+  echo "descriptor $FN $(python3 "$CHECK" fn-descriptor)"
 } > "$SCRIPT"
 mkdir -p "$OUT/storage-probe"
 install -m 644 "$NATIVE/input/probe.img" "$OUT/storage-probe/probe.img"
@@ -358,15 +361,21 @@ python3 "$CHECK" lease "$MAC_BASE" "$OUT/probe-keys.txt" 42 2A 1E 9E 1E 9E 1E 9E
 
 curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth/scan" > /dev/null
 radio_shows '"state":"idle"' 'the next search ends'
+curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth?address=$FN" > /dev/null
+radio_shows '"name":"Fn keyboard","kind":"keyboard","connected":true' 'a keyboard with an Fn key pairs'
+say "keys $FN $(python3 "$CHECK" fn-reports)"
+python3 "$CHECK" codes "$MAC_BASE" "$OUT/probe-keys.txt" 1E 9E 1E 9E 1E 9E 2A AA 2A AA 3B BB
+echo 'ok   Fn+F1 stays away from the Guest, F1 alone reaches it'
+
 curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth?address=$NUMBER" > /dev/null
 radio_shows '"prompt":"compare"' 'numeric comparison is shown again'
 keys "$KEYBOARD" down
-python3 "$CHECK" codes "$MAC_BASE" "$OUT/probe-keys.txt" 1E 9E 1E 9E 1E 9E 2A AA 2A AA 1E
+python3 "$CHECK" codes "$MAC_BASE" "$OUT/probe-keys.txt" 1E 9E 1E 9E 1E 9E 2A AA 2A AA 3B BB 1E
 say 'radio lost'
 page --expect '#bluetooth-state=The Radio module stopped working. Restart the Device to use Bluetooth again.' \
   --wait '#bluetooth-compare[hidden]' --wait '#bluetooth-code[hidden]' --screenshot "$OUT/8-lost.png"
-python3 "$CHECK" codes "$MAC_BASE" "$OUT/probe-keys.txt" 1E 9E 1E 9E 1E 9E 2A AA 2A AA 1E 9E
+python3 "$CHECK" codes "$MAC_BASE" "$OUT/probe-keys.txt" 1E 9E 1E 9E 1E 9E 2A AA 2A AA 3B BB 1E 9E
 curl -fsS -X POST "${MAC_BASE}api/v1/input/keys?codes=30,-30" > /dev/null
-python3 "$CHECK" codes "$MAC_BASE" "$OUT/probe-keys.txt" 1E 9E 1E 9E 1E 9E 2A AA 2A AA 1E 9E 1E 9E
+python3 "$CHECK" codes "$MAC_BASE" "$OUT/probe-keys.txt" 1E 9E 1E 9E 1E 9E 2A AA 2A AA 3B BB 1E 9E 1E 9E
 say 'radio answers'
 radio_shows '"state":"lost"' 'a lost Radio module stays lost, other input keeps working'

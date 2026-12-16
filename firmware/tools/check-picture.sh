@@ -26,7 +26,7 @@ mkdir -p "$OUT/storage"
 "$NATIVE/picture-test"
 "$NATIVE/picture-jpeg-test"
 "$NATIVE/picture-psram-test"
-for megabytes in 16 20 24; do
+for megabytes in 12 16 20; do
   "$NATIVE/budget-test-$megabytes"
 done
 install -m 644 "$NATIVE/display-modes.img" "$OUT/display-modes.img"

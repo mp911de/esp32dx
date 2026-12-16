@@ -13,4 +13,4 @@ cmake --build build/host --target panel-original panel-alternate
 ctest --test-dir build/host -R '^panel[.]' --output-on-failure
 ----
 
-The three SHA-256 values in link:../../../native/panel-test/commands.sha256[commands.sha256] cover the original 5, 7 and 10.1 inch DSI transmissions through display-on, in that order. Each packet starts with a one-byte count of the opcode and parameter bytes. The simulated buses check control writes, minimum delays and error handling. Physical display output requires separate verification.
+The host check panel.same compares the DSI transmissions of this driver with those of the original driver through display-on, for the 5, 7 and 10.1 inch panels. Both tests write one line per packet, opcode first. The simulated buses check control writes, minimum delays and error handling. Physical display output requires separate verification.

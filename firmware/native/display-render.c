@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "display.h"
+#include "level-bar.h"
 
 static void fail(const char* message) {
 	fprintf(stderr, "display-render: %s\n", message);
@@ -123,11 +124,24 @@ static void save(const char* path, const uint16_t* pixels, DisplaySize size) {
 	free(raw_path);
 }
 
+static LevelBar level_bar(const char* kind, const char* level) {
+	const bool brightness = strcmp(kind, "brightness") == 0;
+	const bool muted = strcmp(kind, "muted") == 0;
+	if (!brightness && !muted && strcmp(kind, "volume") != 0) {
+		fail("level bar is none of brightness, volume, muted");
+	}
+	return (LevelBar){
+		.kind = brightness ? LEVEL_BAR_BRIGHTNESS : LEVEL_BAR_VOLUME,
+		.level = number(level),
+		.muted = muted};
+}
+
 int main(int argc, char** argv) {
-	if (argc != 10) {
+	if (argc != 10 && argc != 12) {
 		fail(
 			"usage: display-render INPUT|- X Y WIDTH HEIGHT OUTPUT_WIDTH "
-			"OUTPUT_HEIGHT ROTATION OUTPUT.ppm");
+			"OUTPUT_HEIGHT ROTATION OUTPUT.ppm [brightness|volume|muted "
+			"LEVEL]");
 	}
 	unsigned int x = number(argv[2]);
 	unsigned int y = number(argv[3]);
@@ -153,6 +167,12 @@ int main(int argc, char** argv) {
 							 source + (size_t)y * source_size.width + x,
 							 source_size.width, destination, output.width)) {
 		fail("reference blit");
+	}
+	if (argc == 12) {
+		const LevelBar bar = level_bar(argv[10], argv[11]);
+		if (level_bar_draw(&bar, destination, output, rotation).count == 0) {
+			fail("level bar does not fit output");
+		}
 	}
 	save(path, destination, output);
 	printf(

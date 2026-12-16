@@ -50,20 +50,24 @@ void budget_internal_symbols(void) {
 		".globl budget_internal_margin\n"
 		".set budget_internal_margin, %1\n"
 		".globl budget_internal_largest\n"
-		".set budget_internal_largest, %2\n" ::"i"(BUDGET_INTERNAL),
-		"i"(BUDGET_INTERNAL_MARGIN), "i"(BUDGET_INTERNAL_LARGEST));
+		".set budget_internal_largest, %2\n"
+		".globl budget_firmware_bytes\n"
+		".set budget_firmware_bytes, %3\n" ::"i"(BUDGET_INTERNAL),
+		"i"(BUDGET_INTERNAL_MARGIN), "i"(BUDGET_INTERNAL_LARGEST),
+		"i"(BUDGET_FIRMWARE));
 }
 #endif
 
 _Static_assert(BUDGET_FIXED <= BUDGET_DEVICE,
-			   "the Guest, its fixed items and the counted reserve must fit "
+			   "the firmware copy, the Guest, its fixed items and the counted "
+			   "reserve must fit "
 			   "the PSRAM of the Device");
 _Static_assert(BUDGET_TOTAL <= BUDGET_DEVICE,
 			   "the outputs granted beside the Guest must fit the PSRAM of the "
 			   "Device");
-_Static_assert(BUDGET_GUEST_MEMORY_MB != 16 ||
+_Static_assert(BUDGET_GUEST_MEMORY_MB != 12 ||
 				   (BUDGET_DESKTOP_FITS && BUDGET_DISPLAY_FITS),
-			   "a 16 MiB Guest keeps the Remote desktop and local display");
+			   "a 12 MiB Guest keeps the Remote desktop and local display");
 
 void memory_budget_apply(void) {
 	static const size_t budgets[PSRAM_ITEMS] = {
@@ -72,6 +76,7 @@ void memory_budget_apply(void) {
 		[PSRAM_DISPLAY] = BUDGET_DISPLAY_FITS ? BUDGET_DISPLAY : 0,
 		[PSRAM_DESKTOP] = BUDGET_DESKTOP_FITS ? BUDGET_DESKTOP : 0,
 		[PSRAM_SOUND] = BUDGET_SOUND,
+		[PSRAM_CAPTURE] = BUDGET_CAPTURE,
 		[PSRAM_TEXT] = BUDGET_TEXT,
 		[PSRAM_EXCHANGE] = BUDGET_EXCHANGE,
 		[PSRAM_ARCHIVE] = BUDGET_ARCHIVE,

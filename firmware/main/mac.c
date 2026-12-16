@@ -15,6 +15,7 @@
 #include "app-framebuffer.h"
 #include "bluetooth.h"
 #include "bridge.h"
+#include "capture.h"
 #include "debug-console.h"
 #include "diagnostics.h"
 #include "esp_log.h"
@@ -204,7 +205,8 @@ void app_main(void) {
 		.storage_root = config.storage_root,
 		.version = "Mac",
 		.status = status,
-		.reboot = end_process};
+		.reboot = end_process,
+		.record = sound_capture};
 	(void)console_init(&console);
 	signal(SIGPIPE, SIG_IGN);
 	end_on_signals();
@@ -242,7 +244,9 @@ void app_main(void) {
 	}
 	system = console_bind(system);
 	input_key_state_init();
-	(void)bluetooth_start(system->key, system->mouse, system->context);
+	(void)bluetooth_start((InputSink){.key = system->key,
+									  .mouse = system->mouse,
+									  .context = system->context});
 	if (config.port == 0) {
 		config.control_port = control_port();
 	}

@@ -5,11 +5,7 @@
 
 #include "input.h"
 
-enum {
-	LEVELS_MAX = 16,
-	LEVELS_BRIGHTNESS_START = 11,
-	LEVELS_VOLUME_START = 12
-};
+enum { LEVELS_MAX = 16, LEVELS_BRIGHTNESS_START = 11, LEVELS_VOLUME_START = 8 };
 
 typedef struct {
 	unsigned brightness;

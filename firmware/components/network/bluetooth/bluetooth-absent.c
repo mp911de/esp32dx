@@ -1,9 +1,7 @@
 #include "bluetooth.h"
 
-esp_err_t bluetooth_start(InputKey* key, InputMove* move, void* context) {
-	(void)key;
-	(void)move;
-	(void)context;
+esp_err_t bluetooth_start(InputSink target) {
+	(void)target;
 	return ESP_ERR_NOT_SUPPORTED;
 }
 

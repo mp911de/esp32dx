@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "level-bar.h"
 #include "panel-modes.h"
 #include "port-display.h"
 
@@ -90,7 +91,71 @@ static void pixels(DisplaySize picture, DisplaySize output,
 	free(destination);
 }
 
+static void level_bars(const LevelBar* bar, DisplaySize screen) {
+	const DisplayRotation rotations[] = {
+		DISPLAY_ROTATION_0, DISPLAY_ROTATION_90, DISPLAY_ROTATION_270};
+	const size_t total = (size_t)screen.width * screen.height;
+	uint16_t* upright = malloc(total * sizeof(*upright));
+	uint16_t* turned = malloc(total * sizeof(*turned));
+	require(upright && turned, "level bar allocation");
+	for (size_t i = 0; i < sizeof(rotations) / sizeof(*rotations); i++) {
+		const DisplayRotation rotation = rotations[i];
+		const DisplaySize output =
+			rotation == DISPLAY_ROTATION_0
+				? screen
+				: (DisplaySize){screen.height, screen.width};
+		uint16_t* frame = i == 0 ? upright : turned;
+		for (size_t at = 0; at < total; at++) {
+			frame[at] = 0x5aa5;
+		}
+		const LevelBarSpan span = level_bar_draw(bar, frame, output, rotation);
+		require(span.count > 0 && span.first + span.count <= total,
+				"a level bar fits the screen");
+		for (size_t at = 0; at < total; at++) {
+			require((at >= span.first && at < span.first + span.count) ||
+						frame[at] == 0x5aa5,
+					"a level bar reports every pixel that it draws");
+		}
+		for (unsigned int y = 0; i > 0 && y < screen.height; y++) {
+			for (unsigned int x = 0; x < screen.width; x++) {
+				require(turned[display_pixel(output, rotation, x, y)] ==
+							upright[(size_t)y * screen.width + x],
+						"a turned level bar shows the upright picture");
+			}
+		}
+	}
+	free(upright);
+	free(turned);
+}
+
+static void levels(void) {
+	require(display_backlight_duty(DISPLAY_LEVEL_START) == 15,
+			"the backlight starts at duty 15");
+	require(display_backlight_duty(0) == 1 &&
+				display_backlight_duty(DISPLAY_LEVELS) == 31,
+			"the backlight runs from duty 1, never off, to 31");
+	for (unsigned int level = 2; level <= DISPLAY_LEVELS; level++) {
+		require(
+			display_backlight_duty(level) > display_backlight_duty(level - 1U),
+			"each brightness step is brighter");
+	}
+	const LevelBar bars[] = {{.kind = LEVEL_BAR_BRIGHTNESS, .level = 1},
+							 {.kind = LEVEL_BAR_VOLUME, .level = 16},
+							 {.kind = LEVEL_BAR_VOLUME, .muted = true}};
+	for (size_t i = 0; i < sizeof(bars) / sizeof(*bars); i++) {
+		level_bars(&bars[i], (DisplaySize){1280, 720});
+		level_bars(&bars[i], (DisplaySize){1920, 1200});
+		level_bars(&bars[i], (DisplaySize){640, 480});
+	}
+	uint16_t pixel = 0;
+	require(level_bar_draw(&bars[0], &pixel, (DisplaySize){1, 1},
+						   DISPLAY_ROTATION_0)
+					.count == 0,
+			"a level bar stays off a screen that is too small");
+}
+
 int main(void) {
+	levels();
 	const DisplaySize modes[] = {{320, 200}, {640, 350}, {640, 400}, {640, 480},
 								 {720, 400}, {800, 600}, {1024, 768}};
 	for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); i++) {
