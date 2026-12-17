@@ -102,16 +102,26 @@ function desktop() {
 	let wheel = 0;
 	let scheduled = false;
 
-	socket("/api/v1/screen", async (data) => {
-		const picture = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
-		if (screen.width !== picture.width || screen.height !== picture.height) {
+	const refresh = $("refresh-picture");
+	refresh.addEventListener("click", async () => {
+		refresh.disabled = true;
+		try {
+			const response = await fetch("/api/v1/screen.jpg", { cache: "no-store" });
+			if (!response.ok) {
+				throw new Error(response.statusText);
+			}
+			const picture = await createImageBitmap(await response.blob());
 			screen.width = picture.width;
 			screen.height = picture.height;
+			context.drawImage(picture, 0, 0);
+			picture.close();
+			$("no-signal").hidden = true;
+		} catch {
+			$("no-signal").textContent = "Could not capture the screen. Try again.";
+			$("no-signal").hidden = false;
+		} finally {
+			refresh.disabled = false;
 		}
-		context.drawImage(picture, 0, 0);
-		picture.close();
-	}, (open) => {
-		$("no-signal").hidden = open;
 	});
 
 	let linked = false;

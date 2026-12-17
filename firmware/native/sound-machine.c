@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
 		.vga_mem_size = 2 * 1024 * 1024, .width = 720, .height = 480,
 		.cpu_gen = 3, .fill_cmos = 1},
 		.boot.clock = machine_speed(argv[7]), .slice_us = slice};
-	uint32_t* pixels = calloc(720 * 480, sizeof(*pixels));
+	uint16_t* pixels = calloc(720 * 480, sizeof(*pixels));
 	if (pixels == NULL) {
 		return 1;
 	}

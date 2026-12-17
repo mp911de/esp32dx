@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
 	steps_per_second = strtoull(argv[5], NULL, 10);
 	const uint64_t draw_ns = strtoull(argv[6], NULL, 10) * 1000;
 	const uint64_t wanted = strtoull(argv[7], NULL, 10) * MACHINE_SOUND_RATE;
-	uint32_t* pixels = calloc(720 * 480, sizeof(*pixels));
+	uint16_t* pixels = calloc(720 * 480, sizeof(*pixels));
 	if (steps_per_second == 0 || wanted == 0 || pixels == NULL) {
 		return 2;
 	}

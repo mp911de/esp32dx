@@ -32,12 +32,13 @@
 		<div class="screen-frame">
 			<canvas id="screen" width="640" height="480" tabindex="0" role="application"
 				aria-label="Guest screen. Enter captures keyboard and mouse."></canvas>
-			<p id="no-signal" hidden>No picture</p>
+			<p id="no-signal" role="status">Refresh picture to see the Guest screen.</p>
 		</div>
 		<div class="toolbar">
 			<p id="capture-hint">Connecting to the Device.</p>
 			<div class="keys" role="group" aria-label="Guest controls">
 				<button type="button" data-keys="29,56,111,-111,-56,-29">Strg+Alt+Entf</button>
+				<button type="button" id="refresh-picture">Refresh picture</button>
 				<a id="capture" href="/api/v1/screen.jpg" download="guest-screen.jpg">Save picture</a>
 				<button type="button" id="sound" aria-pressed="false">Sound</button>
 				<label><input type="checkbox" id="preboot" disabled> Pre-boot screen</label>

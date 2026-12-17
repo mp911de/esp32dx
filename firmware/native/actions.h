@@ -22,7 +22,7 @@ typedef enum {
 typedef struct {
 	const char* after;
 	int pixel;
-	unsigned colour;
+	uint16_t colour;
 	int tone_divisor;
 	unsigned dma_channel;
 	unsigned dma_bytes;
@@ -63,7 +63,7 @@ typedef struct {
 typedef struct {
 	const Options* options;
 	Machine* machine;
-	uint32_t* pixels;
+	uint16_t* pixels;
 	TextScreen* screen;
 	size_t action_index;
 	size_t action_event;

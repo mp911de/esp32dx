@@ -76,7 +76,7 @@ typedef struct {
 const MachineSpeed* machine_speed(const char* name);
 uint64_t machine_clocks(const Machine* machine);
 Machine* machine_new(const MachineConfig* config, MachineRedraw* redraw,
-					 void* redraw_data, uint32_t* pixels);
+					 void* redraw_data, uint16_t* pixels);
 const MachineSpeed* machine_clock(const Machine* machine);
 MemoryWaits machine_waits(const Machine* machine);
 MachineState machine_step(Machine* machine);
@@ -110,6 +110,8 @@ uint64_t machine_clock_us(void);
 int machine_guest_us(uint64_t* us);
 int machine_guest_clock(uint64_t* clocks, uint64_t* hz);
 void machine_clock_wait(uint64_t due_us);
+bool machine_reserve_ram(size_t bytes);
+void machine_release_unused_ram(void);
 void machine_roms(const void* bios, size_t bios_size, const void* vga,
 				  size_t vga_size);
 

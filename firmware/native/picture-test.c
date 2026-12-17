@@ -20,7 +20,7 @@ enum {
 	FRESH_RUN_US = 2000000
 };
 
-static uint32_t canvas[WIDTH * HEIGHT];
+static uint16_t canvas[WIDTH * HEIGHT];
 static Framebuffer framebuffer;
 static atomic_bool finished;
 static atomic_uint started;
@@ -59,7 +59,7 @@ static void* reader(void* unused) {
 					}
 				}
 			}
-			if (first != view.number) {
+			if (first != (uint16_t)view.number) {
 				atomic_fetch_add(&torn, 1);
 			}
 		}

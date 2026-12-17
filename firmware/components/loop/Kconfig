@@ -1,0 +1,20 @@
+menu "airgrep loop"
+
+    config AIRGREP_LOOP_TICK_MS
+        int "Tick period in ms"
+        default 50
+        range 1 1000
+        help
+            Longest wait of the loop for a new task. Timeouts and
+            scheduled tasks are checked at least this often.
+
+    config AIRGREP_LOOP_STACK
+        int "Loop task stack in bytes"
+        default 16384
+        range 2048 65536
+        help
+            The conflict engine runs on the loop. Its deepest path, an
+            alert run unwinding an exception, takes about 10.4 KB on the
+            S3 by static analysis, its error formatting up to 13.4 KB.
+
+endmenu

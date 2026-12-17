@@ -25,12 +25,12 @@ enum {
 };
 
 enum {
-	BLACK = 0x000000,
-	BLUE = 0x0000A8,
-	GREY = 0xA8A8A8,
-	DARK = 0x545454,
-	GREEN = 0x54FC54,
-	WHITE = 0xFCFCFC,
+	BLACK = 0x0000,
+	BLUE = 0x0015,
+	GREY = 0xAD55,
+	DARK = 0x52AA,
+	GREEN = 0x57EA,
+	WHITE = 0xFFFF,
 };
 
 static const char ICON_ROWS[ICON][ICON + 1] = {
@@ -54,14 +54,14 @@ static const char ICON_ROWS[ICON][ICON + 1] = {
 extern const uint8_t vgafont16[];
 
 typedef struct {
-	uint32_t* pixels;
+	uint16_t* pixels;
 	size_t stride;
 } Surface;
 
 static void fill(Surface surface, int x, int y, int width, int height,
-				 uint32_t colour) {
+				 uint16_t colour) {
 	for (int row = y; row < y + height; row++) {
-		uint32_t* out = surface.pixels + ((size_t)row * surface.stride) + x;
+		uint16_t* out = surface.pixels + ((size_t)row * surface.stride) + x;
 		for (int column = 0; column < width; column++) {
 			out[column] = colour;
 		}
@@ -69,7 +69,7 @@ static void fill(Surface surface, int x, int y, int width, int height,
 }
 
 static void write(Surface surface, int x, int y, const char* text,
-				  uint32_t colour, int scale) {
+				  uint16_t colour, int scale) {
 	for (int index = 0; text[index] != '\0'; index++) {
 		const unsigned character = (unsigned char)text[index];
 		for (int row = 0; row < GLYPH_HEIGHT; row++) {
@@ -86,7 +86,7 @@ static void write(Surface surface, int x, int y, const char* text,
 	}
 }
 
-static uint32_t icon_colour(char code) {
+static uint16_t icon_colour(char code) {
 	switch (code) {
 		case 'g':
 			return GREY;
@@ -124,7 +124,7 @@ unsigned splash_years(uint32_t elapsed_ms, bool finished) {
 	return years < SPLASH_YEARS ? years : SPLASH_YEARS - 1;
 }
 
-void splash_draw(unsigned years, uint32_t* pixels, size_t stride) {
+void splash_draw(unsigned years, uint16_t* pixels, size_t stride) {
 	const Surface surface = {pixels, stride};
 	fill(surface, 0, 0, PREBOOT_WIDTH, PREBOOT_HEIGHT, BLUE);
 	fill(surface, WINDOW_X, WINDOW_Y, WINDOW_WIDTH, WINDOW_HEIGHT, BLACK);

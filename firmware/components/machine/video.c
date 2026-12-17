@@ -7,7 +7,7 @@ void video_retrace(void* opaque) {
 }
 
 void video_init(Machine* machine, const MachineConfig* config,
-				uint32_t* pixels) {
+				uint16_t* pixels) {
 	machine->video.width = config->hardware.width;
 	machine->video.height = config->hardware.height;
 	machine->video.framebuffer = config->framebuffer;

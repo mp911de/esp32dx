@@ -60,7 +60,7 @@ Each of these has a Gate under `firmware/tools`. Run the Gate.
 - Monkey Island: `check-monkey.sh`.
 - The chat program on Windows 3.11: `check-claude.sh`.
 - Recorded Guest sound on the SD card: `check-capture.sh`. With `--line-out INPUT HOST` it compares the line-out of a Device with the captures.
-- Picture and sound staying together: `check-sync.sh`, with a HOST on a Device. `native/camera-check.py VIDEO` checks the panel and the line-out from a film.
+- `check-sync.sh` verifies one picture per request while sound continues. Supply a HOST on a Device. `native/camera-check.py VIDEO` checks the panel and the line-out from a film.
 - Sound Blaster and AdLib sound: `check-sound.sh`. It runs test programs of its own, not the front end.
 - Video modes and the placement on the panel and on HDMI: `check-display.sh`.
 - The Exchange disc under MS-DOS: `check-exchange.sh`.

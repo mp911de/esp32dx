@@ -457,13 +457,14 @@ int options_parse(Options* options, int argc, char** argv) {
 			Action* action = &options->actions[options->action_count++];
 			action->delay_us = 100000;
 			if (strcmp(argv[i], "--after-pixel") == 0) {
-				unsigned x, y;
+				unsigned x, y, colour;
 				char extra;
-				if (sscanf(value, "%4u,%4u,%6x%c", &x, &y, &action->colour,
+				if (sscanf(value, "%4u,%4u,%6x%c", &x, &y, &colour,
 						   &extra) != 3 || x >= WIDTH || y >= HEIGHT) {
 					return usage(argv[0]);
 				}
 				action->pixel = y * WIDTH + x + 1;
+				action->colour = framebuffer_rgb565(colour);
 			} else if (strcmp(argv[i], "--after-tone") == 0) {
 				char extra;
 				if (sscanf(value, "%6d%c", &action->tone_divisor, &extra) != 1 ||
@@ -606,7 +607,7 @@ int actions_run(Actions* actions, uint64_t elapsed) {
 		const Action* action =
 			&actions->options->actions[actions->action_index];
 		if (!actions->action_key_at && action->pixel &&
-			(actions->pixels[action->pixel - 1] & 0xffffff) != action->colour) {
+			actions->pixels[action->pixel - 1] != action->colour) {
 			return 0;
 		}
 		if (!actions->action_key_at && action->tone_divisor) {

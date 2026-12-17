@@ -140,7 +140,7 @@ int main(void) {
 					   .width = WIDTH,
 					   .height = HEIGHT,
 					   .cpu_gen = 3};
-	uint32_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
+	uint16_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
 	GuestClock clock = {0};
 	PC* pc = pc_new(redraw, NULL, (uint8_t*)pixels, &config, &clock);
 	TextScreen screen = {0};

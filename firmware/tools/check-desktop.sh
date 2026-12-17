@@ -48,7 +48,7 @@ curl -fsS "$API/status" | grep -q '"name":"guest","state":"running"'
 echo 'ok   status names a running Guest'
 seen 'Do you want to proceed' 'the FreeDOS question after its boot'
 python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#status-text=Guest' \
-  --expect '#console-log=Guest started.' --pause 400 --screenshot "$OUT/1-freedos.png" \
+  --expect '#console-log=Guest started.' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/1-freedos.png" \
   --expect '#capture-hint=Click the screen' --click '#screen' --expect '#capture-hint=Ctrl+Alt+G' --key KeyN --key Enter
 seen '^A:\\>' 'the prompt, after N and Enter typed in the Remote desktop'
 python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#capture-hint=Click the screen' \
@@ -56,10 +56,10 @@ python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#capture-hint=Clic
   --key KeyE --key KeyC --key KeyH --key KeyO --key Space --key KeyH --key KeyA --key KeyL --key KeyL --key KeyO \
   --key Enter
 seen '^hallo$' 'the output of echo hallo, typed in the Remote desktop'
-python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --screenshot "$OUT/2-typed.png" \
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/2-typed.png" \
   --click '[data-code="KeyV"]' --click '[data-code="KeyE"]' --click '[data-code="KeyR"]' --click '[data-code="Enter"]'
 seen 'FreeCom' 'the output of ver, clicked on the on-screen keyboard without capture'
-python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --screenshot "$OUT/3-keyboard.png"
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/3-keyboard.png"
 python3 "$HERE/sound-capture.py" "$BASE" 2 "$OUT/silence.wav" | tee "$OUT/silence.txt"
 grep -q ' peak 0 ' "$OUT/silence.txt"
 echo 'ok   sound stream is silent while the Guest is silent'

@@ -111,9 +111,8 @@ HTTP API::
 * Everything the Virtual console needs.
 * WebSocket streams for keyboard, mouse and debug events.
 * A screen capture endpoint that returns one frame of the Guest screen as a JPEG, encoded by the hardware JPEG codec of the P4. It is the cheap check: no sound, no motion.
-* A live stream of the Guest screen, encoded by the hardware H.264 encoder of the P4, together with the Guest sound. The Remote desktop shows it. A recorder saves it as the proof videos.
-* In the Remote desktop the sound is at most 125 ms behind the picture and at most 45 ms ahead of it. These are the limits from ITU-R BT.1359-1 at which people notice. `check-sync.sh` measures it on the Mac, and on a Device when it gets its address.
-* The Debug console command `record on` records the Guest sound to the folder `audio-capture` on the SD card, in captures of 10 s. The last 10 captures stay and the oldest goes first. `record off` ends it. Recording is off after a start of the Device. `check-capture.sh` verifies that no frame is lost, and compares a line-out recording with the captures when it gets an audio input.
+* Guest sound streams independently when the user turns it on.
+* SD audio recording is disabled in normal firmware. The Mac and `p4pc+test` presets enable `CONFIG_ESP386_AUDIO_RECORDING`. In these builds, the Debug console command `record on` records the Guest sound to the folder `audio-capture` in captures of 10 s. The last 10 captures stay and the oldest goes first. `record off` ends it. Recording starts off. `check-capture.sh` verifies that no frame is lost, and compares a line-out recording with the captures when it gets an audio input.
 * Endpoints to submit mouse and keyboard input.
 
 Virtual console::
@@ -122,7 +121,7 @@ The first tab holds the Remote desktop and the Debug console.
 The second tab holds the File explorer.
 
 Remote desktop::
-Shows the screen of the Guest and sends keyboard and mouse input to it.
+Refresh picture requests one JPEG of the Guest screen. The picture stays still until the next request. Keyboard and mouse input remain available between snapshots.
 
 Debug console view::
 A terminal that mirrors the Debug console on the USB port.
@@ -170,9 +169,6 @@ It is slimmed down to what this project needs, with a neat user experience.
 
 |ESP32-POE-ISO as Radio module
 |Wiring and Bluetooth Classic input through it are unverified.
-
-|H.264 stream in the browser
-|The encoder is baseline H.264, up to 1080p at 30 fps, and takes RGB565 input. Playback in the browser and the reachable frame rate are unverified. A prototype in stage 2 decides.
 
 |PSRAM bandwidth
 |The display framebuffer and the Guest RAM share the PSRAM. The load is unmeasured. A measurement in stage 1 decides.

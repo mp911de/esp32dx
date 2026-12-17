@@ -1,0 +1,3 @@
+config ESP386_AUDIO_RECORDING
+    bool "Record guest audio to the SD card"
+    default n

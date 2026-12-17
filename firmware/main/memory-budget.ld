@@ -6,5 +6,6 @@ ASSERT(budget_internal_free_high >= budget_internal_largest,
        "internal RAM: the largest internal-only allocation exceeds the largest free DIRAM span")
 budget_firmware_pages = ALIGN(_instruction_reserved_end, 0x10000) - (_instruction_reserved_start & ~0xffff)
                       + ALIGN(_rodata_reserved_end, 0x10000) - (_rodata_reserved_start & ~0xffff);
-ASSERT(budget_firmware_pages <= budget_firmware_bytes,
-       "PSRAM: the firmware copy exceeds its budget")
+budget_firmware_used = budget_firmware_pages + _ext_ram_bss_end - _ext_ram_bss_start;
+ASSERT(budget_firmware_used <= budget_firmware_bytes,
+       "PSRAM: firmware pages and external BSS exceed their budget")

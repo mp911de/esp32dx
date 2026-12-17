@@ -1,10 +1,11 @@
 #include "preboot.h"
-#include "splash.h"
 
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "splash.h"
 
 enum { TAB = 15, ENTER = 28, UP = 103, DOWN = 108, SPACE = 57 };
 
@@ -70,14 +71,14 @@ static PrebootSetup setup(int images) {
 	return value;
 }
 
-static uint32_t pixels[PREBOOT_WIDTH * PREBOOT_HEIGHT];
+static uint16_t pixels[PREBOOT_WIDTH * PREBOOT_HEIGHT];
 
 static int save(const char* path) {
 	static unsigned char rgb[PREBOOT_WIDTH * PREBOOT_HEIGHT * 3];
 	for (size_t index = 0; index < PREBOOT_WIDTH * PREBOOT_HEIGHT; index++) {
-		rgb[index * 3] = (unsigned char)(pixels[index] >> 16);
-		rgb[index * 3 + 1] = (unsigned char)(pixels[index] >> 8);
-		rgb[index * 3 + 2] = (unsigned char)pixels[index];
+		rgb[index * 3] = (unsigned char)((pixels[index] >> 8) & 0xF8U);
+		rgb[index * 3 + 1] = (unsigned char)((pixels[index] >> 3) & 0xFCU);
+		rgb[index * 3 + 2] = (unsigned char)(pixels[index] << 3);
 	}
 	FILE* file = fopen(path, "wb");
 	if (file == NULL) {
@@ -298,8 +299,8 @@ int main(int argc, char** argv) {
 
 	preboot_cells(&screen, cells);
 	preboot_draw(cells, pixels, PREBOOT_WIDTH);
-	const uint32_t blue = 0x0000A8;
-	const uint32_t grey = 0xA8A8A8;
+	const uint16_t blue = 0x0015;
+	const uint16_t grey = 0xAD55;
 	expect(pixels[(3 * 16 + 8) * PREBOOT_WIDTH + 40 * 9] == blue,
 		   "the screen is blue");
 	expect(pixels[(0 * 16 + 7) * PREBOOT_WIDTH + 1 * 9 + 8] == grey &&
@@ -307,7 +308,7 @@ int main(int argc, char** argv) {
 		   "frame lines run through the ninth column of a cell");
 	const size_t first_block = (size_t)243 * PREBOOT_WIDTH + 191;
 	const size_t last_block = first_block + 282;
-	const uint32_t white = 0xFCFCFC;
+	const uint16_t white = 0xFFFF;
 	expect(splash_years(0, false) == 0 && splash_rewinds(),
 		   "the Splash screen rewinds and waits one year short while startup "
 		   "runs");

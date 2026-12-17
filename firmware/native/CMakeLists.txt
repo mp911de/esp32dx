@@ -92,8 +92,10 @@ target_compile_definitions(preboot PRIVATE I386_TIMING)
 add_executable(preboot-test preboot-test.c "${TINY386}/vgafont.c")
 target_compile_options(preboot-test PRIVATE -Wall -Wextra -Werror -pedantic)
 target_link_libraries(preboot-test PRIVATE preboot)
-add_executable(lights-test lights-test.c ../components/openrazer/mood.c ../components/openrazer/razer-report.c)
-target_include_directories(lights-test PRIVATE ../components/openrazer ../components/framebuffer)
+add_executable(lights-test lights-test.c ../components/openrazer/mood.c
+  ../components/openrazer/razer-report.c ../components/openrazer/usb.c)
+target_include_directories(lights-test PRIVATE ../components/openrazer ../components/framebuffer
+  ../components/input/include picture-heap)
 target_compile_options(lights-test PRIVATE -Wall -Wextra -Werror -pedantic)
 add_executable(led-test led-test.c)
 target_include_directories(led-test PRIVATE ../components/guest)
@@ -223,19 +225,12 @@ target_compile_options(picture-jpeg-test PRIVATE -Wall -Wextra -Werror -pedantic
 add_executable(picture-psram-test picture-psram-test.c ../components/runtime/psram.c)
 target_include_directories(picture-psram-test PRIVATE ../components/runtime picture-heap)
 target_compile_options(picture-psram-test PRIVATE -Wall -Wextra -Werror -pedantic)
-foreach(configuration "12 1 1" "16 1 0" "20 0 0")
-  separate_arguments(configuration)
-  list(GET configuration 0 megabytes)
-  list(GET configuration 1 desktop)
-  list(GET configuration 2 display)
-  add_executable(budget-test-${megabytes} budget-test.c)
-  target_compile_definitions(budget-test-${megabytes} PRIVATE BUDGET_GUEST_MEMORY_MB=${megabytes}
-    EXPECT_DESKTOP=${desktop} EXPECT_DISPLAY=${display})
-  target_include_directories(budget-test-${megabytes} PRIVATE ../main ../components/guest/include ../components/machine picture-heap ../components/runtime ../components/framebuffer
-    ../components/display ../components/service/include ../components/network/include
-    ../components/media/include ../components/storage ../components/preboot ../components/sound)
-  target_compile_options(budget-test-${megabytes} PRIVATE -Wall -Wextra -Werror -pedantic)
-endforeach()
+add_executable(budget-test budget-test.c)
+target_compile_definitions(budget-test PRIVATE BUDGET_RADIO_PRESENT=1)
+target_include_directories(budget-test PRIVATE ../main ../components/guest/include ../components/machine picture-heap ../components/runtime ../components/framebuffer
+  ../components/display ../components/service/include ../components/network/include
+  ../components/media/include ../components/storage ../components/preboot ../components/sound)
+target_compile_options(budget-test PRIVATE -Wall -Wextra -Werror -pedantic)
 native_executable(text-visible-test text-visible-test.c tiny386_fast)
 add_library(slow-card SHARED slow-card.c)
 set_target_properties(slow-card PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

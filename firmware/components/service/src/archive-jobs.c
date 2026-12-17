@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "archive.h"
 #include "esp_attr.h"
@@ -9,6 +10,7 @@
 #include "freertos/task.h"
 #include "internal.h"
 #include "priority.h"
+#include "psram.h"
 #include "task-stacks.h"
 
 enum { ERROR = 192, FOLDER_MODE = 0775 };
@@ -20,27 +22,71 @@ static const char* const ACTIONS[] = {"zip", "unzip"};
 static const char* const STATES[] = {"idle", "running", "done", "failed"};
 
 static SemaphoreHandle_t lock;
-static TaskHandle_t worker;
 static Action action;
 static State state;
 static char source[SERVICE_PATH];
 static char target[SERVICE_PATH];
 static char error[ERROR];
 
+#ifndef CONFIG_IDF_TARGET_LINUX
+static TaskHandle_t worker;
+static StackType_t* worker_stack;
+#endif
+
 static void archive_worker(void* unused) {
 	(void)unused;
-	for (;;) {
-		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-		char problem[ERROR] = "";
-		const int failed =
-			action == ZIP
-				? archive_zip(source, target, problem, sizeof(problem))
-				: archive_unzip(source, target, problem, sizeof(problem));
-		xSemaphoreTake(lock, portMAX_DELAY);
-		(void)snprintf(error, sizeof(error), "%s", problem);
-		state = failed ? FAILED : DONE;
+	char problem[ERROR] = "";
+	const int failed =
+		action == ZIP ? archive_zip(source, target, problem, sizeof(problem))
+					  : archive_unzip(source, target, problem, sizeof(problem));
+	xSemaphoreTake(lock, portMAX_DELAY);
+	(void)snprintf(error, sizeof(error), "%s", problem);
+	state = failed ? FAILED : DONE;
+	xSemaphoreGive(lock);
+#ifdef CONFIG_IDF_TARGET_LINUX
+	vTaskDelete(NULL);
+#else
+	vTaskSuspend(NULL);
+#endif
+}
+
+#ifndef CONFIG_IDF_TARGET_LINUX
+static void release_worker(void) {
+	if (worker != NULL && state != RUNNING) {
+		vTaskDelete(worker);
+		worker = NULL;
+		psram_give(PSRAM_ARCHIVE, worker_stack);
+		worker_stack = NULL;
+	}
+}
+
+void service_archive_poll(void) {
+	if (lock != NULL && xSemaphoreTake(lock, 0) == pdTRUE) {
+		release_worker();
 		xSemaphoreGive(lock);
 	}
+}
+#endif
+
+static bool start_worker(void) {
+#ifdef CONFIG_IDF_TARGET_LINUX
+	return xTaskCreate(archive_worker, "service jobs", STACK_SERVICE_JOBS, NULL,
+					   PRIORITY_SERVICE_JOBS, NULL) == pdPASS;
+#else
+	static StaticTask_t control;
+	worker_stack = psram_take(PSRAM_ARCHIVE, STACK_SERVICE_JOBS);
+	if (worker_stack == NULL) {
+		return false;
+	}
+	worker = xTaskCreateStaticPinnedToCore(
+		archive_worker, "service jobs", STACK_SERVICE_JOBS, NULL,
+		PRIORITY_SERVICE_JOBS, worker_stack, &control, CORE_DEVICES);
+	if (worker == NULL) {
+		psram_give(PSRAM_ARCHIVE, worker_stack);
+		worker_stack = NULL;
+	}
+	return worker != NULL;
+#endif
 }
 
 static esp_err_t send_job_status(httpd_req_t* request) {
@@ -106,11 +152,25 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 	const bool free_target = !path_exists(output) &&
 							 (wanted == ZIP || mkdir(output, FOLDER_MODE) == 0);
 	if (free_target) {
+#ifndef CONFIG_IDF_TARGET_LINUX
+		release_worker();
+#endif
 		(void)snprintf(source, sizeof(source), "%s", from);
 		memcpy(target, output, (size_t)written + 1);
 		error[0] = '\0';
 		action = wanted;
 		state = RUNNING;
+		if (!start_worker()) {
+			state = FAILED;
+			(void)snprintf(error, sizeof(error),
+						   "No memory for the archive worker.");
+			if (wanted == UNZIP) {
+				(void)rmdir(output);
+			}
+			xSemaphoreGive(lock);
+			return httpd_resp_send_custom_err(request,
+											  "503 Service Unavailable", error);
+		}
 	}
 	xSemaphoreGive(lock);
 	if (!free_target) {
@@ -118,7 +178,6 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 			request, "409 Conflict",
 			"The result already exists. Rename or delete it first.");
 	}
-	xTaskNotifyGive(worker);
 	return send_job_status(request);
 }
 
@@ -131,10 +190,7 @@ esp_err_t service_archive_jobs_register(void) {
 		return ESP_OK;
 	}
 	lock = xSemaphoreCreateMutex();
-	if (lock == NULL ||
-		xTaskCreatePinnedToCore(archive_worker, "service jobs",
-								STACK_SERVICE_JOBS, NULL, PRIORITY_SERVICE_JOBS,
-								&worker, CORE_DEVICES) != pdPASS) {
+	if (lock == NULL) {
 		return ESP_ERR_NO_MEM;
 	}
 	esp_err_t registered =

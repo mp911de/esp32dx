@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 
+#include "esp_log.h"
 #include "lighting.h"
 #include "mood.h"
 #include "splash.h"
@@ -16,6 +17,7 @@ enum {
 };
 
 static const uint8_t BAR[PICTURE_MOOD_CHANNELS] = {0x00, 0x00, 0xA8};
+static const char* const TAG = "razer";
 static Framebuffer* source;
 static unsigned (*read_years)(void);
 
@@ -55,6 +57,17 @@ void razer_render_frame(RazerColour leds[RAZER_LEDS]) {
 				eased(shown[led][channel], (colour[channel] * level) / FULL);
 		}
 		leds[led] = (RazerColour){shown[led][0], shown[led][1], shown[led][2]};
+	}
+}
+
+void razer_initial_response(const uint8_t* reply, size_t size) {
+	if (size != RAZER_REPORT_SIZE) {
+		ESP_LOGW(TAG, "Basilisk V3 lights gave no reply");
+	} else if (razer_response_accepted(reply, size)) {
+		ESP_LOGI(TAG, "Basilisk V3 lights took the first frame, status %02x",
+				 reply[0]);
+	} else {
+		ESP_LOGW(TAG, "Basilisk V3 lights answered status %02x", reply[0]);
 	}
 }
 

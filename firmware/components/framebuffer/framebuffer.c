@@ -2,7 +2,7 @@
 
 enum { DRAWING = 1 << 30, PENDING = 1 << 29, READERS = PENDING - 1 };
 
-void framebuffer_init(Framebuffer* framebuffer, uint32_t* canvas,
+void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 					  size_t stride) {
 	framebuffer->canvas = canvas;
 	framebuffer->stride = stride;

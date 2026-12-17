@@ -78,7 +78,7 @@ sed -n '/^RUN completed/,$p' "$GAME/play.log"
 [ "$rc" -eq 0 ]
 grep -q '^RUN completed:  (222.0' "$GAME/play.log"
 grep -q '^Frame: BIOS_mode=01 colours=2 ' "$GAME/play.log"
-grep -q '^Frame: BIOS_mode=04 colours=4 palette=000000,57ffff,ff57ff,ffffff$' "$GAME/play.log"
+grep -q '^Frame: BIOS_mode=04 colours=4 palette=000000,52ffff,ff55ff,ffffff$' "$GAME/play.log"
 grep -Eq '^Speaker: active_samples=[1-9][0-9]* divisor_changes=[1-9][0-9]* ' "$GAME/play.log"
 python3 "$ROOT/native/sokoban-sound.py" "$GAME/play.wav" 66 230
 python3 -I "$ROOT/native/claims.py" "$ROOT/native/sokoban.claims" "$GAME" "$BUILD/read-text"

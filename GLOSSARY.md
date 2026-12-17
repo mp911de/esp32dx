@@ -71,7 +71,7 @@ The browser front end served by the Service interface. It has three views: Remot
 _Avoid_: Web app, UI, dashboard, portal
 
 **Remote desktop**:
-The view of the Virtual console that shows the screen of the Guest and sends keyboard and mouse input to it.
+The view of the Virtual console that shows a snapshot of the Guest screen on request and sends keyboard and mouse input to the Guest.
 _Avoid_: KVM, screen view, viewer
 
 **Debug console**:

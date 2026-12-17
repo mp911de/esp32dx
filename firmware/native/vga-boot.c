@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
 								   .cpu_gen = 3,
 								   .fill_cmos = 1},
 							.hold_reset = !strcmp(argv[4], "device")};
-	uint32_t* pixels = calloc(720 * 480, sizeof(*pixels));
+	uint16_t* pixels = calloc(720 * 480, sizeof(*pixels));
 	if (!pixels) {
 		return 1;
 	}

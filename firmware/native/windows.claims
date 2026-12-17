@@ -19,7 +19,7 @@ dos-box.ppm reads "Microsoft(R) MS-DOS(R), Version 6.22"
 dos-dir.ppm reads "C:\WINDOWS>echo DOSBOX_OK DOSBOX_OK"
 after-dos.ppm reads "Programm-Manager" in 200,50 400x24
 solitaire.ppm reads "Punkte: 0" in 540,452 170x24
-solitaire.ppm is at least 40% 00a857: the green table
+solitaire.ppm is at least 40% 00aa52: the green table
 clock-220,clock-225.ppm reads "00:03:" in 160,180 240x70
 clock-225.ppm differs from clock-220.ppm in 290,206 48x34: the seconds moved on
 exit.ppm reads "Hiermit beenden Sie Ihre Windows-Sitzung." in 236,216 280x34

@@ -1,5 +1,6 @@
 #include <ctype.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +11,6 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "internal.h"
 #include "priority.h"
@@ -36,7 +36,8 @@ static const char* const TAG = "service";
 httpd_handle_t service_server;
 const ServiceSystem* service_system;
 const ServiceConfig* service_config;
-static SemaphoreHandle_t clients_lock;
+static atomic_bool started;
+static atomic_bool queued;
 
 esp_err_t service_register(const char* uri, httpd_method_t method,
 						   esp_err_t (*handler)(httpd_req_t*)) {
@@ -153,7 +154,6 @@ void service_json_escape(char* json, size_t capacity, const char* text) {
 }
 
 void service_clients_add(ServiceClients* clients, int socket) {
-	xSemaphoreTake(clients_lock, portMAX_DELAY);
 	int free_slot = -1;
 	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
 		if (clients->sockets[slot] == socket) {
@@ -167,7 +167,6 @@ void service_clients_add(ServiceClients* clients, int socket) {
 	if (free_slot >= 0) {
 		clients->sockets[free_slot] = socket;
 	}
-	xSemaphoreGive(clients_lock);
 }
 
 bool service_clients_any(const ServiceClients* clients) {
@@ -180,32 +179,50 @@ bool service_clients_any(const ServiceClients* clients) {
 }
 
 void service_clients_remove(ServiceClients* clients, int socket) {
-	xSemaphoreTake(clients_lock, portMAX_DELAY);
 	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
 		if (clients->sockets[slot] == socket) {
 			clients->sockets[slot] = 0;
 		}
 	}
-	xSemaphoreGive(clients_lock);
 }
 
 void service_clients_send(ServiceClients* clients, httpd_ws_type_t type,
 						  const uint8_t* payload, size_t length) {
-	int sockets[SERVICE_STREAMS];
-	xSemaphoreTake(clients_lock, portMAX_DELAY);
-	memcpy(sockets, clients->sockets, sizeof(sockets));
-	xSemaphoreGive(clients_lock);
 	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
-		if (sockets[slot] == 0) {
+		const int socket = clients->sockets[slot];
+		if (socket == 0) {
 			continue;
 		}
 		httpd_ws_frame_t frame = {.final = true,
 								  .type = type,
 								  .payload = (uint8_t*)payload,
 								  .len = length};
-		if (httpd_ws_send_data(service_server, sockets[slot], &frame) !=
+		if (httpd_ws_send_frame_async(service_server, socket, &frame) !=
 			ESP_OK) {
-			service_clients_remove(clients, sockets[slot]);
+			service_clients_remove(clients, socket);
+		}
+	}
+}
+
+static void flush_streams(void* unused) {
+	(void)unused;
+	service_sound_flush();
+	service_console_flush();
+	atomic_store(&queued, false);
+}
+
+void service_poll(void) {
+	if (!atomic_load(&started)) {
+		return;
+	}
+#ifndef CONFIG_IDF_TARGET_LINUX
+	service_archive_poll();
+#endif
+	if (!atomic_load(&queued) &&
+		(service_sound_ready() || service_console_ready())) {
+		atomic_store(&queued, true);
+		if (httpd_queue_work(service_server, flush_streams, NULL) != ESP_OK) {
+			atomic_store(&queued, false);
 		}
 	}
 }
@@ -262,7 +279,6 @@ static esp_err_t opened(httpd_handle_t server, int socket) {
 static void closed(httpd_handle_t server, int socket) {
 	(void)server;
 	service_console_closed(socket);
-	service_screen_closed(socket);
 	service_sound_closed(socket);
 	service_input_closed(socket);
 	close(socket);
@@ -334,7 +350,6 @@ esp_err_t service_start(const ServiceConfig* config,
 						const ServiceSystem* system) {
 	service_config = config;
 	service_system = system;
-	clients_lock = xSemaphoreCreateMutex();
 	httpd_config_t server = HTTPD_DEFAULT_CONFIG();
 	server.server_port = config->port;
 	server.ctrl_port =
@@ -371,6 +386,7 @@ esp_err_t service_start(const ServiceConfig* config,
 		result = modules[i]();
 	}
 	if (result == ESP_OK) {
+		atomic_store(&started, true);
 		ESP_LOGI(TAG, "Service interface on port %u", (unsigned)config->port);
 	}
 	return result;

@@ -14,7 +14,7 @@ static void redraw(void* context, int x, int y, int width, int height) {
 }
 
 static int frame(const char* directory, unsigned int mode,
-				 const uint32_t* pixels) {
+				 const uint16_t* pixels) {
 	char path[4096];
 	int length =
 		snprintf(path, sizeof(path), "%s/mode-%03x.ppm", directory, mode);
@@ -27,8 +27,9 @@ static int frame(const char* directory, unsigned int mode,
 	}
 	int failed = fprintf(output, "P6\n%d %d\n255\n", WIDTH, HEIGHT) < 0;
 	for (int i = 0; i < WIDTH * HEIGHT && !failed; i++) {
-		uint8_t rgb[] = {(uint8_t)(pixels[i] >> 16), (uint8_t)(pixels[i] >> 8),
-						 (uint8_t)pixels[i]};
+		uint32_t pixel = framebuffer_rgb888(pixels[i]);
+		uint8_t rgb[] = {(uint8_t)(pixel >> 16), (uint8_t)(pixel >> 8),
+						 (uint8_t)pixel};
 		failed = fwrite(rgb, sizeof(rgb), 1, output) != 1;
 	}
 	return fclose(output) != 0 || failed;
@@ -53,7 +54,7 @@ int main(int argc, char** argv) {
 								   .height = HEIGHT,
 								   .cpu_gen = 3,
 								   .fill_cmos = 1}};
-	uint32_t* pixels = calloc(WIDTH * HEIGHT, sizeof(*pixels));
+	uint16_t* pixels = calloc(WIDTH * HEIGHT, sizeof(*pixels));
 	if (!pixels) {
 		return 1;
 	}
@@ -96,7 +97,7 @@ int main(int argc, char** argv) {
 		int left = WIDTH, top = HEIGHT, right = -1, bottom = -1;
 		for (int y = 0; y < HEIGHT; y++) {
 			for (int x = 0; x < WIDTH; x++) {
-				if (pixels[y * WIDTH + x] & 0xffffff) {
+				if (pixels[y * WIDTH + x]) {
 					left = x < left ? x : left;
 					right = x > right ? x : right;
 					top = y < top ? y : top;

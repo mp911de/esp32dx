@@ -53,8 +53,14 @@ esp_err_t service_bluetooth_register(void);
 esp_err_t service_archive_jobs_register(void);
 esp_err_t service_guest_control_register(void);
 void service_console_closed(int socket);
-void service_screen_closed(int socket);
 void service_sound_closed(int socket);
+bool service_sound_ready(void);
+void service_sound_flush(void);
+bool service_console_ready(void);
+void service_console_flush(void);
+#ifndef CONFIG_IDF_TARGET_LINUX
+void service_archive_poll(void);
+#endif
 void service_input_closed(int socket);
 
 typedef enum {

@@ -5,8 +5,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+static inline uint16_t framebuffer_rgb565(uint32_t rgb) {
+	return ((rgb >> 8) & 0xf800U) | ((rgb >> 5) & 0x07e0U) |
+		   ((rgb >> 3) & 0x1fU);
+}
+
+static inline uint32_t framebuffer_rgb888(uint16_t pixel) {
+	const uint32_t r = pixel >> 11;
+	const uint32_t g = (pixel >> 5) & 63U;
+	const uint32_t b = pixel & 31U;
+	return ((r * 255 + 15) / 31 << 16) | ((g * 255 + 31) / 63 << 8) |
+		   ((b * 255 + 15) / 31);
+}
+
 typedef struct {
-	const uint32_t* pixels;
+	const uint16_t* pixels;
 	unsigned int width;
 	unsigned int height;
 	size_t stride;
@@ -16,7 +29,7 @@ typedef struct {
 typedef void FramebufferListener(void* context);
 
 typedef struct {
-	uint32_t* canvas;
+	uint16_t* canvas;
 	size_t stride;
 	atomic_uint lease;
 	atomic_uint drawn;
@@ -26,7 +39,7 @@ typedef struct {
 	void* listener_context;
 } Framebuffer;
 
-void framebuffer_init(Framebuffer* framebuffer, uint32_t* canvas,
+void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 					  size_t stride);
 void framebuffer_listen(Framebuffer* framebuffer, FramebufferListener* listener,
 						void* context);

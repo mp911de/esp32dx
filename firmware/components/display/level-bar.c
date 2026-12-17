@@ -146,7 +146,7 @@ LevelBarSpan level_bar_draw(const LevelBar* bar, uint16_t* frame,
 			const size_t at =
 				display_pixel(output, rotation, left + x, top + y);
 			frame[at] =
-				display_rgb565(bar_colour(bar, icon, x / scale, y / scale));
+				framebuffer_rgb565(bar_colour(bar, icon, x / scale, y / scale));
 			first = at < first ? at : first;
 			last = at > last ? at : last;
 		}

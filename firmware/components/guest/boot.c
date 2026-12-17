@@ -35,10 +35,20 @@ static const char* version;
 static void (*address)(char* url, size_t capacity);
 static bool (*keyboard)(void);
 static PrebootMemory* preboot;
-static atomic_bool visible;
+static PrebootSetup* storage_cache;
+static TaskHandle_t sd_worker;
+static SemaphoreHandle_t cache_lock;
+static SemaphoreHandle_t scan_done;
+#ifndef CONFIG_IDF_TARGET_LINUX
+static StackType_t* sd_stack;
+#endif
+static bool scan_pending;
+static TickType_t last_refresh;
+static bool visible;
 static bool save_failed;
-static atomic_bool setup_ready;
 static bool painted;
+
+static void scan_storage(void* unused);
 
 static uint32_t now_ms(void) {
 	return (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount());
@@ -49,14 +59,47 @@ bool boot_init(const GuestConfig* config) {
 	address = config->address;
 	keyboard = config->keyboard;
 	preboot = psram_take(PSRAM_PREBOOT, sizeof(*preboot));
-	if (preboot == NULL) {
+	storage_cache = psram_take(PSRAM_PREBOOT, sizeof(*storage_cache));
+	cache_lock = xSemaphoreCreateMutex();
+	scan_done = xSemaphoreCreateBinary();
+	if (!preboot || !storage_cache || !cache_lock || !scan_done) {
 		return false;
 	}
 	memset(preboot, 0, sizeof(*preboot));
-	return true;
+#ifdef CONFIG_IDF_TARGET_LINUX
+	return xTaskCreate(scan_storage, "preboot SD", STACK_FACTS, NULL,
+					   PRIORITY_GUEST, &sd_worker) == pdPASS;
+#else
+	static StaticTask_t control;
+	sd_stack = psram_take(PSRAM_PREBOOT, STACK_FACTS);
+	if (sd_stack != NULL) {
+		sd_worker = xTaskCreateStaticPinnedToCore(
+			scan_storage, "preboot SD", STACK_FACTS, NULL, PRIORITY_GUEST,
+			sd_stack, &control, CORE_DEVICES);
+	}
+	return sd_worker != NULL;
+#endif
 }
 
 void boot_discard(void) {
+	if (sd_worker != NULL) {
+		vTaskDelete(sd_worker);
+		sd_worker = NULL;
+	}
+#ifndef CONFIG_IDF_TARGET_LINUX
+	psram_give(PSRAM_PREBOOT, sd_stack);
+	sd_stack = NULL;
+#endif
+	if (cache_lock != NULL) {
+		vSemaphoreDelete(cache_lock);
+		cache_lock = NULL;
+	}
+	if (scan_done != NULL) {
+		vSemaphoreDelete(scan_done);
+		scan_done = NULL;
+	}
+	psram_give(PSRAM_PREBOOT, storage_cache);
+	storage_cache = NULL;
 	psram_give(PSRAM_PREBOOT, preboot);
 	preboot = NULL;
 }
@@ -104,8 +147,9 @@ void boot_draw(void) {
 static void collect_setup(PrebootSetup* setup) {
 	const ConsoleSettings stored = console_settings();
 	char url[64] = "No network address";
-	char card[48];
-	memset(setup, 0, sizeof(*setup));
+	xSemaphoreTake(cache_lock, portMAX_DELAY);
+	*setup = *storage_cache;
+	xSemaphoreGive(cache_lock);
 	setup->fpu = stored.fpu;
 #ifdef I386_TIMING
 	const MachineSpeed* speed = machine_speed(stored.speed);
@@ -116,14 +160,17 @@ static void collect_setup(PrebootSetup* setup) {
 	if (address != NULL) {
 		address(url, sizeof(url));
 	}
-	guest_describe_card(setup, card, sizeof(card));
 	(void)snprintf(setup->facts[0][0], PREBOOT_LINE, "%s", url);
-	(void)snprintf(setup->facts[0][1], PREBOOT_LINE, "%s", card);
 	(void)snprintf(setup->facts[1][0], PREBOOT_LINE, "Firmware %s",
 				   version != NULL ? version : "unknown");
 	(void)snprintf(
 		setup->facts[1][1], PREBOOT_LINE, "Guest RAM %u MB",
 		(unsigned)(guest.settings.hardware.mem_size / (1024 * 1024)));
+}
+
+static void collect_storage(PrebootSetup* setup) {
+	memset(setup, 0, sizeof(*setup));
+	guest_describe_card(setup, setup->facts[0][1], PREBOOT_LINE);
 	if (disk_fixed) {
 		const char* slash = strrchr(disk_path, '/');
 		struct stat details;
@@ -144,38 +191,31 @@ static void collect_setup(PrebootSetup* setup) {
 	}
 }
 
-static void refresh_setup(void) {
-	collect_setup(&preboot->setup);
-	preboot_update(&preboot->screen, &preboot->setup);
-}
-
-static PrebootSetup pending_setup;
-
-void boot_refresh_task(void* unused) {
+static void scan_storage(void* unused) {
 	(void)unused;
 	for (;;) {
-		vTaskDelay(pdMS_TO_TICKS(REFRESH_MS));
-		if (!boot_visible()) {
-			continue;
-		}
-		if (!atomic_load(&setup_ready)) {
-			collect_setup(&pending_setup);
-			atomic_store(&setup_ready, true);
-		}
-		const Event event = {.kind = EVENT_SETUP_READY};
-		(void)xQueueSend(guest.events, &event, 0);
+		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+		collect_storage(&preboot->setup);
+		xSemaphoreTake(cache_lock, portMAX_DELAY);
+		*storage_cache = preboot->setup;
+		xSemaphoreGive(cache_lock);
+		xSemaphoreGive(scan_done);
 	}
 }
 
-void boot_apply_setup(void) {
-	if (!atomic_load(&setup_ready)) {
-		return;
+static void scan_now(void) {
+	if (scan_pending) {
+		xSemaphoreTake(scan_done, portMAX_DELAY);
+		scan_pending = false;
 	}
-	if (visible) {
-		preboot->setup = pending_setup;
-		preboot_update(&preboot->screen, &preboot->setup);
-	}
-	atomic_store(&setup_ready, false);
+	xTaskNotifyGive(sd_worker);
+	xSemaphoreTake(scan_done, portMAX_DELAY);
+}
+
+static void refresh_setup(void) {
+	PrebootSetup setup;
+	collect_setup(&setup);
+	preboot_update(&preboot->screen, &setup);
 }
 
 #ifdef CONFIG_IDF_TARGET_LINUX
@@ -226,7 +266,7 @@ static bool save_selection(const MachineSpeed* speed, bool fpu,
 		saved = put_settings(&chosen) == ESP_OK;
 	}
 #endif
-	if (!disk_fixed && strcmp(preboot->setup.active, image) != 0) {
+	if (!disk_fixed && strcmp(preboot->screen.setup.active, image) != 0) {
 		saved = storage_choose(image) == 0 && saved;
 	}
 	return saved;
@@ -237,17 +277,18 @@ static void boot_machine(void) {
 	const PrebootImage* chosen = preboot_image(&preboot->screen);
 	(void)snprintf(image, sizeof(image), "%s",
 				   chosen != NULL ? chosen->name : "");
+	scan_now();
 	refresh_setup();
 	chosen = preboot_image(&preboot->screen);
 	if (strcmp(image, chosen != NULL ? chosen->name : "") != 0 ||
-		preboot->setup.blocked) {
+		preboot->screen.setup.blocked) {
 		return;
 	}
 	const MachineSpeed* speed = machine_speed(preboot_speed(&preboot->screen));
 	const bool fpu = preboot_fpu(&preboot->screen);
 	if (!save_selection(speed, fpu, image)) {
 		service_console_printf("The choice could not be saved.");
-		if (!save_failed && !preboot->setup.no_keyboard) {
+		if (!save_failed && !preboot->screen.setup.no_keyboard) {
 			save_failed = true;
 			preboot_say(&preboot->screen,
 						"The choice could not be saved. Enter starts the "
@@ -291,12 +332,14 @@ static void boot_machine(void) {
 }
 
 void boot_show(bool reset) {
-	collect_setup(&preboot->setup);
+	scan_now();
+	PrebootSetup setup;
+	collect_setup(&setup);
 	save_failed = false;
 	atomic_store(&guest.state, MACHINE_RESET);
-	preboot_show(&preboot->screen, &preboot->setup, now_ms());
-	const bool skip =
-		console_settings().skip_preboot && !preboot->setup.blocked;
+	preboot_show(&preboot->screen, &setup, now_ms());
+	last_refresh = xTaskGetTickCount();
+	const bool skip = console_settings().skip_preboot && !setup.blocked;
 	if (reset) {
 		service_console_printf("Guest reset. The Pre-boot screen is %s.",
 							   skip ? "skipped" : "shown");
@@ -316,6 +359,22 @@ void boot_key(int code) {
 }
 
 void boot_tick(void) {
+	const TickType_t now = xTaskGetTickCount();
+	const bool due = now - last_refresh >= pdMS_TO_TICKS(REFRESH_MS);
+	const bool completed = scan_pending && xSemaphoreTake(scan_done, 0);
+	if (completed) {
+		scan_pending = false;
+	}
+	if (completed || (due && scan_pending)) {
+		refresh_setup();
+	}
+	if (due) {
+		last_refresh = now;
+		if (!scan_pending) {
+			xTaskNotifyGive(sd_worker);
+			scan_pending = true;
+		}
+	}
 	if (preboot_tick(&preboot->screen, now_ms()) == PREBOOT_START) {
 		boot_machine();
 	}

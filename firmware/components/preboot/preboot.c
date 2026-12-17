@@ -61,10 +61,9 @@ static const uint8_t COLOUR_ATTRIBUTES[COLOURS] = {
 	[COLOUR_BAR_KEYS] = 0x30,
 };
 
-static const uint32_t PALETTE[16] = {0x000000, 0x0000A8, 0x00A800, 0x00A8A8,
-									 0xA80000, 0xA800A8, 0xA85400, 0xA8A8A8,
-									 0x545454, 0x5454FC, 0x54FC54, 0x54FCFC,
-									 0xFC5454, 0xFC54FC, 0xFCFC54, 0xFCFCFC};
+static const uint16_t PALETTE[16] = {
+	0x0000, 0x0015, 0x0540, 0x0555, 0xA800, 0xA815, 0xAAA0, 0xAD55,
+	0x52AA, 0x52BF, 0x57EA, 0x57FF, 0xFAAA, 0xFABF, 0xFFEA, 0xFFFF};
 
 typedef struct {
 	const char* label;
@@ -476,19 +475,19 @@ void preboot_text(const PrebootCells cells,
 	}
 }
 
-void preboot_draw(const PrebootCells cells, uint32_t* pixels, size_t stride) {
+void preboot_draw(const PrebootCells cells, uint16_t* pixels, size_t stride) {
 	for (int row = 0; row < PREBOOT_ROWS; row++) {
 		for (int column = 0; column < PREBOOT_COLUMNS; column++) {
 			const unsigned character = cells[row][column] & 0xFFU;
 			const unsigned attribute = cells[row][column] >> 8;
-			const uint32_t ink = PALETTE[attribute & 0xFU];
-			const uint32_t paper = PALETTE[(attribute >> 4) & 0xFU];
+			const uint16_t ink = PALETTE[attribute & 0xFU];
+			const uint16_t paper = PALETTE[(attribute >> 4) & 0xFU];
 			const bool extend = character >= LINE_GRAPHICS_FIRST &&
 								character <= LINE_GRAPHICS_LAST;
 			for (int y = 0; y < CELL_HEIGHT; y++) {
 				const unsigned glyph =
 					vgafont16[(character * CELL_HEIGHT) + (unsigned)y];
-				uint32_t* out = pixels +
+				uint16_t* out = pixels +
 								((size_t)(row * CELL_HEIGHT + y) * stride) +
 								((size_t)column * CELL_WIDTH);
 				for (int x = 0; x < CELL_WIDTH - 1; x++) {

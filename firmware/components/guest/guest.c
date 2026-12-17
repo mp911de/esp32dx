@@ -15,7 +15,6 @@
 #include "service.h"
 #include "storage-io.h"
 #include "storage.h"
-#include "task-stacks.h"
 #include "text-request.h"
 #ifndef CONFIG_IDF_TARGET_LINUX
 #include "freertos/idf_additions.h"
@@ -122,9 +121,6 @@ static void apply(const Event* event) {
 		case EVENT_RESET:
 			boot_show(true);
 			break;
-		case EVENT_SETUP_READY:
-			boot_apply_setup();
-			break;
 		case EVENT_FLOPPY:
 			guest_change_floppy();
 			break;
@@ -144,7 +140,9 @@ static void sound(void) {
 	while (machine_claim_guest_audio_block(guest.machine)) {
 		machine_sound(guest.machine, block, MACHINE_SOUND_FRAMES);
 		service_sound_write(block, MACHINE_SOUND_FRAMES);
+#if CONFIG_ESP386_AUDIO_RECORDING
 		sound_capture_write(block, MACHINE_SOUND_FRAMES);
+#endif
 		if (sound_sink != NULL) {
 			sound_sink(block, MACHINE_SOUND_FRAMES);
 		}
@@ -154,16 +152,9 @@ static void sound(void) {
 static bool prepare(const GuestConfig* config) {
 	boot_prepare(config);
 	guest_media_prepare(config);
-	TaskHandle_t worker = NULL;
-	if (xTaskCreatePinnedToCore(boot_refresh_task, "boot refresh", STACK_FACTS,
-								NULL, PRIORITY_GUEST, &worker,
-								CORE_DEVICES) != pdPASS) {
-		return false;
-	}
 	guest.machine = machine_new(&guest.settings, redraw, NULL,
 								guest.settings.framebuffer->canvas);
 	if (guest.machine == NULL) {
-		vTaskDelete(worker);
 		return false;
 	}
 	network = machine_network_port(guest.machine,

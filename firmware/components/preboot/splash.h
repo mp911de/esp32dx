@@ -12,4 +12,4 @@ enum {
 };
 
 unsigned splash_years(uint32_t elapsed_ms, bool finished);
-void splash_draw(unsigned years, uint32_t* pixels, size_t stride);
+void splash_draw(unsigned years, uint16_t* pixels, size_t stride);

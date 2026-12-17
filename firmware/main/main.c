@@ -25,10 +25,10 @@
 #include "recovery.h"
 #include "sdkconfig.h"
 #include "storage.h"
+#include "trace.h"
 
 #if CONFIG_ESP_HOSTED
 #include "bluetooth.h"
-#include "trace.h"
 #endif
 
 enum { PORT = 80, USER_LED_PIN = GPIO_NUM_2, USER_LED_LIT_LEVEL = 0 };
@@ -130,15 +130,26 @@ void app_main(void) {
 		.status = device_console_status,
 		.display = device_display_status,
 		.reboot = reboot,
-		.record = sound_capture};
+#if CONFIG_ESP386_AUDIO_RECORDING
+		.record = sound_capture,
+#endif
+	};
 	report("Settings", console_init(&console));
 	(void)console_bind(NULL);
-	report("Debug console", console_usb_start());
+	const esp_err_t console_result = console_usb_start();
+	report("Debug console", console_result);
 	service_console_printf("ESP386DX %s (%s).",
 						   esp_app_get_description()->version, ESP386_VARIANT);
 	const esp_err_t sound_result = sound_port_start();
 	report("Sound", sound_result);
 	const ConsoleSettings settings = console_settings();
+	const bool start_guest =
+		!settings.safe &&
+		machine_reserve_ram((size_t)BUDGET_GUEST_MEMORY_MB * 1024 * 1024);
+	if (!settings.safe && !start_guest) {
+		service_console_printf(
+			"Guest RAM allocation failed. Starting recovery.");
+	}
 	input_key_state_init();
 	Framebuffer* framebuffer = app_framebuffer_create();
 	openrazer_start(framebuffer, app_splash_years);
@@ -147,8 +158,8 @@ void app_main(void) {
 	input_usb_start(sink, usb_started);
 	const bool display_on = display_port_start(framebuffer);
 	device_display_status(NULL);
-	if (display_on && !settings.safe) {
-		app_splash_start(framebuffer);
+	if (display_on && start_guest) {
+		app_splash_start();
 	}
 	const esp_err_t storage = storage_device_start();
 	report("Storage", storage);
@@ -172,7 +183,7 @@ void app_main(void) {
 		report("Device MAC", esp_read_mac(base_mac, ESP_MAC_ETH));
 	}
 	const ServiceSystem* system = NULL;
-	if (!settings.safe) {
+	if (start_guest) {
 		const GuestConfig guest = {
 			.framebuffer = framebuffer,
 			.before_boot = app_splash_finish,
@@ -196,6 +207,7 @@ void app_main(void) {
 		service_console_printf("Guest started with %u MB RAM.",
 							   (unsigned)BUDGET_GUEST_MEMORY_MB);
 	} else {
+		machine_release_unused_ram();
 		app_splash_cancel();
 		system = recovery_system(framebuffer, settings.safe);
 	}
@@ -206,4 +218,10 @@ void app_main(void) {
 	service.storage_root = storage_root();
 	report("Service interface", service_start(&service, system));
 	console_execute("status");
+	if (console_result != ESP_OK) {
+		for (;;) {
+			service_poll();
+			vTaskDelay(pdMS_TO_TICKS(10));
+		}
+	}
 }

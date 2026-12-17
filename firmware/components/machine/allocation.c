@@ -9,9 +9,29 @@
 #include "sdkconfig.h"
 #endif
 #if defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_LINUX)
+#include "machine.h"
 #include "psram.h"
 
-static void* raw_malloc(size_t size) { return psram_take(PSRAM_GUEST, size); }
+static void* reserved_ram;
+
+bool machine_reserve_ram(size_t bytes) {
+	reserved_ram = psram_take(PSRAM_GUEST, bytes);
+	return reserved_ram != NULL;
+}
+
+void machine_release_unused_ram(void) {
+	psram_give(PSRAM_GUEST, reserved_ram);
+	reserved_ram = NULL;
+}
+
+static void* raw_malloc(size_t size) {
+	if (reserved_ram != NULL && psram_size(reserved_ram) == size) {
+		void* memory = reserved_ram;
+		reserved_ram = NULL;
+		return memory;
+	}
+	return psram_take(PSRAM_GUEST, size);
+}
 
 static void raw_free(void* ptr) { psram_give(PSRAM_GUEST, ptr); }
 

@@ -89,7 +89,7 @@ void audio_attach(Machine* machine);
 void audio_reset(Machine* machine);
 void video_retrace(void* opaque);
 void video_init(Machine* machine, const MachineConfig* config,
-				uint32_t* pixels);
+				uint16_t* pixels);
 int machine_disk(Machine* machine, const char* path);
 const char* cdrom_folder(const char* path);
 #endif

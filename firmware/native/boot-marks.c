@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
 										 .fill_cmos = 1},
 							.boot = {.disk = disk},
 							.hold_reset = true};
-	uint32_t* pixels = calloc(720 * 480, sizeof(*pixels));
+	uint16_t* pixels = calloc(720 * 480, sizeof(*pixels));
 	if (pixels == NULL) {
 		return 1;
 	}

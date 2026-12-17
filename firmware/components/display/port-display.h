@@ -24,8 +24,10 @@ typedef struct {
 } DisplayStatus;
 
 typedef void DisplayVolume(unsigned int level);
+typedef bool DisplayAnimation(Framebuffer* framebuffer);
 
 bool display_port_start(Framebuffer* framebuffer);
+void display_port_animate(DisplayAnimation* animate);
 const DisplayStatus* display_port_status(void);
 void display_port_brightness(unsigned int level);
 void display_port_volume(unsigned int level, bool muted,
