@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 17 Dec 2026 16:00:00 +0100
+Subject: [PATCH] vga: send the core time per video page flip
+
+At each page flip the vga sends events 19 to 25 with the time the
+callers added to time_acc since the last flip, and event 26 with all
+the time of the core since the last flip, each in units of 1024 cycles
+of the core (on an arm64 host, of its 24 MHz counter, elsewhere of nanoseconds).
+
+Gate: check-perf.sh
+---
+--- a/vga.c
++++ b/vga.c
+@@ -62,6 +62,38 @@
+     *last += n << 6;
+     return n;
+ }
++#if defined(__riscv)
++#include "esp_cpu.h"
++uint32_t time_now(void) { return esp_cpu_get_cycle_count(); }
++#elif defined(__aarch64__)
++uint32_t time_now(void)
++{
++    uint64_t v;
++    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
++    return (uint32_t)v;
++}
++#else
++#include <time.h>
++uint32_t time_now(void)
++{
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint32_t)(t.tv_sec * 1000000000ull + t.tv_nsec);
++}
++#endif
++uint32_t time_acc[7];
++static void vga_time_flip(void)
++{
++    static uint32_t last;
++    uint32_t now = time_now();
++    for (int k = 0; k < 7; k++) {
++        trace_send((TraceEvent)(19 + k), time_acc[k] >> 10 > 0x1fffff ? 0x1fffff : time_acc[k] >> 10);
++        time_acc[k] = 0;
++    }
++    uint32_t all = (now - last) >> 10;
++    trace_send((TraceEvent)26, last && all <= 0x1fffff ? all : 0x1fffff);
++    last = now;
++}
+ static void vga_count_flip(void)
+ {
+     static uint32_t native, interp;
+@@ -69,6 +101,7 @@
+     trace_send((TraceEvent)16, n + i > 0x1fffff ? 0x1fffff : n + i);
+     trace_send((TraceEvent)17, n);
+     trace_send((TraceEvent)18, i);
++    vga_time_flip();
+ }
+ #endif
+ 
+-- 
+2.47.0
+

@@ -1,0 +1,8 @@
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -5519,3 +5519,5 @@
+     g_assert_not_reached();
+ }
+ #endif
++
++#include "aot.c.inc"
