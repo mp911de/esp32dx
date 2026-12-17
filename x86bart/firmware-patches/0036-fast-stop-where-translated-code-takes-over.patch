@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 17 Dec 2026 14:00:00 +0100
+Subject: [PATCH] fast: stop where translated code takes over
+
+With NATIVE_PROGRAMS the fast path returns when a far transfer reaches
+the linear range set in fast_stop_lo and fast_stop_n, so translated code
+runs from there instead of the interpreter.
+
+Gate: check-perf.sh
+---
+--- a/fast/fast.h	2026-12-17 13:22:36
++++ b/fast/fast.h	2026-12-17 13:22:36
+@@ -42,6 +42,12 @@
+ static unsigned ftlb_gen;
+ static CPUI386 *ftlb_cpu;           /* the CPU and RAM it maps for (one TLB for all CPUs) */
+ static const void *ftlb_mem;
++#ifdef NATIVE_PROGRAMS
++static uword fast_stop_lo, fast_stop_n;
++#define FAST_STOP(cpu, eip) ((cpu)->seg[SEG_CS].base + (eip) - fast_stop_lo < fast_stop_n)
++#else
++#define FAST_STOP(cpu, eip) false
++#endif
+ /* without paging, linear = physical in real and protected mode alike */
+ #define FTLB_CR0 (CR0_PG | CR0_WP)
+ 
+@@ -720,6 +726,10 @@
+ 	cpu->ifetch.paddr = 0;
+ 	ftlb_check(cpu);
+ reload:   /* after mode, CS or segments changed outside the handlers; eip: the next instruction */
++	if (unlikely(FAST_STOP(cpu, eip))) {
++		cpu->next_ip = eip;
++		goto out_ip;
++	}
+ 	code16 = cpu->code16;
+ 	pfx0 = code16 ? 3 : 0;
+ 	ops_cur = code16 ? ops_16 : ops_32;
+-- 
+2.47.0
+

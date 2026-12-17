@@ -1,0 +1,292 @@
+= x86 to RISC-V Binary Translation and Runtime
+
+x86bart is the x86 part of BART.
+It translates one DOS program ahead of time into C, compiles that C with the ESP-IDF GCC for the ESP32-P4, and links it with a small runtime into the firmware.
+tiny386 stays the machine.
+Translated code replaces parts of its instruction execution.
+The decision and the rejected options are in link:../docs/adr/0009-x86-translation-through-c.md[ADR 0009].
+
+== General Idea
+
+. Entering translated code
++
+--
+[source]
+----
+  tiny386 interpreter
+         |
+         | CS:IP matches a translated function
+         v
+  Copy x86 registers, flags and segments
+         |
+         v
+  Native RISC-V execution
+----
+
+The firmware contains a lookup table mapping x86 addresses to native functions.
+Both execution engines share the same guest RAM.
+--
+
+. Interacting with the hardware
++
+--
+The translator knows x86 instruction semantics.
+It doesn't need to understand Wolf3D.
+
+[cols="1,3",options="header"]
+|===
+|Guest operation |How it runs
+
+|Add two numbers +
+`ADD AX, BX`
+|The P4 adds the numbers directly.
+
+|Read ordinary RAM
+|Native code reads guest RAM directly when the page mapping permits it.
+
+|Write VGA memory
+|Native code calls tiny386's VGA callbacks.
+
+|Send a byte to a device +
+`OUT DX, AL`
+|tiny386 sends the byte to the emulated device, such as the graphics card.
+
+|Page fault
+|Native code restores the faulting instruction address so tiny386 can deliver the exception.
+
+|Hardware interrupt
+|Native code yields at an interrupt checkpoint or when its execution budget expires.
+|===
+--
+
+. Switching back and forth
++
+--
+An actual example from the translated Wolf3D binary.
+
+[source]
+----
+  x86 instruction         Execution engine
+
+  MOV DX, 03C4h           Native RISC-V     Select the graphics card port
+  MOV AL, 02h             Native RISC-V     Prepare the value to send
+                           |
+                           | Save CPU state
+                           v
+  OUT DX, AL              tiny386           Send the value to the graphics card
+                           |
+                           | Load updated state
+                           v
+  MOV AX, DS              Native RISC-V     Copy the value in DS to AX
+----
+
+The translator explicitly emits INTERP(0xf0d) for that OUT instruction.
+tiny386 executes one instruction, advances the instruction pointer to 0xf0e, finds another translated entry and resumes native execution.
+
+--
+
+. Interrupts and timing
++
+Native code consumes a virtual execution budget just like the interpreter.
+When exhausted, control returns to tiny386, which services pending interrupts and schedules further execution.
+
+The virtual PC never goes away.
+We're replacing portions of its CPU instruction execution while retaining its memory, peripherals, interrupt controller and machine state.
+
+That's also why switching frequently between translated and interpreted code can become expensive.
+
+== Components
+
+=== qgen (Static Binary Translation)
+
+==== Pipeline
+
+[cols="1,3,2,1",options="header"]
+|===
+|Stage |What happens |Tool |State
+
+|Unpack |A packed DOS EXE becomes a plain load image and a relocation list (`entry`, `stack`, then `segment offset` per line). |`tools/unlz.py` |built
+|Trace |A native Mac build runs the program and writes `mem.bin`, the guest RAM, and `trace.txt`, the executed addresses. |`qgen/run.sh` with a `trace` binary |built, build flags of the `trace` binary are not recorded
+|Seeds |The image is loaded twice, the second copy 0xd paragraphs higher with relocations applied. Traced addresses become `proc` and `entry` seeds. |`tools/seeds.py` |built, Wolf3D constants in the script
+|Front end |QEMU 8.0.5's i386 front end decodes each block into TCG ops. QEMU's own `tcg_optimize` and liveness passes run on them. |`qgen/build.sh`, `qgen/gen.sh` |built
+|Intermediate model |A model of the program between TCG ops and C, owned by x86bart. |none |planned, does not exist
+|Optimizers |Passes over that model. |none |planned, does not exist
+|C rendering |`aot.c.inc` writes the TCG ops of each block as C statements and groups blocks into functions. Runs once per memory copy. |`qgen/src/aot.c.inc` |built
+|Merge |Compares the two outputs token by token. Constants that differ by the shift become relocations. Splits functions into hot and cold files by trace counts and writes the lookup tables. |`tools/merge.py` |built, Wolf3D constants in the script
+|Glue |Copies the runtime next to the generated C and marks `IRET` block starts. |`tools/glue.py` |built
+|Mac check |clang compiles the C into the native Mac build. With `-DAOT_VERIFY` every translated block runs against the interpreter. |`qgen/aot.sh`, `qgen/native.sh` |built
+|Board |ESP-IDF GCC compiles the C for RISC-V and links it into the firmware. |`qgen/fwbuild.sh` |built, needs firmware changes not in this repo
+|===
+
+There is no x86bart-owned intermediate model and no optimizer stage today.
+The only optimizations before C are QEMU's own passes inside the generator.
+After that, GCC optimizes the C.
+
+==== Contract between the generated C and the runtime
+
+The generator and `merge.py` write these files:
+
+[cols="1,3",options="header"]
+|===
+|File |Contents
+
+|`aot_hot0.c` to `aot_hot3.c` |Functions `u32 aot_fN(AotState *s, u32 entry)` of the hottest segment, compiled with `-O2`.
+|`aot_cold0.c` to `aot_cold9.c` |All other functions, compiled with `-Os`.
+|`aot_tab.c` |`aot_hash[]` from `cs << 16 \| ip` to function and label, `aot_fn[]`, `aot_range[]`, `aot_segs[]`, `aot_reloc[]` and `aot_image[]`, the expected program bytes.
+|`aot_cfg.h` |`AOT_LO`, `AOT_HI`, `AOT_FUNCS`, `AOT_ENTRIES`, the hash size and the signature function.
+|===
+
+The C uses only macros and functions from `runtime/aot_gen.h` and `runtime/aot_rt.c`:
+
+[cols="1,3",options="header"]
+|===
+|Call |Meaning
+
+|`LOAD()`, `STORE()` |Copy registers, flags and segment bases from `AotState` into locals and back.
+|`FIP(ip, cc)` |Remember the IP of the current instruction for a fault.
+|`COUNT(n)`, `BACK(ip, label)` |Charge `n` instructions to the budget. A backward jump leaves when the budget is spent.
+|`LD8/16/32`, `LDW8/16/32`, `ST8/16/32` |Guest memory access. `LDW` is a load followed by a store to the same address.
+|`INTERP(ip)` |Return to tiny386 to run the instruction at `ip`.
+|`LEAVE()`, `JUMP_OUT(ip)`, `CHAIN(ip, f, l)` |Leave to an unknown target, a known IP, or another translated function.
+|`REP_A4` to `REP_AE` |`REP` string instructions through `aot_movs`, `aot_stos`, `aot_lods` and `aot_scan`.
+|`NATIVE_INT`, `NATIVE_IRET`, `NATIVE_IRET_AT`, `NATIVE_POPF`, `NATIVE_STI` |Real-mode interrupt instructions done natively, with a fall back to `INTERP`.
+|`cc_all`, `cc_c`, `rt_*` |Lazy flags and helpers for divide, BCD and rotate-through-carry.
+|===
+
+Return values are `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_STOP` and `AOT_FAULT`.
+
+The runtime, `runtime/aot_run.h` included by tiny386's `fast.c`, guarantees:
+
+* Identity: translated code runs only after the guest RAM matches `aot_image` at some segment shift.
+Relocated words must equal the image word plus the shift.
+* Mode: real mode, or with `AOT_V86` V86 mode at IOPL 3 with the first 0xc0 pages mapped one to one.
+* Code stores: a store into the program's code range leaves translated code, except at bytes `merge.py` listed as data.
+A `REP` string store into the code range runs in the interpreter.
+* Page faults: with paging on, accesses at or above 0xc0000 are checked.
+A fault restores the IP from `FIP` and tiny386 delivers the exception.
+* Exits to the interpreter: I/O, `HLT`, `INT3`, `INTO`, `BOUND`, `LOCK`, x87, system `0F` opcodes, divide errors and pending interrupts run in tiny386. Execution comes back at the next translated entry.
+* Budget: translated code charges the same instruction budget as the interpreter and returns when it is spent.
+
+`runtime/aot_run.h` is the Wolf3D version.
+TopBench was built with an older one.
+The current one adds the paging and V86 checks, the page fault path, `LDW` loads, the code store checks with skip list, faster text mode string moves, string loops that stop at a fault, and `FAST_STOP`, which needs tiny386 patch 0036. TopBench has not been built with it.
+
+==== Tools and versions
+
+[cols="1,1,2",options="header"]
+|===
+|Tool |Version |Use
+
+|QEMU |8.0.5, `qemu-8.0.5.tar.xz` |Front end. `qgen/src/qemu-tcg.patch` and `qgen/src/qemu-frontend.patch` apply with `patch -p1`, then copy `aot.c.inc` into `tcg/`.
+|meson in a Python venv |as QEMU 8.0.5 needs |`qgen/conf.sh`
+|ESP-IDF |6.1, GCC |Board build
+|clang |Xcode |Mac check
+|Python 3, nasm, ndisasm, perl, rsync |any recent |Tools and scripts
+|===
+
+==== Commands
+
+The scripts read these variables: `QEMU` the QEMU tree, `VENV` the Python venv, `WORK` a work directory, `NATIVE` the native Mac build directory, `T386` a tiny386 tree with patches 0027 to 0037, `BIOS` a directory with `bios.bin` and `vgabios.bin`, `WOLF_IMG`, `BASELINE_IMG` and `WOLF_FD` the disk images, `FW` a firmware tree with `firmware-patches/machine-translated-sources.diff`.
+`seeds.py` and `merge.py` also read `WORK/wolf.bin`, `WORK/wolf.rel` and `WORK/run/t1/trace.txt`.
+
+[source,bash]
+----
+qgen/conf.sh && ninja -C "$QEMU/build" qemu-system-i386
+qgen/build.sh
+python3 tools/unlz.py WOLF3D.EXE "$WORK/wolf.bin" "$WORK/wolf.rel"
+qgen/real.sh trace t1
+python3 tools/seeds.py "$WORK/run/t1/mem.bin" "$WORK/run/t1/trace.txt"
+qgen/gen.sh
+python3 tools/merge.py
+python3 tools/glue.py "$WORK/out"
+qgen/aot.sh verify -DAOT_VERIFY -DAOT_V86
+qgen/emm.sh verify v1
+qgen/fwbuild.sh wolf
+----
+
+TopBench used `qgen/topbench-gen.sh` with `tools/topbench/seeds.py` and `tools/topbench/merge.py`.
+`qgen/pfbuild.sh` builds and checks the page fault test in `tests/pf`.
+None of these commands has been run from this folder.
+They were copied from the working directories and given variables.
+
+==== Files
+
+[cols="1,3",options="header"]
+|===
+|Path |Contents
+
+|`qgen/src/aot.c.inc` |The generator, included at the end of QEMU's `tcg/tcg.c`.
+|`qgen/src/qemu-tcg.patch` |Includes `aot.c.inc` in `tcg/tcg.c`.
+|`qgen/src/qemu-frontend.patch` |Reads code from the memory dump, stops blocks at known leaders, allows cross-page blocks and starts the generator when `AOT_MEM` is set.
+|`qgen/*.sh` |Configure, relink, generate, Mac build and runs, board build.
+|`tools/` |`unlz.py`, `seeds.py`, `merge.py`, `glue.py`, `place.py`.
+|`tools/topbench/` |The TopBench versions of `seeds.py` and `merge.py`.
+|`tools/analysis/` |`mz.py`, `smc.py`, `pt.py`, `cov.py`, `tstat.py`. Inspection only, not part of the pipeline.
+|`runtime/` |`aot_gen.h`, `aot_run.h`, `aot_rt.c`, `aot_verify.h`.
+|`firmware-patches/` |tiny386 patches 0034 to 0037 and the CMake change for `ESP386_TRANSLATED`. Not applied anywhere yet. 0034 builds on 0027 to 0033, which are in `firmware/build/wolf3d`, not in `firmware/patches`.
+|`tests/pf/` |Page fault test program.
+|===
+
+== Benchmarks
+
+The ESP32-P4 ran at 360 MHz using PSRAM.
+
+=== TopBench
+
+[cols="4,>1,>2,>1,>2",options="header"]
+|===
+|Version |Score |Cycles/pass |Speedup |Equivalent MHz
+
+|Initial interpreter, PSRAM |63 |285,714 |1.00x |360
+|First translation |397 |45,340 |6.30x |2,269
+|Translated, byte search fixed |551 |32,668 |8.75x |3,149
+|Translated, faster byte search and fewer code checks |586 |30,717 |9.30x |3,349
+|Translated, optimized registers and string loops |769 |23,407 |12.21x |4,394
+|===
+
+For an x86 reference, two 33 MHz 386SX entries in TopBench's `DATABASE.INI` score 61 and 65.
+Relative to their midpoint, 769 corresponds to about 403 MHz on a linear 386SX scale for this benchmark alone.
+The first four scores are medians of 18 readings each.
+The later comparison reported 583 for the version with fewer code checks and 769 for the optimized version.
+GPIO timing over groups of 16 passes gave typical pass times of 74.94 and 56.44 microseconds respectively.
+
+=== Wolf3D
+
+FPS counts guest VGA page flips on level 1.
+Cycles per frame are elapsed P4 clock cycles in millions, calculated as 360 divided by FPS.
+Compare turning with turning and the route with the same route.
+
+[cols="3,4,>1,>2,>1,>2",options="header"]
+|===
+|Workload |Version |FPS |M cycles/frame |Speedup |Equivalent MHz
+
+|Turning, plain DOS |Initial interpreter, PSRAM |7.37 |48.85 |1.00x |360
+|Turning, plain DOS |Optimized VGA, audio and interpreter |24.18 |14.89 |3.28x |1,181
+
+|Turning, EMM386 |Initial interpreter, PSRAM |3.26 |110.43 |1.00x |360
+|Turning, EMM386 |Optimized VGA |10.54 |34.16 |3.23x |1,164
+|Turning, EMM386 |Optimized VGA, audio and interpreter |14.42 |24.97 |4.42x |1,592
+
+|Turning, EMM386, counters enabled |Optimized interpreter |13.69 |26.30 |1.00x |360
+|Turning, EMM386, counters enabled |Translated |13.37 |26.93 |0.98x |352
+
+|Route, EMM386 |Optimized interpreter |13.14 |27.40 |1.00x |360
+|Route, EMM386 |Translated, slow starts |12.05 |29.88 |0.92x |330
+|Route, EMM386 |Translated, fast starts |22.06 |16.32 |1.68x |604
+|===
+
+== Licenses
+
+The repository is MIT licensed, see link:../LICENSE[LICENSE].
+Components in this folder follow other licenses:
+
+[cols="2,1,2",options="header"]
+|===
+|Component |License |Source
+
+|`qgen/src/qemu-tcg.patch`, a change to QEMU `tcg/tcg.c` |MIT, per the file header, Copyright (c) 2008 Fabrice Bellard |QEMU 8.0.5
+|`qgen/src/qemu-frontend.patch`, changes to QEMU `target/i386/tcg/translate.c`, `accel/tcg/translator.c` and `softmmu/main.c` |`translate.c` LGPL-2.1-or-later, `translator.c` GPL-2.0-or-later, `main.c` MIT, per the file headers. QEMU as a whole is GPL-2.0 |QEMU 8.0.5
+|`qgen/src/aot.c.inc` |built into a QEMU binary, which QEMU's `LICENSE` puts under GPL-2.0 |ours
+|`firmware-patches/0034` to `0037` |tiny386's `LICENSE`, Copyright (c) 2024-2025 Chunhui He |patches to tiny386
+|===
+
