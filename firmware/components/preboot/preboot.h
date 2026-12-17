@@ -79,4 +79,4 @@ void preboot_cells(const Preboot* screen, PrebootCells cells);
 void preboot_notice(PrebootCells cells, const char* sentence);
 void preboot_text(const PrebootCells cells,
 				  char rows[PREBOOT_ROWS][PREBOOT_LINE]);
-void preboot_draw(const PrebootCells cells, uint32_t* pixels, size_t stride);
+void preboot_draw(const PrebootCells cells, uint16_t* pixels, size_t stride);

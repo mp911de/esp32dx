@@ -73,6 +73,7 @@ static SemaphoreHandle_t published;
 static SemaphoreHandle_t converted;
 static bool converting;
 static TaskHandle_t display_task;
+static DisplayAnimation* _Atomic animation;
 static _Atomic uint32_t dma_frames;
 static _Atomic uint32_t bar_request;
 static atomic_uint brightness = START_BRIGHTNESS;
@@ -80,7 +81,6 @@ static atomic_uint volume;
 static DisplayVolume* _Atomic volume_changed;
 static LevelBar level_bar;
 static uint32_t bar_seen;
-static uint32_t levels_applied;
 
 static bool IRAM_ATTR frame_complete(esp_lcd_panel_handle_t completed_panel,
 									 esp_lcd_dpi_panel_event_data_t* event,
@@ -123,7 +123,7 @@ static ppa_srm_rotation_angle_t ppa_angle(DisplayRotation rotation) {
 }
 
 static esp_err_t convert_native(const DisplayPlacement* placement,
-								const uint32_t* rows, unsigned int left,
+								const uint16_t* rows, unsigned int left,
 								size_t stride, uint16_t* frame) {
 	if (!display_clear_bars_rgb565(placement, frame, output.width)) {
 		return ESP_ERR_INVALID_SIZE;
@@ -140,7 +140,7 @@ static esp_err_t convert_native(const DisplayPlacement* placement,
 			   .block_w = placement->picture.width,
 			   .block_h = placement->picture.height,
 			   .block_offset_x = left,
-			   .srm_cm = PPA_SRM_COLOR_MODE_ARGB8888},
+			   .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
 		.out = {.buffer = frame,
 				.buffer_size = frame_bytes,
 				.pic_w = output.width,
@@ -163,7 +163,7 @@ static esp_err_t convert_native(const DisplayPlacement* placement,
 }
 
 static esp_err_t check_converter(void) {
-	uint32_t* rows = (uint32_t*)frames[0];
+	uint16_t* rows = frames[0];
 	const size_t stride = source->stride;
 	const bool turned = mode->rotation != DISPLAY_ROTATION_0;
 	const unsigned int across = turned ? output.height : output.width;
@@ -189,9 +189,8 @@ static esp_err_t check_converter(void) {
 		const unsigned int left = (unsigned int)(stride - sizes[i].width) / 2;
 		for (unsigned int y = 0; y < sizes[i].height; y++) {
 			for (unsigned int x = 0; x < sizes[i].width; x++) {
-				rows[(size_t)y * stride + left + x] =
-					UINT32_C(0xff000000) | ((x & 255U) << 16) |
-					((y & 255U) << 8) | ((x + y) & 255U);
+				rows[(size_t)y * stride + left + x] = framebuffer_rgb565(
+					((x & 255U) << 16) | ((y & 255U) << 8) | ((x + y) & 255U));
 			}
 		}
 		esp_err_t result =
@@ -217,9 +216,7 @@ static esp_err_t check_converter(void) {
 					py = dx;
 				}
 				const uint16_t expected =
-					inside
-						? display_rgb565(rows[(size_t)py * stride + left + px])
-						: 0;
+					inside ? rows[(size_t)py * stride + left + px] : 0;
 				const uint16_t actual = frames[1][(size_t)y * output.width + x];
 				if (actual != expected) {
 					ESP_LOGE(tag,
@@ -302,10 +299,22 @@ static void update_backlight(void) {
 	}
 }
 
-static void apply_levels(uint32_t request) {
+static void apply_presented_levels(uint32_t presented) {
+	static uint32_t levels_applied;
+	static int64_t waiting_since;
+	const int64_t now = esp_timer_get_time();
+	const uint32_t request = atomic_load(&bar_request);
 	if (request == levels_applied) {
+		waiting_since = 0;
 		return;
 	}
+	if (waiting_since == 0) {
+		waiting_since = now;
+	}
+	if (request != presented && now - waiting_since < LEVELS_LATE_US) {
+		return;
+	}
+	waiting_since = 0;
 	levels_applied = request;
 	update_backlight();
 	DisplayVolume* const changed = atomic_load(&volume_changed);
@@ -314,23 +323,9 @@ static void apply_levels(uint32_t request) {
 	}
 }
 
-static void apply_late_levels(void) {
-	static int64_t waiting_since;
-	const int64_t now = esp_timer_get_time();
-	const uint32_t request = atomic_load(&bar_request);
-	if (request == levels_applied) {
-		waiting_since = 0;
-	} else if (waiting_since == 0) {
-		waiting_since = now;
-	} else if (now - waiting_since >= LEVELS_LATE_US) {
-		apply_levels(request);
-	}
-}
-
-static void wait_for_frame(uint32_t frame) {
-	while ((int32_t)(atomic_load(&dma_frames) - frame) < 0) {
-		xSemaphoreTake(frame_done, portMAX_DELAY);
-	}
+void display_port_animate(DisplayAnimation* animate) {
+	atomic_store(&animation, animate);
+	xSemaphoreGive(published);
 }
 
 static bool level_bar_changed(void) {
@@ -380,9 +375,20 @@ static void run(void* context) {
 #endif
 	uint32_t shown = 0;
 	uint32_t reusable = 0;
+	uint32_t queued_bar = 0;
 	bool paused = false;
 	while (true) {
-		apply_late_levels();
+		DisplayAnimation* animate = atomic_load(&animation);
+		if (animate != NULL && !animate(source)) {
+			atomic_store(&animation, NULL);
+		}
+		const bool scanning =
+			(int32_t)(atomic_load(&dma_frames) - reusable) < 0;
+		apply_presented_levels(scanning ? 0 : queued_bar);
+		if (scanning) {
+			xSemaphoreTake(frame_done, pdMS_TO_TICKS(IDLE_MS));
+			continue;
+		}
 		if (!conversion_finished(pdMS_TO_TICKS(IDLE_MS))) {
 			continue;
 		}
@@ -410,7 +416,6 @@ static void run(void* context) {
 			continue;
 		}
 		unsigned int back = mode->frames == 1 ? 0U : 1U - front;
-		wait_for_frame(reusable);
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t started = esp_timer_get_time();
 #endif
@@ -454,10 +459,7 @@ static void run(void* context) {
 		}
 		reusable = atomic_load(&dma_frames) + 2U;
 		front = back;
-		if (bar_seen != levels_applied) {
-			wait_for_frame(reusable);
-			apply_levels(bar_seen);
-		}
+		queued_bar = bar_seen;
 #if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		rendered++;
 		if (rendered % 300U == 0) {
@@ -483,7 +485,7 @@ static void close_port(void) {
 	}
 	display_panel_close();
 	if (claimed_bytes) {
-		psram_release(PSRAM_DISPLAY, claimed_bytes);
+		psram_release(PSRAM_PICTURE, claimed_bytes);
 		claimed_bytes = 0;
 	}
 	if (converter) {
@@ -642,11 +644,11 @@ static esp_err_t open_port(void) {
 		return result;
 	}
 	const size_t bytes = (size_t)mode->frames * frame_bytes;
-	if (!psram_claim(PSRAM_DISPLAY, bytes)) {
+	if (!psram_claim(PSRAM_PICTURE, bytes)) {
 		ESP_LOGE(tag,
 				 "%s off: its frames need %zu bytes of PSRAM and its budget "
 				 "beside the Guest has %zu left.",
-				 mode->name, bytes, psram_room(PSRAM_DISPLAY));
+				 mode->name, bytes, psram_room(PSRAM_PICTURE));
 		return ESP_ERR_NO_MEM;
 	}
 	claimed_bytes = bytes;
@@ -801,17 +803,15 @@ static void describe_start(DisplayStatus* status, Framebuffer* framebuffer) {
 	if (status->on) {
 		(void)snprintf(status->message, sizeof(status->message),
 					   "Display on: %s %ux%u, %zu bytes of PSRAM.", mode->name,
-					   output.width, output.height,
-					   (size_t)DISPLAY_PORT_PSRAM_BYTES);
+					   output.width, output.height, claimed_bytes);
 	} else if (result == ESP_ERR_NOT_FOUND) {
 		(void)snprintf(status->message, sizeof(status->message),
 					   "Display off: no monitor was connected at start.");
 	} else if (result == ESP_ERR_NO_MEM) {
-		(void)snprintf(
-			status->message, sizeof(status->message),
-			"Display off: the display frames need %zu bytes of PSRAM "
-			"and the largest free block had %zu.",
-			(size_t)DISPLAY_PORT_PSRAM_BYTES, largest);
+		(void)snprintf(status->message, sizeof(status->message),
+					   "Display off: insufficient memory. "
+					   "The largest free PSRAM block had %zu bytes.",
+					   largest);
 	} else {
 		(void)snprintf(status->message, sizeof(status->message),
 					   "Display off: %s.", esp_err_to_name(result));

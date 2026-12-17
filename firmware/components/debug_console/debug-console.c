@@ -176,6 +176,7 @@ static bool countdown(const char* argument) {
 	return true;
 }
 
+#if CONFIG_ESP386_AUDIO_RECORDING
 static bool record(const char* argument) {
 	bool on = false;
 	if (configuration.record == NULL || !toggle(argument, &on)) {
@@ -184,6 +185,7 @@ static bool record(const char* argument) {
 	configuration.record(configuration.storage_root, on);
 	return true;
 }
+#endif
 
 static void forget(void) {
 	const esp_err_t result =
@@ -250,7 +252,9 @@ static const Command commands[] = {
 	{"safe", "on|off", .apply = safe},
 	{"preboot", "on|off", .apply = preboot},
 	{"countdown", "SECONDS", .apply = countdown},
+#if CONFIG_ESP386_AUDIO_RECORDING
 	{"record", "on|off", .apply = record},
+#endif
 	{"forget", .run = forget},
 	{"reset", .run = reset},
 	{"floppy", "PATH|-", .apply = floppy},

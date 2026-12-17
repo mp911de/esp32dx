@@ -234,6 +234,7 @@ esp_err_t ethernet_device_start(Bridge** output) {
 		return ESP_ERR_NO_MEM;
 	}
 	eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
+	mac_config.rx_task_stack_size = STACK_ETHERNET_RX;
 	eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
 	phy_config.phy_addr = PHY_ADDRESS;
 	phy_config.reset_gpio_num = RESET_GPIO;

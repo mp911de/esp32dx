@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
 								   .fill_cmos = 1},
 							.slice_us = 64,
 							.hold_reset = true};
-	Machine* machine = machine_new(&config, redraw, NULL, calloc(720 * 480, 4));
+	Machine* machine = machine_new(&config, redraw, NULL, calloc(720 * 480, sizeof(uint16_t)));
 	if (!machine) {
 		return 1;
 	}

@@ -33,7 +33,6 @@ typedef enum { DISPLAY_KEEP, DISPLAY_BLACK, DISPLAY_RENDER } DisplayStep;
 enum { DISPLAY_LEVELS = 16 };
 
 uint8_t display_backlight_duty(unsigned int level);
-uint16_t display_rgb565(uint32_t pixel);
 size_t display_pixel(DisplaySize output, DisplayRotation rotation,
 					 unsigned int x, unsigned int y);
 DisplayStep display_step(const FramebufferView* view, uint32_t shown,
@@ -46,5 +45,5 @@ bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 							   uint16_t* destination,
 							   size_t destination_stride);
 bool display_blit_rgb565(const DisplayPlacement* placement,
-						 const uint32_t* source, size_t source_stride,
+						 const uint16_t* source, size_t source_stride,
 						 uint16_t* destination, size_t destination_stride);

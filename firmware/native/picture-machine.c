@@ -52,7 +52,7 @@ static unsigned int drawn(void) { return atomic_load(&framebuffer->drawn); }
 
 static uint64_t canvas_hash(void) {
 	return hash(14695981039346656037ULL, framebuffer->canvas,
-				(size_t)CANVAS_WIDTH * CANVAS_HEIGHT * sizeof(uint32_t));
+				(size_t)CANVAS_WIDTH * CANVAS_HEIGHT * sizeof(*framebuffer->canvas));
 }
 
 static void acknowledge(unsigned int stage, bool held) {
@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
 								   .height = CANVAS_HEIGHT,
 								   .cpu_gen = 3,
 								   .fill_cmos = 1}};
-	uint32_t* canvas =
+	uint16_t* canvas =
 		calloc((size_t)CANVAS_WIDTH * CANVAS_HEIGHT, sizeof(*canvas));
 	if (!canvas) {
 		return 1;

@@ -27,7 +27,7 @@ enum {
 	WHITE = 0xFFFFFF,
 };
 
-static uint32_t pixels[WIDTH * HEIGHT];
+static uint16_t pixels[WIDTH * HEIGHT];
 static StaticSemaphore_t lock_memory;
 static SemaphoreHandle_t lock;
 static bool down[KEYS];
@@ -40,9 +40,12 @@ static int wheel_total;
 static unsigned events;
 
 static void fill(int left, int top, int width, int height, uint32_t colour) {
+	const uint16_t pixel =
+		(uint16_t)(((colour >> 8) & 0xF800U) | ((colour >> 5) & 0x07E0U) |
+				   ((colour >> 3) & 0x001FU));
 	for (int y = top < 0 ? 0 : top; y < top + height && y < HEIGHT; y++) {
 		for (int x = left < 0 ? 0 : left; x < left + width && x < WIDTH; x++) {
-			pixels[y * WIDTH + x] = colour;
+			pixels[y * WIDTH + x] = pixel;
 		}
 	}
 }

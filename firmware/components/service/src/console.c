@@ -1,20 +1,17 @@
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "freertos/stream_buffer.h"
-#include "freertos/task.h"
 #include "internal.h"
-#include "priority.h"
-#include "task-stacks.h"
 
-enum { HISTORY = 4096, PENDING = 4096, CHUNK = 512, LINE = 256 };
+enum { HISTORY = 4096, LINE = 256 };
 
 static ServiceClients clients;
-static StreamBufferHandle_t pending;
+static atomic_size_t pending;
 static SemaphoreHandle_t lock;
 EXT_RAM_BSS_ATTR static char history[HISTORY];
 static size_t history_length;
@@ -22,9 +19,8 @@ static size_t history_length;
 static bool init_console_buffers(void) {
 	if (lock == NULL) {
 		lock = xSemaphoreCreateMutex();
-		pending = xStreamBufferCreate(PENDING, 1);
 	}
-	return lock != NULL && pending != NULL;
+	return lock != NULL;
 }
 
 void service_console_write(const char* text, size_t length) {
@@ -43,7 +39,8 @@ void service_console_write(const char* text, size_t length) {
 	}
 	memcpy(history + history_length, text, length);
 	history_length += length;
-	xStreamBufferSend(pending, text, length, 0);
+	const size_t total = atomic_load(&pending) + length;
+	atomic_store(&pending, total < HISTORY ? total : HISTORY);
 	xSemaphoreGive(lock);
 }
 
@@ -66,30 +63,35 @@ void service_console_printf(const char* format, ...) {
 	service_console_write(line, used + 2);
 }
 
-static void broadcast_console(void* unused) {
-	(void)unused;
-	static uint8_t chunk[CHUNK];
-	for (;;) {
-		const size_t length =
-			xStreamBufferReceive(pending, chunk, sizeof(chunk), portMAX_DELAY);
-		if (length > 0) {
-			service_clients_send(&clients, HTTPD_WS_TYPE_BINARY, chunk, length);
-		}
-	}
-}
+bool service_console_ready(void) { return atomic_load(&pending) != 0; }
 
-static esp_err_t opened(httpd_req_t* request) {
+static esp_err_t publish(httpd_req_t* request) {
 	EXT_RAM_BSS_ATTR static char copy[HISTORY];
 	xSemaphoreTake(lock, portMAX_DELAY);
 	const size_t length = history_length;
-	memcpy(copy, history, length);
-	service_clients_add(&clients, httpd_req_to_sockfd(request));
+	const size_t fresh = atomic_exchange(&pending, 0);
+	const size_t start = request != NULL ? 0 : length - fresh;
+	memcpy(copy + start, history + start, length - start);
 	xSemaphoreGive(lock);
+	if (fresh != 0) {
+		service_clients_send(&clients, HTTPD_WS_TYPE_BINARY,
+							 (const uint8_t*)copy + length - fresh, fresh);
+	}
+	if (request == NULL) {
+		return ESP_OK;
+	}
+	service_clients_add(&clients, httpd_req_to_sockfd(request));
 	httpd_ws_frame_t backlog = {.final = true,
 								.type = HTTPD_WS_TYPE_BINARY,
 								.payload = (uint8_t*)copy,
 								.len = length};
 	return length > 0 ? httpd_ws_send_frame(request, &backlog) : ESP_OK;
+}
+
+void service_console_flush(void) {
+	if (service_console_ready()) {
+		(void)publish(NULL);
+	}
 }
 
 static esp_err_t stream(httpd_req_t* request) {
@@ -109,11 +111,8 @@ void service_console_closed(int socket) {
 }
 
 esp_err_t service_console_register(void) {
-	if (!init_console_buffers() ||
-		xTaskCreatePinnedToCore(
-			broadcast_console, "service console", STACK_SERVICE_CONSOLE, NULL,
-			PRIORITY_SERVICE_CONSOLE, NULL, CORE_DEVICES) != pdPASS) {
+	if (!init_console_buffers()) {
 		return ESP_ERR_NO_MEM;
 	}
-	return service_register_stream("/api/v1/console", opened, stream);
+	return service_register_stream("/api/v1/console", publish, stream);
 }

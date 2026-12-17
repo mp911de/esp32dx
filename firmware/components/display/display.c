@@ -2,11 +2,6 @@
 
 #include <string.h>
 
-uint16_t display_rgb565(uint32_t pixel) {
-	return (uint16_t)(((pixel >> 8) & 0xf800) | ((pixel >> 5) & 0x07e0) |
-					  ((pixel >> 3) & 0x001f));
-}
-
 uint8_t display_backlight_duty(unsigned int level) {
 	static const uint8_t duties[DISPLAY_LEVELS] = {
 		1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 18, 21, 24, 27, 31};
@@ -96,7 +91,7 @@ bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 }
 
 bool display_blit_rgb565(const DisplayPlacement* placement,
-						 const uint32_t* source, size_t source_stride,
+						 const uint16_t* source, size_t source_stride,
 						 uint16_t* destination, size_t destination_stride) {
 	if (!placement || !source || !placement->picture.height ||
 		source_stride < placement->picture.width ||
@@ -120,7 +115,7 @@ bool display_blit_rgb565(const DisplayPlacement* placement,
 				y = pu;
 			}
 			destination[(placement->y + v) * destination_stride + placement->x +
-						u] = display_rgb565(source[y * source_stride + x]);
+						u] = source[y * source_stride + x];
 		}
 	}
 	return true;

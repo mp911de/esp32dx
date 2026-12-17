@@ -108,7 +108,7 @@ main { flex: 1; min-height: 0; }
 .screen-frame:has(#screen:focus-visible:not(.captured)) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .screen-frame:has(#screen.captured) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
-#no-signal { position: absolute; inset: 0; margin: auto; height: 1.5em; text-align: center; color: var(--quiet); }
+#no-signal { pointer-events: none; position: absolute; inset: 0; margin: auto; height: 1.5em; text-align: center; color: var(--quiet); }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 #capture-hint { margin: 0; color: var(--quiet); font-size: 13px; }

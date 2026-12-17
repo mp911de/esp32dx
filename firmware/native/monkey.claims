@@ -1,5 +1,5 @@
 16mhz-question,25mhz-question,33mhz-question,40mhz-question,25mhz-end,33mhz-end,40mhz-end.ppm is 100% 000000 in 680,0 40x480: the right border
-25mhz-end,33mhz-end,40mhz-end.ppm is 63% 0000a8 in 40,120 140x60: the night sky
+25mhz-end,33mhz-end,40mhz-end.ppm is 63% 0000ad in 40,120 140x60: the night sky
 25mhz-end,33mhz-end,40mhz-end.ppm is 90% 000000 in 300,200 120x100: the dark mountain
 16mhz-wait.ppm reads "WAIT!"
 16mhz-begin.ppm reads "Before we begin..."
@@ -7,8 +7,8 @@
 16mhz-enter.ppm reads "Press ENTER to continue..."
 16mhz-question.ppm reads "When was this pirate hanged in"
 16mhz-question.ppm reads "Type in your answer:"
-16mhz-question.ppm is 90% 0000a8 in 40,42 640x396: the blue page
-16mhz-question.ppm is at most 60% 0000a8 in 310,150 100x110: the face of the pirate
+16mhz-question.ppm is 90% 0000ad in 40,42 640x396: the blue page
+16mhz-question.ppm is at most 60% 0000ad in 310,150 100x110: the face of the pirate
 16mhz.wav is 44100 Hz stereo
 16mhz.wav lasts 42 s
 16mhz.wav is silent until 20 s
@@ -19,8 +19,8 @@
 25mhz-enter.ppm reads "Press ENTER to continue..."
 25mhz-question.ppm reads "When was this pirate hanged in"
 25mhz-question.ppm reads "Type in your answer:"
-25mhz-question.ppm is 90% 0000a8 in 40,42 640x396: the blue page
-25mhz-question.ppm is at most 60% 0000a8 in 310,150 100x110: the face of the pirate
+25mhz-question.ppm is 90% 0000ad in 40,42 640x396: the blue page
+25mhz-question.ppm is at most 60% 0000ad in 310,150 100x110: the face of the pirate
 25mhz.wav is 44100 Hz stereo
 25mhz.wav lasts 42 s
 25mhz.wav is silent until 20 s
@@ -33,8 +33,8 @@
 33mhz-enter.ppm reads "Press ENTER to continue..."
 33mhz-question.ppm reads "When was this pirate hanged in"
 33mhz-question.ppm reads "Type in your answer:"
-33mhz-question.ppm is 90% 0000a8 in 40,42 640x396: the blue page
-33mhz-question.ppm is at most 60% 0000a8 in 310,150 100x110: the face of the pirate
+33mhz-question.ppm is 90% 0000ad in 40,42 640x396: the blue page
+33mhz-question.ppm is at most 60% 0000ad in 310,150 100x110: the face of the pirate
 33mhz.wav is 44100 Hz stereo
 33mhz.wav lasts 42 s
 33mhz.wav is silent until 20 s
@@ -47,8 +47,8 @@
 40mhz-enter.ppm reads "Press ENTER to continue..."
 40mhz-question.ppm reads "When was this pirate hanged in"
 40mhz-question.ppm reads "Type in your answer:"
-40mhz-question.ppm is 90% 0000a8 in 40,42 640x396: the blue page
-40mhz-question.ppm is at most 60% 0000a8 in 310,150 100x110: the face of the pirate
+40mhz-question.ppm is 90% 0000ad in 40,42 640x396: the blue page
+40mhz-question.ppm is at most 60% 0000ad in 310,150 100x110: the face of the pirate
 40mhz.wav is 44100 Hz stereo
 40mhz.wav lasts 42 s
 40mhz.wav is silent until 20 s

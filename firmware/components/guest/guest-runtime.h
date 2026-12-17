@@ -14,8 +14,7 @@ typedef enum {
 	EVENT_MOUSE,
 	EVENT_RESET,
 	EVENT_FLOPPY,
-	EVENT_CDROM,
-	EVENT_SETUP_READY
+	EVENT_CDROM
 } EventKind;
 
 typedef struct {

@@ -26,9 +26,7 @@ mkdir -p "$OUT/storage"
 "$NATIVE/picture-test"
 "$NATIVE/picture-jpeg-test"
 "$NATIVE/picture-psram-test"
-for megabytes in 12 16 20; do
-  "$NATIVE/budget-test-$megabytes"
-done
+"$NATIVE/budget-test"
 install -m 644 "$NATIVE/display-modes.img" "$OUT/display-modes.img"
 for schedule in free held; do
   "$NATIVE/picture-machine" "$NATIVE/bios.bin" "$NATIVE/vgabios.bin" "$OUT/display-modes.img" "$schedule" \
@@ -73,29 +71,25 @@ desktop() {
 
 start
 seen 'Do you want to proceed' 'the FreeDOS question after its boot'
-desktop '"on":false,"bytes":0' 'no Remote desktop memory before a browser watches'
-python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#status-text=Guest' --until-file "$OUT/captured" \
-  --screenshot "$OUT/1-watching.png" &
+desktop '"on":false,"bytes":0' 'no picture memory before a request'
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --expect '#no-signal=Refresh picture' \
+  --click '#refresh-picture' --wait '#screen[width="720"][height="400"]' --wait '#no-signal[hidden]' \
+  --screenshot "$OUT/1-snapshot.png" --until-file "$OUT/captured" &
 browser=$!
-desktop '"on":true,"bytes":576000' 'the Remote desktop holds 720x400 RGB565 while a browser watches'
 for shot in 1 2 3 4 5; do
-  curl -fsS -o "$OUT/streaming-$shot.jpg" "$API/screen.jpg"
-  file "$OUT/streaming-$shot.jpg" | grep -q 'JPEG image data.*720x400' || { echo "FAIL capture $shot while streaming is no 720x400 JPEG"; exit 1; }
+  curl -fsS -o "$OUT/snapshot-$shot.jpg" "$API/screen.jpg"
+  file "$OUT/snapshot-$shot.jpg" | grep -q 'JPEG image data.*720x400' || { echo "FAIL capture $shot is no 720x400 JPEG"; exit 1; }
+  desktop '"on":false,"bytes":0' "capture $shot released its picture memory"
 done
-echo 'ok   five captures while the browser streams each get a complete 720x400 JPEG'
 : > "$OUT/captured"
 process_ended "$browser" 60 'the browser'
-desktop '"on":false,"bytes":0' 'the Remote desktop memory is gone after the browser left'
-curl -fsS -o "$OUT/capture.jpg" "$API/screen.jpg"
-file "$OUT/capture.jpg" | grep -q 'JPEG image data.*720x400' || { echo 'FAIL the single capture is no 720x400 JPEG'; exit 1; }
-desktop '"on":false,"bytes":0' 'a single capture keeps no Remote desktop memory'
 mac_stop
 
 start DYLD_INSERT_LIBRARIES="$NATIVE/libpicture-refuse.dylib" PICTURE_REFUSE_BYTES=576016
 seen 'Do you want to proceed' 'the FreeDOS question with the 576000-byte picture and its 16-byte block header refused'
 code="$(curl -s -o /dev/null -w '%{http_code}' "$API/screen.jpg")"
 [ "$code" = 500 ] || { echo "FAIL screen.jpg answered $code with its memory refused, expected 500"; exit 1; }
-grep -Fq 'Remote desktop off: the 720x400 picture needs 576000 bytes of PSRAM' "$LOG" || { echo 'FAIL no sentence for the refused picture memory'; exit 1; }
+grep -Fq 'The 720x400 picture needs 576000 bytes of PSRAM' "$LOG" || { echo 'FAIL no sentence for the refused picture memory'; exit 1; }
 echo 'ok   the Remote desktop stays off with its sentence when its memory is refused'
 desktop '"on":false,"bytes":0' 'the refused Remote desktop holds nothing'
 curl -fsS -X POST "$API/input/keys?codes=49,-49,28,-28" > /dev/null
@@ -104,18 +98,12 @@ mac_stop
 
 start DYLD_INSERT_LIBRARIES="$NATIVE/libpicture-refuse.dylib" PICTURE_REFUSE_BYTES=1152000
 seen 'Do you want to proceed' 'the FreeDOS question with the 1152000-byte encoder memory refused'
-python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#status-text=Guest' --until-file "$OUT/refused" &
-browser=$!
-mac_wait_log "$LOG" 'Remote desktop off: the JPEG of the 720x400 picture needs 1152000 bytes of PSRAM' || {
-  echo 'FAIL no sentence for the refused encoder memory'
-  exit 1
-}
-desktop '"on":false,"bytes":0' 'off while a browser watches and the encoder memory is refused'
-: > "$OUT/refused"
-process_ended "$browser" 60 'the browser'
-sentences="$(grep -c 'Remote desktop off' "$LOG")"
-[ "$sentences" -eq 1 ] || { echo "FAIL $sentences off sentences, expected one"; exit 1; }
-echo 'ok   the refused encoder memory gives one sentence however often the stream retries'
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --expect '#no-signal=Refresh picture' \
+  --click '#refresh-picture' --expect '#no-signal=Could not capture' --wait '#refresh-picture:enabled'
+desktop '"on":false,"bytes":0' 'a failed request releases its picture memory'
+sentences="$(grep -c 'The JPEG of the 720x400 picture needs 1152000 bytes of PSRAM' "$LOG")"
+[ "$sentences" -eq 1 ] || { echo "FAIL $sentences encoder refusals for one request, expected one"; exit 1; }
+echo 'ok   one request gives one refusal and allows another request'
 mac_stop
 
 mkdir -p "$OUT/storage/many"

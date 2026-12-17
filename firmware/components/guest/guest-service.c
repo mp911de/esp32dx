@@ -76,7 +76,7 @@ static bool frame_acquire(void* context, ServiceFrame* frame) {
 	if (!framebuffer_read_begin(machine_framebuffer(guest.machine), &view)) {
 		return false;
 	}
-	*frame = view.pixels != NULL ? (ServiceFrame){.xrgb8888 = view.pixels,
+	*frame = view.pixels != NULL ? (ServiceFrame){.rgb565 = view.pixels,
 												  .width = (int)view.width,
 												  .height = (int)view.height,
 												  .stride = (int)view.stride}

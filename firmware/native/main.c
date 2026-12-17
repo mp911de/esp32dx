@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
 	if (result) {
 		return result;
 	}
-	uint32_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
+	uint16_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
 	TextScreen screen = {0};
 	Machine* machine = machine_new(&options.machine, redraw, NULL, pixels);
 	if (!machine) {

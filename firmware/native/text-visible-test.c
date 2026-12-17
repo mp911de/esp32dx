@@ -24,16 +24,16 @@ static unsigned int read_register(VGAState* vga, unsigned int port,
 	return value;
 }
 
-static int visible(const uint32_t* pixels, int x, int y, int width, int height,
+static int visible(const uint16_t* pixels, int x, int y, int width, int height,
 				   int cursor_first, int cursor_last, int stride) {
-	uint32_t first = 0;
+	uint16_t first = 0;
 	int have_first = 0;
 	for (int line = 0; line < height; line++) {
 		if (line >= cursor_first && line <= cursor_last) {
 			continue;
 		}
 		for (int column = 0; column < width; column++) {
-			uint32_t pixel = pixels[(y + line) * stride + x + column];
+			uint16_t pixel = pixels[(y + line) * stride + x + column];
 			if (have_first && pixel != first) {
 				return 1;
 			}
@@ -44,7 +44,7 @@ static int visible(const uint32_t* pixels, int x, int y, int width, int height,
 	return 0;
 }
 
-static void pixel_text(PC* pc, const uint32_t* pixels, int canvas_width,
+static void pixel_text(PC* pc, const uint16_t* pixels, int canvas_width,
 					   int canvas_height, bool shown, TextScreen* screen) {
 	memset(screen, 0, sizeof(*screen));
 	VGAState* vga = pc->vga;
@@ -187,7 +187,7 @@ int main(void) {
 							 .width = WIDTH,
 							 .height = HEIGHT,
 							 .cpu_gen = 3};
-	uint32_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
+	uint16_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
 	GuestClock clock = {0};
 	PC* pc = pc_new(redraw, NULL, (uint8_t*)pixels, (PCConfig*)&config, &clock);
 	static TextScreen drawn;

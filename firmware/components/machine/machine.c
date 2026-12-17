@@ -40,7 +40,7 @@ typedef struct {
 	const MachineConfig* config;
 	MachineRedraw* redraw;
 	void* redraw_data;
-	uint32_t* pixels;
+	uint16_t* pixels;
 	const char* cdrom_folder;
 } Construction;
 
@@ -87,7 +87,7 @@ static void construct(void* argument) {
 }
 
 Machine* machine_new(const MachineConfig* config, MachineRedraw* redraw,
-					 void* redraw_data, uint32_t* pixels) {
+					 void* redraw_data, uint16_t* pixels) {
 	Machine* machine = calloc(1, sizeof(*machine));
 	if (!machine) {
 		return NULL;

@@ -337,7 +337,7 @@ void tuh_hid_set_report_complete_cb(uint8_t dev_addr, uint8_t idx,
 	(void)report_type;
 	const InputUsbDriver* driver = find_interface_driver(dev_addr, idx);
 	if (driver != NULL) {
-		driver->transferred(NULL, len);
+		driver->transferred(NULL, len, now_us());
 	} else if (len == 0) {
 		ESP_LOGW(TAG, "USB keyboard LEDs at address %u, interface %u refused",
 				 dev_addr, idx);
@@ -352,7 +352,7 @@ void tuh_hid_get_report_complete_cb(uint8_t dev_addr, uint8_t idx,
 	(void)report_type;
 	const InputUsbDriver* driver = find_interface_driver(dev_addr, idx);
 	if (driver != NULL) {
-		driver->transferred(feature_report, len);
+		driver->transferred(feature_report, len, now_us());
 	}
 }
 
@@ -396,23 +396,6 @@ static void send_leds(InputUsbDevice target, uint8_t report_id) {
 	}
 }
 
-static void usb_host_task(void* unused) {
-	(void)unused;
-	for (;;) {
-		(void)tuh_task_ext(POLL_MS, false);
-		xSemaphoreTake(lock, portMAX_DELAY);
-		input_keyboard_repeat(&keyboard, now_us());
-		input_mouse_poll(&mouse, now_us());
-		for (size_t slot = 0; slot < MEDIA_INTERFACES; slot++) {
-			input_media_repeat(&media_interfaces[slot].media, now_us());
-		}
-		const InputUsbDevice target = keyboard_interface;
-		const uint8_t report_id = keyboard.media.layout.typing_report;
-		xSemaphoreGive(lock);
-		send_leds(target, report_id);
-	}
-}
-
 static esp_err_t reset_hub(void) {
 	const gpio_config_t pin = {.pin_bit_mask = BIT64(HUB_RESET_GPIO),
 							   .mode = GPIO_MODE_OUTPUT};
@@ -438,10 +421,6 @@ static esp_err_t start_host(void) {
 	const tusb_rhport_init_t root = {.role = TUSB_ROLE_HOST,
 									 .speed = TUSB_SPEED_HIGH};
 	ESP_RETURN_ON_FALSE(tusb_init(ROOT_PORT, &root), ESP_FAIL, TAG, "USB host");
-	ESP_RETURN_ON_FALSE(
-		xTaskCreatePinnedToCore(usb_host_task, "usb host", STACK_USB_HOST, NULL,
-								PRIORITY_USB, NULL, CORE_DEVICES) == pdPASS,
-		ESP_ERR_NO_MEM, TAG, "USB host task");
 	ESP_LOGI(TAG,
 			 "USB host on the high-speed controller at high speed, split "
 			 "transactions through hubs. High-speed PHY type %u, full-speed "
@@ -451,18 +430,38 @@ static esp_err_t start_host(void) {
 	return ESP_OK;
 }
 
-static void start_usb(void* unused) {
+static void usb_host_task(void* unused) {
 	(void)unused;
 	const esp_err_t result = start_host();
 	atomic_store(&usb_ready, result == ESP_OK);
 	startup_complete(result);
-	vTaskDelete(NULL);
+	if (result != ESP_OK) {
+		vTaskDelete(NULL);
+		return;
+	}
+	vTaskPrioritySet(NULL, PRIORITY_USB);
+	for (;;) {
+		(void)tuh_task_ext(POLL_MS, false);
+		xSemaphoreTake(lock, portMAX_DELAY);
+		input_keyboard_repeat(&keyboard, now_us());
+		input_mouse_poll(&mouse, now_us());
+		for (size_t slot = 0; slot < MEDIA_INTERFACES; slot++) {
+			input_media_repeat(&media_interfaces[slot].media, now_us());
+		}
+		const InputUsbDevice target = keyboard_interface;
+		const uint8_t report_id = keyboard.media.layout.typing_report;
+		xSemaphoreGive(lock);
+		send_leds(target, report_id);
+		if (driver_interface.address != 0) {
+			registered_driver->poll(now_us());
+		}
+	}
 }
 
 void input_usb_start(InputSink target, void (*complete)(esp_err_t result)) {
 	sink = target;
 	startup_complete = complete;
-	if (xTaskCreatePinnedToCore(start_usb, "usb start", STACK_USB_START, NULL,
+	if (xTaskCreatePinnedToCore(usb_host_task, "usb host", STACK_USB_HOST, NULL,
 								uxTaskPriorityGet(NULL), NULL,
 								CORE_DEVICES) != pdPASS) {
 		complete(ESP_ERR_NO_MEM);

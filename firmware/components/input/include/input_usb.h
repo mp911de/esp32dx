@@ -15,7 +15,8 @@ typedef struct {
 	uint8_t interface;
 	void (*attach)(InputUsbDevice device);
 	void (*detach)(void);
-	void (*transferred)(const uint8_t* reply, size_t size);
+	void (*poll)(uint64_t time_us);
+	void (*transferred)(const uint8_t* reply, size_t size, uint64_t time_us);
 } InputUsbDriver;
 
 void input_usb_start(InputSink target, void (*complete)(esp_err_t result));

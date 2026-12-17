@@ -1,5 +1,7 @@
 # Working in this repo
 
+gh and git commands are blocked.
+
 | Open | When |
 |---|---|
 | [README.adoc](README.adoc) | First. |

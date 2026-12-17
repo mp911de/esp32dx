@@ -21,7 +21,7 @@ static unsigned int number(const char* text) {
 	return (unsigned int)value;
 }
 
-static uint32_t* load(const char* path, DisplaySize* size) {
+static uint16_t* load(const char* path, DisplaySize* size) {
 	FILE* input = fopen(path, "rb");
 	unsigned int maximum = 0;
 	if (!input ||
@@ -31,7 +31,7 @@ static uint32_t* load(const char* path, DisplaySize* size) {
 		size->height > 4096 || fgetc(input) != '\n') {
 		fail("invalid source PPM");
 	}
-	uint32_t* pixels =
+	uint16_t* pixels =
 		malloc((size_t)size->width * size->height * sizeof(*pixels));
 	if (!pixels) {
 		fail("source allocation");
@@ -41,7 +41,8 @@ static uint32_t* load(const char* path, DisplaySize* size) {
 		if (fread(rgb, 1, sizeof(rgb), input) != sizeof(rgb)) {
 			fail("truncated source PPM");
 		}
-		pixels[i] = (uint32_t)rgb[0] << 16 | (uint32_t)rgb[1] << 8 | rgb[2];
+		pixels[i] = framebuffer_rgb565((uint32_t)rgb[0] << 16 |
+									   (uint32_t)rgb[1] << 8 | rgb[2]);
 	}
 	if (fgetc(input) != EOF || fclose(input)) {
 		fail("source PPM size");
@@ -49,8 +50,8 @@ static uint32_t* load(const char* path, DisplaySize* size) {
 	return pixels;
 }
 
-static uint32_t* geometry(DisplaySize size) {
-	uint32_t* pixels =
+static uint16_t* geometry(DisplaySize size) {
+	uint16_t* pixels =
 		malloc((size_t)size.width * size.height * sizeof(*pixels));
 	if (!pixels) {
 		fail("geometry allocation");
@@ -75,7 +76,7 @@ static uint32_t* geometry(DisplaySize size) {
 			if (x >= 40 && x < 104 && y >= 8 && y < 24) {
 				colour = (x & 1U) ? 0xffffff : 0;
 			}
-			pixels[(size_t)y * size.width + x] = colour;
+			pixels[(size_t)y * size.width + x] = framebuffer_rgb565(colour);
 		}
 	}
 	return pixels;
@@ -150,7 +151,7 @@ int main(int argc, char** argv) {
 	DisplayRotation rotation = (DisplayRotation)number(argv[8]);
 	const char* path = argv[9];
 	DisplaySize source_size = picture;
-	uint32_t* source =
+	uint16_t* source =
 		strcmp(argv[1], "-") ? load(argv[1], &source_size) : geometry(picture);
 	if (x > source_size.width || picture.width > source_size.width - x ||
 		y > source_size.height || picture.height > source_size.height - y) {

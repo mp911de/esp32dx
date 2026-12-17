@@ -35,13 +35,13 @@ void picture_mood(const FramebufferView* view,
 	Share hues[HUES] = {0};
 	if (view->pixels != NULL && view->width != 0 && view->height != 0) {
 		for (unsigned row = 0; row < ROWS; row++) {
-			const uint32_t* line =
+			const uint16_t* line =
 				view->pixels +
 				((size_t)(((2 * row) + 1) * view->height / (2 * ROWS)) *
 				 view->stride);
 			for (unsigned column = 0; column < COLUMNS; column++) {
-				const uint32_t pixel =
-					line[((2 * column) + 1) * view->width / (2 * COLUMNS)];
+				const uint32_t pixel = framebuffer_rgb888(
+					line[((2 * column) + 1) * view->width / (2 * COLUMNS)]);
 				const int channels[PICTURE_MOOD_CHANNELS] = {
 					(int)((pixel >> 16) & 0xFFU), (int)((pixel >> 8) & 0xFFU),
 					(int)(pixel & 0xFFU)};

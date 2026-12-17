@@ -1,119 +1,108 @@
-#include <stdatomic.h>
 #include <string.h>
 
-#include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
 #include "input_usb.h"
 #include "lighting.h"
-#include "priority.h"
 
 enum {
 	VENDOR = 0x1532,
 	BASILISK_V3 = 0x0099,
 	LIGHT_INTERFACE = 3,
-	FRAME_INTERVAL_MS = RAZER_PERIOD_MS,
-	TRANSFER_TIMEOUT_MS = 500,
-	RESPONSE_DELAY_MS = 20,
-	LIGHTING_TASK_STACK_SIZE = 3072,
+	FRAME_INTERVAL_US = RAZER_PERIOD_MS * 1000,
+	TRANSFER_TIMEOUT_US = 500000,
+	RESPONSE_DELAY_US = 20000,
 };
 
-static const char* const TAG = "razer";
+typedef enum {
+	DETACHED,
+	RENDER_FRAME,
+	WRITING_FRAME,
+	ENABLING_FRAME,
+	READ_RESPONSE,
+	READING_RESPONSE,
+} LightingPhase;
 
+static LightingPhase phase;
 static InputUsbDevice device;
-static StaticSemaphore_t transfer_semaphore_storage;
-static SemaphoreHandle_t transfer_complete;
-static atomic_bool attached;
-static atomic_bool lighting_task_running;
-static atomic_uint connection_id;
-static atomic_size_t transferred_bytes;
-static uint8_t response[RAZER_REPORT_SIZE];
+static uint64_t deadline_us;
+static bool initialized;
+static RazerColour frame[RAZER_LEDS];
+static RazerColour shown[RAZER_LEDS];
 
-static bool wait_for_transfer(bool transfer_started) {
-	return transfer_started &&
-		   xSemaphoreTake(transfer_complete,
-						  pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS)) == pdTRUE &&
-		   atomic_load(&transferred_bytes) == RAZER_REPORT_SIZE;
+static void next_frame(uint64_t time_us) {
+	phase = RENDER_FRAME;
+	deadline_us = time_us + FRAME_INTERVAL_US;
 }
 
-static bool send_feature_report(const uint8_t report[RAZER_REPORT_SIZE]) {
-	(void)xSemaphoreTake(transfer_complete, 0);
-	return wait_for_transfer(
-		input_usb_feature_write(device, report, RAZER_REPORT_SIZE));
-}
-
-static void read_initial_response(void) {
-	vTaskDelay(pdMS_TO_TICKS(RESPONSE_DELAY_MS));
-	(void)xSemaphoreTake(transfer_complete, 0);
-	if (!wait_for_transfer(input_usb_feature_read(device, RAZER_REPORT_SIZE))) {
-		ESP_LOGW(TAG, "Basilisk V3 lights gave no reply");
-	} else if (razer_response_accepted(response, sizeof(response))) {
-		ESP_LOGI(TAG, "Basilisk V3 lights took the first frame, status %02x",
-				 response[0]);
-	} else {
-		ESP_LOGW(TAG, "Basilisk V3 lights answered status %02x", response[0]);
+static void poll(uint64_t time_us) {
+	if (time_us < deadline_us) {
+		return;
 	}
-}
-
-static void update_lighting(void) {
-	RazerColour last_frame[RAZER_LEDS];
-	unsigned initialized_connection_id = 0;
-	while (atomic_load(&attached)) {
-		const unsigned current_connection_id = atomic_load(&connection_id);
-		RazerColour leds[RAZER_LEDS] = {0};
-		razer_render_frame(leds);
-		if (current_connection_id != initialized_connection_id ||
-			memcmp(leds, last_frame, sizeof(leds)) != 0) {
+	if (phase == RENDER_FRAME) {
+		razer_render_frame(frame);
+		if (!initialized || memcmp(frame, shown, sizeof(frame)) != 0) {
 			uint8_t report[RAZER_REPORT_SIZE];
-			razer_set_custom_frame_report(report, leds);
-			bool sent = send_feature_report(report);
-			razer_enable_custom_frame_report(report);
-			sent = sent && send_feature_report(report);
-			if (sent && current_connection_id != initialized_connection_id) {
-				read_initial_response();
-			}
-			if (sent) {
-				memcpy(last_frame, leds, sizeof(last_frame));
-				initialized_connection_id = current_connection_id;
+			razer_set_custom_frame_report(report, frame);
+			if (input_usb_feature_write(device, report, sizeof(report))) {
+				phase = WRITING_FRAME;
+				deadline_us = time_us + TRANSFER_TIMEOUT_US;
+				return;
 			}
 		}
-		vTaskDelay(pdMS_TO_TICKS(FRAME_INTERVAL_MS));
+		next_frame(time_us);
+	} else if (phase == READ_RESPONSE) {
+		if (input_usb_feature_read(device, RAZER_REPORT_SIZE)) {
+			phase = READING_RESPONSE;
+			deadline_us = time_us + TRANSFER_TIMEOUT_US;
+		} else {
+			razer_initial_response(NULL, 0);
+			next_frame(time_us);
+		}
 	}
 }
 
-static void lighting_task(void* unused) {
-	(void)unused;
-	do {
-		update_lighting();
-		atomic_store(&lighting_task_running, false);
-	} while (atomic_load(&attached) &&
-			 !atomic_exchange(&lighting_task_running, true));
-	vTaskDelete(NULL);
+static void on_transfer_complete(const uint8_t* reply, size_t size,
+								 uint64_t time_us) {
+	const bool complete = size == RAZER_REPORT_SIZE && time_us <= deadline_us;
+	switch (phase) {
+		case WRITING_FRAME:
+			if (complete) {
+				uint8_t report[RAZER_REPORT_SIZE];
+				razer_enable_custom_frame_report(report);
+				if (input_usb_feature_write(device, report, sizeof(report))) {
+					phase = ENABLING_FRAME;
+					deadline_us = time_us + TRANSFER_TIMEOUT_US;
+					return;
+				}
+			}
+			break;
+		case ENABLING_FRAME:
+			if (complete) {
+				memcpy(shown, frame, sizeof(frame));
+				if (!initialized) {
+					initialized = true;
+					phase = READ_RESPONSE;
+					deadline_us = time_us + RESPONSE_DELAY_US;
+					return;
+				}
+			}
+			break;
+		case READING_RESPONSE:
+			razer_initial_response(reply, complete ? size : 0);
+			break;
+		default:
+			return;
+	}
+	next_frame(time_us);
 }
 
 static void attach(InputUsbDevice mouse) {
 	device = mouse;
-	atomic_fetch_add(&connection_id, 1);
-	atomic_store(&attached, true);
-	if (!atomic_exchange(&lighting_task_running, true) &&
-		xTaskCreatePinnedToCore(lighting_task, "razer",
-								LIGHTING_TASK_STACK_SIZE, NULL, PRIORITY_RAZER,
-								NULL, CORE_DEVICES) != pdPASS) {
-		atomic_store(&lighting_task_running, false);
-		ESP_LOGW(TAG, "Basilisk V3 lights have no memory for their task");
-	}
+	phase = RENDER_FRAME;
+	deadline_us = 0;
+	initialized = false;
 }
 
-static void detach(void) { atomic_store(&attached, false); }
-
-static void on_transfer_complete(const uint8_t* response_data, size_t size) {
-	if (response_data != NULL && size == RAZER_REPORT_SIZE) {
-		memcpy(response, response_data, RAZER_REPORT_SIZE);
-	}
-	atomic_store(&transferred_bytes, size);
-	xSemaphoreGive(transfer_complete);
-}
+static void detach(void) { phase = DETACHED; }
 
 void razer_usb_start(void) {
 	static const InputUsbDriver driver = {.vendor = VENDOR,
@@ -121,8 +110,7 @@ void razer_usb_start(void) {
 										  .interface = LIGHT_INTERFACE,
 										  .attach = attach,
 										  .detach = detach,
+										  .poll = poll,
 										  .transferred = on_transfer_complete};
-	transfer_complete =
-		xSemaphoreCreateBinaryStatic(&transfer_semaphore_storage);
 	(void)input_usb_driver(&driver);
 }

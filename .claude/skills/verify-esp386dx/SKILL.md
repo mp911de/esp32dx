@@ -161,7 +161,7 @@ These Gates take the address of the Device. They reset the Guest and leave drive
 |---|---|
 | `check-perf.sh --speed 16mhz HOST` | The clock rate, see [features/device-performance.md](features/device-performance.md). |
 | `check-capture.sh [--line-out INPUT] HOST` | The recorded Guest sound is complete and in time. |
-| `check-sync.sh HOST` | Picture and sound stay together in the Remote desktop. |
+| `check-sync.sh HOST` | Each refresh shows one picture while the Guest sound continues. |
 
 A Gate with a HOST tests the image that is on the Device. To test a change, flash it:
 

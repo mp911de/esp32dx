@@ -26,12 +26,12 @@ void print_screen(const TextScreen* screen) {
 	write_screen(stdout, screen);
 }
 
-CPUI386_State print_frame(const PC* pc, const uint32_t* pixels) {
+CPUI386_State print_frame(const PC* pc, const uint16_t* pixels) {
 	CPUI386_State state;
 	cpui386_get_state(pc->cpu, &state);
 	printf("CPU at capture: CR0=%08X VM=%d\n", state.cr0,
 		   (state.flags & 0x20000) != 0);
-	uint32_t colours[256];
+	uint16_t colours[256];
 	size_t count = 0;
 	for (int pixel = 0; pixel < WIDTH * HEIGHT; pixel++) {
 		size_t colour = 0;
@@ -45,13 +45,13 @@ CPUI386_State print_frame(const PC* pc, const uint32_t* pixels) {
 	printf("Frame: BIOS_mode=%02x colours=%zu palette=",
 		   (unsigned char)pc->phys_mem[0x449], count);
 	for (size_t colour = 0; colour < count; colour++) {
-		printf("%s%06x", colour ? "," : "", colours[colour] & 0xffffff);
+		printf("%s%06x", colour ? "," : "", framebuffer_rgb888(colours[colour]));
 	}
 	printf("\n");
 	return state;
 }
 
-int report_finish(const Options* options, PC* pc, uint32_t* pixels,
+int report_finish(const Options* options, PC* pc, uint16_t* pixels,
 				  TextScreen* screen, int matched, uint64_t elapsed,
 				  int virtual8086_seen, int paging_seen,
 				  int paged_virtual8086_seen, const SpeakerStats* speaker) {
@@ -104,7 +104,7 @@ void speaker_observe(SpeakerStats* stats, PC* pc) {
 	stats->last_divisor = divisor;
 }
 
-int save_screenshot(const char* path, const uint32_t* pixels,
+int save_screenshot(const char* path, const uint16_t* pixels,
 					const TextScreen* screen) {
 	FILE* file = fopen(path, "wb");
 	if (file == NULL) {
@@ -115,7 +115,7 @@ int save_screenshot(const char* path, const uint32_t* pixels,
 	for (int y = 0; y < HEIGHT && !failed; y++) {
 		unsigned char row[WIDTH * 3];
 		for (int x = 0; x < WIDTH; x++) {
-			uint32_t pixel = pixels[y * WIDTH + x];
+			uint32_t pixel = framebuffer_rgb888(pixels[y * WIDTH + x]);
 			row[x * 3] = (unsigned char)(pixel >> 16);
 			row[x * 3 + 1] = (unsigned char)(pixel >> 8);
 			row[x * 3 + 2] = (unsigned char)pixel;

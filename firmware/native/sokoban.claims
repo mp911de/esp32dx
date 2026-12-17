@@ -3,8 +3,8 @@ system.ppm reads "ENTER YOUR SYSTEM :"
 title,lobby,players,floor,level,crate1,crate2,crate3,crate4,crate5,crate6,level-two.ppm is in mode 04 with 4 colours
 title,lobby,players,floor,level,crate1,crate2,crate3,crate4,crate5,crate6,level-two.ppm is 100% 000000 in 680,0 40x480: the right border
 title.ppm reads "a division of Sphere In" in 60,350 640x36
-lobby.ppm is 98% 57ffff in 250,200 100x110: the doors of the lobby
-lobby.ppm is 45.1% ff57ff in 200,330 240x80: the tiled floor
+lobby.ppm is 98% 52ffff in 250,200 100x110: the doors of the lobby
+lobby.ppm is 45.1% ff55ff in 200,330 240x80: the tiled floor
 players.ppm reads "play game" in 480,60 180x120
 floor.ppm reads "CLEAR" in 340,220 180x30: the lift panel
 

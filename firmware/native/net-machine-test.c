@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
 								   .height = 480,
 								   .cpu_gen = 3,
 								   .fill_cmos = 1}};
-	uint32_t* pixels = bigmalloc(720 * 480 * sizeof(*pixels));
+	uint16_t* pixels = bigmalloc(720 * 480 * sizeof(*pixels));
 	Machine* machine = machine_new(&config, NULL, NULL, pixels);
 	assert(machine != NULL);
 	const uint8_t base[6] = {0x24, 0x6f, 0x28, 0, 0, 1};

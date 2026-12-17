@@ -1,13 +1,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "input_usb.h"
+#include "lighting.h"
 #include "mood.h"
-#include "razer-report.h"
 
 enum { WIDTH = 640, HEIGHT = 400 };
 
 static int failures;
-static uint32_t pixels[WIDTH * HEIGHT];
+static uint16_t pixels[WIDTH * HEIGHT];
 
 static void expect(int condition, const char* what) {
 	printf("%s %s\n", condition ? "ok  " : "FAIL", what);
@@ -16,7 +17,7 @@ static void expect(int condition, const char* what) {
 
 static void paint(int from_row, int to_row, uint32_t colour) {
 	for (int index = from_row * WIDTH; index < to_row * WIDTH; index++) {
-		pixels[index] = colour;
+		pixels[index] = framebuffer_rgb565(colour);
 	}
 }
 
@@ -30,16 +31,16 @@ static int mood_is(uint8_t red, uint8_t green, uint8_t blue) {
 
 static void moods(void) {
 	paint(0, HEIGHT, 0x0000A8);
-	expect(mood_is(0x00, 0x00, 0xA8), "a blue screen gives its blue");
+	expect(mood_is(0x00, 0x00, 0xAD), "a blue screen gives its blue");
 	paint(0, HEIGHT, 0x000000);
 	paint(100, 200, 0xA800A8);
-	expect(mood_is(0xA8, 0x00, 0xA8),
+	expect(mood_is(0xAD, 0x00, 0xAD),
 		   "a quarter of magenta on black gives magenta, not a dark mean");
 	paint(200, 250, 0x00A800);
-	expect(mood_is(0xA8, 0x00, 0xA8),
+	expect(mood_is(0xAD, 0x00, 0xAD),
 		   "the hue that covers more of the picture wins");
 	paint(0, HEIGHT, 0xA8A8A8);
-	expect(mood_is(0xA8, 0xA8, 0xA8), "a grey screen stays grey");
+	expect(mood_is(0xAD, 0xAA, 0xAD), "grey follows RGB565 precision");
 	paint(0, HEIGHT, 0x000000);
 	paint(0, 16, 0xA8A8A8);
 	expect(mood_is(0x07, 0x07, 0x07),
@@ -98,9 +99,81 @@ static void reports(void) {
 		   "status 05 and a missing reply are not accepted");
 }
 
+static const InputUsbDriver* driver;
+static InputUsbDevice target;
+static unsigned writes;
+static unsigned reads;
+static uint8_t command;
+static uint8_t colour;
+static bool accepted;
+
+bool input_usb_driver(const InputUsbDriver* registered) {
+	driver = registered;
+	return true;
+}
+
+bool input_usb_feature_write(InputUsbDevice device, const uint8_t* report,
+							 size_t size) {
+	target = device;
+	command = report[7];
+	writes++;
+	return size == RAZER_REPORT_SIZE;
+}
+
+bool input_usb_feature_read(InputUsbDevice device, size_t size) {
+	target = device;
+	reads++;
+	return size == RAZER_REPORT_SIZE;
+}
+
+void razer_render_frame(RazerColour leds[RAZER_LEDS]) {
+	memset(leds, colour, sizeof(RazerColour) * RAZER_LEDS);
+}
+
+void razer_initial_response(const uint8_t* reply, size_t size) {
+	accepted = razer_response_accepted(reply, size);
+}
+
+static void usb_lights(void) {
+	razer_usb_start();
+	driver->attach((InputUsbDevice){1, 3});
+	driver->poll(0);
+	expect(writes == 1 && command == 3, "the connected mouse gets its frame");
+	driver->poll(600000);
+	driver->transferred(NULL, RAZER_REPORT_SIZE, 600001);
+	expect(writes == 1, "an outstanding or late frame is never enabled");
+	driver->poll(650001);
+	expect(writes == 2 && command == 3, "the timed out frame is retried");
+	driver->transferred(NULL, RAZER_REPORT_SIZE, 650002);
+	expect(writes == 3 && command == 2, "the completed frame is enabled");
+	driver->transferred(NULL, RAZER_REPORT_SIZE, 650003);
+	driver->poll(670002);
+	expect(reads == 0, "the mouse has 20 ms to prepare its reply");
+	driver->poll(670003);
+	expect(reads == 1, "the first enabled frame requests its status");
+	uint8_t reply[RAZER_REPORT_SIZE] = {2};
+	driver->transferred(reply, sizeof(reply), 670004);
+	driver->poll(720004);
+	expect(accepted && writes == 3, "an unchanged frame stays on the mouse");
+	colour = 1;
+	driver->poll(770004);
+	expect(writes == 4 && command == 3, "a changed colour sends a new frame");
+	driver->transferred(NULL, 0, 770005);
+	driver->detach();
+	driver->poll(820005);
+	expect(writes == 4, "a disconnect cancels a failed frame's retry");
+	colour = 0;
+	driver->attach((InputUsbDevice){2, 1});
+	driver->poll(820006);
+	expect(
+		writes == 5 && command == 3 && target.address == 2 && target.index == 1,
+		"the new interface gets a fresh frame after reconnecting");
+}
+
 int main(void) {
 	moods();
 	reports();
+	usb_lights();
 	if (failures) {
 		printf("lights-test FAILED: %d\n", failures);
 		return 1;

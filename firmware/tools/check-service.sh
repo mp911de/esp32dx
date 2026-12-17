@@ -112,10 +112,13 @@ logged 'Diagnostics have nothing to reset.'
 curl -fsS -o "$OUT/capture.jpg" "$API/screen.jpg"
 file "$OUT/capture.jpg" | grep -q 'JPEG image data.*640x480'
 echo 'ok   screen capture is a 640x480 JPEG'
+curl -fsS "$API/screen/probe?spots=440,8,4,4,280,8,4,4,520,8,4,4" |
+  grep -Fq '"spots":[[255,0,0],[0,255,0],[0,0,255]]'
+echo 'ok   the screen probe reads the red, green and blue diagnostic bars'
 
 python3 "$HERE/browser.py" "$BASE" \
   --wait '#screen' --expect '#status-text=Diagnostics' \
-  --screenshot "$OUT/1-desktop.png" \
+  --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/1-desktop.png" \
   --click '#screen' --expect '#capture-hint=Ctrl+Alt+G' \
   --key KeyQ --move 40,25 --button down --button up \
   --expect '#console-log=key 16 down' --expect '#console-log=key 16 up' \

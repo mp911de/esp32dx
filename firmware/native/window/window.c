@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
 		window != NULL ? SDL_CreateRenderer(window, -1, 0) : NULL;
 	SDL_Texture* texture =
 		renderer != NULL
-			? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB888,
+			? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565,
 								SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT)
 			: NULL;
 	if (texture == NULL ||
@@ -316,7 +316,7 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 
-	uint32_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
+	uint16_t* pixels = bigmalloc(WIDTH * HEIGHT * sizeof(*pixels));
 	int dirty = 1;
 	Machine* machine = machine_new(&machine_config, redraw, &dirty, pixels);
 	if (machine == NULL) {

@@ -1,5 +1,13 @@
 #include "jpeg-capacity.h"
 
+size_t service_jpeg_payload_limit(size_t raw, size_t room) {
+	if (room <= SERVICE_JPEG_HEADER_BYTES) {
+		return 0;
+	}
+	const size_t available = room - SERVICE_JPEG_HEADER_BYTES;
+	return raw < available ? raw : available;
+}
+
 size_t service_jpeg_first_capacity(size_t raw, size_t last) {
 	size_t payload = last * 2;
 	if (payload < raw / SERVICE_JPEG_FIRST_DIVISOR) {

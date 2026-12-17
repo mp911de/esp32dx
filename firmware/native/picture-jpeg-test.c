@@ -29,14 +29,25 @@ static void series(size_t raw, size_t last) {
 }
 
 int main(void) {
+	const size_t raw = 800 * 600 * 2;
+	const size_t room = 512 * 1024;
+	const size_t limit = service_jpeg_payload_limit(raw, room);
+	require(service_jpeg_first_capacity(limit, raw) == room,
+			"previous JPEG exceeds the space beside the selected display");
+	require(service_jpeg_payload_limit(raw, SERVICE_JPEG_HEADER_BYTES) == 0,
+			"header alone leaves no space for image data");
+	require(service_jpeg_payload_limit(raw, raw * 2) == raw,
+			"surplus memory grew the JPEG beyond the raw picture");
+	series(limit, 0);
 	series(2, 0);
 	series(32 * 32 * 2, 0);
 	series(720 * 400 * 2, 0);
 	series(720 * 400 * 2, 40000);
 	series(1024 * 768 * 2, 0);
 	series(1024 * 768 * 2, 1024 * 768 * 2);
-	printf("picture-jpeg-test: 1x1, 32x32, 720x400 and 1024x768 start with "
-		   "header room %d and end at raw plus header; passed\n",
-		   SERVICE_JPEG_HEADER_BYTES);
+	printf(
+		"picture-jpeg-test: 1x1, 32x32, 720x400 and 1024x768 start with "
+		"header room %d and end at raw plus header; passed\n",
+		SERVICE_JPEG_HEADER_BYTES);
 	return 0;
 }

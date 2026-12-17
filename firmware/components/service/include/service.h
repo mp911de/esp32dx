@@ -23,7 +23,7 @@ enum {
 	 SERVICE_SCREEN_SLACK_BYTES)
 
 typedef struct {
-	const uint32_t* xrgb8888;
+	const uint16_t* rgb565;
 	int width;
 	int height;
 	int stride;
@@ -59,6 +59,7 @@ typedef struct {
 
 esp_err_t service_start(const ServiceConfig* config,
 						const ServiceSystem* system);
+void service_poll(void);
 void service_console_write(const char* text, size_t length);
 void service_sound_write(const int16_t* stereo, size_t frames);
 size_t service_screen_bytes(void);

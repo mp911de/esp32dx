@@ -17,9 +17,8 @@ int main(void) {
 			"memory was given before any budget was set");
 	const size_t budgets[PSRAM_ITEMS] = {
 		[PSRAM_GUEST] = 18 * MIB,
-		[PSRAM_CANVAS] = 3 * MIB + PSRAM_HEADER,
-		[PSRAM_DISPLAY] = 5 * MIB,
-		[PSRAM_DESKTOP] = 3 * MIB,
+		[PSRAM_CANVAS] = 3 * MIB / 2 + PSRAM_HEADER,
+		[PSRAM_PICTURE] = 7 * MIB,
 		[PSRAM_SOUND] = 56465,
 		[PSRAM_TEXT] = 2 * (TEXT + PSRAM_HEADER)};
 	psram_budget(budgets);
@@ -40,17 +39,22 @@ int main(void) {
 				"an added 4 MiB allocation passed a smaller budget");
 		psram_give((PsramItem)item, added);
 	}
-	require(
-		psram_claim(PSRAM_DISPLAY, 5 * MIB) && !psram_claim(PSRAM_DISPLAY, 1),
-		"the monitor frames claim their whole budget and no more");
-	psram_release(PSRAM_DISPLAY, 5 * MIB);
-	require(psram_room(PSRAM_DISPLAY) == budgets[PSRAM_DISPLAY],
-			"a release restores the full budget");
+	require(psram_claim(PSRAM_PICTURE, 5 * MIB), "HDMI frames fit");
+	require(psram_room(PSRAM_PICTURE) == 2 * MIB &&
+				!psram_claim(PSRAM_PICTURE, 2 * MIB + 1),
+			"a snapshot cannot displace the local display");
+	require(psram_claim(PSRAM_PICTURE, 2 * MIB),
+			"snapshot fits remaining space");
+	psram_release(PSRAM_PICTURE, 2 * MIB);
+	require(psram_room(PSRAM_PICTURE) == 2 * MIB,
+			"snapshot release preserves display frames");
+	psram_release(PSRAM_PICTURE, 5 * MIB);
 	require(psram_take(PSRAM_CANVAS, (size_t)-1) == NULL,
 			"an overflowing size was given");
 	psram_give(PSRAM_TEXT, first);
 	psram_give(PSRAM_TEXT, second);
-	printf("picture-psram-test: per-item budgets refuse an added 4 MiB, a "
-		   "third text and an overflow; blocks return their claim; passed\n");
+	printf(
+		"picture-psram-test: per-item budgets refuse an added 4 MiB, a "
+		"third text and an overflow; blocks return their claim; passed\n");
 	return 0;
 }

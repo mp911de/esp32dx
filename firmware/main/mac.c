@@ -70,6 +70,7 @@ static void network_task(void* unused) {
 	for (;;) {
 		(void)bridge_transmit_to_wire(&bridge, guestnet_peer_send, &peer);
 		(void)guestnet_peer_step(&peer, machine_clock_us());
+		service_poll();
 		vTaskDelay(1);
 	}
 }
@@ -206,7 +207,10 @@ void app_main(void) {
 		.version = "Mac",
 		.status = status,
 		.reboot = end_process,
-		.record = sound_capture};
+#if CONFIG_ESP386_AUDIO_RECORDING
+		.record = sound_capture,
+#endif
+	};
 	(void)console_init(&console);
 	signal(SIGPIPE, SIG_IGN);
 	end_on_signals();
@@ -259,7 +263,5 @@ void app_main(void) {
 	atomic_store(&published, config.port);
 	printf("Virtual console: http://localhost:%u/\n", (unsigned)config.port);
 	fflush(stdout);
-	for (;;) {
-		vTaskDelay(pdMS_TO_TICKS(1000));
-	}
+	vTaskSuspend(NULL);
 }

@@ -16,7 +16,7 @@ enum {
 };
 
 #ifndef BUDGET_GUEST_MEMORY_MB
-#define BUDGET_GUEST_MEMORY_MB 12
+#define BUDGET_GUEST_MEMORY_MB 16
 #endif
 
 #define GUEST_CORE_BYTES (512U * 1024U)
@@ -25,7 +25,7 @@ enum {
 	(((size_t)(memory_mb) + GUEST_VGA_MEMORY_MB) * 1024U * 1024U + \
 	 GUEST_CORE_BYTES + GUEST_STACK + PSRAM_HEADER)
 #define GUEST_CANVAS_PSRAM_BYTES \
-	(GUEST_CANVAS_PIXELS * sizeof(uint32_t) + PSRAM_HEADER)
+	(GUEST_CANVAS_PIXELS * sizeof(uint16_t) + PSRAM_HEADER)
 
 typedef struct {
 	Framebuffer* framebuffer;

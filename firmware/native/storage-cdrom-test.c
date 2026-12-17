@@ -104,7 +104,7 @@ static void disc(IDEIFState* ide, const char* path) {
 
 int main(int argc, char** argv) {
 	require(argc == 4, "usage: storage-cdrom-test BIOS VGA_BIOS ISO");
-	uint32_t* pixels = calloc((size_t)WIDTH * HEIGHT, sizeof(*pixels));
+	uint16_t* pixels = calloc((size_t)WIDTH * HEIGHT, sizeof(*pixels));
 	require(pixels != NULL, "allocate framebuffer");
 	MachineConfig config = {.hardware = {.mem_size = 4 * 1024 * 1024,
 								   .vga_mem_size = 2 * 1024 * 1024,

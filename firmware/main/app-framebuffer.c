@@ -7,8 +7,8 @@
 
 Framebuffer* app_framebuffer_create(void) {
 	static Framebuffer framebuffer;
-	const size_t bytes = GUEST_CANVAS_PIXELS * sizeof(uint32_t);
-	uint32_t* canvas = psram_take(PSRAM_CANVAS, bytes);
+	const size_t bytes = GUEST_CANVAS_PIXELS * sizeof(uint16_t);
+	uint16_t* canvas = psram_take(PSRAM_CANVAS, bytes);
 	if (canvas == NULL) {
 		return NULL;
 	}

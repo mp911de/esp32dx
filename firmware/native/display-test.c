@@ -1,11 +1,11 @@
 #include "display.h"
-#include "config.h"
 
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "config.h"
 #include "level-bar.h"
 #include "panel-modes.h"
 #include "port-display.h"
@@ -33,13 +33,14 @@ static void pixels(DisplaySize picture, DisplaySize output,
 				   DisplayRotation rotation) {
 	const size_t source_stride = picture.width + 3;
 	const size_t destination_stride = output.width + 5;
-	uint32_t* source = malloc(source_stride * picture.height * sizeof(*source));
+	uint16_t* source = malloc(source_stride * picture.height * sizeof(*source));
 	uint16_t* destination =
 		malloc(destination_stride * output.height * sizeof(*destination));
 	require(source && destination, "pixel allocation");
 	for (unsigned int y = 0; y < picture.height; y++) {
 		for (size_t x = 0; x < source_stride; x++) {
-			source[y * source_stride + x] = colour((unsigned int)x, y);
+			source[y * source_stride + x] =
+				framebuffer_rgb565(colour((unsigned int)x, y));
 		}
 	}
 	for (size_t i = 0; i < destination_stride * output.height; i++) {
@@ -216,7 +217,7 @@ int main(void) {
 						   DISPLAY_ROTATION_0, NULL),
 			"reject absent placement");
 	const DisplaySize hdmi = {1280, 1024};
-	static uint32_t canvas[1024 * 768];
+	static uint16_t canvas[1024 * 768];
 	const FramebufferView desktop = {canvas, 720, 400, 1024, 7};
 	const FramebufferView blank = {NULL, 0, 0, 1024, 8};
 	const FramebufferView wide = {canvas, 1024, 2048, 1024, 9};
