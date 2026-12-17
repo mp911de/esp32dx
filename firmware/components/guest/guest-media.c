@@ -90,16 +90,9 @@ void guest_media_prepare(const GuestConfig* config) {
 }
 
 void guest_media_started(const GuestConfig* config) {
-	const char* cdrom = guest.settings.hardware.cdrom;
 	if (config->cdrom != NULL) {
 		guest_record_cdrom(guest.media_root, cdrom_path);
 	}
-	service_console_printf(
-		"Guest started. Hard disk %s, drive A: %s, CD-ROM drive %s.",
-		guest.settings.boot.disk != NULL ? guest.settings.boot.disk : "none",
-		guest.settings.hardware.floppy != NULL ? guest.settings.hardware.floppy
-											   : "empty",
-		cdrom != NULL ? cdrom : "empty");
 }
 
 void guest_change_floppy(void) {

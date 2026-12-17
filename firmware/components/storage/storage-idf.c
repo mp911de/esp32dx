@@ -27,7 +27,7 @@ enum {
 	SD_DATA3 = 42,
 	SD_SLOT = 0,
 	SD_WIDTH = 4,
-	SD_FREQUENCY_KHZ = 20000,
+	SD_FREQUENCY_KHZ = SDMMC_FREQ_SDR50,
 	SD_POWER_SETTLE_MS = 100,
 	SD_OPEN_FILES = 24,
 	SD_LDO = 4,
@@ -46,10 +46,17 @@ ssize_t storage_device_transfer(void* image, void* data, size_t size,
 								bool writing);
 off_t storage_device_seek(void* image, off_t offset, int whence);
 
+uint32_t storage_device_offset(void* image);
+
 typedef struct {
 	FIL file;
 	DWORD* map;
 } Image;
+
+uint32_t storage_device_offset(void* image) {
+	const Image* source = image;
+	return (uint32_t)f_tell(&source->file);
+}
 
 bool storage_device_present(void) {
 	return !mounted || storage_device_inserted();
@@ -297,6 +304,7 @@ esp_err_t storage_device_start(void) {
 	}
 	sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
 	slot.width = SD_WIDTH;
+	slot.flags |= SDMMC_SLOT_FLAG_UHS1;
 	slot.clk = SD_CLOCK;
 	slot.cmd = SD_COMMAND;
 	slot.d0 = SD_DATA0;
@@ -323,7 +331,7 @@ esp_err_t storage_device_start(void) {
 	drive = ff_diskio_get_pdrv_card(card);
 	mounted = true;
 	result = storage_init(mount);
-	ESP_LOGI("storage", "%s Slot %d, %d-bit, %d kHz, root %s.",
-			 storage_status(), SD_SLOT, SD_WIDTH, SD_FREQUENCY_KHZ, mount);
+	ESP_LOGI("storage", "Slot %d, %d-bit, %d kHz, %s", SD_SLOT, SD_WIDTH,
+			 card->real_freq_khz, mount);
 	return result;
 }

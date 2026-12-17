@@ -199,9 +199,11 @@ dialog label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(-
 dialog input { width: 100%; }
 dialog p { margin: 0; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-.dialog-actions .danger { margin-right: auto; }
+#wifi-close, #bluetooth-close { margin-left: auto; }
 
 #wifi, #bluetooth { width: min(420px, calc(100vw - 32px)); }
+#wifi-details { display: grid; grid-template-columns: max-content 1fr; column-gap: 12px; }
+#wifi-details pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #wifi-state, #bluetooth-state { min-height: 1.45em; color: var(--quiet); font-size: 13px; }
 #wifi-state.error, #bluetooth-state.error { color: var(--danger); }
 #wifi fieldset, #bluetooth fieldset { border: 0; margin: 14px 0 0; padding: 0; }

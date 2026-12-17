@@ -1,0 +1,45 @@
+import gzip
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+
+def main():
+    name, output, *inputs = sys.argv[1:]
+    destination = Path(output)
+    if name == "volume-id":
+        with destination.open("r+b") as image:
+            image.seek(38)
+            if image.read(1) != b"\x29":
+                raise ValueError("Missing FAT12 extended boot record")
+            image.write(b"E386")
+        return
+    if name == "resources":
+        destination.mkdir(exist_ok=True)
+        for source in map(Path, inputs):
+            data = source.read_bytes()
+            if source.suffix == ".pcm":
+                if (
+                    not data
+                    or len(data) % 2
+                    or len(data) > {"brightness": 12288, "volume": 20480}[source.stem]
+                ):
+                    raise ValueError(f"Invalid feedback sample: {source}")
+                (destination / source.name).write_bytes(data)
+            else:
+                (destination / (source.name + ".gz")).write_bytes(
+                    gzip.compress(data, compresslevel=9, mtime=0)
+                )
+        return
+    magic, capacity = {"seabios": (b"BIOS", 192), "vgabios": (b"VGAR", 64)}[name]
+    data = Path(inputs[0]).read_bytes()
+    if not data or len(data) + 12 > capacity * 1024:
+        raise ValueError(f"Invalid {name} size: {len(data)}")
+    destination.write_bytes(
+        struct.pack("<4sII", magic, len(data), zlib.crc32(data)) + data
+    )
+
+
+if __name__ == "__main__":
+    main()

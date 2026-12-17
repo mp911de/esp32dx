@@ -29,13 +29,26 @@ static ServiceSystem wrapped;
 static SemaphoreHandle_t lock;
 static TickType_t boot_tick;
 
+const char* console_speed_label(const char* speed) {
+	static const struct {
+		const char* name;
+		const char* label;
+	} speeds[] = {{"default", "Full"},
+				  {"16mhz", "16 MHz"},
+				  {"33mhz", "33 MHz"},
+				  {"40mhz", "40 MHz"}};
+	for (size_t i = 0; i < sizeof(speeds) / sizeof(speeds[0]); i++) {
+		if (strcmp(speed, speeds[i].name) == 0) {
+			return speeds[i].label;
+		}
+	}
+	return NULL;
+}
+
 bool console_settings_valid(const ConsoleSettings* value) {
 	return value->countdown_s <= CONSOLE_COUNTDOWN_MAX_S &&
 		   memchr(value->speed, '\0', sizeof(value->speed)) != NULL &&
-		   (strcmp(value->speed, "default") == 0 ||
-			strcmp(value->speed, "16mhz") == 0 ||
-			strcmp(value->speed, "33mhz") == 0 ||
-			strcmp(value->speed, "40mhz") == 0);
+		   console_speed_label(value->speed) != NULL;
 }
 
 static void save(ConsoleSettings value, const char* when) {
@@ -52,7 +65,7 @@ static void save(ConsoleSettings value, const char* when) {
 
 static void show_settings(void) {
 	service_console_printf("Settings:");
-	service_console_printf("  Speed: %s", settings.speed);
+	service_console_printf("  Speed: %s", console_speed_label(settings.speed));
 	service_console_printf("  387: %s", settings.fpu ? "on" : "off");
 	service_console_printf("  Safe mode: %s", settings.safe ? "on" : "off");
 	service_console_printf("  Pre-boot screen: %s",
@@ -61,9 +74,6 @@ static void show_settings(void) {
 }
 
 static void status(void) {
-	service_console_printf("Version %s.", configuration.version != NULL
-											  ? configuration.version
-											  : "unknown");
 	if (configuration.status != NULL) {
 		configuration.status(configuration.context);
 	}

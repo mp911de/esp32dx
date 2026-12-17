@@ -1,10 +1,12 @@
 #include <stdatomic.h>
+#include <stdio.h>
 
 #include "board-i2c.h"
 #include "config.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "es8311_codec.h"
+#include "esp_attr.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_log.h"
@@ -64,10 +66,26 @@ static i2s_chan_handle_t output;
 static atomic_uint volume = START_VOLUME;
 static atomic_uint feedback_request;
 
-extern const uint8_t brightness_pcm[];
-extern const uint32_t brightness_pcm_length;
-extern const uint8_t volume_pcm[];
-extern const uint32_t volume_pcm_length;
+EXT_RAM_BSS_ATTR static uint8_t brightness_pcm[12288];
+EXT_RAM_BSS_ATTR static uint8_t volume_pcm[20480];
+static size_t brightness_pcm_length;
+static size_t volume_pcm_length;
+
+static size_t load_sample(const char* path, uint8_t* pcm, size_t capacity) {
+	FILE* file = fopen(path, "rb");
+	if (file == NULL) {
+		ESP_LOGW(tag, "Missing %s", path);
+		return 0;
+	}
+	size_t size = fread(pcm, 1, capacity, file);
+	if ((size == capacity && fgetc(file) != EOF) || ferror(file) ||
+		size % 2 != 0 || size == 0) {
+		ESP_LOGW(tag, "Invalid %s", path);
+		size = 0;
+	}
+	(void)fclose(file);
+	return size;
+}
 
 void sound_port_submit(const int16_t* stereo, size_t frames) {
 	xSemaphoreTake(lock, portMAX_DELAY);
@@ -406,6 +424,10 @@ static esp_err_t start_codec(void) {
 }
 
 esp_err_t sound_port_start(void) {
+	brightness_pcm_length = load_sample("/resources/brightness.pcm",
+										brightness_pcm, sizeof(brightness_pcm));
+	volume_pcm_length =
+		load_sample("/resources/volume.pcm", volume_pcm, sizeof(volume_pcm));
 	const gpio_config_t power = {.pin_bit_mask = UINT64_C(1) << CODEC_POWER,
 								 .mode = GPIO_MODE_OUTPUT};
 	esp_err_t result = gpio_set_level(CODEC_POWER, 1);

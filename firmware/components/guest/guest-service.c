@@ -63,11 +63,8 @@ static void describe(void* context) {
 	const MachineBoot boot = guest.settings.boot;
 	const int current = atomic_load(&guest.state);
 	guest_media_unlock();
-	service_console_printf(
-		"Guest %s. Speed %s, %llu clocks per second. 387 %s.",
-		STATE_NAMES[current], boot.clock->name,
-		(unsigned long long)boot.clock->clock_hz,
-		boot.fpu ? "present" : "absent");
+	service_console_printf("Guest: %s, %s", STATE_NAMES[current],
+						   console_speed_label(boot.clock->name));
 }
 
 static bool frame_acquire(void* context, ServiceFrame* frame) {

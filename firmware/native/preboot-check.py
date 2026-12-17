@@ -94,6 +94,13 @@ class Process(mac_process.Mac):
     def log_line(self, pattern, after=0, seconds=30):
         return self.wait(lambda: re.search(pattern, self.logged()[after:], re.MULTILINE), f"the log never named {pattern!r}", seconds)
 
+    def started(self, disk, after=0, seconds=5, mhz=None):
+        pattern = rf"Guest: Started\n  Floppy: .*\n  HDD: +.*/{re.escape(disk)}$"
+        if mhz is not None:
+            speed = f"{mhz} MHz" if self.timed else "Full"
+            pattern += rf"\n  CD-ROM: .*\n  RAM: +\d+ MB\n  Speed: +{speed}\n  387: +Present$"
+        self.log_line(pattern, after, seconds)
+
     def until_running(self):
         seen = []
         keys = self.system()["screen_keys"]
@@ -144,7 +151,7 @@ def choices(binary, output, probe, freedos):
         device.press(DOWN, TAB, UP, TAB, UP, ENTER)
         device.state("running", 5)
         clock = device.clock("40mhz")
-        device.log_line(rf"Guest started\. Processor 386 with 387, Clock {clock}, hard disk .*/ONE\.img\.")
+        device.started("ONE.img", seconds=30, mhz=40)
         ok(f"Down, Tab, Up and Enter chose 386 with 387, Clock {clock} and ONE.img")
         device.shows("387 present")
         fast = loops(device)
@@ -182,7 +189,7 @@ def choices(binary, output, probe, freedos):
         ok("the user LED is off and has counted no access at the Pre-boot screen")
         mark = len(device.logged())
         device.press(ENTER)
-        device.log_line(rf"Guest started\. Processor 386 with 387, Clock {device.clock('33mhz')}, hard disk .*/TWO\.img\.", mark)
+        device.started("TWO.img", mark, 30, mhz=33)
         ok("the choice of Processor, Clock and Disk image survives a process restart")
         led(device)
         device.shows("FreeDOS", 5)
@@ -201,7 +208,7 @@ def live(device, media):
     device.wait(lambda: not device.system()["counting"], "an outside change did not stop the countdown", 5)
     mark = len(device.logged())
     device.press(ENTER)
-    device.log_line(rf"Guest started\. Processor 386 with 387, Clock {device.clock('33mhz')}, hard disk .*/TWO\.img\.", mark, 5)
+    device.started("TWO.img", mark, 5, mhz=33)
     assert "speed=33mhz" in (media.parent / "settings").read_text().splitlines(), "FAIL the start changed the saved speed"
     ok(f"387 from the Debug console and the Active image from the Service interface win on the screen, "
        f"and the saved speed 33mhz is {'used' if device.timed else 'ignored and kept'}")
@@ -219,7 +226,7 @@ def live(device, media):
     ok("an added image shows, and a chosen image deleted before Enter is refused and not recorded")
     mark = len(device.logged())
     device.press(UP, ENTER)
-    device.log_line(r"Guest started\. .*hard disk .*/TWO\.img\.", mark, 5)
+    device.started("TWO.img", mark)
     device.reset()
     device.state("preboot", 5)
     (media / "images").chmod(0o555)
@@ -229,7 +236,7 @@ def live(device, media):
         assert device.system()["state"] == "preboot", "FAIL the Guest started without saying the save failed"
         mark = len(device.logged())
         device.press(ENTER)
-        device.log_line(r"Guest started\. .*hard disk .*/ONE\.img\.", mark, 5)
+        device.started("ONE.img", mark)
     finally:
         (media / "images").chmod(0o755)
     assert (media / "images" / ".active").read_text() == "TWO.img\n", "FAIL the failed save changed the record"
@@ -279,7 +286,7 @@ def countdown(device):
     device.wait(lambda: not device.system()["preboot"], "the skip setting did not apply", 5)
     mark = len(device.logged())
     device.reset()
-    device.log_line(r"Guest reset\. The Pre-boot screen is skipped\.\nGuest started\.", mark, 5)
+    device.log_line(r"Guest reset\. The Pre-boot screen is skipped\.\nGuest: Started", mark, 5)
     device.state("running", 5)
     ok("preboot off skips the Pre-boot screen")
 
@@ -294,7 +301,7 @@ def many(binary, output):
         assert "is gone" not in device.text(), "FAIL a present Disk image is called gone"
         mark = len(device.logged())
         device.press(ENTER)
-        device.log_line(rf"Guest started\. .*hard disk .*/{re.escape(names[-1])}\.", mark, 5)
+        device.started(names[-1], mark)
         assert (media / "images" / ".active").read_text() == names[-1] + "\n", "FAIL the stored choice was cleared"
         ok(f"image {MANY_IMAGES} of {MANY_IMAGES} stays chosen, and the heading says 32 of {MANY_IMAGES} are shown")
 

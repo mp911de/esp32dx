@@ -112,6 +112,9 @@ int machine_guest_clock(uint64_t* clocks, uint64_t* hz);
 void machine_clock_wait(uint64_t due_us);
 bool machine_reserve_ram(size_t bytes);
 void machine_release_unused_ram(void);
+void machine_rom_reader(bool (*read_rom)(const char* file, void* destination,
+										 size_t length),
+						size_t bios_size, size_t vga_size);
 void machine_roms(const void* bios, size_t bios_size, const void* vga,
 				  size_t vga_size);
 

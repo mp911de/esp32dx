@@ -30,6 +30,9 @@ typedef struct File {
 	void* image;
 	off_t offset;
 	unsigned readers;
+#ifdef STORAGE_DEVICE
+	uint32_t last_read_end;
+#endif
 	bool owner_closed;
 } File;
 
@@ -55,11 +58,12 @@ static File* files;
 static StorageHold* holds;
 static char* root;
 static atomic_bool available = true;
-static const char* sentence = "Storage is ready.";
+static const char* sentence = "Storage: Ready";
 static StorageStats statistics;
 static atomic_bool touched;
 
 #ifdef STORAGE_DEVICE
+uint32_t storage_device_offset(void* image);
 bool storage_device_present(void);
 bool storage_device_inserted(void);
 bool storage_device_path(const char* relative);
@@ -136,7 +140,7 @@ int storage_init(const char* path) {
 	available =
 		path != NULL && stat(path, &details) == 0 && S_ISDIR(details.st_mode);
 	sentence = available
-				   ? "Storage is ready."
+				   ? "Storage: Ready"
 				   : "Storage is unavailable. Insert a FAT SD card and reboot.";
 	storage_unlock();
 	return available ? 0 : -1;
@@ -942,6 +946,22 @@ int storage_fclose(FILE* stream) {
 	return result;
 }
 
+#ifdef STORAGE_DEVICE
+bool storage_last_read(const char* disk, uint32_t* lba) {
+	bool found = false;
+	storage_lock();
+	for (const File* file = files; file != NULL; file = file->next) {
+		if (file->last_read_end && strcasecmp(file->path, disk) == 0) {
+			*lba = (file->last_read_end - 1) / 512;
+			found = true;
+			break;
+		}
+	}
+	storage_unlock();
+	return found;
+}
+#endif
+
 static size_t transfer(void* data, size_t size, size_t count, FILE* file,
 					   bool writing) {
 	if (size == 0 || count == 0) {
@@ -975,6 +995,11 @@ static size_t transfer(void* data, size_t size, size_t count, FILE* file,
 				got = result > 0 ? (size_t)result : 0;
 			}
 		}
+#ifdef STORAGE_DEVICE
+		if (!writing && got && reader && reader->image && reader->writable) {
+			reader->last_read_end = storage_device_offset(reader->image);
+		}
+#endif
 		record(reader != NULL, got);
 		storage_unlock();
 		done += got;

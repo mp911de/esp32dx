@@ -116,30 +116,30 @@ def main():
     (output / "settings").unlink(missing_ok=True)
     with Device(binary, output, 1) as device:
         assert status(device.base)["system"]["name"] == "guest", "Embedded BIOS did not start Guest on empty storage"
-        browser(device.base, *command("status", saved("default", "off", "off")),
+        browser(device.base, *command("status", saved("Full", "off", "off")),
                 *command("uptime", "Up for "), *command("speed 16mhz", "Settings saved."),
                 *command("387 on", "> 387 on"), *command("safe on", "> safe on"),
                 *command("speed 99mhz", "Usage: speed default|16mhz|33mhz|40mhz"),
-                *command("status", saved("16mhz", "on", "on")),
+                *command("status", saved("16 MHz", "on", "on")),
                 *command("help", "cdrom [PATH|-]"), *command("cdrom", "CD-ROM drive: empty"),
                 *command("reset", "Guest reset."))
         log = device.path.read_text()
         assert "> uptime" in log and "Guest reset." in log, "Browser output did not reach serial stdout"
     with Device(binary, output, 2) as device:
         assert status(device.base)["system"]["name"] == "recovery", "Safe mode did not suppress Guest after restart"
-        browser(device.base, *command("status", saved("16mhz", "on", "on")),
+        browser(device.base, *command("status", saved("16 MHz", "on", "on")),
                 *command("safe off", "Settings saved."))
     with Device(binary, output, 3) as device:
         system = status(device.base)["system"]
         assert system["name"] == "guest" and system["speed"] == device.clock("16mhz") and system["fpu"], system
-        browser(device.base, *command("status", f"Guest running. Speed {device.clock('16mhz')}"),
-                *command("speed 33mhz", "Settings saved."), *command("status", "  Speed: 33mhz"),
-                *command("speed 40mhz", "> speed 40mhz"), *command("status", "  Speed: 40mhz"),
+        browser(device.base, *command("status", "Guest: running, 16 MHz" if device.timed else "Guest: running, Full"),
+                *command("speed 33mhz", "Settings saved."), *command("status", "  Speed: 33 MHz"),
+                *command("speed 40mhz", "> speed 40mhz"), *command("status", "  Speed: 40 MHz"),
                 *command("forget", "Settings forgotten."))
     with Device(binary, output, 4) as device:
         system = status(device.base)["system"]
         assert system["name"] == "guest" and system["speed"] == "default" and not system["fpu"], system
-        browser(device.base, *command("status", saved("default", "off", "off")),
+        browser(device.base, *command("status", saved("Full", "off", "off")),
                 *command("floppy -", "Drive A: empty"), *command("cdrom -", "CD-ROM drive: empty"),
                 *command("unknown", "Unknown command: unknown. Type help."),
                 "--click", "#console-input", "--text", "reboot", "--key", "Enter")
@@ -209,7 +209,7 @@ def main():
     with Device(binary, output, 7) as device:
         system = status(device.base)["system"]
         assert system["speed"] == "default" and not system["fpu"], system
-        browser(device.base, *command("status", saved("default", "off", "off")),
+        browser(device.base, *command("status", saved("Full", "off", "off")),
                 *command("forget", "Settings forgotten."))
         assert "Settings unavailable:" in device.path.read_text(), "Invalid settings were silently accepted"
     absent = output / "unavailable-storage"

@@ -48,7 +48,7 @@ curl -fsS "$API/status" | grep -q '"name":"guest","state":"running"'
 echo 'ok   status names a running Guest'
 seen 'Do you want to proceed' 'the FreeDOS question after its boot'
 python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#status-text=Guest' \
-  --expect '#console-log=Guest started.' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/1-freedos.png" \
+  --expect '#console-log=Guest: Started' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/1-freedos.png" \
   --expect '#capture-hint=Click the screen' --click '#screen' --expect '#capture-hint=Ctrl+Alt+G' --key KeyN --key Enter
 seen '^A:\\>' 'the prompt, after N and Enter typed in the Remote desktop'
 python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#capture-hint=Click the screen' \
@@ -135,7 +135,7 @@ seen '^Carried into the Disk image' 'the uploaded file, read by the Guest with t
 curl -fsS "$API/image?$FREE&path=/" | grep -q '"writable":false.*"name":"SAVED_~1"'
 refused PUT "image/content?$FREE&path=/late.txt" 409
 echo 'ok   the Disk image became read only when the Guest took it into drive A:'
-python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#console-log=Guest started.' \
+python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#console-log=Guest: Started' \
   --click '#console-input' --text reset --key Enter --expect '#console-log=Guest reset.'
 grep -q '^Guest reset\.' "$LOG"
 mac_boot

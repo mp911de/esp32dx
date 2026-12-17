@@ -9,9 +9,12 @@
 #include "device-status.h"
 #include "driver/gpio.h"
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_mac.h"
 #include "esp_system.h"
+#include "esp_vfs_fat.h"
 #include "ethernet.h"
+#include "failure.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "guest-service.h"
@@ -23,6 +26,7 @@
 #include "port-display.h"
 #include "port-sound.h"
 #include "recovery.h"
+#include "roms.h"
 #include "sdkconfig.h"
 #include "storage.h"
 #include "trace.h"
@@ -33,18 +37,13 @@
 
 enum { PORT = 80, USER_LED_PIN = GPIO_NUM_2, USER_LED_LIT_LEVEL = 0 };
 
-extern const uint8_t _binary_bios_bin_start[];
-extern const uint8_t _binary_bios_bin_end[];
-extern const uint8_t _binary_vgabios_bin_start[];
-extern const uint8_t _binary_vgabios_bin_end[];
-
 static _Atomic(const ServiceSystem*) running;
 static portMUX_TYPE levels_lock = portMUX_INITIALIZER_UNLOCKED;
 static Levels levels;
 
 static void report(const char* part, esp_err_t result) {
 	service_console_printf(
-		"%s %s.", part, result == ESP_OK ? "ready" : esp_err_to_name(result));
+		"%s: %s", part, result == ESP_OK ? "Ready" : esp_err_to_name(result));
 }
 
 static void service_url(char* url, size_t capacity) {
@@ -121,11 +120,11 @@ static void media(InputMediaKey pressed) {
 
 static void usb_started(esp_err_t result) { report("USB input", result); }
 
-void app_main(void) {
+void esp386_app_main(void) {
+	device_banner();
 	trace_start();
 	memory_budget_apply();
 	const ConsoleConfig console = {
-		.version = esp_app_get_description()->version,
 		.storage_root = "/sdcard",
 		.status = device_console_status,
 		.display = device_display_status,
@@ -138,17 +137,13 @@ void app_main(void) {
 	(void)console_bind(NULL);
 	const esp_err_t console_result = console_usb_start();
 	report("Debug console", console_result);
-	service_console_printf("ESP386DX %s (%s).",
-						   esp_app_get_description()->version, ESP386_VARIANT);
-	const esp_err_t sound_result = sound_port_start();
-	report("Sound", sound_result);
 	const ConsoleSettings settings = console_settings();
-	const bool start_guest =
-		!settings.safe &&
-		machine_reserve_ram((size_t)BUDGET_GUEST_MEMORY_MB * 1024 * 1024);
-	if (!settings.safe && !start_guest) {
-		service_console_printf(
-			"Guest RAM allocation failed. Starting recovery.");
+	EXT_RAM_BSS_ATTR static Problem problem;
+	const size_t requested = (size_t)BUDGET_GUEST_MEMORY_MB * 1024 * 1024;
+	bool start_guest = !settings.safe && !failure_previous_boot(&problem);
+	if (start_guest && !machine_reserve_ram(requested)) {
+		start_guest = false;
+		failure_memory(&problem, requested, psram_largest());
 	}
 	input_key_state_init();
 	Framebuffer* framebuffer = app_framebuffer_create();
@@ -161,21 +156,23 @@ void app_main(void) {
 	if (display_on && start_guest) {
 		app_splash_start();
 	}
+	const esp_vfs_fat_mount_config_t resources = {.max_files = 1};
+	report("Resources", esp_vfs_fat_spiflash_mount_ro("/resources", "resources",
+													  &resources));
+	const esp_err_t sound_result = sound_port_start();
+	report("Sound", sound_result);
 	const esp_err_t storage = storage_device_start();
-	report("Storage", storage);
-	service_console_printf("%s", storage_status());
+	if (storage == ESP_OK) {
+		service_console_printf("%s", storage_status());
+	} else {
+		service_console_printf("Storage: %s (%s)", storage_status(),
+							   esp_err_to_name(storage));
+	}
 	Bridge* network = NULL;
 	report("Ethernet", ethernet_device_start(&network));
 #if CONFIG_ESP_HOSTED
 	report("Bluetooth input", bluetooth_start(sink));
 #endif
-	machine_roms(_binary_bios_bin_start,
-				 (size_t)((uintptr_t)_binary_bios_bin_end -
-						  (uintptr_t)_binary_bios_bin_start),
-				 _binary_vgabios_bin_start,
-				 (size_t)((uintptr_t)_binary_vgabios_bin_end -
-						  (uintptr_t)_binary_vgabios_bin_start));
-	service_console_printf("BIOS: SeaBIOS 1.17.0");
 	uint8_t base_mac[6] = {0};
 	if (network != NULL) {
 		memcpy(base_mac, network->device_mac, sizeof(base_mac));
@@ -183,10 +180,12 @@ void app_main(void) {
 		report("Device MAC", esp_read_mac(base_mac, ESP_MAC_ETH));
 	}
 	const ServiceSystem* system = NULL;
-	if (start_guest) {
+	if (start_guest && roms_start(&problem)) {
 		const GuestConfig guest = {
 			.framebuffer = framebuffer,
 			.before_boot = app_splash_finish,
+			.cpu_abort = failure_cpu,
+			.storage_lost = failure_storage,
 			.storage_root = storage_root(),
 			.bios = ":bios",
 			.vga_bios = ":vgabios",
@@ -202,14 +201,18 @@ void app_main(void) {
 		(void)gpio_config(&(gpio_config_t){.pin_bit_mask = 1ULL << USER_LED_PIN,
 										   .mode = GPIO_MODE_OUTPUT});
 		system = guest_service_start(&guest);
+		if (!system) {
+			failure_startup(&problem, guest_start_error());
+		}
 	}
-	if (system != NULL) {
-		service_console_printf("Guest started with %u MB RAM.",
-							   (unsigned)BUDGET_GUEST_MEMORY_MB);
-	} else {
+	if (system == NULL) {
 		machine_release_unused_ram();
 		app_splash_cancel();
-		system = recovery_system(framebuffer, settings.safe);
+		if (!settings.safe) {
+			failure_show(framebuffer, &problem);
+		}
+		system = recovery_system(framebuffer, settings.safe,
+								 settings.safe ? NULL : problem.reason);
 	}
 	system = console_bind(system);
 	atomic_store(&running, system);
@@ -217,7 +220,6 @@ void app_main(void) {
 									.device_status = device_status};
 	service.storage_root = storage_root();
 	report("Service interface", service_start(&service, system));
-	console_execute("status");
 	if (console_result != ESP_OK) {
 		for (;;) {
 			service_poll();
