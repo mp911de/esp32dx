@@ -9,3 +9,10 @@ budget_firmware_pages = ALIGN(_instruction_reserved_end, 0x10000) - (_instructio
 budget_firmware_used = budget_firmware_pages + _ext_ram_bss_end - _ext_ram_bss_start;
 ASSERT(budget_firmware_used <= budget_firmware_bytes,
        "PSRAM: firmware pages and external BSS exceed their budget")
+ASSERT(app_main == _text_start && tuh_mount_cb == _text_start + 8 &&
+       tuh_umount_cb == _text_start + 16 && tuh_hid_mount_cb == _text_start + 24 &&
+       tuh_hid_set_protocol_complete_cb == _text_start + 32 &&
+       tuh_hid_umount_cb == _text_start + 40 && tuh_hid_report_received_cb == _text_start + 48 &&
+       tuh_hid_set_report_complete_cb == _text_start + 56 &&
+       tuh_hid_get_report_complete_cb == _text_start + 64,
+       "flash: fixed entry points moved")

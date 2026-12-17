@@ -15,7 +15,6 @@ typedef struct {
 typedef struct {
 	const char* settings_path;
 	const char* storage_root;
-	const char* version;
 	void (*status)(void* context);
 	void (*display)(void* context);
 	void (*reboot)(void* context);
@@ -23,6 +22,7 @@ typedef struct {
 	void* context;
 } ConsoleConfig;
 
+const char* console_speed_label(const char* speed);
 esp_err_t console_init(const ConsoleConfig* config);
 ConsoleSettings console_settings(void);
 esp_err_t console_settings_put(const ConsoleSettings* value);

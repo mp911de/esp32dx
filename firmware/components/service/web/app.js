@@ -783,7 +783,7 @@ const wifi = {
 	timer: 0,
 
 	say(text, error = false) {
-		$("wifi-state").textContent = text;
+		$("wifi-message").textContent = text;
 		$("wifi-state").classList.toggle("error", error);
 	},
 
@@ -806,19 +806,22 @@ const wifi = {
 		$("wifi-banner-name").textContent = state.setup_network;
 		const joined = state.state === "joined";
 		const joining = state.state === "joining";
+		$("wifi-details").hidden = !joined;
 		$("wifi-choice").hidden = joined;
 		$("wifi-forget").hidden = !joined;
 		$("wifi-join").hidden = joined;
 		$("wifi-join").disabled = joining;
 		this.secret();
 		if (joined) {
-			this.say(`Joined ${state.ssid}. The Device answers at ${state.address}.`);
+			this.say("");
+			$("wifi-ssid").textContent = state.ssid;
+			$("wifi-address").textContent = state.address;
 		} else if (joining) {
 			this.say(`Joining ${state.ssid}`);
 		} else if (state.state === "failed") {
 			this.say(state.error, true);
 		} else if (this.state.state === "setup" && !$("wifi-state").classList.contains("error")) {
-			this.say("Choose your Wi-Fi network.");
+			this.say("Select a network");
 		}
 		clearTimeout(this.timer);
 		if (joining) {
@@ -836,7 +839,7 @@ const wifi = {
 	async scan() {
 		const holder = $("wifi-networks");
 		const waiting = document.createElement("p");
-		waiting.textContent = "Searching for networks";
+		waiting.textContent = "Scanning";
 		holder.replaceChildren(waiting);
 		try {
 			this.networks = (await (await fetch("/api/v1/wifi/networks")).json()).networks;
@@ -846,7 +849,7 @@ const wifi = {
 		holder.replaceChildren();
 		if (!this.networks.length) {
 			const none = document.createElement("p");
-			none.textContent = "No network found.";
+			none.textContent = "No networks found";
 			holder.append(none);
 		}
 		for (const network of this.networks) {

@@ -42,6 +42,17 @@ refused() {
 
 curl -fsS "$API/status" | grep -q '"name":"diagnostics"'
 echo 'ok   status names diagnostics'
+for asset in "" app.js app.css; do
+  curl -fsS --compressed -D "$OUT/headers" "${BASE}${asset}" -o "$OUT/body"
+  grep -iq '^Content-Encoding: gzip' "$OUT/headers"
+  cmp "$OUT/body" "$ROOT/components/service/web/${asset:-index.html}"
+  tag="$(sed -n 's/^ETag: //p' "$OUT/headers" | tr -d '\r')"
+  [ -n "$tag" ]
+  [ "$(curl -sS --compressed -o /dev/null -w '%{http_code}' -H "If-None-Match: $tag" "${BASE}${asset}")" = 304 ]
+done
+[ "$(curl -sS -o "$OUT/recovery" -w '%{http_code}' "${BASE}recovery")" = 503 ]
+grep -q '/api/v1/status' "$OUT/recovery"
+echo 'ok   gzip, cache validation and recovery page'
 mkdir "$OUT/storage/uploads"
 content="$API/files/content?path=/uploads"
 for name in note.part note.kept note; do
@@ -133,9 +144,9 @@ python3 "$HERE/browser.py" "$BASE" \
   --expect '#wifi-banner=esp386dx-setup' --click '#wifi-banner-button' --wait '#wifi[open]' \
   --expect '#wifi-networks=Garden "shed"' --click '#wifi-networks input[value="Workshop"]' \
   --click '#wifi-password' --text wrong-password --click '#wifi-join' \
-  --expect '#wifi-state=did not accept the password' --screenshot "$OUT/3-wifi-refused.png" \
+  --expect '#wifi-state=Authentication failed' --screenshot "$OUT/3-wifi-refused.png" \
   --click '#wifi-password' --text correct-horse --click '#wifi-join' \
-  --expect '#wifi-state=Joined Workshop. The Device answers at 192.168.1.86.' \
+  --expect 'pre#wifi-ssid=Workshop' --expect 'pre#wifi-address=192.168.1.86' \
   --expect '#wifi-button=Wi-Fi Workshop' --screenshot "$OUT/4-wifi-joined.png" \
   --click '#wifi-close' \
   --click '#tab-files' --expect '#crumbs=Storage' \

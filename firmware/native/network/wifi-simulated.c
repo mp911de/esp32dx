@@ -46,7 +46,8 @@ void wifi_status(WifiStatus* status) {
 					   "192.168.1.86");
 	}
 	if (state == WIFI_FAILED) {
-		status->error = "The network did not accept the password.";
+		status->disconnect_reason = 202;
+		status->error = "Authentication failed";
 	}
 }
 

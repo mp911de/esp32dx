@@ -783,8 +783,7 @@ static esp_err_t start_port(Framebuffer* framebuffer) {
 	return result;
 }
 
-static const DisplayStatus inactive = {
-	.message = "Display off: the Guest has not started."};
+static const DisplayStatus inactive = {.message = "Display: Waiting for guest"};
 static _Atomic(const DisplayStatus*) current_status = &inactive;
 
 const DisplayStatus* display_port_status(void) {
@@ -794,7 +793,7 @@ const DisplayStatus* display_port_status(void) {
 static void describe_start(DisplayStatus* status, Framebuffer* framebuffer) {
 	if (framebuffer == NULL) {
 		(void)snprintf(status->message, sizeof(status->message),
-					   "Display off: there is no memory for the picture.");
+					   "Display: Canvas allocation failed");
 		return;
 	}
 	const size_t largest = psram_largest();
@@ -802,16 +801,16 @@ static void describe_start(DisplayStatus* status, Framebuffer* framebuffer) {
 	status->on = result == ESP_OK;
 	if (status->on) {
 		(void)snprintf(status->message, sizeof(status->message),
-					   "Display on: %s %ux%u, %zu bytes of PSRAM.", mode->name,
-					   output.width, output.height, claimed_bytes);
+					   "Display: %s %ux%u, %zu KB", mode->name, output.width,
+					   output.height, claimed_bytes / 1024);
 	} else if (result == ESP_ERR_NOT_FOUND) {
 		(void)snprintf(status->message, sizeof(status->message),
-					   "Display off: no monitor was connected at start.");
+					   "Display: No monitor at startup");
 	} else if (result == ESP_ERR_NO_MEM) {
 		(void)snprintf(status->message, sizeof(status->message),
-					   "Display off: insufficient memory. "
-					   "The largest free PSRAM block had %zu bytes.",
-					   largest);
+					   "Display: Allocation failed, "
+					   "largest block %zu KB",
+					   largest / 1024);
 	} else {
 		(void)snprintf(status->message, sizeof(status->message),
 					   "Display off: %s.", esp_err_to_name(result));

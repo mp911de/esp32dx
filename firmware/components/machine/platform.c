@@ -18,8 +18,19 @@ static size_t bios_length;
 static const void* vga_data;
 static size_t vga_length;
 
+static bool (*read_image)(const char*, void*, size_t);
+
+void machine_rom_reader(bool (*read_rom)(const char* file, void* destination,
+										 size_t length),
+						size_t bios_size, size_t vga_size) {
+	read_image = read_rom;
+	bios_length = bios_size;
+	vga_length = vga_size;
+}
+
 void machine_roms(const void* bios, size_t bios_size, const void* vga,
 				  size_t vga_size) {
+	read_image = NULL;
 	bios_data = bios;
 	bios_length = bios_size;
 	vga_data = vga;
@@ -53,13 +64,20 @@ int load_rom(void* phys_mem, const char* file, uword addr, int backward) {
 		length = vga_length;
 	}
 	if (file[0] == ':') {
-		if (data == NULL || length == 0 || length > INT_MAX ||
-			addr > 0x100000UL ||
+		if ((read_image == NULL && data == NULL) || length == 0 ||
+			length > INT_MAX || addr > 0x100000UL ||
 			(backward ? length > addr : length > 0x100000UL - addr)) {
 			fail(file, EINVAL);
 		}
-		memcpy((unsigned char*)phys_mem + addr - (backward ? length : 0), data,
-			   length);
+		void* output =
+			(unsigned char*)phys_mem + addr - (backward ? length : 0);
+		if (read_image != NULL) {
+			if (!read_image(file, output, length)) {
+				fail(file, EIO);
+			}
+		} else {
+			memcpy(output, data, length);
+		}
 		return (int)length;
 	}
 	FILE* rom = fopen(file, "rb");

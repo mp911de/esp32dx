@@ -55,7 +55,8 @@ static void ignore_mouse(void* context, int dx, int dy, int wheel,
 	(void)buttons;
 }
 
-const ServiceSystem* recovery_system(Framebuffer* framebuffer, bool safe) {
+const ServiceSystem* recovery_system(Framebuffer* framebuffer, bool safe,
+									 const char* failure) {
 	static ServiceSystem system = {.key = ignore_key,
 								   .mouse = ignore_mouse,
 								   .describe = print_recovery_reason,
@@ -63,6 +64,11 @@ const ServiceSystem* recovery_system(Framebuffer* framebuffer, bool safe) {
 								   .frame_release = frame_release,
 								   .status = status,
 								   .text = capture_recovery_text};
+	if (failure) {
+		recovery_reason = failure;
+		system.context = framebuffer;
+		return &system;
+	}
 	recovery_reason =
 		safe
 			? "Safe mode is on. Type safe off in the Debug console and restart."

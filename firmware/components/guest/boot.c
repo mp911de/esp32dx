@@ -324,11 +324,20 @@ static void boot_machine(void) {
 	visible = false;
 	atomic_store(&guest.counting, false);
 	atomic_store(&guest.state, MACHINE_RUNNING);
+	const GuestMedia media = guest_media_locked();
 	guest_media_unlock();
+	service_console_printf("Guest: Started");
+	service_console_printf("  Floppy: %s",
+						   media.source[0] ? media.source : "Empty");
+	service_console_printf("  HDD:    %s",
+						   boot.disk && boot.disk[0] ? boot.disk : "Empty");
+	service_console_printf("  CD-ROM: %s",
+						   media.cdrom[0] ? media.cdrom : "Empty");
 	service_console_printf(
-		"Guest started. Processor %s, Clock %s, hard disk %s.",
-		fpu ? "386 with 387" : "386", speed->name,
-		disk_path[0] != '\0' ? disk_path : "none");
+		"  RAM:    %u MB",
+		(unsigned)(guest.settings.hardware.mem_size / (1024 * 1024)));
+	service_console_printf("  Speed:  %s", console_speed_label(speed->name));
+	service_console_printf("  387:    %s", fpu ? "Present" : "Absent");
 }
 
 void boot_show(bool reset) {

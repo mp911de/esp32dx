@@ -99,7 +99,13 @@
 <dialog id="wifi" aria-labelledby="wifi-title">
 	<form id="wifi-form">
 		<h2 id="wifi-title">Wi-Fi setup</h2>
-		<p id="wifi-state" role="status"></p>
+		<div id="wifi-state" role="status">
+			<p id="wifi-message"></p>
+			<div id="wifi-details" hidden>
+				<span>SSID:</span><pre id="wifi-ssid"></pre>
+				<span>Address:</span><pre id="wifi-address"></pre>
+			</div>
+		</div>
 		<fieldset id="wifi-choice">
 			<legend>Network</legend>
 			<div id="wifi-networks"></div>
@@ -111,8 +117,8 @@
 		</div>
 		<div class="dialog-actions">
 			<button type="button" id="wifi-forget" class="danger" hidden>Forget this network</button>
-			<button type="button" id="wifi-close">Close</button>
 			<button type="submit" class="primary" id="wifi-join">Join</button>
+			<button type="button" id="wifi-close">Close</button>
 		</div>
 	</form>
 </dialog>
@@ -137,8 +143,8 @@
 			</fieldset>
 		</div>
 		<div class="dialog-actions">
-			<button type="button" id="bluetooth-close">Close</button>
 			<button type="button" class="primary" id="bluetooth-scan">Search</button>
+			<button type="button" id="bluetooth-close">Close</button>
 		</div>
 	</form>
 </dialog>

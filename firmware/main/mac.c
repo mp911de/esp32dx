@@ -51,6 +51,7 @@ extern const uint8_t _binary_vgabios_bin_end[] __asm__(
 
 static void status(void* context) {
 	(void)context;
+	service_console_printf("Version: Mac");
 	service_console_printf("%s", storage_status());
 	service_console_printf(
 		"Ethernet uses the simulated peer. Guest TCP to 10.0.2.2:%u goes to "
@@ -204,7 +205,6 @@ void app_main(void) {
 	const ConsoleConfig console = {
 		.settings_path = record != NULL ? record : settings_path,
 		.storage_root = config.storage_root,
-		.version = "Mac",
 		.status = status,
 		.reboot = end_process,
 #if CONFIG_ESP386_AUDIO_RECORDING
@@ -244,7 +244,7 @@ void app_main(void) {
 									: diagnostics_system();
 	}
 	if (system == NULL) {
-		system = recovery_system(framebuffer, settings.safe);
+		system = recovery_system(framebuffer, settings.safe, NULL);
 	}
 	system = console_bind(system);
 	input_key_state_init();

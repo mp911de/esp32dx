@@ -1,6 +1,9 @@
 #include "splash.h"
 
+#include <string.h>
+
 #include "preboot.h"
+#include "problem.h"
 
 enum {
 	WINDOW_X = 160,
@@ -101,13 +104,13 @@ static uint16_t icon_colour(char code) {
 	}
 }
 
-static void icon(Surface surface, int x, int y) {
+static void icon(Surface surface, int x, int y, int scale) {
 	for (int row = 0; row < ICON; row++) {
 		for (int column = 0; column < ICON; column++) {
 			const char code = ICON_ROWS[row][column];
 			if (code != '.') {
-				fill(surface, x + column * ICON_SCALE, y + row * ICON_SCALE,
-					 ICON_SCALE, ICON_SCALE, icon_colour(code));
+				fill(surface, x + column * scale, y + row * scale, scale, scale,
+					 icon_colour(code));
 			}
 		}
 	}
@@ -138,7 +141,7 @@ void splash_draw(unsigned years, uint16_t* pixels, size_t stride) {
 		 WINDOW_HEIGHT - 11 - TITLE_HEIGHT, WHITE);
 	write(surface, WINDOW_X + (WINDOW_WIDTH / 2) - 36, WINDOW_Y + 7, "esp386dx",
 		  WHITE, 1);
-	icon(surface, WINDOW_X + 28, WINDOW_Y + 44);
+	icon(surface, WINDOW_X + 28, WINDOW_Y + 44, ICON_SCALE);
 	write(surface, WINDOW_X + 112, WINDOW_Y + 44, "esp386dx", BLACK, 2);
 	write(surface, WINDOW_X + 112, WINDOW_Y + 84, "Booting...", DARK, 1);
 	fill(surface, BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT, BLACK);
@@ -154,4 +157,32 @@ void splash_draw(unsigned years, uint16_t* pixels, size_t stride) {
 		(char)('0' + (year / 1000) % 10), (char)('0' + (year / 100) % 10),
 		(char)('0' + (year / 10) % 10), (char)('0' + year % 10), '\0'};
 	write(surface, BAR_X + BAR_WIDTH + 12, BAR_Y + 3, digits, BLACK, 1);
+}
+
+static void centered(Surface surface, int y, const char* text, uint16_t colour,
+					 int scale) {
+	const int width = (int)strlen(text) * GLYPH_ADVANCE * scale;
+	write(surface, (PREBOOT_WIDTH - width) / 2, y, text, colour, scale);
+}
+
+void problem_draw(const Problem* problem, uint16_t* pixels, size_t stride) {
+	const Surface surface = {pixels, stride};
+	fill(surface, 0, 0, PREBOOT_WIDTH, PREBOOT_HEIGHT, WHITE);
+	icon(surface, 312, 22, 3);
+	fill(surface, 336, 52, 45, 42, DARK);
+	fill(surface, 345, 55, 6, 12, WHITE);
+	fill(surface, 366, 55, 6, 12, WHITE);
+	fill(surface, 348, 76, 21, 3, WHITE);
+	fill(surface, 345, 79, 3, 3, WHITE);
+	fill(surface, 369, 79, 3, 3, WHITE);
+	fill(surface, 342, 82, 3, 6, WHITE);
+	fill(surface, 372, 82, 3, 6, WHITE);
+	centered(surface, 137, "A problem has been detected.", BLACK, 2);
+	centered(surface, 193, problem->reason, BLACK, 1);
+	for (int i = 0; i < 3; i++) {
+		write(surface, 108, 219 + i * 18, problem->details[i], BLUE, 1);
+	}
+	for (int i = 0; i < 5; i++) {
+		centered(surface, 298 + i * 18, problem->footer[i], DARK, 1);
+	}
 }

@@ -28,6 +28,7 @@ bool storage_public_path(const char* path);
 bool storage_same_path(const char* a, const char* b);
 const char* storage_status(void);
 bool storage_available(void);
+bool storage_last_read(const char* disk, uint32_t* lba);
 StorageCard storage_card(uint64_t* total_bytes, uint64_t* free_bytes);
 int storage_retry(void);
 bool storage_active(char* name, size_t capacity);

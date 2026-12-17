@@ -35,6 +35,9 @@ static void (*sound_sink)(const int16_t* stereo, size_t frames);
 static Bridge* bridge;
 static SemaphoreHandle_t prepared;
 static bool ready;
+static const char* stage;
+
+const char* guest_start_error(void) { return stage; }
 static uint8_t guest_keys[KEYS / 8];
 static uint8_t screen_keys[KEYS / 8];
 
@@ -68,12 +71,14 @@ static void blink(TimerHandle_t timer) {
 	}
 }
 
-static void draw(void) {
+static void draw(bool stopped) {
 	if (boot_visible()) {
 		boot_draw();
 		return;
 	}
-	machine_draw(guest.machine);
+	if (!stopped) {
+		machine_draw(guest.machine);
+	}
 	if (guest_serve_text_request(guest.machine, &guest.text_request)) {
 		xSemaphoreGive(guest.text_done);
 	}
@@ -169,7 +174,10 @@ static bool prepare(const GuestConfig* config) {
 }
 
 static void run(void* config) {
-	void (*before_boot)(void) = ((const GuestConfig*)config)->before_boot;
+	const GuestConfig* options = config;
+	void (*before_boot)(void) = options->before_boot;
+	void (*cpu_abort)(Framebuffer*, uint32_t, uint32_t) = options->cpu_abort;
+	void (*lost)(Framebuffer*, const char*) = options->storage_lost;
 	ready = prepare(config);
 	xSemaphoreGive(prepared);
 	if (!ready) {
@@ -195,8 +203,9 @@ static void run(void* config) {
 			bridge_deliver_to_guest(bridge, receive_frame, network);
 		}
 		if (boot_visible()) {
+			storage_lost = false;
 			boot_tick();
-			draw();
+			draw(false);
 			Event next;
 			(void)xQueuePeek(guest.events, &next,
 							 pdMS_TO_TICKS(STOPPED_POLL_MS));
@@ -209,8 +218,11 @@ static void run(void* config) {
 					"Guest paused because storage is unavailable. Reinsert the "
 					"SD card and reboot.");
 				storage_lost = true;
+				if (lost) {
+					lost(guest.settings.framebuffer, guest.settings.boot.disk);
+				}
 			}
-			draw();
+			draw(lost != NULL);
 			vTaskDelay(pdMS_TO_TICKS(STOPPED_POLL_MS));
 			continue;
 		}
@@ -221,7 +233,7 @@ static void run(void* config) {
 			boot_show(true);
 			continue;
 		}
-		draw();
+		draw(cpu_abort && now == MACHINE_STOPPED);
 		atomic_store(&guest.state, now);
 		if (now == MACHINE_RUNNING) {
 			sound();
@@ -229,6 +241,9 @@ static void run(void* config) {
 		light();
 		const MachineStop* stop = machine_stop(guest.machine);
 		if (now != before && stop != NULL) {
+			if (cpu_abort) {
+				cpu_abort(guest.settings.framebuffer, stop->cs, stop->ip);
+			}
 			service_console_printf(
 				"Guest stopped: %s at %04X:%08X. Type reset to restart it.",
 				stop->reason, (unsigned)stop->cs, (unsigned)stop->ip);
@@ -263,6 +278,7 @@ static void discard_startup(void) {
 }
 
 bool guest_start(const GuestConfig* config) {
+	stage = "Guest configuration";
 	if ((config->disk && strlen(config->disk) >= GUEST_PATH) ||
 		(config->floppy && strlen(config->floppy) >= GUEST_PATH) ||
 		(config->cdrom && strlen(config->cdrom) >= GUEST_PATH)) {
@@ -293,15 +309,23 @@ bool guest_start(const GuestConfig* config) {
 #else
 	guest.settings.boot.clock = machine_speed("default");
 #endif
+	stage = "Drawing canvas";
 	guest.settings.framebuffer = config->framebuffer;
 	if (guest.settings.framebuffer == NULL) {
 		discard_startup();
 		return false;
 	}
-	if (!boot_init(config) || !guest_media_init(config)) {
+	stage = "Pre-boot SD worker";
+	if (!boot_init(config)) {
 		discard_startup();
 		return false;
 	}
+	stage = "Media lock";
+	if (!guest_media_init(config)) {
+		discard_startup();
+		return false;
+	}
+	stage = "Guest event queue or locks";
 	guest.events = xQueueCreate(EVENTS, sizeof(Event));
 	guest.text_user = xSemaphoreCreateMutex();
 	guest.text_done = xSemaphoreCreateBinary();
@@ -311,6 +335,7 @@ bool guest_start(const GuestConfig* config) {
 		discard_startup();
 		return false;
 	}
+	stage = "Guest task";
 	TaskHandle_t task = NULL;
 #ifdef CONFIG_IDF_TARGET_LINUX
 	const BaseType_t started = xTaskCreate(
@@ -324,6 +349,9 @@ bool guest_start(const GuestConfig* config) {
 						 : NULL;
 	const BaseType_t started = task != NULL ? pdPASS : pdFAIL;
 	if (started != pdPASS) {
+		if (!stack) {
+			stage = "Guest task stack";
+		}
 		psram_give(PSRAM_GUEST, stack);
 	}
 #endif
@@ -333,6 +361,7 @@ bool guest_start(const GuestConfig* config) {
 	}
 	(void)xSemaphoreTake(prepared, portMAX_DELAY);
 	if (!ready) {
+		stage = "Machine construction";
 		discard_startup();
 		return false;
 	}

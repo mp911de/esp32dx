@@ -46,12 +46,11 @@ enum {
 
 static const char* const TAG = "wifi";
 static const char* const SETUP_NETWORK = "esp386dx-setup";
-static const char* const SILENT = "The Radio module does not answer.";
-static const char* const LOST =
-	"The Radio module stopped working. Restart the Device to use Wi-Fi again.";
+static const char* const SILENT = "Radio timeout";
+static const char* const LOST = "Radio offline";
 
 static _Atomic WifiState state = WIFI_ABSENT;
-static _Atomic(const char*) refusal;
+static atomic_uchar disconnect_reason;
 static atomic_bool asked;
 static atomic_bool broken;
 static StaticSemaphore_t lock_memory;
@@ -79,12 +78,12 @@ static const char* refused_because(uint8_t reason) {
 	if (reason == WIFI_REASON_AUTH_FAIL ||
 		reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
 		reason == WIFI_REASON_HANDSHAKE_TIMEOUT) {
-		return "The network did not accept the password.";
+		return "Authentication failed";
 	}
 	if (reason == WIFI_REASON_NO_AP_FOUND) {
-		return "The network is out of reach.";
+		return "Network not found";
 	}
-	return "The network did not accept the Device.";
+	return "Connection failed";
 }
 
 static void ask(uint32_t work) {
@@ -102,11 +101,12 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 		if (lost->reason == WIFI_REASON_ASSOC_LEAVE) {
 			return;
 		}
+		ESP_LOGW(TAG, "Disconnect reason %u", (unsigned)lost->reason);
 		if (now == WIFI_JOINED) {
 			atomic_store(&state, WIFI_JOINING);
 			ask(DO_RECONNECT);
 		} else if (now == WIFI_JOINING) {
-			atomic_store(&refusal, refused_because(lost->reason));
+			atomic_store(&disconnect_reason, lost->reason);
 			atomic_store(&state, WIFI_FAILED);
 			ask(DO_RETRY);
 		}
@@ -123,7 +123,7 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 			   (id == ESP_HOSTED_EVENT_TRANSPORT_FAILURE ||
 				id == ESP_HOSTED_EVENT_TRANSPORT_DOWN)) {
 		const bool first = !atomic_exchange(&broken, true);
-		atomic_store(&refusal, LOST);
+		atomic_store(&disconnect_reason, 0);
 		atomic_store(&state, WIFI_FAILED);
 		xSemaphoreTake(lock, portMAX_DELAY);
 		networks_count = 0;
@@ -162,7 +162,7 @@ static esp_err_t start(void) {
 }
 
 static void silenced(void) {
-	atomic_store(&refusal, atomic_load(&broken) ? LOST : SILENT);
+	atomic_store(&disconnect_reason, 0);
 	atomic_store(&state, WIFI_FAILED);
 }
 
@@ -524,7 +524,10 @@ void wifi_status(WifiStatus* status) {
 	}
 	xSemaphoreGive(lock);
 	if (now == WIFI_FAILED) {
-		status->error = atomic_load(&refusal);
+		status->disconnect_reason = atomic_load(&disconnect_reason);
+		status->error = status->disconnect_reason
+							? refused_because(status->disconnect_reason)
+							: (atomic_load(&broken) ? LOST : SILENT);
 	}
 }
 

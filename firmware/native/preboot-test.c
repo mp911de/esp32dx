@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "problem.h"
 #include "splash.h"
 
 enum { TAB = 15, ENTER = 28, UP = 103, DOWN = 108, SPACE = 57 };
@@ -326,6 +327,26 @@ int main(int argc, char** argv) {
 		   "the last block stays empty while startup runs");
 	splash_draw(SPLASH_YEARS, pixels, PREBOOT_WIDTH);
 	expect(pixels[last_block] == blue, "the bar is full at 1993");
+	const Problem fault = {
+		.reason = "CPU core abort",
+		.details = {"CS              0x1B40", "EIP             0x0000A73C"}};
+	problem_draw(&fault, pixels, PREBOOT_WIDTH);
+	expect(pixels[0] == white && pixels[55 * PREBOOT_WIDTH + 345] == white &&
+			   pixels[76 * PREBOOT_WIDTH + 350] == white &&
+			   pixels[85 * PREBOOT_WIDTH + 342] == white &&
+			   pixels[85 * PREBOOT_WIDTH + 350] == 0x52AA,
+		   "the sad chip has a raised mouth center on a white screen");
+	for (int line = 0; line < 2; line++) {
+		int first = PREBOOT_WIDTH;
+		for (int y = 219 + 18 * line; y < 235 + 18 * line; y++) {
+			for (int x = 0; x < first; x++) {
+				if (pixels[y * PREBOOT_WIDTH + x] == blue) {
+					first = x;
+				}
+			}
+		}
+		expect(first == 108, "each blue detail starts at the left margin");
+	}
 	if (failures) {
 		printf("preboot-test FAILED: %d\n", failures);
 		return 1;

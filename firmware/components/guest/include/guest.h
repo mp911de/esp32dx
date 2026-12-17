@@ -30,6 +30,8 @@ enum {
 typedef struct {
 	Framebuffer* framebuffer;
 	void (*before_boot)(void);
+	void (*cpu_abort)(Framebuffer*, uint32_t, uint32_t);
+	void (*storage_lost)(Framebuffer*, const char*);
 	const char* storage_root;
 	const char* bios;
 	const char* vga_bios;
@@ -46,4 +48,5 @@ typedef struct {
 	void (*sound)(const int16_t* stereo, size_t frames);
 } GuestConfig;
 
+const char* guest_start_error(void);
 bool guest_start(const GuestConfig* config);

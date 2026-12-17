@@ -19,6 +19,7 @@ typedef struct {
 	char address[16];
 	char setup_network[WIFI_SSID];
 	bool setup_open;
+	unsigned char disconnect_reason;
 	const char* error;
 } WifiStatus;
 
