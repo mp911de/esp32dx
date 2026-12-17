@@ -1,0 +1,245 @@
+= x86 to RISC-V Binary Translation and Runtime
+
+x86bart is the x86 part of BART.
+It translates one DOS program ahead of time into C, compiles that C with the ESP-IDF GCC for the ESP32-P4, and links it with a small runtime into the firmware.
+tiny386 stays the machine.
+Translated code replaces parts of its instruction execution.
+The decision and the rejected options are in link:../docs/adr/0009-x86-translation-through-c.md[ADR 0009].
+
+== General Idea
+
+. Entering translated code
++
+--
+[source]
+----
+  tiny386 interpreter
+         |
+         | CS:IP matches a translated function
+         v
+  Copy x86 registers, flags and segments
+         |
+         v
+  Native RISC-V execution
+----
+
+The firmware contains a lookup table mapping x86 addresses to native functions.
+Both execution engines share the same guest RAM.
+--
+
+. Interacting with the hardware
++
+--
+Native code can add numbers directly. It still relies on tiny386 to talk to emulated devices.
+
+[cols="1,3",options="header"]
+|===
+|Guest operation |How it runs
+
+|Add two numbers +
+`ADD AX, BX`
+|The P4 adds the numbers directly.
+
+|Read ordinary RAM
+|Native code reads guest RAM directly when the page mapping permits it.
+
+|Write VGA memory
+|Native code calls tiny386's VGA callbacks.
+
+|Send a byte to a device +
+`OUT DX, AL`
+|tiny386 sends the byte to the emulated device, such as the graphics card.
+
+|Page fault
+|Native code restores the faulting instruction address so tiny386 can deliver the exception.
+
+|Hardware interrupt
+|Native code yields at an interrupt checkpoint or when its execution budget expires.
+|===
+--
+
+. Switching back and forth
++
+--
+An actual example from the translated Wolf3D binary.
+
+[source]
+----
+  x86 instruction         Execution engine
+
+  MOV DX, 03C4h           Native RISC-V     Select the graphics card port
+  MOV AL, 02h             Native RISC-V     Prepare the value to send
+                           |
+                           | Save CPU state
+                           v
+  OUT DX, AL              tiny386           Send the value to the graphics card
+                           |
+                           | Load updated state
+                           v
+  MOV AX, DS              Native RISC-V     Copy the value in DS to AX
+----
+
+The translator explicitly emits INTERP(0xf0d) for that OUT instruction.
+tiny386 executes one instruction, advances the instruction pointer to 0xf0e, finds another translated entry and resumes native execution.
+
+--
+
+. Interrupts and timing
++
+Native code and the interpreter share an instruction budget.
+When the budget runs out, tiny386 checks for pending interrupts before the next round of execution.
+
+Each switch costs time because the runtime copies registers, flags and segment information between the two engines.
+
+== Components
+
+=== Static binary translation with qgen
+
+==== Pipeline
+
+[cols="1,3,2,1",options="header"]
+|===
+|Stage |What happens |Tool |State
+
+|Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`tools/unlz.py` |Built
+|Trace |Run the program on the Mac. Save guest RAM in `mem.bin` and executed addresses in `trace.txt`. |`qgen/run.sh` with a `trace` binary |Built. Build flags unknown.
+|Seeds |Load the image twice. Relocate the second copy by `0xd` paragraphs. Use the trace to identify `proc` and `entry` addresses. |`tools/seeds.py` |Built with Wolf3D constants
+|Front end |QEMU 8.0.5 decodes each x86 block into TCG operations, then runs `tcg_optimize` and its liveness passes. |`qgen/build.sh`, `qgen/gen.sh` |Built
+|Intermediate model |Represent the program in x86bart between TCG and C. |None |Planned
+|Optimizers |Optimize the intermediate model. |None |Planned
+|C generation |Generate C statements for each block and group blocks into functions. Repeat for the second image. |`qgen/src/aot.c.inc` |Built
+|Merge |Compare both outputs token by token. Mark constants that differ by the relocation offset. Group functions by execution frequency and write the lookup tables. |`tools/merge.py` |Built with Wolf3D constants
+|Runtime |Copy the runtime alongside the generated C and mark blocks that start with `IRET`. |`tools/glue.py` |Built
+|Mac check |Clang compiles the generated C for the Mac. With `-DAOT_VERIFY`, the runtime compares each translated block against the interpreter. |`qgen/aot.sh`, `qgen/native.sh` |Built
+|Board |ESP-IDF's GCC compiles the C for RISC-V and links it into the firmware. |`qgen/fwbuild.sh` |Built with firmware changes outside this repository
+|===
+
+Today QEMU optimizes the TCG operations and GCC optimizes the generated C.
+
+==== Generated files and runtime interface
+
+The generator and `merge.py` write four groups of files.
+
+[cols="1,3",options="header"]
+|===
+|File |Contents
+
+|`aot_hot0.c` to `aot_hot3.c` |Functions `u32 aot_fN(AotState *s, u32 entry)` of the hottest segment, compiled with `-O2`.
+|`aot_cold0.c` to `aot_cold9.c` |All other functions, compiled with `-Os`.
+|`aot_tab.c` |`aot_hash[]` from `cs << 16 \| ip` to function and label, `aot_fn[]`, `aot_range[]`, `aot_segs[]`, `aot_reloc[]` and `aot_image[]`, the expected program bytes.
+|`aot_cfg.h` |`AOT_LO`, `AOT_HI`, `AOT_FUNCS`, `AOT_ENTRIES`, the hash size and the signature function.
+|===
+
+The generated C uses the macros and functions in `runtime/aot_gen.h` and `runtime/aot_rt.c`.
+
+[cols="1,3",options="header"]
+|===
+|Call |Meaning
+
+|`LOAD()`, `STORE()` |Copy registers, flags and segment bases from `AotState` into locals and back.
+|`FIP(ip, cc)` |Save the current instruction pointer in case the instruction faults.
+|`COUNT(n)`, `BACK(ip, label)` |Deduct `n` instructions from the budget. Return on a backward jump if the budget runs out.
+|`LD8/16/32`, `LDW8/16/32`, `ST8/16/32` |Read or write guest memory. Use `LDW` when a write to the same address follows the read.
+|`INTERP(ip)` |Return to tiny386 to run the instruction at `ip`.
+|`LEAVE()`, `JUMP_OUT(ip)`, `CHAIN(ip, f, l)` |Return to the dispatcher, jump to a known instruction address or continue in another translated function.
+|`REP_A4` to `REP_AE` |Run repeated string operations through `aot_movs`, `aot_stos`, `aot_lods` and `aot_scan`.
+|`NATIVE_INT`, `NATIVE_IRET`, `NATIVE_IRET_AT`, `NATIVE_POPF`, `NATIVE_STI` |Run real-mode interrupt instructions directly when possible. Otherwise call `INTERP`.
+|`cc_all`, `cc_c`, `rt_*` |Compute flags on demand and handle division, binary-coded decimal arithmetic and rotation through the carry flag.
+|===
+
+Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_STOP` or `AOT_FAULT`.
+
+==== Tools and versions
+
+[cols="1,1,2",options="header"]
+|===
+|Tool |Version |Use
+
+|QEMU |8.0.5, `qemu-8.0.5.tar.xz` |Apply `qgen/src/qemu-tcg.patch` and `qgen/src/qemu-frontend.patch` with `patch -p1`. Copy `aot.c.inc` into `tcg/`.
+|Meson in a Python virtual environment |Compatible with QEMU 8.0.5 |`qgen/conf.sh`
+|ESP-IDF |6.1, GCC |Board build
+|clang |Xcode |Mac check
+|Python 3, nasm, ndisasm, perl, rsync |any recent |Tools and scripts
+|===
+
+==== Commands
+
+[cols="1,3",options="header"]
+|===
+|Variable |Path
+
+|`QEMU` |QEMU source tree
+|`VENV` |Python virtual environment
+|`WORK` |Working directory for inputs and generated files
+|`NATIVE` |Native Mac build directory
+|`T386` |tiny386 source tree with patches 0027 to 0037
+|`BIOS` |Directory containing `bios.bin` and `vgabios.bin`
+|`WOLF_IMG`, `BASELINE_IMG`, `WOLF_FD` |Wolf3D hard disk, baseline hard disk and Wolf3D floppy images
+|`FW` |Firmware tree with `firmware-patches/machine-translated-sources.diff` applied
+|===
+
+[source,bash]
+----
+qgen/conf.sh && ninja -C "$QEMU/build" qemu-system-i386
+qgen/build.sh
+python3 tools/unlz.py WOLF3D.EXE "$WORK/wolf.bin" "$WORK/wolf.rel"
+qgen/real.sh trace t1
+python3 tools/seeds.py "$WORK/run/t1/mem.bin" "$WORK/run/t1/trace.txt"
+qgen/gen.sh
+python3 tools/merge.py
+python3 tools/glue.py "$WORK/out"
+qgen/aot.sh verify -DAOT_VERIFY -DAOT_V86
+qgen/emm.sh verify v1
+qgen/fwbuild.sh wolf
+----
+
+TopBench used `qgen/topbench-gen.sh` with `tools/topbench/seeds.py` and `tools/topbench/merge.py`.
+`qgen/pfbuild.sh` builds and checks the page fault test in `tests/pf`.
+
+== Benchmarks
+
+The ESP32-P4 ran at 360 MHz using PSRAM.
+
+=== TopBench
+
+[cols="4,>1,>2,>1,>2",options="header"]
+|===
+|Version |Score |Cycles/pass |Speedup |Equivalent MHz
+
+|Initial interpreter, PSRAM |63 |285,714 |1.00x |360
+|First translation |397 |45,340 |6.30x |2,269
+|Translated, byte search fixed |551 |32,668 |8.75x |3,149
+|Translated, faster byte search and fewer code checks |586 |30,717 |9.30x |3,349
+|Translated, optimized registers and string loops |769 |23,407 |12.21x |4,394
+|===
+
+The first four scores are medians of 18 readings each.
+In a separate comparison, the version with fewer code checks scored 583 and the optimized version scored 769.
+GPIO measurements over groups of 16 passes put the time per pass at 74.94 and 56.44 microseconds respectively.
+
+Two 33 MHz 386SX systems in TopBench's `DATABASE.INI` score 61 and 65.
+Scaling their average score of 63 linearly to 769 gives a 386SX equivalent of about 403 MHz for TopBench alone.
+
+=== Wolf3D
+
+FPS counts guest VGA page flips per second on level 1.
+Turning in place and following the route are separate workloads.
+
+[cols="3,4,>1,>2,>1,>2",options="header"]
+|===
+|Workload |Version |FPS |M cycles/frame |Speedup |Equivalent MHz
+
+|Turning, plain DOS |Initial interpreter, PSRAM |7.37 |48.85 |1.00x |360
+|Turning, plain DOS |Optimized VGA, audio and interpreter |24.18 |14.89 |3.28x |1,181
+
+|Turning, EMM386 |Initial interpreter, PSRAM |3.26 |110.43 |1.00x |360
+|Turning, EMM386 |Optimized VGA |10.54 |34.16 |3.23x |1,164
+|Turning, EMM386 |Optimized VGA, audio and interpreter |14.42 |24.97 |4.42x |1,592
+
+|Turning, EMM386, counters enabled |Optimized interpreter |13.69 |26.30 |1.00x |360
+|Turning, EMM386, counters enabled |Translated |13.37 |26.93 |0.98x |352
+
+|Route, EMM386 |Optimized interpreter |13.14 |27.40 |1.00x |360
+|Route, EMM386 |Translated, slow starts |12.05 |29.88 |0.92x |330
+|Route, EMM386 |Translated, fast starts |22.06 |16.32 |1.68x |604
+|===

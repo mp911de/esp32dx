@@ -17,6 +17,18 @@ A fun experiment to burn tokens based on https://github.com/hchunhui/tiny386[tin
 * USB: Mouse and Keyboard
 ** Special support for Razer mouse with LED
 
+== Performance
+
+Compares to somewhere around 386 at 16 to 40 MHz.
+
+Work on performance:
+
+* Execute firmware from PSRAM instead from Flash: Windows startup 29 to 20 s
+* Skip redundant VGA operations and run on EMM386: Wolf3D 3.26 to 10.54 FPS
+* Optimize interpreter and audio: Wolf3D 10.54 to 14.42 FPS
+* link:x86bart/README.adoc[Static binary translation]: TopBench score 63 to 769
+* Translate Wolf3D. Work in progress 13 to 22 FPS
+
 === Serviceability
 
 * Console commands for UART debugging
