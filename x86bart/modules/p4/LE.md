@@ -21,6 +21,21 @@ The signed envelope is 80 bytes, version 1, kind 4. Payload addresses refer to f
 
 The binder searches virtual addresses at byte granularity, including unaligned VxD bases. It checks the current CR3, RAM mappings, three source object witnesses, a witness on the current mapped page, opcode and operand. A cross-object MOV must also resolve the same base from both live source fixups and match all three signed target byte ranges. Runtime-patched six-byte `INT 20h` service cells are excluded from identity witnesses. An observed IFSMGR site changed from `CD 20 86 00 01 00` to `FF 15 D8 18 01 80`, a Windows VxD dynamic link. A signing key authorizes native execution with firmware privileges. [Guard](../le-guard.h), [Windows VxD dynamic linking](https://bitsavers.trailing-edge.com/pdf/microsoft/windows_3.1/Thielen_-_Writing_Windows_Virtual_Device_Drivers_1994.pdf#page=40)
 
+## Full instruction modules
+
+Inner ABI `0x20004` carries every decoded instruction of one 32-bit object. Each step compares all opcode bytes with live memory and reads 32-bit operands live. A step that meets MMIO, a page split or a fault has no side effect and goes back to the interpreter. [Producer](../../tools/le32full.py), [runtime](../le-full.h)
+
+| Claim | Result | Limit |
+|---|---|---|
+| Packaged | 161 of 161 code objects, 1,212,837 bytes, 441,259 sites | 34 16-bit objects in the same files are not covered |
+| RV32 bytes equal the Mac build | All 441,259 sites, 77.6M trials | Compares two builds of one source, so it cannot find a wrong rule |
+| Mac build equals the interpreter | 25,119 sites, 590.9M steps, 0 mismatches | Other sites never ran. System services are covered by the RAM comparison only |
+| 36 s Windows start | Guest RAM and screen identical to the plain run | One scenario |
+| Ring 0 32-bit instructions in that run | 91.6% native, 5.6% system service, 0.3% declined, 2.5% without owner | Without owner: emulator BIOS and code VMM builds at run time |
+| Device | Not integrated and not tested | `BUILD_ESP32` leaves the runtime out. The modules need 12.9 MB |
+
+Run with `BART_LE_FULL=check` to compare each step and `BART_LE_FULL=run` to execute natively. `python3 x86bart/tests/check-le-full-rv.py "$packages"` compares the RV32 bytes.
+
 ## Reproduce the host checks
 
 Use a configured P4 build tree, a configured native tree, a supplied WfW 3.11 disk and fresh output directories. Only the independent retirement observer uses the two installation-specific guest ranges. The package builder and catalog receive neither range.

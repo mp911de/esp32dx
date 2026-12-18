@@ -82,6 +82,52 @@ _Avoid_: Shell, CLI, terminal, virtual debug console
 The view of the Virtual console that manages files on the storage of the Device.
 _Avoid_: File manager, file browser
 
+### Translation
+
+**BART**:
+BART tiered adaptive recompiler. The tool suite that turns a whole Guest program into native code for the Device. It translates the entire program and never picks parts by profiling. Its parts are QGen, LISA and FRINC.
+_Avoid_: Translator, JIT, profiler, x86bart (that is the folder of the x86 part)
+
+**Translation**:
+Guest code that BART has turned into native code. The Device runs it in place of interpreting that code.
+_Avoid_: AOT, native program, compiled Guest
+
+**Translation IR**:
+The stored description of Guest code that the parts of BART hand to each other. It is the contract between them.
+_Avoid_: TCG ops, intermediate model, generated C
+
+**QGen**:
+The part of BART that reads x86 code and produces the Translation IR, and that produces C from the Translation IR.
+_Avoid_: Generator, qgen binary, front end
+
+**LISA**:
+The long instruction sequence analyzer. The part of BART that analyses the Translation IR and changes it through Passes.
+_Avoid_: Optimizer, middle end
+
+**FRINC**:
+The fast RISC instruction compiler. The part of BART that takes a Guest program and delivers its Bartfile, using QGen and LISA on the way.
+_Avoid_: Producer, driver, build script
+
+**Pass**:
+One analysis or one change of the Translation IR in LISA.
+_Avoid_: Rewrite, optimization, transform
+
+**Tier**:
+A recipe in LISA: a named set of Passes that are applied together, such as Fusion, cheaper forms of a calculation, or inlining. Tier 0 applies no Pass.
+_Avoid_: Optimization level, stage, generation
+
+**Fusion**:
+A Pass that treats several Guest instructions in a row as one unit.
+_Avoid_: Macro-op fusion, peephole, combining
+
+**Bartfile**:
+The file that holds the Translation of one Guest program. There is exactly one per program, however large the Translation is. It carries the name of that program with `.bart` added: `win.exe.bart` belongs to `win.exe`. Its entry map lists each entry: a Guest address where the Translation takes over, and the Bank that holds the native code for it.
+_Avoid_: Module, payload, plugin, binary
+
+**Bank**:
+One part of a Bartfile that the Device makes ready to run at one time. A Bartfile holds one or more Banks.
+_Avoid_: Chunk, unit, module, segment
+
 ### Project
 
 **Lead**:

@@ -1,10 +1,33 @@
 = x86 to RISC-V Binary Translation and Runtime
 
-x86bart is the x86 part of BART.
-It translates one DOS program ahead of time into C, compiles that C with the ESP-IDF GCC for the ESP32-P4, and links it with a small runtime into the firmware.
+BART is the BART tiered adaptive recompiler.
+x86bart is its x86 part.
+It translates guest instructions ahead of time into C and compiles them with GCC for the ESP32-P4. The runtime can execute translations linked into firmware or installed as signed modules on SD.
 tiny386 stays the machine.
 Translated code replaces parts of its instruction execution.
 The decision and the rejected options are in link:../docs/adr/0009-x86-translation-through-c.md[ADR 0009].
+
+== Install a partial translation on SD
+
+The experimental link:tools/translate-mov.py[file-only producer] accepts flat DOS COM and MZ executables, including tested LZ91 and Microsoft EXEPACK variants. The default emits immediate-to-register MOV instructions. Use `--full-blocks` for reachable DOS basic blocks or `--dos-driver` for a raw or MZ device driver's strategy and interrupt entries. The original guest files stay on the DOS disk. Instructions outside the installed translation run in tiny386. Wolf3D and TopBench use the legacy generation path.
+
+[source,sh]
+----
+python3 x86bart/tools/translate-mov.py GAME.EXE bgame.bin \
+  --qgen "$QGEN" --bios "$QEMU_PC_BIOS" --flags "$P4_CFLAGS" \
+  --key-dir "$SIGN_DIR"
+edx storage upload bgame.bin /bgame.bin
+----
+
+For an executable embedded in another DOS file, run `x86bart/tests/workload-inventory.py --image DISK.img` and look for `embedded_mz_candidates`. Pass the original containing file to the producer with `--mz-member OFFSET`, using the reported byte offset. Each candidate gets its own SD module.
+
+Use the patched x86bart QEMU generator, ESP RISC-V GCC tools on PATH and a signing directory provisioned for the experimental loader. The flags file is the P4 build's `toolchain/cflags`. The output is a signed module for the SD root. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution. See the link:modules/p4/REGENERATED.md[device measurements and verified workloads].
+
+The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622` and a Win16 NE code segment with `--ne-segment N`. Both modes generate signed RV32 modules from guest files. The link:modules/p4/DOS-WIN16.md[DOS high memory and Windows protected-mode tests] cover resident file services and a Windows Calculator interaction on the P4.
+
+The link:modules/p4/OS-COVERAGE.md[installed-file coverage report] records which DOS and Windows paths ran on the P4, which were compared on the host and which still require interpretation.
+
+The producer also recognizes tested PKLITE and SLR Systems packed images. For a DOS MZ that runs with a short final page, `--dos-short-read` translates the bytes present through EOF. The default checks the full declared extent.
 
 == General Idea
 
@@ -155,7 +178,7 @@ Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_ST
 |===
 |Tool |Version |Use
 
-|QEMU |8.0.5, `qemu-8.0.5.tar.xz` |Apply `qgen/src/qemu-tcg.patch` and `qgen/src/qemu-frontend.patch` with `patch -p1`. Copy `aot.c.inc` into `tcg/`.
+|QEMU |8.0.5, `qemu-8.0.5.tar.xz` |Apply `qgen/src/qemu-tcg.patch` and `qgen/src/qemu-frontend.patch` with `patch -p1`. `qgen/build.sh` compiles the emitter from this checkout.
 |Meson in a Python virtual environment |Compatible with QEMU 8.0.5 |`qgen/conf.sh`
 |ESP-IDF |6.1, GCC |Board build
 |clang |Xcode |Mac check

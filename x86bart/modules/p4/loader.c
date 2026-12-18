@@ -22,8 +22,22 @@ static uint8_t *buffer;
 static uint8_t *arena;
 static unsigned span;
 static uint32_t physical;
+void *bart_arena_tail(size_t size);
+void *bart_arena_tail(size_t size) {
+  return arena && buffer && span <= (3u << 20) && size <= (3u << 20) - span
+             ? arena + span
+             : NULL;
+}
 static mbedtls_svc_key_id_t bart_key;
 extern int bart_bind(void *, size_t);
+extern int bart_bundle_bind(void *, size_t);
+extern int bart_full_bind(void *, size_t);
+extern int bart_le_bind(void *, size_t);
+void *bart_le_load(const char *,size_t *);
+void *bart_boot_load(const char *,size_t *);
+void *bart_kernel_load(const char *,size_t *);
+void *bart_bundle_load(const char *,size_t *);
+void *bart_full_load(const char *,size_t *);
 void *bart_load(const char *, size_t *);
 void bart_start(void);
 
@@ -144,7 +158,14 @@ static void *load_file(const char *path, unsigned kind, size_t *bytes) {
     goto reject;
   int64_t signed_end = esp_timer_get_time();
   reason = 4;
-  if (kind && bart_bind(buffer, h.length))
+  if (kind == 1 || kind == 5 || kind == 6) {
+    unsigned mode = buffer[254] | ((unsigned)buffer[255] << 8);
+    if ((mode == 5 || mode == 6 ? mode : 1) != kind)
+      goto reject;
+  }
+  if (kind && (kind==7 ? bart_bundle_bind(buffer,h.length) :
+               kind==4 ? bart_le_bind(buffer,h.length) :
+               kind==3 ? bart_full_bind(buffer,h.length) : bart_bind(buffer, h.length)))
     goto reject;
   fclose(f);
   memset(buffer + h.length, 0, span - h.length);
@@ -172,6 +193,11 @@ reject:
   printf("BART reject %s %d\n", path, reason);
   return NULL;
 }
+void *bart_bundle_load(const char *path,size_t *bytes) { return load_file(path,7,bytes); }
+void *bart_kernel_load(const char *path,size_t *bytes) { return load_file(path,6,bytes); }
+void *bart_boot_load(const char *path,size_t *bytes) { return load_file(path,5,bytes); }
+void *bart_le_load(const char *path,size_t *bytes) { return load_file(path,4,bytes); }
+void *bart_full_load(const char *path,size_t *bytes) { return load_file(path,3,bytes); }
 void *bart_load(const char *path, size_t *bytes) {
   return load_file(path, 1, bytes);
 }

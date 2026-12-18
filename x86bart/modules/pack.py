@@ -107,6 +107,8 @@ def pack(d, src, generation, archive, flags, reverse, profile, insert):
         v - 0x4A000000 for v in struct.unpack_from("<6I", blob, 36)
     ]
     segments = sorted(set(struct.unpack_from(f"<{nums[2]}H", blob, segs)))
+    if len(segments) > 51 and cfg.get("ENTRY_CS") in segments:
+        segments = [cfg["ENTRY_CS"]]
     lo, hi = struct.unpack_from("<II", blob, ranges + nums[-1] * 8)
     reloc = set()
     for off in range(rel, len(blob), 4):
@@ -141,6 +143,27 @@ def pack(d, src, generation, archive, flags, reverse, profile, insert):
         blob[image + pos : image + pos + 16],
         *segments,
     )
+    mode = cfg.get("MODE", 0)
+    if mode not in (0, 1, 2, 4, 5, 6):
+        raise ValueError("unknown module mode")
+    if mode == 5:
+        handoff = (src / "boot-handoff.bin").read_bytes()
+        if len(segments) != 1 or len(handoff) not in (64, 70, 102):
+            raise ValueError("invalid DOS bootstrap record")
+        blob[152:152+len(handoff)] = handoff
+    if mode == 2:
+        if len(segments) != 1 or nums[1] - nums[0] > 65536:
+            raise ValueError("NE module must describe one 16-bit code segment")
+        for i in range(3):
+            anchor = cfg[f"ANCHOR{i}"]
+            if anchor > nums[1] - nums[0] - 16:
+                raise ValueError("NE anchor outside image")
+            struct.pack_into("<H", blob, 196 + i * 2, anchor)
+            blob[202 + i * 16 : 218 + i * 16] = blob[
+                image + anchor : image + anchor + 16
+            ]
+        struct.pack_into("<H", blob, 250, nums[1] - nums[0] - 1)
+    struct.pack_into("<H", blob, 254, mode)
     struct.pack_into("<I", blob, 60, len(blob))
     (d / "module.bin").write_bytes(blob)
 

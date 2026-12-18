@@ -1,5 +1,5 @@
 #!/bin/bash
-set -u
+set -eu
 : "${QEMU:?QEMU tree with build/qgen}" "${WORK:?work directory}"
 T=$(cd "$(dirname "$0")/../tools/topbench" && pwd)
 cd "$WORK" || exit 1
@@ -15,6 +15,6 @@ P
 mkdir -p gen gen2 out
 for v in '' 2; do
   r=loop; [ "$v" = 2 ] && r=disk2
-  AOT_MEM=$WORK/run/$r/mem.bin AOT_LIST=$WORK/seeds$v.txt AOT_OUT=$WORK/gen$v perl -e 'alarm 100; exec @ARGV' "$QEMU/build/qgen" -accel tcg -M isapc -cpu 486 -L "$QEMU/pc-bios" -display none -S -nodefaults 2>"gen$v.log" || echo FAIL
+  AOT_MEM=$WORK/run/$r/mem.bin AOT_LIST=$WORK/seeds$v.txt AOT_OUT=$WORK/gen$v perl -e 'alarm 100; exec @ARGV or exit 127' "$QEMU/build/qgen" -accel tcg -M isapc -cpu 486 -L "$QEMU/pc-bios" -display none -S -nodefaults 2>"gen$v.log"
 done
 python3 "$T/merge.py"

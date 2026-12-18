@@ -29,7 +29,18 @@ def build(options):
     for prefix in ("0034", "0036"):
         patch_copy(tiny, next((here.parent / "firmware-patches").glob(prefix + "*")))
     patch_copy(tiny, here / "probes.diff")
+    patch_copy(tiny, here / "full.diff")
+    patch_copy(tiny, here / "le.diff")
+    patch_copy(tiny, here / "boot-fast.diff")
+    if options.mac and not options.le_reference:
+        patch_copy(tiny, here / "le-full.diff")
+    if options.le_reference:
+        if not options.mac:
+            raise ValueError("LE reference capture requires --mac")
+        patch_copy(tiny, here.parent / "tests/le-observe.diff")
     patch_copy(runtime, here / "runtime.diff")
+    patch_copy(runtime, here / "hma-blocks.diff")
+    patch_copy(runtime, here / "boot-run.diff")
     sources = ["pc.c", "i8257.c", "vga.c", "fast/fast.c", "aot_rt.c"]
     if options.historical:
         for prefix in ("0027", "0028", "0029"):
@@ -66,9 +77,31 @@ def build(options):
             "-c",
             str((runtime if source == "aot_rt.c" else tiny) / source),
         ]
+        if options.le_memory_check and source == "fast/fast.c":
+            flags[-1] = str(here.parent / "tests/le-load-memory.c")
+            flags.append("-I" + str(tiny))
         flags.extend(["-std=gnu17", "-w", "-UI386_TIMING"] if options.mac else ["-g0"])
-        if options.verify and options.mac:
+        if options.mac:
+            flags.append(f'-DBART_LE_VERIFIER="{here / "p4/le_verify.py"}"')
+        if options.le_reference:
+            start, size = options.le_reference
+            if not (
+                0 <= start < 1 << 32 and 0 < size <= min(0xA0000, (1 << 32) - start)
+            ):
+                raise ValueError("Invalid observed object range")
+            flags.extend(
+                [
+                    f"-DBART_LE_REFERENCE_BASE={start}u",
+                    f"-DBART_LE_REFERENCE_SIZE={size}u",
+                    "-I" + str(here.parent / "tests"),
+                ]
+            )
+        if (options.verify or options.verify_exact) and options.mac:
             flags.append("-DAOT_VERIFY")
+        if options.verify_exact:
+            flags.append("-DAOT_VERIFY_EXACT")
+        if options.verify_dos_primary:
+            flags.extend(["-DBART_PRIMARY_RV32", "-I" + str(here.parent / "tests")])
         if options.linked:
             flags.append("-DBART_LINKED")
         subprocess.run(flags, cwd=base, check=True)
@@ -106,6 +139,8 @@ def build(options):
         cc = shlex.split(row["command"])
         link[i] = str(out / Path(item).name)
         cc[cc.index("-o") + 1] = link[i]
+        if options.le_memory_check and Path(row["file"]).name == "main.c":
+            cc.append("-Dmain=esp386dx_application_main")
         subprocess.run(cc, cwd=base, check=True)
     if options.linked:
         link.extend(p for p in inputs.resolve().glob("aot_*.o") if p.name != "aot_rt.o")
@@ -121,6 +156,24 @@ if __name__ == "__main__":
     parser.add_argument(
         "--linked", type=Path, nargs=2, metavar=("GENERATED", "OBJECTS")
     )
+    parser.add_argument(
+        "--le-reference", nargs=2, type=lambda s: int(s, 0), metavar=("BASE", "SIZE")
+    )
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument(
+        "--verify-dos-primary", action="store_true",
+        help="execute signed DOS primary MOV modules compiled for RV32I and compare every step to x86",
+    )
+    parser.add_argument("--verify-exact", action="store_true", help="compare every DOS block, including exact flags, instruction count and all guest RAM")
     parser.add_argument("--ninja", default="ninja")
-    build(parser.parse_args())
+    parser.add_argument("--le-memory-check", action="store_true")
+    options = parser.parse_args()
+    if options.le_memory_check and (not options.mac or options.linked):
+        parser.error("--le-memory-check requires --mac with loadable modules")
+    if options.verify_dos_primary:
+        if not options.mac or options.linked:
+            parser.error("--verify-dos-primary requires --mac with loadable modules")
+        options.verify_exact = True
+    if options.verify_exact and not options.mac:
+        parser.error("--verify-exact requires --mac")
+    build(options)

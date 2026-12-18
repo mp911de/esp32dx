@@ -579,6 +579,7 @@ static int aot_exec_(CPUI386 *cpu, int stepcount)
 				if (unlikely(s->steps <= 0) && ret != AOT_INTERP) break;
 				if (ret == AOT_CHAIN) {
 					f = s->next >> 16; l = s->next & 0xffff;
+					if (unlikely(f >= AOT_FUNCS || aot_segs[f] != (u16)(s->sel[1] - s->rs))) break;
 					if (likely(aot_seen[f] == aot_epoch)) continue;
 					if (!aot_same(cpu->phys_mem, s->rs, f)) { STAT(5); WHY(cpu->phys_mem, s->rs, f); prof_note(0x2000000 + f); break; }
 					aot_seen[f] = aot_epoch;

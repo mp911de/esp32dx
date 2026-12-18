@@ -28,6 +28,7 @@ extern const u16 aot_segs[];
 extern const u32 aot_reloc[];
 extern const u8 aot_image[];
 enum { AOT_LEAVE, AOT_CHAIN, AOT_INTERP, AOT_STOP, AOT_FAULT };
+#define AOT_KERNEL_INT 0x494e5400u
 u32 aot_ldw8(AotState *, u32), aot_ldw16(AotState *, u32), aot_ldw32(AotState *, u32);
 #ifndef likely
 #define likely(x) __builtin_expect(!!(x), 1)
@@ -49,9 +50,9 @@ typedef u16 __attribute__((may_alias)) aot_u16; typedef u32 __attribute__((may_a
 #define LDW32(a) aot_ldw32(s, a)
 #define LD16(a) aot_ld16(s, a)
 #define LD32(a) aot_ld32(s, a)
-#define ST8(a, v) aot_st8(s, a, v)
-#define ST16(a, v) aot_st16(s, a, v)
-#define ST32(a, v) aot_st32(s, a, v)
+#define ST8(a, v) do { u32 a_ = (a); AOT_SMC(a_, 1); aot_st8(s, a_, v); } while (0)
+#define ST16(a, v) do { u32 a_ = (a); AOT_SMC(a_, 2); aot_st16(s, a_, v); } while (0)
+#define ST32(a, v) do { u32 a_ = (a); AOT_SMC(a_, 4); aot_st32(s, a_, v); } while (0)
 #else
 #define AOT_SLOW(f, ...) ({ u32 r_ = f(__VA_ARGS__); if (unlikely(s->fault)) goto fault; r_; })
 #define AOT_SLOWV(f, ...) do { f(__VA_ARGS__); if (unlikely(s->fault)) goto fault; } while (0)
@@ -113,10 +114,14 @@ extern unsigned long long aot_ni;
 #define AOT_NI(n) ((void)0)
 #endif
 #define COUNT(n) (steps -= (n), AOT_NI(n))
+static inline bool aot_store_overlaps(u32 addr, u32 bytes, u32 lo, u32 size)
+{
+	return size && (addr < lo ? lo - addr < bytes : addr - lo < size);
+}
 #ifdef AOT_NO_SMCCHECK
 #define AOT_SMC(a, n) ((void)0)
 #else
-#define AOT_SMC(a, n) do { if (unlikely((a) - s->code_lo < s->code_n) && aot_code_store(s, a, n)) goto smc; } while (0)
+#define AOT_SMC(a, n) do { if (unlikely(aot_store_overlaps(a, n, s->code_lo, s->code_n)) && aot_code_store(s, a, n)) goto smc; } while (0)
 #endif
 #define FIP(ip, cc) (fip_ = (ip), fcc_ = (cc))
 #define FAULT_AT(ip) do { fip_ = (ip); fcc_ = 0; goto fault; } while (0)
@@ -198,9 +203,10 @@ u32 aot_lods(AotState *, u32 sb, u32 si, u32 n, u32 sz);
 u32 aot_stos(AotState *, u32 eb, u32 di, u32 n, u32 sz, u32 v);
 u32 aot_scan(AotState *, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 sz, int eq, int cmps, u32 *a, u32 *b);
 #define SET16(r, v) (r = R16 ? (u32)(u16)(v) : (r & ~0xffffu) | ((v) & 0xffff))
-#define REP_A4(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && aot_code_range(s, es_base + lo16(edi), n * (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_movs(s, seg, lo16(esi), es_base, lo16(edi), n, z); \
+#define AOT_REP_STORE(s, base, di, n, size) aot_code_range(s, (base) + (di), (n) * (size))
+#define REP_A4(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_movs(s, seg, lo16(esi), es_base, lo16(edi), n, z); \
 	SET16(esi, esi + s->df * k * (z)); SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
-#define REP_AA(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && aot_code_range(s, es_base + lo16(edi), n * (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_stos(s, es_base, lo16(edi), n, z, eax); \
+#define REP_AA(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_stos(s, es_base, lo16(edi), n, z, eax); \
 	SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
 #define REP_AC(z, seg, e, ip) do { u32 n = lo16(ecx); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 v = aot_lods(s, seg, lo16(esi), n, z), k = s->fault ? s->done : n; \
 	if (k) eax = (z) == 1 ? (eax & ~0xffu) | (v & 0xff) : (z) == 2 ? (eax & ~0xffffu) | (v & 0xffff) : v; \

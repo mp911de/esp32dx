@@ -460,6 +460,27 @@ def emit0f(i, b, w):
     raise Unsupported(f"opcode 0f{b:02x}")
 
 
+def short_witnesses(obj):
+    data = obj.data[:PAGE]
+    holes = {f.offset + k for f in obj.fixups for k in range(4)}
+    at = data.find(b"\xcd\x20")
+    while at >= 0:
+        holes.update(range(at, at + 6))
+        at = data.find(b"\xcd\x20", at + 2)
+    runs, start = [], None
+    for k in range(len(data) + 1):
+        if k < len(data) and k not in holes and (start is None or k - start < 16):
+            start = k if start is None else start
+            continue
+        if start is not None:
+            runs.append((start, k - start))
+        start = k if k < len(data) and k not in holes else None
+    runs = sorted(sorted(runs, key=lambda r: (-len(set(data[r[0] : r[0] + r[1]])), r[0]))[:3])
+    if sum(n for _, n in runs) < 4:
+        raise ValueError("no fixed bytes to identify")
+    return (runs * 3)[:3] if len(runs) < 3 else runs
+
+
 def entries(image, ordinal, data, header):
     obj = image.objects[ordinal - 1]
     roots = {f.addend for o in image.objects for f in o.fixups if f.target == ordinal and 0 <= f.addend < len(obj.data)}
@@ -541,7 +562,12 @@ def produce(data, member, ordinal, generation, prefix, host_library=None, native
     obj = image.objects[ordinal - 1]
     if not obj.code32:
         raise ValueError("expected executable 32-bit object")
-    anchors, pages = witnesses(obj)
+    try:
+        anchors, pages = witnesses(obj)
+        runs = [(pos, 16) for pos in anchors]
+    except ValueError:
+        pages = [0xFFFF] * ((len(obj.data) + PAGE - 1) // PAGE)
+        runs = short_witnesses(obj)
     discover.ordinal = ordinal
     seen, failed, reached = discover(obj, entries(image, ordinal, data, None))
     if not seen:
@@ -575,8 +601,9 @@ def produce(data, member, ordinal, generation, prefix, host_library=None, native
     struct.pack_into("<16I", result, 0, 0x54524142, ABI, generation, 0, len(obj.data), 1, symbols["le_native"],
                      len(pages), SLOT + table, 0, 0, 0, 0, 0, SLOT + guest, length)
     struct.pack_into("<H", result, 132, 1)
-    for i, pos in enumerate(anchors):
-        struct.pack_into("<H16s", result, 152 + 18 * i, pos, obj.data[pos : pos + 16])
+    for i, (pos, n) in enumerate(runs):
+        struct.pack_into("<H16s", result, 152 + 18 * i, pos, obj.data[pos : pos + n])
+        result[206 + i] = n
     struct.pack_into("<H", result, 254, 8)
     result[256 : 256 + len(code)] = code
     struct.pack_into(f"<{len(pages)}H", result, table, *pages)

@@ -63,7 +63,7 @@ Owner decisions from this session. They are settled.
 | Language | C for all three. No new Python in the pipeline. Shell only to call the build. |
 | QGen | x86 to IR, and IR to C. A library and a small CLI. QEMU's front end stays essential and unmodified. |
 | LISA | Analysis and optimization passes on the IR, in tiers. Fusion tiers stay. A library and a small CLI. |
-| FRINC | x86 binary in, LISA applied, compiled and signed module out. Not `translate-mov.py`. |
+| FRINC | x86 binary in, LISA applied, compiled Bartfile out. Not `translate-mov.py`. |
 | IR | A stored text file. It carries no QEMU types. |
 | Order | Foundation, cleanup and commit first. Instruction counting later. |
 
@@ -100,11 +100,11 @@ Each step ends in a state that can be committed. Git is blocked for agents in th
 | Step | Work | Check |
 |---|---|---|
 | 1. Sort | Classify every file above as keep, port to C, or delete, with its callers and the Gate that uses it. The owner clears the list. | The list names a caller or "none" for every file. |
-| 2. Delete | Remove files cleared as dead, the `.orig` files and caches. Fold the TopBench duplicates of `seeds.py` and `merge.py` into one path. | All existing x86bart checks and host lint pass unchanged. |
+| 2. Delete | Remove files cleared as dead, the `.orig` files and caches. | All existing x86bart checks and host lint pass unchanged. |
 | 3. Baseline | Record today's output for all 2,130 inputs and all producers: C, site counts, module sizes. Outputs stay in `firmware/build`, compared by fresh runs, not stored hashes. | Two fresh runs agree. |
 | 4. QGen | Split the adapter from the emitter. Store the IR. Replace both QEMU patches with glue. Blocks over 4,096 bytes are reported. | C identical to the baseline. Clean QEMU 8.0.5 build. |
 | 5. LISA | Library with IR reader, writer and validator, a tier table, and tier 0 that changes nothing. CLI `lisa IN OUT --tier N`. | Tier 0 output equals its input. A corrupted IR is rejected. |
-| 6. FRINC | C program that drives QGen, LISA, GCC, packing and signing. Port image readers and unpackers first, then discovery, relocation, and the module producers. One producer at a time, and its Python file is deleted in the same step. | Module equal to the Python producer's module for every input of that producer. Same site count. |
+| 6. FRINC | C program that drives QGen, LISA and GCC and writes the Bartfile. Port image readers and unpackers first, then discovery, relocation, and the module producers. Fold the TopBench variants of `seeds.py` and `merge.py` into one path. One producer at a time, and its Python file is deleted in the same step. | Module equal to the Python producer's module for every input of that producer. Same site count. |
 | 7. Gates | Point the Gates and `qgen/*.sh` at the three programs. Remove the shell wrappers that scrape Ninja commands. | Gates pass. Host lint passes. |
 | 8. Documents | Update PLAN.md line 104, ADR 0009 and README.adoc to the new structure. | Review. |
 | Later | Instruction counting on the Mac, then tier 1 and up. | See pass acceptance. |
@@ -119,10 +119,26 @@ Relocation moves in step 6 from a text diff of two C trees to an IR annotation. 
 - A change outside `lisa` is allowed only as a versioned IR addition.
 - Speed stated only from paired P4 runs. Otherwise marked unmeasured.
 
+## Bartfile
+
+Owner decisions. The prototype in `firmware/build/bart-suite/bartfile` predates some of them and still uses SHA-256, a hash per Bank and a signature.
+
+| Decision | Detail |
+|---|---|
+| One file | One Bartfile per Guest program, `win.exe.bart` for `win.exe`, however large. |
+| Banks | The parts of a Bartfile. Their boundaries are decided later. |
+| Sizes | Every size is one unsigned 32-bit integer. Limits are tuning parameters, not format. |
+| Program identity | A CRC of the original program in the header. No cryptographic hash. |
+| Integrity | One CRC in the header over everything after the header. A Bartfile is valid as a whole or not at all. No checksum per Bank, no partial exchange, no incremental translation. |
+| Place on SD | `bart/cache` mirrors the Guest directory of the program: `bart/cache/win/win.exe.bart` for `C:\WIN\WIN.EXE`. The same place whichever Disk image is active. A program with the same path and another CRC is interpreted. Revisit when this runs into a limit. |
+| No signature | No keys, no signing, no cryptography. The Device checks two things: the firmware version the Bartfile was built for, and the CRC of the Guest program. Revisit when this runs into a limit. |
+| Entry map in memory | Kept resident while in use, as small as possible, and dropped least recently used first. |
+
+The 3 MiB slot is a firmware choice from the loader experiment, with no recorded reason. The number is written out in about 20 places, among them `modules/p4/loader.c:27` and `modules/catalog.h:23`. It is information for tuning, not a format limit.
+
 ## Open
 
 - Which assembly files count as cruft. x86bart holds only three, all test inputs: `tests/far-jump.asm`, `tests/dos-exec.asm`, `tests/pf/pftest.asm`.
-- Whether signing moves to C in FRINC or stays a separate tool. `modules/p4/sign.py` holds it today.
 - Where translated time goes on the P4. Deferred by decision until the foundation is committed.
 
 ## Contradictions with current documents

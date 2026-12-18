@@ -1,6 +1,6 @@
 # Load one translated program from SD at a time
 
-Feasibility review and experiment proposal. No clearance yet. No prototype, build, flash, or device measurement.
+The [lab implementation](modules/README.md) runs independent TopBench and Wolf3D payloads from SD on ESP32-P4 rev 1.3. The [device report](modules/p4/RESULTS.md) records the measurements and limits. The earlier investigation and proposed gates follow for comparison.
 
 Mark wants to change translated software without changing firmware or DOS media. That requires independent installation. It does not require simultaneous residency, a DOS loader hook, or an on-device linker. Drop all three from the first experiment. Keep the interpreter available throughout.
 

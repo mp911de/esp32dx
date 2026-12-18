@@ -98,7 +98,8 @@ def load(data, pos, end, header_end=None):
     if page_size != 4096 or last_size > page_size:
         raise ValueError("unsupported LE page size")
     objects = span(h, dword(h, 0x40), count * 24, len(h))
-    pmap = span(h, dword(h, 0x48), pages * 4, len(h))
+    logical = max((o[3] + o[4] - 1 for o in struct.iter_unpack("<6I", objects)), default=0)
+    pmap = span(h, dword(h, 0x48), logical * 4, len(h))
     physical = dword(h, 0x80)
     if physical < pos:
         raise ValueError("LE data page offset precedes member")
@@ -112,8 +113,8 @@ def load(data, pos, end, header_end=None):
         if (
             not n
             or page < 1
-            or page + n - 1 > pages
-            or not (n - 1) * page_size < size <= n * page_size
+            or page + n - 1 > logical
+            or not (n - 1) * page_size < size <= 0xA0000
         ):
             raise ValueError("unsupported LE object span")
         logical_pages = range(page - 1, page - 1 + n)
@@ -125,19 +126,27 @@ def load(data, pos, end, header_end=None):
         for j in range(n):
             i = page - 1 + j
             number = int.from_bytes(pmap[4 * i : 4 * i + 3], "big")
-            if pmap[4 * i + 3] != 0 or not 1 <= number <= pages:
+            kind = pmap[4 * i + 3]
+            if kind == 3:
+                number, length, stored = 0, page_size, bytes(page_size)
+            elif kind or not 1 <= number <= pages:
                 raise ValueError("unsupported LE page encoding")
-            length = (last_size or page_size) if number == pages else page_size
-            stored = span(data, physical + (number - 1) * page_size, length, end)
+            else:
+                length = (last_size or page_size) if number == pages else page_size
+                stored = span(data, physical + (number - 1) * page_size, length, end)
             needed = min(size - len(image), page_size)
             image.extend(stored[:needed])
             image.extend(bytes(needed - min(needed, length)))
+            if not number:
+                continue
+            i -= sum(pmap[4 * k + 3] == 3 for k in range(i))
             a, b = struct.unpack_from("<II", fp, i * 4)
             for rec in page_fixups(span(fix, a, b - a, len(fix)), j * page_size, count):
                 if rec.offset < 0 or rec.offset + 4 > size:
                     raise ValueError("LE fixup outside object")
                 if sites.setdefault(rec.offset, rec) != rec:
                     raise ValueError("conflicting LE page-boundary fixups")
+        image.extend(bytes(size - len(image)))
         offsets = sorted(sites)
         if any(b - a < 4 for a, b in itertools.pairwise(offsets)):
             raise ValueError("overlapping LE fixups")
