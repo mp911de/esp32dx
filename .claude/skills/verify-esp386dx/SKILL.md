@@ -94,6 +94,7 @@ Every front end option takes exactly one value. A step is one trigger followed b
 | `--boot disk` | Boot from the hard disk although a floppy is in the drive. |
 | `--keyboard de` | Make `--type` send the keys of the German layout. Both Guests of the owner use it. |
 | `--wav FILE` | Record the Guest's sound. |
+| `--sound none`, `adlib`, `sbpro`, `sb16` | The sound card of the Guest. The default is `sb16`. For `sbpro` set `BLASTER=A220 I5 D1 T4` in the Guest. |
 | `--key-after TEXT --scan-codes 49,28` | One extra trigger outside the step order. The FreeDOS recipes use it to answer a prompt. |
 
 Key codes in use: 1 Esc, 15 Tab, 28 Enter, 29 Ctrl, 42 Shift, 56 Alt, 57 Space, 59 to 68 F1 to F10, 103 Up, 105 Left, 106 Right, 108 Down. Letters follow the US rows: 16 is q, 30 is a, 44 is z.
@@ -167,8 +168,8 @@ A Gate with a HOST tests the image that is on the Device. To test a change, flas
 
 1. Ask the owner for each flash. One yes covers one flash and the restore after it.
 2. Ask the other sessions whether one uses the board, and wait for its answer. Get the path of the image that is on it.
-3. Compare two files with the flash: `firmware/tools/idf-run.sh esptool verify-flash 0x8000 BUILD/partition_table/partition-table.bin 0x10000 OLD_IMAGE`. `BUILD` is the build folder of the test image. This restarts the Device. Stop when one differs: without the same partition table the test image may not start, and without the old image you cannot put it back.
-4. Write only the application, `esptool write-flash 0x10000 FILE`. This keeps the settings on the Device. Wait until `GET status` answers.
+3. Compare two files with the flash: `firmware/tools/idf-run.sh esptool verify-flash 0x8000 BUILD/partition_table/partition-table.bin 0x90000 OLD_IMAGE`. `BUILD` is the build folder of the test image. This restarts the Device. Stop when one differs: without the same partition table the test image may not start, and without the old image you cannot put it back.
+4. Write only the application, `esptool write-flash 0x90000 FILE`. This keeps the settings on the Device. Wait until `GET status` answers.
 5. Run the check.
 6. Write the old image back, verify it, and check that `GET status` shows the disk, the drive and the Clock as before. Tell the other sessions.
 

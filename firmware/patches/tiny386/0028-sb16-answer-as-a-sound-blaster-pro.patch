@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 18 Dec 2026 12:00:00 +0100
+Subject: [PATCH] sb16: answer as a Sound Blaster Pro
+
+SOUND_SBPRO gives the Guest a DSP 3.02. sb16_new takes the DSP version,
+and each entry of the command table names the first and the last major
+version that has the command. Zero sets no limit.
+
+A DSP without a command ignores it and sends no reply. It still takes the
+skipped parameters, two bytes for 41h and 42h. Any other byte that follows
+is a new command. DSP 3.xx also has the input modes A0h and A8h.
+
+No command of DSP 3.02 raises the 16-bit interrupt, so 22Fh has nothing
+to acknowledge.
+
+Gate: check-sound.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -963,7 +963,7 @@
+ 				0x00, 0x80, 0x480, 0);
+ 	pc->isa_hdma = i8257_new(pc->phys_mem, pc->phys_mem_size,
+ 				 0xc0, 0x88, 0x488, 1);
+-	pc->sb16 = sb16_new(0x220, 5,
++	pc->sb16 = sb16_new(0x220, 5, pc->sound == SOUND_SBPRO ? 0x0302 : 0x0405,
+ 			    pc->isa_dma, pc->isa_hdma,
+ 			    pc->pic, set_irq, clock);
+ 	pc->pcspk = pcspk_init(pc->pit);
+diff --git a/pc.h b/pc.h
+--- a/pc.h
++++ b/pc.h
+@@ -43,7 +43,7 @@
+ #endif
+ #endif
+ 
+-typedef enum { SOUND_SB16, SOUND_ADLIB, SOUND_NONE } SoundCard;
++typedef enum { SOUND_SB16, SOUND_SBPRO, SOUND_ADLIB, SOUND_NONE } SoundCard;
+ 
+ typedef struct {
+ 	CPU *cpu;
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -596,16 +596,19 @@
+     uint8_t has_reply;
+     uint8_t reply;
+     void (*handler)(SB16State *);
++    uint8_t first;
++    uint8_t last;
++    uint8_t skip;
+ } DspCommand;
+ 
+ static const DspCommand commands[256] = {
+     [0x03] = { 0, 0, 0, 0, NULL },
+-    [0x04] = { 1, 0, 0, 0, asp_mode },
+-    [0x05] = { 2, 0, 0, 0, NULL },
+-    [0x08] = { 1, 0, 0, 0, probe_asp },
++    [0x04] = { 1, 0, 0, 0, asp_mode, 4 },
++    [0x05] = { 2, 0, 0, 0, NULL, 4 },
++    [0x08] = { 1, 0, 0, 0, probe_asp, 4 },
+     [0x09] = { 0, 0, 0, 0, NULL },
+-    [0x0e] = { 2, 0, 0, 0, asp_write },
+-    [0x0f] = { 1, 0, 0, 0, asp_read },
++    [0x0e] = { 2, 0, 0, 0, asp_write, 4 },
++    [0x0f] = { 1, 0, 0, 0, asp_read, 4 },
+     [0x10] = { 1, 1, 0, 0, direct_dac },
+     [0x14] = { 2, 1, 0, 0, play_single },
+     [0x16] = { 2, 0, 0, 0, NULL },
+@@ -623,8 +626,8 @@
+     [0x37] = { 0, 0, 0, 0, NULL },
+     [0x38] = { 1, 0, 0, 0, NULL },
+     [0x40] = { 1, 1, 0, 0, time_constant },
+-    [0x41] = { 2, 1, 0, 0, sample_rate },
+-    [0x42] = { 2, 1, 0, 0, sample_rate },
++    [0x41] = { 2, 1, 0, 0, sample_rate, 4, 0, 2 },
++    [0x42] = { 2, 1, 0, 0, sample_rate, 4, 0, 2 },
+     [0x45] = { 0, 0, 0, 0, NULL },
+     [0x47] = { 0, 0, 0, 0, NULL },
+     [0x48] = { 2, 1, 0, 0, block_length },
+@@ -639,82 +642,88 @@
+     [0x91] = { 0, 1, 0, 0, play_fast },
+     [0x98] = { 0, 0, 0, 0, NULL },
+     [0x99] = { 0, 0, 0, 0, NULL },
+-    [0xb0] = { 3, 1, 0, 0, play_pcm },
+-    [0xb1] = { 3, 0, 0, 0, NULL },
+-    [0xb2] = { 3, 1, 0, 0, play_pcm },
+-    [0xb3] = { 3, 0, 0, 0, NULL },
+-    [0xb4] = { 3, 1, 0, 0, play_pcm },
+-    [0xb5] = { 3, 0, 0, 0, NULL },
+-    [0xb6] = { 3, 1, 0, 0, play_pcm },
+-    [0xb7] = { 3, 0, 0, 0, NULL },
+-    [0xb8] = { 3, 0, 0, 0, NULL },
+-    [0xb9] = { 3, 0, 0, 0, NULL },
+-    [0xba] = { 3, 0, 0, 0, NULL },
+-    [0xbb] = { 3, 0, 0, 0, NULL },
+-    [0xbc] = { 3, 0, 0, 0, NULL },
+-    [0xbd] = { 3, 0, 0, 0, NULL },
+-    [0xbe] = { 3, 0, 0, 0, NULL },
+-    [0xbf] = { 3, 0, 0, 0, NULL },
+-    [0xc0] = { 3, 1, 0, 0, play_pcm },
+-    [0xc1] = { 3, 0, 0, 0, NULL },
+-    [0xc2] = { 3, 1, 0, 0, play_pcm },
+-    [0xc3] = { 3, 0, 0, 0, NULL },
+-    [0xc4] = { 3, 1, 0, 0, play_pcm },
+-    [0xc5] = { 3, 0, 0, 0, NULL },
+-    [0xc6] = { 3, 1, 0, 0, play_pcm },
+-    [0xc7] = { 3, 0, 0, 0, NULL },
+-    [0xc8] = { 3, 0, 0, 0, NULL },
+-    [0xc9] = { 3, 0, 0, 0, NULL },
+-    [0xca] = { 3, 0, 0, 0, NULL },
+-    [0xcb] = { 3, 0, 0, 0, NULL },
+-    [0xcc] = { 3, 0, 0, 0, NULL },
+-    [0xcd] = { 3, 0, 0, 0, NULL },
+-    [0xce] = { 3, 0, 0, 0, NULL },
+-    [0xcf] = { 3, 0, 0, 0, NULL },
++    [0xa0] = { 0, 1, 0, 0, NULL, 3, 3 },
++    [0xa8] = { 0, 1, 0, 0, NULL, 3, 3 },
++    [0xb0] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xb1] = { 3, 0, 0, 0, NULL, 4 },
++    [0xb2] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xb3] = { 3, 0, 0, 0, NULL, 4 },
++    [0xb4] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xb5] = { 3, 0, 0, 0, NULL, 4 },
++    [0xb6] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xb7] = { 3, 0, 0, 0, NULL, 4 },
++    [0xb8] = { 3, 0, 0, 0, NULL, 4 },
++    [0xb9] = { 3, 0, 0, 0, NULL, 4 },
++    [0xba] = { 3, 0, 0, 0, NULL, 4 },
++    [0xbb] = { 3, 0, 0, 0, NULL, 4 },
++    [0xbc] = { 3, 0, 0, 0, NULL, 4 },
++    [0xbd] = { 3, 0, 0, 0, NULL, 4 },
++    [0xbe] = { 3, 0, 0, 0, NULL, 4 },
++    [0xbf] = { 3, 0, 0, 0, NULL, 4 },
++    [0xc0] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xc1] = { 3, 0, 0, 0, NULL, 4 },
++    [0xc2] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xc3] = { 3, 0, 0, 0, NULL, 4 },
++    [0xc4] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xc5] = { 3, 0, 0, 0, NULL, 4 },
++    [0xc6] = { 3, 1, 0, 0, play_pcm, 4 },
++    [0xc7] = { 3, 0, 0, 0, NULL, 4 },
++    [0xc8] = { 3, 0, 0, 0, NULL, 4 },
++    [0xc9] = { 3, 0, 0, 0, NULL, 4 },
++    [0xca] = { 3, 0, 0, 0, NULL, 4 },
++    [0xcb] = { 3, 0, 0, 0, NULL, 4 },
++    [0xcc] = { 3, 0, 0, 0, NULL, 4 },
++    [0xcd] = { 3, 0, 0, 0, NULL, 4 },
++    [0xce] = { 3, 0, 0, 0, NULL, 4 },
++    [0xcf] = { 3, 0, 0, 0, NULL, 4 },
+     [0xd0] = { 0, 1, 0, 0, halt_dma },
+     [0xd1] = { 0, 1, 0, 0, set_speaker },
+     [0xd3] = { 0, 1, 0, 0, set_speaker },
+     [0xd4] = { 0, 1, 0, 0, continue_dma8 },
+-    [0xd5] = { 0, 1, 0, 0, halt_dma },
+-    [0xd6] = { 0, 1, 0, 0, resume_dma16 },
++    [0xd5] = { 0, 1, 0, 0, halt_dma, 4 },
++    [0xd6] = { 0, 1, 0, 0, resume_dma16, 4 },
+     [0xd8] = { 0, 1, 0, 0, get_speaker },
+-    [0xd9] = { 0, 1, 0, 0, exit_auto },
++    [0xd9] = { 0, 1, 0, 0, exit_auto, 4 },
+     [0xda] = { 0, 1, 0, 0, exit_auto },
+     [0xe0] = { 1, 1, 0, 0, identify },
+     [0xe1] = { 0, 1, 0, 0, version },
+     [0xe2] = { 1, 1, 0, 0, dma_identify },
+-    [0xe3] = { 0, 1, 0, 0, copyright_string },
++    [0xe3] = { 0, 1, 0, 0, copyright_string, 4 },
+     [0xe4] = { 1, 1, 0, 0, set_test },
+     [0xe7] = { 0, 0, 0, 0, NULL },
+     [0xe8] = { 0, 1, 0, 0, get_test },
+     [0xf2] = { 0, 1, 0, 0, interrupt8 },
+-    [0xf3] = { 0, 1, 0, 0, interrupt16 },
++    [0xf3] = { 0, 1, 0, 0, interrupt16, 4 },
+     [0xf8] = { 0, 0, 0, 0, NULL },
+-    [0xf9] = { 1, 0, 0, 0, read_internal },
+-    [0xfa] = { 2, 0, 0, 0, NULL },
++    [0xf9] = { 1, 0, 0, 0, read_internal, 4 },
++    [0xfa] = { 2, 0, 0, 0, NULL, 4 },
+     [0xfc] = { 0, 0, 0, 0, NULL },
+ };
+ 
+ static void dsp_write_byte(SB16State *s, uint8_t value)
+ {
++    const DspCommand *command = &commands[s->cmd < 0 ? value : s->cmd];
++    unsigned major = s->ver >> 8;
++    int present = major >= command->first && (!command->last || major <= command->last);
++    int args = present ? command->args : command->skip;
++
+     if (s->cmd < 0) {
+         s->cmd = value;
+         s->in_index = 0;
+         s->dsp_active = 1;
+-        SOUND_EVENT("dsp", s->port + 0x0c, value, commands[value].args,
+-                    !commands[value].supported);
++        SOUND_EVENT("dsp", s->port + 0x0c, value, args,
++                    !present || !command->supported);
+     } else {
+         SOUND_EVENT("dsp-arg", s->port + 0x0c, value, s->cmd, 0);
+         s->args[s->in_index++] = value;
+     }
+ 
+-    const DspCommand *command = &commands[s->cmd];
+-    if (s->in_index < command->args)
++    if (s->in_index < args)
+         return;
+ 
+-    if (command->handler)
++    if (present && command->handler)
+         command->handler(s);
+-    if (command->has_reply)
++    if (present && command->has_reply)
+         dsp_out_data(s, command->reply);
+     s->cmd = -1;
+ }
+@@ -1102,6 +1111,7 @@
+ SB16State *sb16_new(
+     int port, // 0x220
+     int irq, // 5
++    uint32_t ver,
+     void *isa_dma,
+     void *isa_hdma,
+     void *pic,
+@@ -1112,7 +1122,7 @@
+     s->voice = s;
+ 
+     s->sample_rate = 11025;
+-    s->ver = 0x0405;
++    s->ver = ver;
+     s->port = port;
+     s->irq = irq;
+     s->dma = 1;
+diff --git a/sb16.h b/sb16.h
+--- a/sb16.h
++++ b/sb16.h
+@@ -19,6 +19,7 @@
+ SB16State *sb16_new(
+     int port, // 0x220
+     int irq, // 5
++    uint32_t ver,
+     void *isa_hdma,
+     void *isa_dma,
+     void *pic,

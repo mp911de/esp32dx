@@ -7,4 +7,25 @@ config ESP386_SPEED_SELECTION
 		Without it the Guest runs at full speed only, the CPU core charges no
 		386 clocks and Guest time follows the wall clock.
 
+choice ESP386_SOUND_CARD
+	prompt "Sound card of the Guest"
+	default ESP386_SOUND_SBPRO
+	help
+		The Guest finds this card only. Set BLASTER and the sound setup of each
+		program in the Disk image to match.
+
+config ESP386_SOUND_NONE
+	bool "None, PC speaker only"
+
+config ESP386_SOUND_ADLIB
+	bool "AdLib"
+
+config ESP386_SOUND_SBPRO
+	bool "Sound Blaster Pro"
+
+config ESP386_SOUND_SB16
+	bool "Sound Blaster 16"
+
+endchoice
+
 endmenu

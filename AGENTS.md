@@ -26,7 +26,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | Upstream code changes only through a patch file in `firmware/patches`, numbered per component, in mail format, with one `Gate:` trailer. | Host check lint.patches |
 | One function applies patches in order, exactly, with no fuzz and no offset. A later patch may build on an earlier one. | Host check lint.patches, and the configure fails |
 | Each patch names the Gate that verifies what the patch gives. | Host check lint.patches |
-| A check verifies value that is there, not its absence. No build leaves a patch out to watch a Gate fail. | Nothing to run: `check-patches.sh` and the control build are deleted |
+| A check verifies working behaviour. No build leaves a patch out to watch a Gate fail. | Review and the slow-guest playback cases in `check-sound.sh` |
 | The firmware and the native Mac build compile the same tiny386 sources and features. | One list, `firmware/cmake/tiny386.cmake` |
 | Every Python and shell file of ours is linted. | Host checks lint.ruff and lint.shellcheck, by glob |
 | A build installs nothing. | Presets check-deps and build-deps |

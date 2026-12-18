@@ -40,6 +40,7 @@ typedef struct {
 		int height;
 		int cpu_gen;
 		bool fill_cmos;
+		int sound;
 	} hardware;
 	MachineBoot boot;
 	uint32_t slice_us;
@@ -87,6 +88,7 @@ Framebuffer* machine_framebuffer(Machine* machine);
 const MachineStop* machine_stop(const Machine* machine);
 void machine_reset(Machine* machine);
 int machine_boot(Machine* machine, MachineBoot boot);
+int machine_sound_card(void);
 enum { MACHINE_SOUND_RATE = 44100, MACHINE_SOUND_FRAMES = 128 };
 
 uint64_t machine_missing_audio_frames(const Machine* machine);

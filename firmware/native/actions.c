@@ -266,6 +266,7 @@ static int usage(const char* program) {
 		"       [--keyboard us|de]\n"
 		"       [--wav FILE] [--sound-trace FILE]\n"
 		"       [--boot disk|floppy] [--fpu on|off] [--on-stop end|reset]\n"
+		"       [--sound none|adlib|sbpro|sb16] [--unsupported-sound COUNT]\n"
 		"       [--on-shutdown reset|end]\n"
 		"       [--speed default|16mhz|33mhz|40mhz] [--slice-us MICROSECONDS]\n"
 		"       [--mouse DX,DY,DZ,BUTTONS after an action trigger]\n"
@@ -321,6 +322,25 @@ int options_parse(Options* options, int argc, char** argv) {
 				return usage(argv[0]);
 			}
 			options->machine.boot.fpu = strcmp(value, "on") == 0;
+		} else if (strcmp(argv[i], "--sound") == 0) {
+			if (strcmp(value, "none") == 0) {
+				options->machine.hardware.sound = SOUND_NONE;
+			} else if (strcmp(value, "adlib") == 0) {
+				options->machine.hardware.sound = SOUND_ADLIB;
+			} else if (strcmp(value, "sbpro") == 0) {
+				options->machine.hardware.sound = SOUND_SBPRO;
+			} else if (strcmp(value, "sb16") == 0) {
+				options->machine.hardware.sound = SOUND_SB16;
+			} else {
+				return usage(argv[0]);
+			}
+		} else if (strcmp(argv[i], "--unsupported-sound") == 0) {
+			char* end = NULL;
+			errno = 0;
+			options->unsupported_sound = strtoul(value, &end, 10);
+			if (errno || *end || end == value) {
+				return usage(argv[0]);
+			}
 		} else if (strcmp(argv[i], "--speed") == 0) {
 			options->machine.boot.clock = machine_speed(value);
 			if (!options->machine.boot.clock) {

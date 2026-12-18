@@ -64,7 +64,8 @@ static void construct(void* argument) {
 		.iscd = {[2] = config->hardware.cdrom != NULL},
 		.fdd = {config->hardware.floppy},
 		.retrace = video_retrace,
-		.retrace_data = machine};
+		.retrace_data = machine,
+		.sound = config->hardware.sound};
 	machine->pc =
 		pc_new(construction->redraw, construction->redraw_data,
 			   (uint8_t*)construction->pixels, &pc, &machine->cpu.timers);

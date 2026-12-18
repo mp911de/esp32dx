@@ -1,0 +1,381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 17 Dec 2026 03:00:00 +0100
+Subject: [PATCH] fast: look up 16-bit addresses in a table
+
+The registers of a 16-bit address come from one table entry.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -12,6 +12,8 @@
+  * -DFAST_VERIFY: every instruction is redone by cpu_exec1 and the results compared (slow; for testing).
+  */
+ 
++#include <stddef.h>
++
+ /* host memory is little-endian, as in i386.c; on MIPS or with -DI386_ALIGNED_ONLY (as i386.c), the compiler takes
+  * unaligned 16/32-bit accesses apart */
+ #if defined(__mips__) || defined(I386_ALIGNED_ONLY)
+@@ -206,28 +208,41 @@
+ /* offset of a memory operand (mod != 3); sets the default segment unless overridden */
+ static const u8 fast_ea16_base[8] = { 3, 3, 5, 5, 6, 7, 5, 3 };
+ static const u8 fast_ea16_index[8] = { 6, 7, 6, 7, 0, 0, 0, 0 };
+-static inline __attribute__((always_inline)) uword fast_ea(CPUI386 *cpu, const u8 **ppc, u8 modrm, int adsz16, int *seg)
++#define EA16_DIRECT 0x8000
++#define EA16(m) (s16) (((m) & 0xc7) == 6 ? EA16_DIRECT | offsetof(CPUI386, seg[SEG_DS]) : \
++	((0x35765533 >> 4 * ((m) & 7)) & 7) << 11 | \
++	offsetof(CPUI386, seg[((m) & 7) == 2 || ((m) & 7) == 3 || ((m) & 7) == 6 ? SEG_SS : SEG_DS]))
++#define EA16_8(m) EA16(m), EA16((m) + 1), EA16((m) + 2), EA16((m) + 3), \
++	EA16((m) + 4), EA16((m) + 5), EA16((m) + 6), EA16((m) + 7)
++#define EA16_64(m) EA16_8(m), EA16_8((m) + 8), EA16_8((m) + 16), EA16_8((m) + 24), \
++	EA16_8((m) + 32), EA16_8((m) + 40), EA16_8((m) + 48), EA16_8((m) + 56)
++static const s16 fast_ea16[192] = { EA16_64(0), EA16_64(64), EA16_64(128) };
++_Static_assert(offsetof(CPUI386, seg[SEG_DS]) < 0x800, "EA16 holds 11 bits");
++static inline __attribute__((always_inline)) uword fast_ea(CPUI386 *cpu, const u8 **ppc, u8 modrm, int adsz16,
++							   unsigned override, struct I386Segment **seg)
+ {
+ 	const u8 *pc = *ppc;
+ 	int mod = modrm >> 6, rm = modrm & 7;
++	unsigned segoff;
+ 	uword a;
+ 	if (adsz16) {
+-		if (mod == 0 && rm == 6) {
++		int e = fast_ea16[modrm];
++		segoff = e & 0x7ff;
++		if (e < 0) {
+ 			a = *(u16a *) pc;
+ 			pc += 2;
+-			if (*seg < 0)
+-				*seg = SEG_DS;
+ 		} else {
+-			a = cpu->gprx[fast_ea16_base[rm]].r16 + (cpu->gprx[fast_ea16_index[rm]].r16 & -(uword) (rm < 4));
+-			if (mod == 1)
++			const u8 *gpr = (const u8 *) cpu->gprx;
++			a = *(u16a *) (gpr + ((e >> 9) & 0x1c));
++			if (!(modrm & 4))
++				a += *(u16a *) (gpr + 24 + 4 * (modrm & 1));
++			if (modrm & 0x40)
+ 				a += (s8) *pc++;
+-			else if (mod == 2) {
++			else if (modrm & 0x80) {
+ 				a += *(u16a *) pc;
+ 				pc += 2;
+ 			}
+ 			a &= 0xffff;
+-			if (*seg < 0)
+-				*seg = (rm == 2 || rm == 3 || rm == 6) ? SEG_SS : SEG_DS;
+ 		}
+ 	} else {
+ 		int dseg = SEG_DS;
+@@ -258,9 +273,9 @@
+ 			a += *(u32a *) pc;
+ 			pc += 4;
+ 		}
+-		if (*seg < 0)
+-			*seg = dseg;
++		segoff = offsetof(CPUI386, seg[0]) + dseg * sizeof(struct I386Segment);
+ 	}
++	*seg = (struct I386Segment *) ((u8 *) cpu + (override ? override : segoff));
+ 	*ppc = pc;
+ 	return a;
+ }
+@@ -478,7 +493,7 @@
+ 	const void *const *ops_cur;   /* ops_32 or ops_16 */
+ 	uword sp_mask;
+ 	/* prefixes: bit 0 16-bit operands, bit 1 16-bit addresses, bits 2-3 REP (1) / REPNE (2),
+-	 * bits 4-6 segment override + 1; pfx0: none */
++	 * bits 4 and up the overriding segment's offset in cpu; pfx0: none */
+ 	unsigned pfx, pfx0;
+ 	/* the generic copy's; the fixed-size copies define their own */
+ #define opsz16 (pfx & 1)
+@@ -488,8 +503,9 @@
+ #define PFX0 pfx0
+ #define FAST_DTAB ops_cur
+ #define rep ((pfx >> 2) & 3)
+-#define SEG_OVERRIDE ((int) (pfx >> 4) - 1)
+-	int seg = -1;                 /* memory operand's segment */
++#define SEG_OVERRIDE (pfx >> 4)
++#define SEGP(s) (&cpu->seg[s])
++#define DATA_SEG (SEG_OVERRIDE ? (struct I386Segment *) ((u8 *) cpu + SEG_OVERRIDE) : SEGP(SEG_DS))
+ 	int strn;                     /* string instructions: element size */
+ 	uword eip;
+ 	uword mlin;                   /* MMIO access: linear address, size, value (stores), register (loads) */
+@@ -554,17 +570,17 @@
+ 		JUMP_CLK; \
+ 	} while (0)
+ #define JUMP_ABS(neweip) do { pc = (const u8 *) (ipd + (uword) (neweip)); PD_JUMPED; JUMP_CLK; } while (0)
+-#define SEG_OK(sg, off, size, wr) ((size) <= 4 ? (uword) (off) < cpu->seg[sg].ok[wr][(size) >> 1] : \
+-		cpu->seg[sg].ok[wr][2] > (uword) (size) - 4 && (uword) (off) < cpu->seg[sg].ok[wr][2] - ((size) - 4))
++#define SEG_OK(sg, off, size, wr) ((size) <= 4 ? (uword) (off) < (sg)->ok[wr][(size) >> 1] : \
++		(sg)->ok[wr][2] > (uword) (size) - 4 && (uword) (off) < (sg)->ok[wr][2] - ((size) - 4))
+ 	/* host address of a memory operand, or the instruction goes to tiny386. The tag is compared with the
+ 	 * page of the last byte, so an access across pages misses (and ftlb_miss refuses it). */
+ #define FPTR(p, sg, off, size, wr) do { \
+-		if (FAST_DIRECT && (size) <= 4 && likely((uword) (off) < cpu->seg[sg].direct[wr])) { \
+-			p = cpu->seg[sg].host + (off); \
++		if (FAST_DIRECT && (size) <= 4 && likely((uword) (off) < (sg)->direct[wr])) { \
++			p = (sg)->host + (off); \
+ 			break; \
+ 		} \
+ 		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
+-		uword _lin = cpu->seg[sg].base + (off); \
++		uword _lin = (sg)->base + (off); \
+ 		uword _pg = _lin >> 12; \
+ 		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
+ 		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
+@@ -574,12 +590,12 @@
+ 	} while (0)
+ 	/* as FPTR, but an access that isn't to RAM goes to LABEL (mlin, msize set) to try MMIO */
+ #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
+-		if (FAST_DIRECT && likely((uword) (off) < cpu->seg[sg].direct[wr])) { \
+-			p = cpu->seg[sg].host + (off); \
++		if (FAST_DIRECT && likely((uword) (off) < (sg)->direct[wr])) { \
++			p = (sg)->host + (off); \
+ 			break; \
+ 		} \
+ 		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
+-		uword _lin = cpu->seg[sg].base + (off); \
++		uword _lin = (sg)->base + (off); \
+ 		uword _pg = _lin >> 12; \
+ 		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
+ 		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
+@@ -592,22 +608,21 @@
+ 		} \
+ 	} while (0)
+ #define EA_OFF(off, m) \
+-	seg = SEG_OVERRIDE; \
+-	uword off = fast_ea(cpu, &pc, m, adsz16, &seg);
++	struct I386Segment *seg; \
++	uword off = fast_ea(cpu, &pc, m, adsz16, SEG_OVERRIDE, &seg);
+ #define PRICED_EA(p, m, size, wr) \
+ 	EA_OFF(_off, m) \
+ 	FPTR(p, seg, _off, size, wr); \
+ 	CLK((wr) ? FAST_MEM_CLK(rmw, size, p) : FAST_MEM_CLK(ea, size, p))
+ #define EA_PTR(p, m, size, wr) \
+-	seg = SEG_OVERRIDE; \
+-	uword _off = fast_ea(cpu, &pc, m, adsz16, &seg); \
++	EA_OFF(_off, m) \
+ 	CLK(CLK_MEM + (wr)); \
+ 	FPTR(p, seg, _off, size, wr)
+ 	/* stack slot at SP + d */
+ #define STACK_PTR(p, d, size, wr) do { \
+ 		uword _sp = (REGi(4) + (d)) & sp_mask; \
+ 		if ((size) > 4 && _sp > sp_mask - ((size) - 1)) goto slow;   /* wraps around: tiny386 */ \
+-		FPTR(p, SEG_SS, _sp, size, wr); \
++		FPTR(p, SEGP(SEG_SS), _sp, size, wr); \
+ 	} while (0)
+ #define SP_ADD(d) set_sp(REGi(4) + (d), sp_mask)
+ #define PMODE (cpu->cr0 & 1)                                   /* protected or virtual-8086 mode */
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -4,7 +4,7 @@
+  */
+ 	// ---- prefixes
+ #define PFX_NEXT do { CLK(op_clocks[*pc]); goto *FL(ops)[*pc++]; } while (0)
+-#define SEG_PREFIX(s) pfx = (pfx & 0x0f) | (((s) + 1) << 4); PFX_NEXT;
++#define SEG_PREFIX(s) pfx = (pfx & 0x0f) | (offsetof(CPUI386, seg[s]) << 4); PFX_NEXT;
+ FL(pfx_es): SEG_PREFIX(SEG_ES)
+ FL(pfx_cs): SEG_PREFIX(SEG_CS)
+ FL(pfx_ss): SEG_PREFIX(SEG_SS)
+@@ -112,7 +112,7 @@
+ 	NEXT; }
+ FL(op_8d): { u8 m = *pc++; int r = (m >> 3) & 7;   // LEA
+ 	if (m >= 0xc0) goto slow;
+-	uword a = fast_ea(cpu, &pc, m, adsz16, &seg);   // (seg is unused)
++	EA_OFF(a, m)
+ 	if (opsz16) sreg16(r, a);
+ 	else sreg32(r, a);
+ 	NEXT; }
+@@ -174,7 +174,7 @@
+ #define MOFFS(off) \
+ 	uword off; \
+ 	if (adsz16) { off = *(u16a *) pc; pc += 2; } else { off = *(u32a *) pc; pc += 4; } \
+-	seg = SEG_OVERRIDE < 0 ? SEG_DS : SEG_OVERRIDE;
++	struct I386Segment *seg = DATA_SEG;
+ FL(op_a0): { MOFFS(off) mreg = 0; u8 *p; FPTR_IO(p, seg, off, 1, 0, mmio_ld); fw8(0, fm8(p)); NEXT; }
+ FL(op_a1): { MOFFS(off) mreg = 0;
+ 	if (opsz16) { u8 *p; FPTR_IO(p, seg, off, 2, 0, mmio_ld); sreg16(0, fm16(p)); }
+@@ -383,9 +383,8 @@
+ FL(op_cbw): { CBW_CWDE() NEXT; }
+ FL(op_cwd): { CWD_CDQ() NEXT; }
+ FL(op_xlat): {
+-	seg = SEG_OVERRIDE < 0 ? SEG_DS : SEG_OVERRIDE;
+ 	uword off = adsz16 ? (uword) ((lreg16(3) + fr8(0)) & 0xffff) : lreg32(3) + fr8(0);
+-	u8 *p; FPTR(p, seg, off, 1, 0);
++	u8 *p; FPTR(p, DATA_SEG, off, 1, 0);
+ 	fw8(0, fm8(p));
+ 	NEXT; }
+ 
+@@ -469,11 +468,11 @@
+ FL(op_leave): {
+ 	uword bp = REGi(5) & sp_mask;
+ 	if (opsz16) {
+-		u8 *p; FPTR(p, SEG_SS, bp, 2, 0);
++		u8 *p; FPTR(p, SEGP(SEG_SS), bp, 2, 0);
+ 		set_sp(REGi(5) + 2, sp_mask);
+ 		sreg16(5, pop16(p));
+ 	} else {
+-		u8 *p; FPTR(p, SEG_SS, bp, 4, 0);
++		u8 *p; FPTR(p, SEGP(SEG_SS), bp, 4, 0);
+ 		set_sp(REGi(5) + 4, sp_mask);
+ 		sreg32(5, pop32(p));
+ 	}
+@@ -797,7 +796,7 @@
+ 	NEXT; }
+ 
+ 	// string instructions; REP runs in chunks within a page
+-#define STR_SEG (SEG_OVERRIDE < 0 ? SEG_DS : SEG_OVERRIDE)
++#define STR_SEG DATA_SEG
+ #define SI_ (adsz16 ? lreg16(6) : lreg32(6))
+ #define DI_ (adsz16 ? lreg16(7) : lreg32(7))
+ #define CX_ (adsz16 ? lreg16(1) : lreg32(1))
+@@ -810,20 +809,20 @@
+ FL(op_movs): strn = opsz16 ? 2 : 4;
+ FL(movs): { int n = strn;
+ 	int dir = (cpu->flags & DF) ? -n : n;
+-	int ss = STR_SEG;
++	struct I386Segment *ss = STR_SEG;
+ 	if (!rep) {
+ 		u8 *s, *d;
+ 		FPTR_IO(s, ss, SI_, n, 0, FL(movs_io));
+-		FPTR_IO(d, SEG_ES, DI_, n, 1, FL(movs_io));
++		FPTR_IO(d, SEGP(SEG_ES), DI_, n, 1, FL(movs_io));
+ 		if (n == 1) fs8(d, fm8(s)); else if (n == 2) fs16(d, fm16(s)); else fs32(d, fm32(s));
+ 		SET_SI(SI_ + dir);
+ 		SET_DI(DI_ + dir);
+ 		NEXT;
+ FL(movs_io):   // either side may be MMIO; both checked before any read (reads have side effects)
+ 		{
+-			if (unlikely(!SEG_OK(SEG_ES, DI_, n, 1))) goto slow;
++			if (unlikely(!SEG_OK(SEGP(SEG_ES), DI_, n, 1))) goto slow;
+ 			uword ps = 0, pd = 0;
+-			int ks = fast_where(cpu, cpu->seg[ss].base + SI_, n, 0, &s, &ps);
++			int ks = fast_where(cpu, ss->base + SI_, n, 0, &s, &ps);
+ 			int kd = fast_where(cpu, cpu->seg[SEG_ES].base + DI_, n, 1, &d, &pd);
+ 			if (!ks || !kd) goto slow;
+ 			FV_SKIP;
+@@ -842,14 +841,14 @@
+ 	int left = steps;
+ 	while (CX_ != stop_cx) {
+ 		uword si = SI_, di = DI_;
+-		uword ls = cpu->seg[ss].base + si, ld = cpu->seg[SEG_ES].base + di;
++		uword ls = ss->base + si, ld = cpu->seg[SEG_ES].base + di;
+ 		bool misaligned = (ls | ld) & (n - 1);
+ 		if (misaligned && (rep_straddles(ls, n) || rep_straddles(ld, n))) {
+-			if (unlikely(!SEG_OK(ss, si, n, 0) || !SEG_OK(SEG_ES, di, n, 1))) goto slow;
++			if (unlikely(!SEG_OK(ss, si, n, 0) || !SEG_OK(SEGP(SEG_ES), di, n, 1))) goto slow;
+ 			u8 *sb[4], *db[4], v[4];
+ 			for (int b = 0; b < n; b++) {
+ 				FPTR(sb[b], ss, si + b, 1, 0);
+-				FPTR(db[b], SEG_ES, di + b, 1, 1);
++				FPTR(db[b], SEGP(SEG_ES), di + b, 1, 1);
+ 			}
+ 			for (int b = 0; b < n; b++) v[b] = *sb[b];
+ 			for (int b = 0; b < n; b++) *db[b] = v[b];
+@@ -868,11 +867,11 @@
+ 		int clocks = cpu->mem_clocks.movs * (int) cnt;
+ 		if (misaligned) cnt = rep_fit(cpu, left, cpu->mem_clocks.movs, ls, ld, n, dir, cnt, &clocks);
+ 		uword mask = adsz16 ? 0xffff : (uword) -1;
+-		if (rep_room(cpu, ss, 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 1, di, n, dir, mask) < cnt)
++		if (rep_room(cpu, (int) (ss - cpu->seg), 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 1, di, n, dir, mask) < cnt)
+ 			goto slow;
+ 		u8 *s, *d;
+ 		FPTR(s, ss, si, n, 0);
+-		FPTR(d, SEG_ES, di, n, 1);
++		FPTR(d, SEGP(SEG_ES), di, n, 1);
+ 		if (dir > 0 && (d + cnt * n <= s || d >= s + cnt * n)) {
+ 			FMEMCPY(d, s, cnt * n);
+ 		} else {
+@@ -896,7 +895,7 @@
+ 	int dir = (cpu->flags & DF) ? -n : n;
+ 	u32 v = REGi(0);
+ 	if (!rep) {
+-		u8 *d; FPTR_IO(d, SEG_ES, DI_, n, 1, FL(stos_io));
++		u8 *d; FPTR_IO(d, SEGP(SEG_ES), DI_, n, 1, FL(stos_io));
+ 		if (n == 1) fs8(d, v); else if (n == 2) fs16(d, v); else fs32(d, v);
+ 		SET_DI(DI_ + dir);
+ 		NEXT;
+@@ -920,7 +919,7 @@
+ 		if (c2 < cnt) cnt = c2;
+ 		if (rep_room(cpu, SEG_ES, 1, di, n, dir, adsz16 ? 0xffff : (uword) -1) < cnt)
+ 			goto slow;
+-		u8 *d; FPTR_IO(d, SEG_ES, di, n, 1, FL(stos_rep_io));
++		u8 *d; FPTR_IO(d, SEGP(SEG_ES), di, n, 1, FL(stos_rep_io));
+ 		if (n == 1 && dir > 0) FMEMSET(d, v, cnt);
+ 		else for (uword i = 0; i < cnt; i++, d += dir) {
+ 			if (n == 1) raw_fs8(d, v); else if (n == 2) raw_fs16(d, v); else raw_fs32(d, v);
+@@ -974,7 +973,7 @@
+ 			if (stop_cx) goto repeat;
+ 			break;
+ 		}
+-		u8 *d; FPTR(d, SEG_ES, DI_, n, 0);
++		u8 *d; FPTR(d, SEGP(SEG_ES), DI_, n, 0);
+ 		SET_DI(DI_ + dir);
+ 		if (rep) { SET_CX(CX_ - 1); REP_DONE(8); }
+ 		if (n == 1) { u8 a = fr8(0), b = fm8(d); FCMPb(a, b, limm, 0, limm, 0) }
+@@ -992,7 +991,7 @@
+ FL(op_cmps): strn = opsz16 ? 2 : 4;
+ FL(cmps): { int n = strn;
+ 	int dir = (cpu->flags & DF) ? -n : n;
+-	int ss = STR_SEG;
++	struct I386Segment *ss = STR_SEG;
+ 	uword stop_cx = 0;
+ 	if (rep) {
+ 		steps = ins_steps - (cpu->repeating ? 0 : 5);
+@@ -1000,16 +999,16 @@
+ 		uword mask = adsz16 ? 0xffff : (uword) -1;
+ 		while (CX_ != stop_cx) {
+ 			uword si = SI_, di = DI_;
+-			uword ls = cpu->seg[ss].base + si, ld = cpu->seg[SEG_ES].base + di;
++			uword ls = ss->base + si, ld = cpu->seg[SEG_ES].base + di;
+ 			if (rep_straddles(ls, n) || rep_straddles(ld, n)) break;
+ 			uword cnt = CX_ - stop_cx, c1 = IN_PAGE(ls, n, dir), c2 = IN_PAGE(ld, n, dir);
+ 			if (c1 < cnt) cnt = c1;
+ 			if (c2 < cnt) cnt = c2;
+-			if (rep_room(cpu, ss, 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 0, di, n, dir, mask) < cnt)
++			if (rep_room(cpu, (int) (ss - cpu->seg), 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 0, di, n, dir, mask) < cnt)
+ 				break;
+ 			u8 *s, *d;
+ 			FPTR(s, ss, si, n, 0);
+-			FPTR(d, SEG_ES, di, n, 0);
++			FPTR(d, SEGP(SEG_ES), di, n, 0);
+ 			uword done = 0;
+ 			bool stop = false;
+ 			while (done < cnt) {
+@@ -1043,7 +1042,7 @@
+ 		}
+ 		u8 *s, *d;
+ 		FPTR(s, ss, SI_, n, 0);
+-		FPTR(d, SEG_ES, DI_, n, 0);
++		FPTR(d, SEGP(SEG_ES), DI_, n, 0);
+ 		SET_SI(SI_ + dir);
+ 		SET_DI(DI_ + dir);
+ 		if (rep) { SET_CX(CX_ - 1); REP_DONE(9); }
+@@ -1150,8 +1149,7 @@
+ 		if (opsz16) { BT_OPS(w, rm, r, lreg16, sreg16, lreg16, sreg16) }
+ 		else { BT_OPS(d, rm, r, lreg32, sreg32, lreg32, sreg32) }
+ 	} else {
+-		seg = SEG_OVERRIDE;
+-		uword off = fast_ea(cpu, &pc, m, adsz16, &seg);
++		EA_OFF(off, m)
+ 		CLK(b == 0xa3 ? 12 - 3 : 13 - 6);
+ 		u8 *p;
+ 		if (opsz16) {
+diff --git a/fast/fast_pd_ops.h b/fast/fast_pd_ops.h
+--- a/fast/fast_pd_ops.h
++++ b/fast/fast_pd_ops.h
+@@ -16,7 +16,7 @@
+ 	// as FPTR_IO (not RAM: to MISS, mlin and msize set)
+ #define PD_PTR(p, sg, off, size, wr, MISS) do { \
+ 		const int _sg = (sg); \
+-		if (unlikely(!SEG_OK(_sg, off, size, wr))) goto pd_slow; \
++		if (unlikely(!SEG_OK(SEGP(_sg), off, size, wr))) goto pd_slow; \
+ 		uword _lin = cpu->seg[_sg].base + (off); \
+ 		struct ftlb_entry *_e = &ftlb[(_lin >> 12) & (FTLB_N - 1)]; \
+ 		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
+-- 
+2.0

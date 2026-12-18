@@ -1,6 +1,6 @@
 {
   "settings": {
-    "sound_blaster": "A220 I5 D1 H5 T6",
+    "sound_blaster": "A220 I5 D1 T4",
     "cdrom_letter": "D",
     "windows_autostart": false,
     "address_mode": "dhcp",

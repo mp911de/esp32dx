@@ -6,7 +6,7 @@
 enum { AUDIO_CHANGES = 256 };
 typedef struct {
 	uint32_t frame;
-	int level;
+	int level[2];
 } AudioLevelChange;
 
 typedef struct {
@@ -45,8 +45,8 @@ typedef struct {
 	uint64_t missing_frames;
 	uint32_t playback_frame;
 	int speaker_input;
-	int dac_input;
-	int mixed_level;
+	int dac_input[2];
+	int mixed_level[2];
 	unsigned head;
 	unsigned count;
 	AudioLevelChange changes[AUDIO_CHANGES];

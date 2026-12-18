@@ -392,13 +392,15 @@ foreach(kind speaker sb adlib)
     list(APPEND signal_media "${CMAKE_BINARY_DIR}/signal-${kind}-${load}.img")
   endforeach()
 endforeach()
-foreach(kind sb sb8000 sb22000 adlib)
+foreach(kind sb sb8000 sb22000 sbpro8000 adlib)
   if(kind MATCHES "^sb")
     set(sound_define -DSOUND_SB=1)
     if(kind STREQUAL "sb8000")
       list(APPEND sound_define -DSOUND_FREQUENCY=8000)
     elseif(kind STREQUAL "sb22000")
       list(APPEND sound_define -DSOUND_FREQUENCY=22000)
+    elseif(kind STREQUAL "sbpro8000")
+      list(APPEND sound_define -DSOUND_PRO=1 -DSOUND_FREQUENCY=8000)
     endif()
   else()
     set(sound_define -DSOUND_ADLIB=1)
@@ -408,13 +410,22 @@ foreach(kind sb sb8000 sb22000 adlib)
             -o "${CMAKE_BINARY_DIR}/sound-${kind}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-probe.asm"
     DEPENDS sound-probe.asm probe.inc VERBATIM)
 endforeach()
-add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-card.img" "${CMAKE_BINARY_DIR}/sound-card.txt"
-  COMMAND python3 -I "${CMAKE_CURRENT_SOURCE_DIR}/sound-card.py" "${TINY386}/sb16.c" sound-card.bin sound-card.txt
-  COMMAND "${NASM_EXECUTABLE}" -f bin -DCARD -i "${CMAKE_CURRENT_SOURCE_DIR}/"
-          -o sound-card.img "${CMAKE_CURRENT_SOURCE_DIR}/sound-commands.asm"
-  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
-  DEPENDS sound-card.py sound-commands.asm probe.inc "${TINY386}/sb16.c" VERBATIM)
-foreach(kind e2 commands)
+foreach(kind stereo stereo-clear)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-${kind}.img"
+    COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/" "$<$<STREQUAL:${kind},stereo-clear>:-DSTEREO=0>"
+            -o "${CMAKE_BINARY_DIR}/sound-${kind}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-stereo.asm"
+    DEPENDS sound-stereo.asm probe.inc COMMAND_EXPAND_LISTS VERBATIM)
+endforeach()
+foreach(card sb16 sbpro adlib none)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-card-${card}.img"
+    COMMAND python3 -I "${CMAKE_CURRENT_SOURCE_DIR}/sound-card.py" ${card} sound-card-${card}.bin
+    COMMAND "${NASM_EXECUTABLE}" -f bin "-DCARD='sound-card-${card}.bin'" -i "${CMAKE_CURRENT_SOURCE_DIR}/"
+            -o sound-card-${card}.img "${CMAKE_CURRENT_SOURCE_DIR}/sound-commands.asm"
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    DEPENDS sound-card.py sound-commands.asm probe.inc VERBATIM)
+  list(APPEND card_media "${CMAKE_BINARY_DIR}/sound-card-${card}.img")
+endforeach()
+foreach(kind e2 commands fast volume)
   add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-${kind}.img"
     COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/"
             -o "${CMAKE_BINARY_DIR}/sound-${kind}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-${kind}.asm"
@@ -432,8 +443,10 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sync-signal.img"
   DEPENDS sync-signal.asm probe.inc VERBATIM)
 add_custom_target(sound-media DEPENDS "${CMAKE_BINARY_DIR}/sync-signal.img" "${CMAKE_BINARY_DIR}/stream-8.img" "${CMAKE_BINARY_DIR}/stream-16.img"
   "${CMAKE_BINARY_DIR}/sound-sb.img" "${CMAKE_BINARY_DIR}/sound-adlib.img"
-  "${CMAKE_BINARY_DIR}/sound-sb8000.img" "${CMAKE_BINARY_DIR}/sound-sb22000.img" "${CMAKE_BINARY_DIR}/sound-e2.img"
-  "${CMAKE_BINARY_DIR}/sound-commands.img" "${CMAKE_BINARY_DIR}/sound-card.img" ${signal_media})
+  "${CMAKE_BINARY_DIR}/sound-sb8000.img" "${CMAKE_BINARY_DIR}/sound-sb22000.img" "${CMAKE_BINARY_DIR}/sound-sbpro8000.img"
+  "${CMAKE_BINARY_DIR}/sound-stereo.img" "${CMAKE_BINARY_DIR}/sound-stereo-clear.img"
+  "${CMAKE_BINARY_DIR}/sound-e2.img" "${CMAKE_BINARY_DIR}/sound-fast.img" "${CMAKE_BINARY_DIR}/sound-volume.img"
+  "${CMAKE_BINARY_DIR}/sound-commands.img" ${card_media} ${signal_media})
 
 include(winnet-build.cmake)
 

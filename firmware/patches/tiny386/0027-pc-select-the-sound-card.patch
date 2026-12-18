@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 18 Dec 2026 12:00:00 +0100
+Subject: [PATCH] pc: select the sound card
+
+PCConfig.sound selects the card the Guest finds: a Sound Blaster 16, an
+AdLib card or none. Zero is the Sound Blaster 16, so a front end that
+does not set the field keeps it.
+
+Both devices exist with every value. The port dispatch decides which of
+them the Guest reaches. A port of an absent card reads all ones and
+ignores writes, as any other port without a device.
+
+Gate: check-sound.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -183,6 +183,67 @@
+ 	return pc;
+ }
+ 
++static bool sound_absent(const PC *pc, int addr)
++{
++	return pc->sound == SOUND_NONE ||
++		(pc->sound == SOUND_ADLIB && (addr & ~1) != 0x388);
++}
++
++static u8 sound_read(PC *pc, int addr)
++{
++	switch(sound_absent(pc, addr) ? -1 : addr) {
++	case 0x220: case 0x221: case 0x222: case 0x223:
++	case 0x228: case 0x229:
++	case 0x388: case 0x389: case 0x38a: case 0x38b:
++#ifdef USE_FMOPL
++		if (addr & 3)
++			return 0xff;
++#endif
++		return adlib_read(pc->adlib, addr);
++	case 0x225:
++		return sb16_mixer_read(pc->sb16, addr);
++	case 0x227: case 0x22b:
++		return 0xff;
++	case 0x226: case 0x22a: case 0x22c: case 0x22d: case 0x22e: case 0x22f:
++		return sb16_dsp_read(pc->sb16, addr);
++	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
++		return 0xff;
++	}
++}
++
++static void sound_write(PC *pc, int addr, u8 val)
++{
++	switch(sound_absent(pc, addr) ? -1 : addr) {
++	case 0x220: case 0x221: case 0x222: case 0x223:
++	case 0x228: case 0x229:
++	case 0x388: case 0x389: case 0x38a: case 0x38b:
++#ifdef USE_FMOPL
++		if (addr & 2) {
++			SOUND_EVENT("port", addr, 0, 0, 1);
++			return;
++		}
++#endif
++		SOUND_EVENT("opl", addr, val, 0, 0);
++		adlib_write(pc->adlib, addr, val);
++		return;
++	case 0x224:
++		sb16_mixer_write_indexb(pc->sb16, addr, val);
++		return;
++	case 0x225:
++		sb16_mixer_write_datab(pc->sb16, addr, val);
++		return;
++	case 0x22a:
++		return;
++	case 0x226: case 0x22c:
++		sb16_dsp_write(pc->sb16, addr, val);
++		return;
++	default:
++		SOUND_EVENT("port", addr, 0, 0, 1);
++		return;
++	}
++}
++
+ static u8 pc_io_read(void *o, int addr)
+ {
+ 	PC *pc = begin_io(o);
+@@ -252,14 +313,8 @@
+ 	case 0x61:
+ 		val = pcspk_ioport_read(pc->pcspk);
+ 		return val;
+-	case 0x220: case 0x221: case 0x222: case 0x223:
+-	case 0x228: case 0x229:
+-	case 0x388: case 0x389: case 0x38a: case 0x38b:
+-#ifdef USE_FMOPL
+-		if (addr & 3)
+-			return 0xff;
+-#endif
+-		return adlib_read(pc->adlib, addr);
++	case 0x220 ... 0x22f: case 0x388 ... 0x38b:
++		return sound_read(pc, addr);
+ 	case 0xcfc: case 0xcfd: case 0xcfe: case 0xcff:
+ 		val = i440fx_read_data(pc->i440fx, addr - 0xcfc, 0);
+ 		return val;
+@@ -307,14 +362,6 @@
+ 	case 0x489: case 0x48a: case 0x48b: case 0x48f:
+ 		val = i8257_read_pageh(pc->isa_hdma, addr - 0x488);
+ 		return val;
+-	case 0x225:
+-		val = sb16_mixer_read(pc->sb16, addr);
+-		return val;
+-	case 0x227: case 0x22b:
+-		return 0xff;
+-	case 0x226: case 0x22a: case 0x22c: case 0x22d: case 0x22e: case 0x22f:
+-		val = sb16_dsp_read(pc->sb16, addr);
+-		return val;
+ 	case 0xf1f4:
+ 		val = 0;
+ 		emulink_data_read_string(pc->emulink, &val, 1, 1);
+@@ -350,11 +397,14 @@
+ 	case 0x310:
+ 		val = ne2000_asic_ioport_read(pc->ne2000, addr);
+ 		return val;
+-	case 0x22e:
+-		val = sb16_dsp_read(pc->sb16, addr);
+-		return val | (sb16_dsp_read(pc->sb16, addr + 1) << 8);
+-	case 0x220:
+-		return adlib_read(pc->adlib, addr);
++	case 0x220: case 0x22e:
++		if (!sound_absent(pc, addr)) {
++			if (addr == 0x220)
++				return adlib_read(pc->adlib, addr);
++			val = sb16_dsp_read(pc->sb16, addr);
++			return val | (sb16_dsp_read(pc->sb16, addr + 1) << 8);
++		}
++		/* fall through */
+ 	default:
+ 		SOUND_EVENT("port", addr, 0, 0, 1);
+ 		return 0xffff;
+@@ -473,17 +523,8 @@
+ 	case 0x61:
+ 		pcspk_ioport_write(pc->pcspk, val);
+ 		return;
+-	case 0x220: case 0x221: case 0x222: case 0x223:
+-	case 0x228: case 0x229:
+-	case 0x388: case 0x389: case 0x38a: case 0x38b:
+-#ifdef USE_FMOPL
+-		if (addr & 2) {
+-			SOUND_EVENT("port", addr, 0, 0, 1);
+-			return;
+-		}
+-#endif
+-		SOUND_EVENT("opl", addr, val, 0, 0);
+-		adlib_write(pc->adlib, addr, val);
++	case 0x220 ... 0x22f: case 0x388 ... 0x38b:
++		sound_write(pc, addr, val);
+ 		return;
+ 	case 0x8900:
+ 		switch (val) {
+@@ -553,17 +594,6 @@
+ 		sb16_dma_sync(pc->sb16);
+ 		i8257_write_pageh(pc->isa_hdma, addr - 0x488, val);
+ 		return;
+-	case 0x224:
+-		sb16_mixer_write_indexb(pc->sb16, addr, val);
+-		return;
+-	case 0x225:
+-		sb16_mixer_write_datab(pc->sb16, addr, val);
+-		return;
+-	case 0x22a:
+-		return;
+-	case 0x226: case 0x22c:
+-		sb16_dsp_write(pc->sb16, addr, val);
+-		return;
+ 	case 0xf1f4:
+ 		emulink_data_write_string(pc->emulink, &val, 1, 1);
+ 		return;
+@@ -837,6 +867,7 @@
+ 		CaptureKeyboardInput();
+ #endif
+ 	pc->full_update = 0;
++	pc->sound = conf->sound;
+ 
+ 	pc->pic = i8259_init(raise_irq(pc->cpu), raise_irq_param(pc->cpu));
+ 	cb->pic = pc->pic;
+diff --git a/pc.h b/pc.h
+--- a/pc.h
++++ b/pc.h
+@@ -43,6 +43,8 @@
+ #endif
+ #endif
+ 
++typedef enum { SOUND_SB16, SOUND_ADLIB, SOUND_NONE } SoundCard;
++
+ typedef struct {
+ 	CPU *cpu;
+ 	GuestClock *clock;
+@@ -94,6 +96,7 @@
+ 	const char *cmdline;
+ 	int enable_serial;
+ 	int full_update;
++	SoundCard sound;
+ } PC;
+ 
+ // if filled by ini_parse(), all strings are malloc'd
+@@ -118,6 +121,7 @@
+ 	void (*retrace)(void *);
+ 	void *retrace_data;
+ 	const char *cpuid_vendor; // amd64-specific for now
++	SoundCard sound;
+ } PCConfig;
+ 
+ PC *pc_new(SimpleFBDrawFunc *redraw, void *redraw_data,

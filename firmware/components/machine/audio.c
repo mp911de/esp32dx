@@ -7,7 +7,8 @@ static Machine* speaker_machine;
 enum { SPEAKER_LEVEL = 3072 };
 
 static void apply_next_level(MachineAudio* audio) {
-	audio->mixed_level = audio->changes[audio->head].level;
+	memcpy(audio->mixed_level, audio->changes[audio->head].level,
+		   sizeof(audio->mixed_level));
 	audio->head = (audio->head + 1) % AUDIO_CHANGES;
 	audio->count--;
 }
@@ -23,24 +24,28 @@ static void record_level_change(Machine* machine) {
 	const uint32_t frame =
 		(uint32_t)(elapsed_ns / 1000 * MACHINE_SOUND_RATE / 1000000);
 #endif
-	const int level = audio->speaker_input * SPEAKER_LEVEL + audio->dac_input;
+	const int speaker = audio->speaker_input * SPEAKER_LEVEL;
+	const AudioLevelChange change = {
+		frame, {speaker + audio->dac_input[0], speaker + audio->dac_input[1]}};
 	const unsigned tail = audio->head + audio->count;
 	AudioLevelChange* last = &audio->changes[(tail - 1) % AUDIO_CHANGES];
 	if (audio->count && last->frame == frame) {
-		last->level = level;
+		*last = change;
 		return;
 	}
 	if (audio->count == AUDIO_CHANGES) {
 		apply_next_level(audio);
 	}
-	audio->changes[tail % AUDIO_CHANGES] = (AudioLevelChange){frame, level};
+	audio->changes[tail % AUDIO_CHANGES] = change;
 	audio->count++;
 }
 
-static void dac_write(void* opaque, int level) {
+static void dac_write(void* opaque, int left, int right) {
 	Machine* machine = opaque;
-	if (machine->audio.dac_input != level) {
-		machine->audio.dac_input = level;
+	int* input = machine->audio.dac_input;
+	if (input[0] != left || input[1] != right) {
+		input[0] = left;
+		input[1] = right;
 		record_level_change(machine);
 	}
 }
@@ -64,7 +69,9 @@ void audio_attach(Machine* machine) {
 void audio_reset(Machine* machine) {
 	MachineAudio* audio = &machine->audio;
 	audio->produced_frames = audio->playback_frame = 0;
-	audio->speaker_input = audio->dac_input = audio->mixed_level = 0;
+	audio->speaker_input = 0;
+	memset(audio->dac_input, 0, sizeof(audio->dac_input));
+	memset(audio->mixed_level, 0, sizeof(audio->mixed_level));
 	audio->head = audio->count = 0;
 	sb16_audio_boot(machine->pc->sb16, machine->cpu.time_base_ns);
 }
@@ -117,9 +124,13 @@ void machine_sound(Machine* machine, int16_t* stereo, unsigned int frames) {
 			apply_next_level(audio);
 		}
 		audio->playback_frame++;
-		for (int channel = 0; audio->mixed_level && channel < 2; channel++) {
+		for (int channel = 0; channel < 2; channel++) {
+			const int level = audio->mixed_level[channel];
+			if (!level) {
+				continue;
+			}
 			int16_t* sample = &stereo[frame * 2 + channel];
-			const int sum = *sample + audio->mixed_level;
+			const int sum = *sample + level;
 			*sample = (int16_t)(sum > INT16_MAX   ? INT16_MAX
 								: sum < INT16_MIN ? INT16_MIN
 												  : sum);

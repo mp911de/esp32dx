@@ -1,4 +1,5 @@
 import csv
+import struct
 import sys
 import wave
 from pathlib import Path
@@ -10,16 +11,17 @@ def frame(ns, rate, tick):
 
 def ramp(path, samples, rows):
     stream = path.stem.startswith("stream-")
+    pro = "sbpro" in path.stem
     bits = 16 if path.stem == "stream-16" else 8
-    rates = [int(r["value"]) for r in rows if r["kind"] == "dsp-arg" and int(r["reg"]) == 0x41]
-    rate = rates[0] * 256 + rates[1]
+    rates = [int(r["value"]) for r in rows if r["kind"] == "dsp-arg" and int(r["reg"]) == (0x40 if pro else 0x41)]
+    rate = 10**6 // (256 - rates[0]) if pro else rates[0] * 256 + rates[1]
     if stream:
         assert rate == 22050 and rates[2:] == [0xac, 0x44]
     else:
         assert rate in (8000, 11025, 22000)
-    command = 0xb6 if bits == 16 else 0xc0
+    command = 0x14 if pro else 0xb6 if bits == 16 else 0xc0
     args = [int(r["time_ns"]) for r in rows if r["kind"] == "dsp-arg" and int(r["reg"]) == command]
-    assert len(args) == 3, path
+    assert len(args) == (2 if pro else 3), path
     start = args[-1]
     count = (512 if bits == 8 else 1024) if stream else 4096
     raw = bytes(i * 8 % 256 for i in range(count * bits // 8))
@@ -57,6 +59,36 @@ def ramp(path, samples, rows):
             samples[k] = level
 
 
+def fast(path, samples, rows):
+    pro = "sbpro" in path.stem
+    args = [int(r["value"]) for r in rows if r["kind"] == "dsp-arg"]
+    rate, count = 10**6 // (256 - args[0]), args[1] + args[2] * 256 + 1
+    audible, dac, starts, times, levels = True, [], [], [], 0
+    for row in rows:
+        now, value = int(row["time_ns"] or 0), int(row["value"])
+        if row["kind"] == "dsp" and value in (0xd1, 0xd3):
+            audible = value == 0xd1 or not pro
+            dac.append((row, 0))
+        elif row["kind"] == "dsp" and value == 0x91:
+            starts.append(now)
+            for tick in range(1, count + 1):
+                for k in range(frame(now, rate, tick), frame(now, rate, tick + 1)):
+                    samples[k] = ((tick - 1) * 8 % 256 - 128) * 256 if audible else 0
+        elif row["kind"] == "irq":
+            times.append(now - starts[-1])
+        elif row["kind"] == "dac":
+            levels += 1
+            dac.append((row, (value - 128) * 256 if audible else 0))
+    frames = [int(row["clock"]) * 44100 // int(row["hz"]) for row, _ in dac]
+    for (_, level), start, end in zip(dac, frames, frames[1:]):
+        if level:
+            samples[start:end] = memoryview(struct.pack("<h", level) * (end - start)).cast("h")
+    assert levels == 32 and len(starts) == len(times) == 2, f"{path}: the program did not run to its end"
+    due = count * 10**9 // rate
+    assert all(abs(time - due) < 10**5 for time in times), f"{path}: interrupts after {times} ns, expected {due} ns"
+    print(f"{path.name}: interrupts after {times[0] / 1000:.1f} us and {times[1] / 1000:.1f} us, due after {due / 1000:.1f} us")
+
+
 def flight(samples, rows):
     segments = []
     opl = bytearray()
@@ -88,6 +120,8 @@ def check(path):
         rows = csv.DictReader(trace)
         if path.name == "flight.wav":
             flight(samples, rows)
+        elif path.stem.startswith("fast-"):
+            fast(path, samples, list(rows))
         else:
             ramp(path, samples, list(rows))
     expected = bytearray(len(actual))
@@ -95,7 +129,8 @@ def check(path):
     expected[1::4] = expected[3::4] = mono[1::2]
     if expected != actual:
         offset = next(i for i, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1])
-        raise SystemExit(f"{path}: PCM mismatch at frame {offset // 4}")
+        wanted, played = (memoryview(data).cast("h")[offset // 2] for data in (expected, actual))
+        raise SystemExit(f"{path}: PCM mismatch at frame {offset // 4}, expected {wanted}, recorded {played}")
     print(f"{path.name}: {len(samples)} stereo frames exact")
 
 

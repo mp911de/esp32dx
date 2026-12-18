@@ -8,14 +8,14 @@ static FILE* trace_file;
 static int trace_data;
 static PC* trace_pc;
 static unsigned opl_reg;
-static int failed;
+static unsigned long unsupported_requests;
 
 void audio_trace_set(FILE* trace, PC* pc) {
 	trace_file = trace;
 	trace_data = trace && getenv("ESP386DX_TRACE_MIXER");
 	trace_pc = pc;
 	opl_reg = 0;
-	failed = 0;
+	unsupported_requests = 0;
 }
 
 static void clocked(void) {
@@ -71,8 +71,8 @@ void audio_trace_mix(uint64_t frame, unsigned int count) {
 	}
 }
 
-int audio_trace_failed(void) {
-	return failed;
+unsigned long audio_trace_unsupported(void) {
+	return unsupported_requests;
 }
 
 static void dma_event(unsigned port, unsigned value, unsigned channel) {
@@ -103,6 +103,8 @@ void native_sound_event(const char* kind, unsigned port, unsigned value,
 			return;
 		}
 		request = port;
+		unsupported = unsupported && (trace_pc->sound == SOUND_SB16 ||
+									  trace_pc->sound == SOUND_SBPRO);
 	} else if (!strncmp(kind, "mixer-", 6)) {
 		request = reg;
 		unsupported = unsupported && reg != 0x0e;
@@ -112,7 +114,7 @@ void native_sound_event(const char* kind, unsigned port, unsigned value,
 		cpui386_get_state(trace_pc->cpu, &state);
 		fprintf(stderr, "Unsupported sound %s %#x at %04x:%08x\n", kind,
 				request, state.seg[1], state.ip);
-		failed = 1;
+		unsupported_requests++;
 	}
 	if (!trace_file) {
 		return;

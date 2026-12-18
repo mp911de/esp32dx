@@ -16,7 +16,7 @@ The goal is in link:definition-of-done.adoc[definition-of-done.adoc].
 * The emulator core is tiny386, used as a pinned upstream component. The firmware around it is our own. Where tiny386 itself has to change, the change is a tracked patch, see "External components" in link:way-of-working.adoc[way-of-working.adoc].
 * It runs MS-DOS 6.22 and Windows for Workgroups 3.11.
 * It offers 8 bpp and 16 bpp video modes.
-* It has Sound Blaster and AdLib sound and a PC speaker.
+* It has a PC speaker and one sound card. The firmware build selects the card with the Kconfig choice `ESP386_SOUND_CARD` in `firmware/sdkconfig.defaults`: none, AdLib, Sound Blaster Pro or Sound Blaster 16. The default is the Sound Blaster Pro. `BLASTER` and the sound setup of each program in the Disk image have to match the card.
 
 == Display
 
