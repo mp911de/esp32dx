@@ -153,6 +153,12 @@ void service_json_escape(char* json, size_t capacity, const char* text) {
 	json[used] = '\0';
 }
 
+size_t service_json_added(size_t capacity, size_t used, int length) {
+	return used >= capacity || length < 0 || (size_t)length >= capacity - used
+			   ? capacity
+			   : used + (size_t)length;
+}
+
 void service_clients_add(ServiceClients* clients, int socket) {
 	int free_slot = -1;
 	for (int slot = 0; slot < SERVICE_STREAMS; slot++) {
@@ -208,6 +214,7 @@ static void flush_streams(void* unused) {
 	(void)unused;
 	service_sound_flush();
 	service_console_flush();
+	service_socket_flush();
 	atomic_store(&queued, false);
 }
 
@@ -219,7 +226,8 @@ void service_poll(void) {
 	service_archive_poll();
 #endif
 	if (!atomic_load(&queued) &&
-		(service_sound_ready() || service_console_ready())) {
+		(service_sound_ready() || service_console_ready() ||
+		 service_socket_ready())) {
 		atomic_store(&queued, true);
 		if (httpd_queue_work(service_server, flush_streams, NULL) != ESP_OK) {
 			atomic_store(&queued, false);
@@ -281,10 +289,11 @@ static void closed(httpd_handle_t server, int socket) {
 	service_console_closed(socket);
 	service_sound_closed(socket);
 	service_input_closed(socket);
+	service_socket_closed(socket);
 	close(socket);
 }
 
-static const char* reset_reason(void) {
+const char* service_reset_reason(void) {
 	static const char* const names[] = {
 		[ESP_RST_UNKNOWN] = "unknown",
 		[ESP_RST_POWERON] = "power on",
@@ -308,42 +317,46 @@ static const char* reset_reason(void) {
 			   : "unknown";
 }
 
-static esp_err_t status(httpd_req_t* request) {
-	char json[4096];
+size_t service_status_json(char* json, size_t capacity) {
 	const size_t desktop = service_screen_bytes();
 	int length =
-		snprintf(json, sizeof(json),
+		snprintf(json, capacity,
 				 "{\"uptime_ms\":%lld,\"reset\":\"%s\","
 				 "\"storage\":{\"available\":%s,"
 				 "\"message\":\"%s\"},\"remote_desktop\":{\"on\":%s,"
 				 "\"bytes\":%zu},\"radio\":{\"present\":%s},",
-				 (long long)pdTICKS_TO_MS(xTaskGetTickCount()), reset_reason(),
-				 storage_available() ? "true" : "false", storage_status(),
-				 desktop != 0 ? "true" : "false", desktop,
+				 (long long)pdTICKS_TO_MS(xTaskGetTickCount()),
+				 service_reset_reason(), storage_available() ? "true" : "false",
+				 storage_status(), desktop != 0 ? "true" : "false", desktop,
 				 bluetooth_present() ? "true" : "false");
 	if (service_config->device_status != NULL) {
-		length += snprintf(json + length, sizeof(json) - (size_t)length,
-						   "\"device\":");
+		length +=
+			snprintf(json + length, capacity - (size_t)length, "\"device\":");
 		const size_t device = service_config->device_status(
-			json + length, sizeof(json) - (size_t)length - 16);
+			json + length, capacity - (size_t)length - 16);
 		length += device != 0 ? (int)device
 							  : snprintf(json + length,
-										 sizeof(json) - (size_t)length, "null");
+										 capacity - (size_t)length, "null");
 		json[length++] = ',';
 	}
-	length +=
-		snprintf(json + length, sizeof(json) - (size_t)length, "\"system\":");
-	const size_t system_length =
-		service_system->status(service_system->context, json + length,
-							   sizeof(json) - (size_t)length - 2);
+	length += snprintf(json + length, capacity - (size_t)length, "\"system\":");
+	const size_t system_length = service_system->status(
+		service_system->context, json + length, capacity - (size_t)length - 2);
 	if (!system_length) {
-		return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
-								   "System status too large.");
+		return 0;
 	}
 	length += (int)system_length;
 	json[length] = '}';
 	json[length + 1] = '\0';
-	return service_reply_json(request, json);
+	return (size_t)length + 1;
+}
+
+static esp_err_t status(httpd_req_t* request) {
+	char json[SERVICE_STATUS];
+	return service_status_json(json, sizeof(json)) != 0
+			   ? service_reply_json(request, json)
+			   : httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+									 "System status too large.");
 }
 
 esp_err_t service_start(const ServiceConfig* config,
@@ -378,8 +391,9 @@ esp_err_t service_start(const ServiceConfig* config,
 		service_wifi_register,          service_bluetooth_register,
 		service_guest_control_register, service_archive_jobs_register,
 		service_files_register,         service_image_files_register,
-		service_assets_register,
+		service_socket_register,        service_assets_register,
 	};
+	(void)service_panel_add("system", "System", service_system_panel);
 	result = service_register("/api/v1/status", HTTP_GET, status);
 	for (size_t i = 0;
 		 result == ESP_OK && i < sizeof(modules) / sizeof(modules[0]); i++) {

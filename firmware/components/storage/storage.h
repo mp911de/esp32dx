@@ -26,6 +26,7 @@ int storage_device_start(void);
 const char* storage_root(void);
 bool storage_public_path(const char* path);
 bool storage_same_path(const char* a, const char* b);
+bool storage_writing(const char* path);
 const char* storage_status(void);
 bool storage_available(void);
 bool storage_last_read(const char* disk, uint32_t* lba);

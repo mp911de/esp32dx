@@ -27,3 +27,4 @@ size_t psram_size(const void* memory);
 size_t psram_room(PsramItem item);
 size_t psram_largest(void);
 size_t psram_free(void);
+size_t psram_total(void);

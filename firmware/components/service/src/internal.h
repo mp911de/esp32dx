@@ -1,10 +1,18 @@
 #pragma once
 
+#include <stdio.h>
+
 #include "esp_http_server.h"
 #include "jpeg-capacity.h"
 #include "service.h"
 
-enum { SERVICE_STREAMS = 4, SERVICE_PATH = 768, SERVICE_QUERY = 512 };
+enum {
+	SERVICE_STREAMS = 4,
+	SERVICE_PATH = 768,
+	SERVICE_QUERY = 512,
+	SERVICE_STATUS = 4096,
+	SERVICE_MESSAGE = 8192
+};
 
 typedef struct {
 	int sockets[SERVICE_STREAMS];
@@ -31,9 +39,22 @@ bool service_query_int(httpd_req_t* request, const char* key, int* value);
 bool service_query_text(httpd_req_t* request, const char* key, char* value,
 						size_t capacity);
 void service_json_escape(char* json, size_t capacity, const char* text);
+size_t service_json_added(size_t capacity, size_t used, int length);
+#define service_json_append(json, capacity, used, ...)                 \
+	service_json_added(                                                \
+		capacity, used,                                                \
+		snprintf((json) + ((used) < (capacity) ? (used) : (capacity)), \
+				 (used) < (capacity) ? (capacity) - (used) : 0, __VA_ARGS__))
+size_t service_status_json(char* json, size_t capacity);
+size_t service_wifi_json(char* json, size_t capacity);
+size_t service_bluetooth_json(char* json, size_t capacity);
+size_t service_job_json(char* json, size_t capacity);
+size_t service_system_panel(char* json, size_t capacity);
+const char* service_reset_reason(void);
 bool service_storage_target(httpd_req_t* request, const char* key, char* path,
 							char* resolved);
 esp_err_t service_storage_bad_path(httpd_req_t* request);
+esp_err_t service_storage_locked(httpd_req_t* request);
 
 void service_clients_add(ServiceClients* clients, int socket);
 void service_clients_remove(ServiceClients* clients, int socket);
@@ -52,6 +73,12 @@ esp_err_t service_wifi_register(void);
 esp_err_t service_bluetooth_register(void);
 esp_err_t service_archive_jobs_register(void);
 esp_err_t service_guest_control_register(void);
+esp_err_t service_socket_register(void);
+esp_err_t service_console_attach(httpd_req_t* request);
+bool service_input_line(int socket, const char* text);
+void service_socket_closed(int socket);
+bool service_socket_ready(void);
+void service_socket_flush(void);
 void service_console_closed(int socket);
 void service_sound_closed(int socket);
 bool service_sound_ready(void);

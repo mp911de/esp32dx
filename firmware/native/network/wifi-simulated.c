@@ -36,6 +36,7 @@ void wifi_status(WifiStatus* status) {
 		state = refused ? WIFI_FAILED : WIFI_JOINED;
 	}
 	status->state = state;
+	(void)snprintf(status->mac, sizeof(status->mac), "%s", "30:ED:A0:12:34:56");
 	(void)snprintf(status->setup_network, sizeof(status->setup_network), "%s",
 				   SETUP_NETWORK);
 	if (state != WIFI_SETUP) {
@@ -44,6 +45,10 @@ void wifi_status(WifiStatus* status) {
 	if (state == WIFI_JOINED) {
 		(void)snprintf(status->address, sizeof(status->address), "%s",
 					   "192.168.1.86");
+		(void)snprintf(status->gateway, sizeof(status->gateway), "%s",
+					   "192.168.1.1");
+		status->signal = -58;
+		status->channel = 6;
 	}
 	if (state == WIFI_FAILED) {
 		status->disconnect_reason = 202;

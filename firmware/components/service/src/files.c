@@ -19,7 +19,7 @@ enum {
 	NAME = 256,
 	IMAGE_NAME = 64,
 	IMAGE_MB_MAX = 2047,
-	STALL_SECONDS = 15,
+	STALL_SECONDS = 10,
 	FOLDER_MODE = 0775,
 	FILE_MODE = 0664,
 	RESTORE_FAILED = -1,
@@ -69,6 +69,11 @@ bool service_storage_target(httpd_req_t* request, const char* key, char* path,
 	return storage_available() &&
 		   service_query_text(request, key, path, QUERY) &&
 		   resolve(path, resolved);
+}
+
+esp_err_t service_storage_locked(httpd_req_t* request) {
+	return httpd_resp_send_custom_err(request, "423 Locked",
+									  "In use by the Guest.");
 }
 
 esp_err_t service_storage_bad_path(httpd_req_t* request) {
@@ -180,7 +185,13 @@ static esp_err_t list(httpd_req_t* request) {
 				send_escaped(request, path[0] == '\0' ? "/" : path) &&
 				send_text(request, "\",\"entries\":[");
 	const bool found = each_entry(request, resolved, send_entry, &sent);
-	return found && sent && send_text(request, "]}")
+	uint64_t total = 0;
+	uint64_t unused = 0;
+	(void)storage_card(&total, &unused);
+	char card[80];
+	(void)snprintf(card, sizeof(card), "],\"total\":%llu,\"free\":%llu}",
+				   (unsigned long long)total, (unsigned long long)unused);
+	return found && sent && send_text(request, card)
 			   ? httpd_resp_send_chunk(request, NULL, 0)
 			   : ESP_FAIL;
 }
@@ -210,10 +221,15 @@ static esp_err_t download(httpd_req_t* request) {
 		return service_storage_bad_path(request);
 	}
 	storage_lock();
-	const int file = stat(resolved, &details) == 0 && S_ISREG(details.st_mode)
-						 ? open(resolved, O_RDONLY)
-						 : -1;
+	const bool locked = storage_writing(resolved);
+	const int file =
+		!locked && stat(resolved, &details) == 0 && S_ISREG(details.st_mode)
+			? open(resolved, O_RDONLY)
+			: -1;
 	storage_unlock();
+	if (locked) {
+		return service_storage_locked(request);
+	}
 	char* chunk = file >= 0 ? malloc(CHUNK) : NULL;
 	if (chunk == NULL) {
 		if (file >= 0) {

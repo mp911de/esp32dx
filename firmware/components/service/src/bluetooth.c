@@ -3,48 +3,43 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "internal.h"
 
-enum { ESCAPED = PAIRING_NAME * 6, ENTRY = ESCAPED + 128 };
+enum { ESCAPED = PAIRING_NAME * 6 };
 
 static const char* const PROMPTS[] = {"none", "passkey", "pin", "compare"};
 
 static const char* const ADDRESS_NEEDED =
 	"Name the device with address=AA:BB:CC:DD:EE:FF.";
 
-static esp_err_t send_devices(httpd_req_t* request, const char* key,
-							  const PairingDevice* devices, size_t count,
-							  bool found) {
-	char entry[ENTRY];
-	(void)snprintf(entry, sizeof(entry), ",\"%s\":[", key);
-	esp_err_t result = httpd_resp_sendstr_chunk(request, entry);
-	for (size_t index = 0; index < count && result == ESP_OK; index++) {
+static size_t append_devices(char* json, size_t capacity, size_t used,
+							 const char* key, const PairingDevice* devices,
+							 size_t count, bool found) {
+	used = service_json_append(json, capacity, used, ",\"%s\":[", key);
+	for (size_t index = 0; index < count; index++) {
 		const PairingDevice* device = &devices[index];
 		char address[PAIRING_ADDRESS_TEXT];
 		char name[ESCAPED];
 		pairing_address_text(device->address, address);
 		service_json_escape(name, sizeof(name), device->name);
-		char value[48];
-		if (found) {
-			(void)snprintf(value, sizeof(value), "\"signal\":%d",
-						   device->signal);
-		} else {
-			(void)snprintf(value, sizeof(value),
-						   "\"connected\":%s,\"unreadable\":%s",
-						   device->connected ? "true" : "false",
-						   device->unreadable ? "true" : "false");
-		}
-		(void)snprintf(entry, sizeof(entry),
-					   "%s{\"address\":\"%s\",\"name\":\"%s\",\"kind\":\"%s\","
-					   "%s}",
-					   index > 0 ? "," : "", address, name,
-					   pairing_kind_name(device->kind), value);
-		result = httpd_resp_sendstr_chunk(request, entry);
+		used = service_json_append(
+			json, capacity, used,
+			"%s{\"address\":\"%s\",\"name\":\"%s\",\"kind\":\"%s\",",
+			index > 0 ? "," : "", address, name,
+			pairing_kind_name(device->kind));
+		used = found
+				   ? service_json_append(json, capacity, used, "\"signal\":%d}",
+										 device->signal)
+				   : service_json_append(json, capacity, used,
+										 "\"connected\":%s,\"unreadable\":%s}",
+										 device->connected ? "true" : "false",
+										 device->unreadable ? "true" : "false");
 	}
-	return result == ESP_OK ? httpd_resp_sendstr_chunk(request, "]") : result;
+	return service_json_append(json, capacity, used, "]");
 }
 
-static esp_err_t status(httpd_req_t* request) {
+size_t service_bluetooth_json(char* json, size_t capacity) {
 	Pairing pairing;
 	bluetooth_status(&pairing);
 	char sentence[PAIRING_SENTENCE];
@@ -54,29 +49,27 @@ static esp_err_t status(httpd_req_t* request) {
 	service_json_escape(escaped, sizeof(escaped), sentence);
 	pairing_address_text(pairing.target.address, target);
 	const bool pairing_now = pairing.state == PAIRING_PAIRING;
-	char head[sizeof(escaped) + 192];
-	(void)snprintf(head, sizeof(head),
-				   "{\"state\":\"%s\",\"sentence\":\"%s\",\"target\":\"%s\","
-				   "\"prompt\":\"%s\",\"code\":\"%s\"",
-				   pairing_state_name(pairing.state), escaped,
-				   pairing_now ? target : "",
-				   PROMPTS[pairing_now ? pairing.prompt : PAIRING_PROMPT_NONE],
-				   pairing_now ? pairing.code : "");
-	httpd_resp_set_type(request, "application/json");
-	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-	esp_err_t result = httpd_resp_sendstr_chunk(request, head);
-	if (result == ESP_OK) {
-		result = send_devices(request, "found", pairing.found,
-							  pairing.found_count, true);
-	}
-	if (result == ESP_OK) {
-		result = send_devices(request, "paired", pairing.paired,
-							  pairing.paired_count, false);
-	}
-	if (result == ESP_OK) {
-		result = httpd_resp_sendstr_chunk(request, "}");
-	}
-	return result == ESP_OK ? httpd_resp_sendstr_chunk(request, NULL) : result;
+	size_t used = service_json_append(
+		json, capacity, 0,
+		"{\"state\":\"%s\",\"sentence\":\"%s\",\"target\":\"%s\","
+		"\"prompt\":\"%s\",\"code\":\"%s\"",
+		pairing_state_name(pairing.state), escaped, pairing_now ? target : "",
+		PROMPTS[pairing_now ? pairing.prompt : PAIRING_PROMPT_NONE],
+		pairing_now ? pairing.code : "");
+	used = append_devices(json, capacity, used, "found", pairing.found,
+						  pairing.found_count, true);
+	used = append_devices(json, capacity, used, "paired", pairing.paired,
+						  pairing.paired_count, false);
+	used = service_json_append(json, capacity, used, "}");
+	return used < capacity ? used : 0;
+}
+
+static esp_err_t status(httpd_req_t* request) {
+	EXT_RAM_BSS_ATTR static char json[SERVICE_MESSAGE];
+	return service_bluetooth_json(json, sizeof(json)) != 0
+			   ? service_reply_json(request, json)
+			   : httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+									 "Bluetooth status too large.");
 }
 
 static esp_err_t reply_pairing_conflict(httpd_req_t* request) {

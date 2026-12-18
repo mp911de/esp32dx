@@ -270,20 +270,14 @@ static esp_err_t mouse(httpd_req_t* request) {
 	return service_reply_json(request, "{\"ok\":true}");
 }
 
-static esp_err_t stream(httpd_req_t* request) {
-	char text[64] = {0};
-	httpd_ws_frame_t frame = {.payload = (uint8_t*)text};
-	esp_err_t result = httpd_ws_recv_frame(request, &frame, sizeof(text) - 1);
-	if (result != ESP_OK || frame.type != HTTPD_WS_TYPE_TEXT) {
-		return result;
-	}
+bool service_input_line(int socket, const char* text) {
 	expire_session_if_due(NULL);
 	if (owner[0]) {
-		return ESP_FAIL;
+		return false;
 	}
-	Client* client = find_or_create_client(httpd_req_to_sockfd(request));
+	Client* client = find_or_create_client(socket);
 	if (client == NULL) {
-		return ESP_FAIL;
+		return false;
 	}
 	int a = 0;
 	int b = 0;
@@ -295,7 +289,19 @@ static esp_err_t stream(httpd_req_t* request) {
 			   d <= 7) {
 		move_mouse(client, a, b, c, (unsigned)d);
 	}
-	return ESP_OK;
+	return true;
+}
+
+static esp_err_t stream(httpd_req_t* request) {
+	char text[64] = {0};
+	httpd_ws_frame_t frame = {.payload = (uint8_t*)text};
+	const esp_err_t result =
+		httpd_ws_recv_frame(request, &frame, sizeof(text) - 1);
+	if (result != ESP_OK || frame.type != HTTPD_WS_TYPE_TEXT) {
+		return result;
+	}
+	return service_input_line(httpd_req_to_sockfd(request), text) ? ESP_OK
+																  : ESP_FAIL;
 }
 
 esp_err_t service_input_register(void) {

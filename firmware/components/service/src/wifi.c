@@ -26,7 +26,7 @@ bool service_wifi_address(char* address, size_t capacity) {
 	return true;
 }
 
-static esp_err_t status(httpd_req_t* request) {
+size_t service_wifi_json(char* json, size_t capacity) {
 	WifiStatus wifi = {0};
 	wifi_status(&wifi);
 	char ssid[ESCAPED];
@@ -36,11 +36,19 @@ static esp_err_t status(httpd_req_t* request) {
 	service_json_escape(setup, sizeof(setup), wifi.setup_network);
 	service_json_escape(error, sizeof(error),
 						wifi.error != NULL ? wifi.error : "");
+	const size_t used = service_json_append(
+		json, capacity, 0,
+		"{\"state\":\"%s\",\"ssid\":\"%s\",\"address\":\"%s\","
+		"\"gateway\":\"%s\",\"mac\":\"%s\",\"signal\":%d,"
+		"\"channel\":%u,\"setup_network\":\"%s\",\"error\":\"%s\"}",
+		STATES[wifi.state], ssid, wifi.address, wifi.gateway, wifi.mac,
+		wifi.signal, (unsigned)wifi.channel, setup, error);
+	return used < capacity ? used : 0;
+}
+
+static esp_err_t status(httpd_req_t* request) {
 	char json[REPLY];
-	(void)snprintf(json, sizeof(json),
-				   "{\"state\":\"%s\",\"ssid\":\"%s\",\"address\":\"%s\","
-				   "\"setup_network\":\"%s\",\"error\":\"%s\"}",
-				   STATES[wifi.state], ssid, wifi.address, setup, error);
+	(void)service_wifi_json(json, sizeof(json));
 	return service_reply_json(request, json);
 }
 

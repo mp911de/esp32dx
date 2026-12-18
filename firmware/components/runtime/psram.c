@@ -64,3 +64,5 @@ size_t psram_room(PsramItem item) {
 size_t psram_largest(void) { return heap_caps_get_largest_free_block(CAPS); }
 
 size_t psram_free(void) { return heap_caps_get_free_size(CAPS); }
+
+size_t psram_total(void) { return heap_caps_get_total_size(CAPS); }

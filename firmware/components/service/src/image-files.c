@@ -16,7 +16,7 @@ enum {
 	QUERY = SERVICE_QUERY,
 	SENTENCE = 256,
 	NAME_JSON = DISKVIEW_NAME * 2,
-	STALL_SECONDS = 15,
+	STALL_SECONDS = 10,
 };
 
 static const char* const BAD_REQUEST = "400 Bad Request";

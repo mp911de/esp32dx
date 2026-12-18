@@ -9,6 +9,7 @@
 #include "esp_event.h"
 #include "esp_hosted_event.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -32,6 +33,7 @@ enum {
 	DO_JOINED = 1U << 4,
 	DO_RETRY = 1U << 5,
 	RETRY_MS = 10000,
+	LINK_MS = 5000,
 	RETRY_SETUP_MS = 60000,
 	SETUP_GRACE_MS = 60000,
 	SETUP_CLOSE_MS = 15000,
@@ -505,6 +507,35 @@ bool wifi_setup_redirect_url(int socket, char* url, size_t capacity) {
 	return true;
 }
 
+static void describe_link(WifiStatus* status, bool joined) {
+	static WifiStatus link;
+	static TickType_t described;
+	const TickType_t now = xTaskGetTickCount();
+	if (described == 0 || now - described >= pdMS_TO_TICKS(LINK_MS)) {
+		wifi_ap_record_t access = {0};
+		esp_netif_ip_info_t route = {0};
+		uint8_t mac[6] = {0};
+		if (esp_wifi_sta_get_ap_info(&access) == ESP_OK) {
+			link.signal = (int)access.rssi;
+			link.channel = access.primary;
+		}
+		if (esp_netif_get_ip_info(station_netif, &route) == ESP_OK) {
+			(void)snprintf(link.gateway, sizeof(link.gateway), IPSTR,
+						   IP2STR(&route.gw));
+		}
+		if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) {
+			(void)snprintf(link.mac, sizeof(link.mac), MACSTR, MAC2STR(mac));
+		}
+		described = now != 0 ? now : 1;
+	}
+	memcpy(status->mac, link.mac, sizeof(link.mac));
+	if (joined) {
+		status->signal = link.signal;
+		status->channel = link.channel;
+		memcpy(status->gateway, link.gateway, sizeof(link.gateway));
+	}
+}
+
 void wifi_status(WifiStatus* status) {
 	(void)started();
 	const WifiState now = atomic_load(&state);
@@ -523,6 +554,7 @@ void wifi_status(WifiStatus* status) {
 		(void)snprintf(status->address, sizeof(status->address), "%s", address);
 	}
 	xSemaphoreGive(lock);
+	describe_link(status, now == WIFI_JOINED);
 	if (now == WIFI_FAILED) {
 		status->disconnect_reason = atomic_load(&disconnect_reason);
 		status->error = status->disconnect_reason

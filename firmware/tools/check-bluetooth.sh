@@ -179,8 +179,8 @@ curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth/scan" > /dev/null
 radio_shows '"state":"idle"' 'a search after the Radio module answers again'
 curl -fsS -X POST "${MAC_BASE}api/v1/bluetooth?address=$MOUSE" > /dev/null
 radio_shows '"name":"Desk mouse","kind":"mouse","connected":true' 'a mouse that pairs at once is paired and connected'
-page --click '[aria-label="Forget Desk mouse"]' --expect '#bluetooth-paired=Travel keyboard' \
-  --wait '#bluetooth-paired:not(:has([aria-label="Forget Desk mouse"]))'
+page --click '[aria-label="Ignore Desk mouse"]' --expect '#bluetooth-paired=Travel keyboard' \
+  --wait '#bluetooth-paired:not(:has([aria-label="Ignore Desk mouse"]))'
 radio > "$OUT/bluetooth.json"
 if grep -q 'Desk mouse","kind":"mouse","connected' "$OUT/bluetooth.json"; then echo 'FAIL the mouse is still paired'; exit 1; fi
 echo 'ok   Forget removes the mouse from the paired list'

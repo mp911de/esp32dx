@@ -135,33 +135,33 @@ python3 "$HERE/browser.py" "$BASE" \
   --expect '#console-log=key 16 down' --expect '#console-log=key 16 up' \
   --expect '#console-log=mouse at 385,415 wheel 0 buttons 1' \
   --expect '#console-log=mouse at 385,415 wheel 0 buttons 0' \
-  --click '[data-code="Escape"]' --expect '#console-log=key 1 up' \
+  --click '#keyboard-button' --click '[data-code="Escape"]' --expect '#console-log=key 1 up' \
   --click '[data-code="ShiftLeft"]' --wait '[data-code="ShiftLeft"][aria-pressed="true"]' \
   --click '[data-code="KeyA"]' --expect '#console-log=key 42 up' --wait '[data-code="ShiftLeft"][aria-pressed="false"]' \
   --click '#console-input' --text status --key Enter \
   --expect '#console-log=Diagnostics.' \
   --pause 300 --screenshot "$OUT/2-input.png" \
-  --expect '#wifi-banner=esp386dx-setup' --click '#wifi-banner-button' --wait '#wifi[open]' \
+  --expect '#wifi-banner=esp386dx-setup' --click '#wifi-banner-button' --wait '#wifi[open]' --expect '#wifi-details=30:ED:A0:12:34:56' \
   --expect '#wifi-networks=Garden "shed"' --click '#wifi-networks input[value="Workshop"]' \
   --click '#wifi-password' --text wrong-password --click '#wifi-join' \
   --expect '#wifi-state=Authentication failed' --screenshot "$OUT/3-wifi-refused.png" \
   --click '#wifi-password' --text correct-horse --click '#wifi-join' \
-  --expect 'pre#wifi-ssid=Workshop' --expect 'pre#wifi-address=192.168.1.86' \
-  --expect '#wifi-button=Wi-Fi Workshop' --screenshot "$OUT/4-wifi-joined.png" \
+  --expect '#wifi-title=Workshop' --expect '#wifi-details=192.168.1.86' \
+  --expect '#wifi-button=Workshop' --screenshot "$OUT/4-wifi-joined.png" \
   --click '#wifi-close' \
-  --click '#tab-files' --expect '#crumbs=Storage' \
-  --click '[aria-label="Zip docs"]' --expect '#files-message=Zipped docs.' --expect '#files=docs.zip' \
+  --click '#tab-files' --expect '#crumbs=SD:' \
+  --click '[data-name="docs"]' --click '#zip-button' --expect '#files-message=Zipped docs.' --expect '#files=docs.zip' \
   --select '#disc-select=/discs/GAMES' --expect '#files-message=GAMES is in the CD-ROM drive.' \
   --click '[aria-label="Open discs"]' --expect '#files=CD-ROM' \
   --click '[aria-label="Open GAMES"]' --wait '#files-note:not([hidden])' --wait '#upload-button:disabled' \
-  --select '#disc-select=' --expect '#files-message=The CD-ROM drive is empty.' --wait '#upload-button:not(:disabled)' \
+  --click '#disc-eject' --expect '#files-message=The CD-ROM drive is empty.' --wait '#upload-button:not(:disabled)' \
   --select '#disc-select=/discs/TOOLS.ISO' --expect '#files-message=TOOLS.ISO is in the CD-ROM drive.' \
   --click '#crumbs button:nth-of-type(2)' --expect '#files=CD-ROM' \
   --screenshot "$OUT/5-files.png" \
   --click '#image-button' --wait '#ask[open]' --click '#ask-ok' \
   --expect '#files=disk.img' \
   --select '#disk-select=disk.img' --expect '#files-message=disk.img starts with the next Guest restart.' \
-  --expect '#files=Hard disk' \
+  --expect '#files=C: NEXT RESTART' \
   --pause 300 --screenshot "$OUT/6-images.png" \
   --scheme dark --screenshot "$OUT/7-images-dark.png" \
   --click '#tab-desktop' --pause 300 --screenshot "$OUT/8-desktop-dark.png"

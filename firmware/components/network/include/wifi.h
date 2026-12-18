@@ -17,6 +17,10 @@ typedef struct {
 	WifiState state;
 	char ssid[WIFI_SSID];
 	char address[16];
+	char gateway[16];
+	char mac[18];
+	int signal;
+	unsigned char channel;
 	char setup_network[WIFI_SSID];
 	bool setup_open;
 	unsigned char disconnect_reason;

@@ -416,7 +416,7 @@ bool storage_same_path(const char* a, const char* b) {
 }
 
 static int backend_stat(const File* backend, struct stat* details) {
-	if (backend->stream != NULL && fileno(backend->stream) < 0) {
+	if (backend->image != NULL) {
 		return stat(backend->path, details);
 	}
 	return fstat(
@@ -691,6 +691,13 @@ static File* writable_backend(const char* path) {
 	}
 	free(resolved);
 	return result;
+}
+
+bool storage_writing(const char* path) {
+	storage_lock();
+	const bool writing = ready() && writable_backend(path) != NULL;
+	storage_unlock();
+	return writing;
 }
 
 static ssize_t stream_transfer(const File* file, void* data, size_t size,
