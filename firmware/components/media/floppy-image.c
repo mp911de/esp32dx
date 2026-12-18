@@ -172,8 +172,8 @@ static const char* pack_file(diskview* view, const char* path, const char* name,
 	const char* error = NULL;
 	if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
 		error = "Cannot read a floppy source file.";
-	} else if (diskview_write(view, name, info.st_mtime, read_file_chunk, &fd,
-							  stored, detail->text,
+	} else if (diskview_write(view, name, info.st_mtime, false, read_file_chunk,
+							  &fd, stored, detail->text,
 							  sizeof(detail->text)) != 0) {
 		error = detail->text;
 	} else if (strcasecmp(name, stored)) {

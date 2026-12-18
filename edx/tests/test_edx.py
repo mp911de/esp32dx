@@ -74,6 +74,38 @@ class Commands(unittest.TestCase):
                 self.assertEqual(code, 0, data)
                 self.assertEqual(upload.call_args.args[0], remote)
 
+    def test_force_replaces_in_one_request(self):
+        with tempfile.TemporaryDirectory() as root:
+            local = Path(root) / "a.img"
+            local.write_bytes(b"new")
+            for args, new, old, path in (
+                (["hdd", "upload"], "files/create", "files/content", {"path": "/images/a.img"}),
+                (["storage", "upload"], "files/create", "files/content", {"path": "/a.img"}),
+                (["cdrom", "upload"], "files/create", "files/content", {"path": "/discs/a.img"}),
+                (["hdd", "file", "upload", "work.img"], "image/content", "image/content",
+                 {"image": "/images/work.img", "path": "/a.img"}),
+            ):
+                for flags, route in (([], new), (["--force"], old), (["-f"], old)):
+                    query = {**path, "replace": 1} if flags and new == old else path
+                    with patch.object(Client, "_request", return_value={"ok": True}) as request:
+                        code, data = self.invoke("--json", *args, *flags, str(local))
+                        self.assertEqual(code, 0, data)
+                        request.assert_called_once_with(route, "PUT", query=query, source=ANY)
+
+    def test_force_shows_a_refusal(self):
+        with tempfile.NamedTemporaryFile(suffix=".img") as local, \
+                patch.object(Client, "_request", side_effect=Error("A.IMG exists already.", 3, http_status=409)) as request:
+            code, data = self.invoke("--json", "hdd", "file", "upload", "--force", "work.img", local.name, "/A.IMG")
+            self.assertEqual((code, json.loads(data)["error"]["message"]), (3, "A.IMG exists already."))
+            request.assert_called_once()
+
+    def test_force_is_for_uploads_only(self):
+        with patch.object(Client, "_request") as request:
+            for args in (["hdd", "download", "--force", "a.img"], ["storage", "download", "-f", "a.img"],
+                         ["hdd", "create", "--force", "2"], ["cp", "-f", "D:/a", "b"], ["cp", "-f", __file__, "C:/"]):
+                self.assertIn(self.invoke("--json", *args)[0], (2, 3), args)
+            request.assert_not_called()
+
     def test_sd_paths(self):
         with patch.object(Client, "_request", return_value={}) as request:
             for args, path in (([], "/"), (["/"], "/"), (["setup/"], "/setup"), (["/setup"], "/setup")):
@@ -282,6 +314,16 @@ class Transfer(unittest.TestCase):
             media.copy(client, __file__, "d:/", False)
         self.assertEqual(caught.exception.details["copied"], 1)
         self.assertEqual(client.change_disc.call_args.args[:2], ("/discs/exchange", ""))
+
+    def test_exchange_copy_passes_force(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "a").touch()
+            for source, recursive in ((__file__, False), (root, True)):
+                for force in (False, True):
+                    client = Mock()
+                    with patch.object(media, "inserted", return_value=""), patch.object(media, "mount"):
+                        media.copy(client, source, "D:/", recursive, force)
+                    client.upload.assert_called_once_with(ANY, ANY, force)
 
     def test_iso_is_never_ejected(self):
         client = Mock()

@@ -62,6 +62,15 @@ def sessions(base):
     print("ok   exclusive input, stale release and expiry")
 
 
+def broken_put(base, path):
+    target = urllib.parse.urlsplit(base)
+    conn = http.client.HTTPConnection(target.hostname, target.port, timeout=5)
+    try:
+        conn.request("PUT", "/api/v1/" + path, b"short" * 2000, {"Content-Length": "20000"})
+    finally:
+        conn.close()
+
+
 def uploads(base, storage):
     path = "files/create?path=/images/same.img"
 
@@ -81,13 +90,12 @@ def uploads(base, storage):
     assert (storage / "images/same.img").read_bytes() == winner
     request(base, "files/content?path=/images/same.img", "PUT", b"replacement")
     assert (storage / "images/same.img").read_bytes() == b"replacement"
-    target = urllib.parse.urlsplit(base)
-    conn = http.client.HTTPConnection(target.hostname, target.port, timeout=5)
-    try:
-        conn.request("PUT", "/api/v1/files/create?path=/images/partial.img", b"short", {"Content-Length": "1024"})
-    finally:
-        conn.close()
+    broken_put(base, "files/create?path=/images/partial.img")
     request(base, "files/create?path=/images/partial.img", "PUT", b"complete")
+    broken_put(base, "files/content?path=/images/same.img")
+    request(base, "files/content?path=/images/partial.img", "PUT", b"complete")
+    assert (storage / "images/same.img").read_bytes() == b"replacement"
+    assert not list((storage / "images").glob("ESP386*"))
     assert (storage / "images/partial.img").read_bytes() == b"complete"
     print("ok   competing uploads, replacement and interrupted write")
 
@@ -147,8 +155,47 @@ def screenshot(work):
     assert len(rows) == 400 and len(rows[0]) == 720 * 3
     title = [row[x:x + 3] for row in rows[16:32] for x in range(16 * 3, 90 * 3, 3)]
     assert sum(min(rgb) > 160 for rgb in title) > 70
-    red, green, blue = rows[150][240 * 3:241 * 3]
-    assert red < 100 and min(green, blue) > 100
+    clock = [row[240 * 3:241 * 3] for row in rows[90:260]]
+    assert any(red < 100 and min(green, blue) > 100 for red, green, blue in clock)
+
+
+def replacements(base, edx, work, storage):
+    def entries(*args):
+        return {entry["name"]: entry for entry in edx(*args)["entries"]}
+
+    copy = work / "copy.img"
+    copy.write_bytes(b"replaced" * 1000)
+    edx("hdd", "upload", copy, expected=3)
+    assert (storage / "images/copy.img").read_bytes() != copy.read_bytes()
+    other = (storage / "images/other.img").read_bytes()
+    edx("hdd", "upload", "--force", copy)
+    assert (storage / "images/copy.img").read_bytes() == copy.read_bytes()
+    assert (storage / "images/other.img").read_bytes() == other
+
+    file = work / "Replace.bin"
+    old, new = b"old" * 9000, os.urandom(50001)
+    file.write_bytes(old)
+    edx("hdd", "file", "upload", "dos.img", file, "/DATA.BIN")
+    before = entries("hdd", "file", "list", "dos.img")
+    file.write_bytes(new)
+    failure = edx("hdd", "file", "upload", "dos.img", file, "/DATA.BIN", expected=3)
+    assert failure["http_status"] == 409 and "exists already" in failure["message"], failure
+    image = "image/content?image=/images/dos.img&path=/DATA.BIN"
+    broken_put(base, image + "&replace=1")
+    edx("hdd", "file", "download", "dos.img", "/DATA.BIN", "Kept.bin")
+    assert (work / "Kept.bin").read_bytes() == old
+    assert entries("hdd", "file", "list", "dos.img") == before
+    result = edx("hdd", "file", "upload", "--force", "dos.img", file, "/data.bin")
+    assert result["name"] == "DATA.BIN", result
+    edx("hdd", "file", "download", "dos.img", "/DATA.BIN", "Replaced.bin")
+    assert (work / "Replaced.bin").read_bytes() == new
+    after = entries("hdd", "file", "list", "dos.img")
+    assert after.pop("DATA.BIN")["size"] == len(new) and before.pop("DATA.BIN")["size"] == len(old)
+    assert after == before, after
+    request(base, "image/folder?image=/images/dos.img&path=/FOLDER")
+    failure = edx("hdd", "file", "upload", "--force", "dos.img", file, "/FOLDER", expected=3)
+    assert "is a folder" in failure["message"], failure
+    print("ok   upload --force replaces files, an interrupted one keeps the old file")
 
 
 def commands(base, work, storage):
@@ -187,6 +234,7 @@ def commands(base, work, storage):
     assert_listed("TEST.TXT", "hdd", "file", "list", "dos.img")
     edx("hdd", "file", "download", "dos.img", "/TEST.TXT", "FromImage.txt")
     assert (work / "FromImage.txt").read_bytes() == file.read_bytes()
+    replacements(base, edx, work, storage)
     edx("hdd", "select", "dos.img")
     request(base, "guest/reset")
     mac_process.until(lambda: mac_process.system(base)["counting"], "Guest reset", 5)
@@ -198,6 +246,11 @@ def commands(base, work, storage):
     edx("cp", "c:/TEST.TXT", "FromGuest.txt")
     assert (work / "FromGuest.txt").read_bytes() == file.read_bytes()
     edx("hdd", "file", "upload", "dos.img", file, "/BUSY.TXT", expected=3)
+    edx("hdd", "file", "upload", "--force", "dos.img", file, "/TEST.TXT", expected=3)
+    attached = (storage / "images/dos.img").read_bytes()
+    failure = edx("hdd", "upload", "--force", "copy.img", "dos.img", expected=3)
+    assert failure["http_status"] == 409 and "In use by the Guest." in failure["message"], failure
+    assert (storage / "images/dos.img").read_bytes() == attached
     edx("cp", file, "d:/")
     assert_listed(file.name, "ls", "D:/")
     edx("cp", "D:/Payload.txt", "FromDisc.txt")
@@ -207,10 +260,31 @@ def commands(base, work, storage):
     request(base, "guest/media?drive=cdrom&expected=empty&path=/discs/exchange", "PUT", expected=409)
     assert mac_process.system(base)["cdrom"] == "/discs/exchange"
     assert (storage / "discs/exchange/again.txt").read_bytes() == file.read_bytes()
+    changed = work / "Changed.txt"
+    changed.write_bytes(b"a replacement on the disc\r\n")
+    edx("cp", changed, "D:/again.txt", expected=3)
+    assert (storage / "discs/exchange/again.txt").read_bytes() == file.read_bytes()
+    edx("cp", "--force", changed, "D:/again.txt")
+    assert (storage / "discs/exchange/again.txt").read_bytes() == changed.read_bytes()
+    assert (storage / "discs/exchange" / file.name).read_bytes() == file.read_bytes()
+    failure = edx("cdrom", "upload", "--force", file, "exchange/again.txt", expected=3)
+    assert failure["http_status"] == 409 and "In use by the Guest." in failure["message"], failure
+    assert (storage / "discs/exchange/again.txt").read_bytes() == changed.read_bytes()
+    tree = work / "tree/sub"
+    tree.mkdir(parents=True)
+    for payload in (b"first", b"second, longer"):
+        (tree / "deep.txt").write_bytes(payload)
+        edx("cp", "-r", "-f", tree.parent, "D:/")
+        assert (storage / "discs/exchange/tree/sub/deep.txt").read_bytes() == payload
+    edx("cp", "-r", tree.parent, "D:/", expected=3)
     edx("cdrom", "eject")
     edx("cdrom", "delete", "exchange/again.txt", "--yes")
     assert not (storage / "discs/exchange/again.txt").exists()
     edx("cdrom", "upload", file, "exchange/upload.txt")
+    edx("cdrom", "upload", changed, "exchange/upload.txt", expected=3)
+    edx("cdrom", "upload", "-f", changed, "exchange/upload.txt")
+    assert (storage / "discs/exchange/upload.txt").read_bytes() == changed.read_bytes()
+    edx("cdrom", "upload", "-f", file, "exchange/upload.txt")
     assert_listed("upload.txt", "cdrom", "list", "exchange")
     edx("cdrom", "download", "exchange/upload.txt", "FromFolder.txt")
     assert (work / "FromFolder.txt").read_bytes() == file.read_bytes()

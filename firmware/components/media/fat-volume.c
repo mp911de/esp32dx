@@ -484,6 +484,7 @@ typedef struct {
 	uint32_t folder;
 	const char* path_label;
 	bool failed;
+	slot match;
 } siblings;
 
 static bool short_name_in_use(void* context, const shortname* candidate) {
@@ -494,12 +495,13 @@ static bool short_name_in_use(void* context, const shortname* candidate) {
 	const int result =
 		scan_directory(s->view, s->folder, s->path_label, find_key, &l, NULL);
 	s->failed |= result < 0;
+	s->match = l.match;
 	return result > 0;
 }
 
 static int new_key(diskview* v, const char* path, const char* name,
-				   size_t length, uint32_t folder, bool is_folder,
-				   uint8_t* key) {
+				   size_t length, uint32_t folder, bool is_folder, uint8_t* key,
+				   slot* existing) {
 	if (length == 0) {
 		return FAIL(v, "Give a name.");
 	}
@@ -508,10 +510,15 @@ static int new_key(diskview* v, const char* path, const char* name,
 		return FAIL(v, "The name %.*s is too long.", (int)length, name);
 	}
 	const size_t converted = dos_name(name, length, bytes);
-	siblings s = {v, folder, path, false};
+	siblings s = {v, folder, path, false, {0, {0}}};
 	shortname result;
 	if (shortname_exact(&FAT, bytes, converted, is_folder, &result)) {
 		if (short_name_in_use(&s, &result)) {
+			if (existing != NULL) {
+				*existing = s.match;
+				key_of(&result, key);
+				return 1;
+			}
 			return FAIL(v, "%.*s exists already.", (int)length, name);
 		}
 	} else if (!shortname_mapped(&FAT, bytes, converted, is_folder,
@@ -570,22 +577,28 @@ static int allocate_cluster(diskview* v, uint32_t previous, uint32_t* out) {
 	return FAIL(v, "The disk is full.");
 }
 
+static int check_cluster_chain(diskview* v, uint32_t first,
+							   const char* path_label) {
+	chain c;
+	chain_start(&c, first);
+	int step = valid_cluster(v, first) ? 1 : 0;
+	while (step > 0) {
+		step = chain_next(v, &c, path_label);
+	}
+	return step;
+}
+
 static int free_cluster_chain(diskview* v, uint32_t first,
 							  const char* path_label) {
 	if (!valid_cluster(v, first)) {
 		return 0;
 	}
-	chain c;
-	chain_start(&c, first);
-	int step = 1;
-	while (step > 0) {
-		step = chain_next(v, &c, path_label);
-	}
-	if (step < 0) {
+	if (check_cluster_chain(v, first, path_label) != 0) {
 		return -1;
 	}
+	chain c;
 	chain_start(&c, first);
-	for (step = 1; step > 0;) {
+	for (int step = 1; step > 0;) {
 		const uint32_t cluster = c.cluster;
 		step = chain_next(v, &c, path_label);
 		if (step < 0 || fat_set(v, cluster, 0) != 0) {
@@ -965,20 +978,48 @@ static int write_file_data(diskview* v, const char* file,
 	}
 }
 
+static int require_modifiable_entry(diskview* v, const char* path,
+									const found* f) {
+	if (f->root) {
+		return FAIL(v, "The root folder cannot be changed.");
+	}
+	if (f->entry.raw[11] & (DISKVIEW_READ_ONLY | DISKVIEW_SYSTEM)) {
+		return FAIL(v, "%s is read-only or a system file in DOS.", path);
+	}
+	return 0;
+}
+
+static int require_replaceable(diskview* v, const char* file, const found* f) {
+	if (f->entry.raw[11] & DISKVIEW_FOLDER) {
+		return FAIL(v, "%s is a folder, not a file.", file);
+	}
+	return require_modifiable_entry(v, file, f) != 0
+			   ? -1
+			   : check_cluster_chain(v, f->first, file);
+}
+
 int diskview_write(diskview* view, const char* file, time_t modified,
-				   diskview_source source, void* context, char* stored,
-				   char* error, size_t error_size) {
+				   bool replace, diskview_source source, void* context,
+				   char* stored, char* error, size_t error_size) {
 	diskview* v = view;
 	begin_operation(v, error, error_size);
 	found parent;
 	const char* name = NULL;
 	size_t length = 0;
 	uint8_t key[KEY];
-	slot s;
+	found old;
+	memset(&old, 0, sizeof old);
 	if (require_writable(v) != 0 ||
-		parent_folder(v, file, &parent, &name, &length) != 0 ||
-		new_key(v, file, name, length, parent.first, false, key) != 0 ||
-		allocate_directory_slot(v, parent.first, file, &s) != 0) {
+		parent_folder(v, file, &parent, &name, &length) != 0) {
+		return -1;
+	}
+	const int exists = new_key(v, file, name, length, parent.first, false, key,
+							   replace ? &old.entry : NULL);
+	old.first = le16(old.entry.raw + 26);
+	slot s = old.entry;
+	if (exists < 0 || (exists > 0 ? require_replaceable(v, file, &old)
+								  : allocate_directory_slot(v, parent.first,
+															file, &s)) != 0) {
 		return -1;
 	}
 	uint32_t first = 0;
@@ -990,8 +1031,15 @@ int diskview_write(diskview* view, const char* file, time_t modified,
 		(void)free_cluster_chain(v, first, file);
 		return FAIL(v, "%s Nothing was written.", reason);
 	}
-	make_entry(s.raw, key, DISKVIEW_ARCHIVE, modified, first, size);
-	if (write_bytes(v, s.offset, s.raw, ENTRY) != 0) {
+	if (exists > 0) {
+		stamp(s.raw, modified);
+		put16(s.raw + 26, first);
+		put32(s.raw + 28, size);
+	} else {
+		make_entry(s.raw, key, DISKVIEW_ARCHIVE, modified, first, size);
+	}
+	if (write_bytes(v, s.offset, s.raw, ENTRY) != 0 ||
+		free_cluster_chain(v, old.first, file) != 0) {
 		return -1;
 	}
 	report_name(key, stored);
@@ -1010,7 +1058,7 @@ int diskview_make_folder(diskview* view, const char* folder, time_t modified,
 	uint32_t cluster = 0;
 	if (require_writable(v) != 0 ||
 		parent_folder(v, folder, &parent, &name, &length) != 0 ||
-		new_key(v, folder, name, length, parent.first, true, key) != 0 ||
+		new_key(v, folder, name, length, parent.first, true, key, NULL) != 0 ||
 		allocate_directory_slot(v, parent.first, folder, &s) != 0 ||
 		allocate_cluster(v, 0, &cluster) != 0 ||
 		zero_cluster(v, cluster) != 0) {
@@ -1037,17 +1085,6 @@ static int content(diskview* v, const slot* s, void* context) {
 	(void)v;
 	(void)context;
 	return entry_active(s->raw) && s->raw[0] != '.' ? 1 : 0;
-}
-
-static int require_modifiable_entry(diskview* v, const char* path,
-									const found* f) {
-	if (f->root) {
-		return FAIL(v, "The root folder cannot be changed.");
-	}
-	if (f->entry.raw[11] & (DISKVIEW_READ_ONLY | DISKVIEW_SYSTEM)) {
-		return FAIL(v, "%s is read-only or a system file in DOS.", path);
-	}
-	return 0;
 }
 
 int diskview_delete(diskview* view, const char* path, char* error,
@@ -1091,7 +1128,7 @@ int diskview_rename(diskview* view, const char* path, const char* name,
 	if (separator(name, name + length) != name + length) {
 		return FAIL(v, "A new name holds no folder separator.");
 	}
-	if (new_key(v, path, name, length, f.parent, f.folder, key) != 0) {
+	if (new_key(v, path, name, length, f.parent, f.folder, key, NULL) != 0) {
 		return -1;
 	}
 	if (write_bytes(v, f.entry.offset, key, KEY) != 0) {

@@ -90,7 +90,7 @@ class Client:
                     if source is not None:
                         if count != size or result.get("ok") is not True:
                             raise ValueError("Unconfirmed upload")
-                        if route == "files/create" and result.get("size") != size:
+                        if route in ("files/create", "files/content") and result.get("size") != size:
                             raise ValueError("Unconfirmed upload length")
                         if route == "image/content" and not result.get("name"):
                             raise ValueError("Unconfirmed DOS name")
@@ -166,12 +166,16 @@ class Client:
             raise
         return True
 
-    def upload(self, remote, local):
+    def upload(self, remote, local, replace=False):
         if not local.is_file():
             raise Error(f"Expected a regular file at {local}.")
+        route, query = "files/content" if replace else "files/create", _query(remote)
+        if remote.image:
+            route = "image/content"
+            if replace:
+                query["replace"] = 1
         with local.open("rb") as source:
-            result = self._request("image/content" if remote.image else "files/create", "PUT",
-                                   query=_query(remote), source=source)
+            result = self._request(route, "PUT", query=query, source=source)
         return {**result, "path": remote.path}
 
     def download(self, remote, destination):

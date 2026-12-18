@@ -265,6 +265,8 @@ static time_t wall_time(httpd_req_t* request) {
 static esp_err_t upload(httpd_req_t* request) {
 	Image image;
 	char stored[DISKVIEW_NAME] = "";
+	int replace = 0;
+	(void)service_query_int(request, "replace", &replace);
 	if (!open_image(request, "path", &image)) {
 		return ESP_OK;
 	}
@@ -272,7 +274,7 @@ static esp_err_t upload(httpd_req_t* request) {
 	return reply_image_change(
 		request, &image,
 		diskview_write(image.view, inside(image.path), wall_time(request),
-					   receive, &body, stored, image.sentence,
+					   replace == 1, receive, &body, stored, image.sentence,
 					   sizeof(image.sentence)),
 		stored);
 }

@@ -250,7 +250,7 @@ def ensure_folder(client, path):
         client.make_folder(path)
 
 
-def copy_exchange(client, local, path, recursive):
+def copy_exchange(client, local, path, recursive, force):
     if local.is_symlink() or not (local.is_file() or local.is_dir() and recursive):
         raise Error("Use a regular file or -r with a directory.")
     directory = local.is_dir()
@@ -279,7 +279,7 @@ def copy_exchange(client, local, path, recursive):
             if source.is_dir():
                 ensure_folder(client, target)
             else:
-                client.upload(Remote(target), source)
+                client.upload(Remote(target), source, force)
                 count += 1
     except (Error, OSError, KeyboardInterrupt) as exc:
         failure = exc if isinstance(exc, Error) else Error(str(exc) or "Interrupted.", 130 if isinstance(exc, KeyboardInterrupt) else 4)
@@ -305,15 +305,17 @@ def raise_io(error):
     raise error
 
 
-def copy(client, source, destination, recursive):
+def copy(client, source, destination, recursive, force=False):
     src = drive(source)
     dst = drive(destination) if isinstance(destination, str) else None
     if bool(src) == bool(dst):
         raise Error("Use one host path and one C:/ or D:/ path.")
     if dst and dst[1].upper() == "D":
-        return copy_exchange(client, Path(source), dst[2], recursive)
+        return copy_exchange(client, Path(source), dst[2], recursive, force)
     if recursive:
         raise Error("Use -r only when copying a directory to D:/.")
+    if force:
+        raise Error("Use --force only when copying to D:/.")
     if src:
         return download(client, resolve(client, src), destination)
     raise Error("C:/ is read-only. Use hdd file upload with an inactive image.", 3)
