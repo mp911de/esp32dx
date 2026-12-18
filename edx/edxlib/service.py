@@ -1,14 +1,19 @@
+import hashlib
 import http.client
 import json
 import os
 import re
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 CHUNK = 65536
+PART = 256 << 10
+BUSY_SECONDS = 10
+CONTINUES = (None, 408, 422, 429, 503)
 
 
 class Error(Exception):
@@ -41,11 +46,33 @@ def remaining(deadline):
 
 
 class Client:
-    def __init__(self, target, progress=None):
+    def __init__(self, target, progress=None, notice=None):
         self.target = target
         self.progress = progress
+        self.notice = notice
 
-    def _request(self, route, method="GET", *, query=None, source=None, sink=None, deadline=None):
+    def _request(self, route, method="GET", *, source=None, deadline=None, **options):
+        limit = None
+        while True:
+            try:
+                return self._send(route, method, source=source, deadline=deadline, **options)
+            except Error as exc:
+                if exc.details.get("http_status") != 429:
+                    raise
+                now = time.monotonic()
+                if limit is None:
+                    limit = now + BUSY_SECONDS
+                    if self.notice:
+                        self.notice(f"The Device is busy. Waiting up to {BUSY_SECONDS} seconds.")
+                if now >= limit:
+                    exc.args = ("The Device is busy with other transfers. Nothing was changed.",)
+                    raise
+                pause = min(exc.details["retry_after"], limit - now)
+                time.sleep(pause if deadline is None else min(pause, remaining(deadline)))
+                if source is not None:
+                    source.seek(0)
+
+    def _send(self, route, method, *, query=None, source=None, part=None, sink=None, deadline=None, settled=False):
         path = "/api/v1/" + route
         if query:
             path += "?" + urlencode(query, safe="/,", quote_via=quote)
@@ -73,13 +100,16 @@ class Client:
                 except BrokenPipeError:
                     pass
             else:
-                connection.request(method, path)
+                connection.request(method, path, part)
             phase = "reply"
             with connection.getresponse() as reply:
                 if not 200 <= reply.status < 300:
                     reason = reply.read(2048).decode(errors="replace").strip()
-                    raise Error(f"{route} returned HTTP {reply.status}. {reason}", 3 if reply.status < 500 else 4,
-                                http_status=reply.status, phase=phase, bytes=count)
+                    details = {"http_status": reply.status, "phase": phase, "bytes": count}
+                    if reply.status == 429:
+                        after = reply.getheader("Retry-After", "")
+                        details["retry_after"] = max(1, int(after)) if after.isdecimal() else 1
+                    raise Error(f"{route} returned HTTP {reply.status}. {reason}", 3 if reply.status < 500 else 4, **details)
                 if sink is None:
                     data = reply.read()
                     if route == "screen.txt":
@@ -106,7 +136,7 @@ class Client:
                     raise ValueError(f"Expected {expected} bytes, received {count}")
                 return count
         except (OSError, ValueError, http.client.HTTPException, KeyboardInterrupt) as exc:
-            unknown = method != "GET" and phase != "connect"
+            unknown = method != "GET" and phase != "connect" and not settled
             message = f"{route} {phase} failed. {exc or 'Interrupted'}"
             if unknown:
                 message += " Outcome unknown. Inspect the target before retrying."
@@ -175,8 +205,49 @@ class Client:
             if replace:
                 query["replace"] = 1
         with local.open("rb") as source:
-            result = self._request(route, "PUT", query=query, source=source)
+            size = os.fstat(source.fileno()).st_size
+            part = self.status().get("upload_part") if size > PART else None
+            result = (self._upload_parts(route, query, source, size, part, remote) if part
+                      else self._request(route, "PUT", query=query, source=source))
         return {**result, "path": remote.path}
+
+    def _upload_parts(self, route, query, source, size, part, remote):
+        before = os.fstat(source.fileno())
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+        name = json.dumps([remote.image, remote.path, size, digest]).encode()
+        query = {**query, "id": hashlib.sha256(name).hexdigest()[:16], "total": size}
+        offset = 0
+        try:
+            offset = self._request(route, "PUT", query={**query, "offset": 0}, part=b"", settled=True)["offset"]
+            while True:
+                source.seek(offset)
+                data = source.read(part)
+                after = os.fstat(source.fileno())
+                last = offset + len(data) == size
+                if (len(data) != min(part, size - offset)
+                        or (after.st_size, after.st_mtime_ns) != (size, before.st_mtime_ns)):
+                    raise Error("The local file changed during the upload. Nothing was changed. Start the command again.", 3)
+                deadline = time.monotonic() + 30 + 6 * size // (1 << 20) if last and remote.image else None
+                result = self._request(route, "PUT", part=data, settled=not last, deadline=deadline,
+                                       query={**query, "offset": offset, "crc": f"{zlib.crc32(data):08x}"})
+                if last:
+                    if (result.get("complete") is not True or result.get("size") != size
+                            or remote.image and not result.get("name")):
+                        raise Error("The Device did not confirm the upload. Inspect the target.", 4, outcome_unknown=True)
+                    return {key: result[key] for key in ("ok", "size", "name") if result.get(key)}
+                if result.get("offset") != offset + len(data):
+                    raise Error("The Device confirmed an unexpected offset.", 4)
+                offset += len(data)
+                if self.progress:
+                    self.progress(offset)
+        except Error as exc:
+            status = exc.details.get("http_status")
+            changed = status is None and exc.code == 3
+            if offset and status in CONTINUES and not changed and not exc.details.get("outcome_unknown"):
+                text = "The Device is busy with other transfers." if status == 429 else str(exc)
+                exc.args = (f"{text} {offset:,} of {size:,} bytes are stored for 10 minutes. The same command continues.",)
+                exc.details["stored"] = offset
+            raise
 
     def download(self, remote, destination):
         route = "image/content" if remote.image else "files/content"

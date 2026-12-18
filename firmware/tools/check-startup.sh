@@ -13,7 +13,7 @@ rm -rf "$OUT/storage-unit"
 mkdir -p "$OUT/storage-unit"
 "$ROOT/build/native/storage-test" "$OUT/storage-unit"
 "$ROOT/build/native/storage-allocation-test"
-for port in seek case; do
+for port in seek case device; do
   mkdir -p "$OUT/storage-$port"
   "$ROOT/build/native/storage-$port-test" "$OUT/storage-$port"
 done

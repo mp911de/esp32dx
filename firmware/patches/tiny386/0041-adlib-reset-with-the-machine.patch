@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] adlib: reset with the machine
+
+Nothing reset the AdLib chip with the machine. Voices of the last session
+kept sounding, and the chip was synthesised from the first second on. A
+reset now silences it until a program writes to it again.
+
+Gate: check-machine.sh
+---
+--- a/adlib.c
++++ b/adlib.c
+@@ -103,6 +103,12 @@
+     OPLGenerate(s->opl, (void *) stream, samples);
+ }
+ 
++void adlib_reset(AdlibState *s)
++{
++    OPLReset(s->opl);
++    s->active = 0;
++}
++
+ void adlib_free(AdlibState *s)
+ {
+     if (s->opl) {
+@@ -151,6 +157,10 @@
+ void adlib_callback (void *opaque, uint8_t *stream, int free)
+ {
+     return;
++}
++
++void adlib_reset(AdlibState *s)
++{
+ }
+ 
+ void adlib_free(AdlibState *s)
+--- a/adlib.h
++++ b/adlib.h
+@@ -9,6 +9,7 @@
+ uint32_t adlib_read(void *opaque, uint32_t nport);
+ void adlib_callback (void *opaque, uint8_t *stream, int free);
+ void adlib_free(AdlibState *s);
++void adlib_reset(AdlibState *s);
+ AdlibState *adlib_new(GuestClock *clock);
+ 
+ #endif /* ADLIB_H */
+--- a/fmopl.c
++++ b/fmopl.c
+@@ -1124,6 +1124,11 @@
+ 	}
+ }
+ 
++void OPLReset(FM_OPL *OPL)
++{
++	OPLResetChip(OPL);
++}
++
+ /* ----------  Create one of virtual YM3812 ----------       */
+ /* 'rate'  is sampling rate and 'bufsiz' is the size of the  */
+ FM_OPL *OPLCreate(int clock, int rate)
+--- a/fmopl.h
++++ b/fmopl.h
+@@ -96,6 +96,7 @@
+ /* ---------- Generic interface section ---------- */
+ FM_OPL *OPLCreate(int clock, int rate);
+ void OPLDestroy(FM_OPL *OPL);
++void OPLReset(FM_OPL *OPL);
+ void OPLSetTimerHandler(FM_OPL *OPL, OPL_TIMERHANDLER TimerHandler,
+                         void *param);
+ 
+--- a/pc.c
++++ b/pc.c
+@@ -1042,6 +1042,8 @@
+ 	pc->isa_word = isa_wait(hz, 3);
+ 	pc->isa_two_bytes = isa_wait(hz, 12);
+ 	pc->isa_four_bytes = isa_wait(hz, 24);
++	if (pc->adlib)
++		adlib_reset(pc->adlib);
+ 	cpui386_remove_fpu(pc->cpu);
+ 	if (fpu)
+ 		cpu_enable_fpu(pc->cpu);

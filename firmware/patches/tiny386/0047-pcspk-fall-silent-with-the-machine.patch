@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] pcspk: fall silent with the machine
+
+A Guest reset left port 61h as the last program had it. A speaker that was on
+kept sounding through the BIOS and DOS. A reset now clears the port, as the
+8255 of a PC does.
+
+Gate: check-sound.sh
+---
+--- a/pc.c
++++ b/pc.c
+@@ -1052,6 +1052,7 @@
+ 	pc->isa_four_bytes = isa_wait(hz, 24);
+ 	if (pc->adlib)
+ 		adlib_reset(pc->adlib);
++	pcspk_ioport_write(pc->pcspk, 0);
+ 	cpui386_remove_fpu(pc->cpu);
+ 	if (fpu)
+ 		cpu_enable_fpu(pc->cpu);

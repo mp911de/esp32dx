@@ -17,6 +17,7 @@ from pathlib import Path
 import mac_process
 
 IN_USE = (409, "In use by the Guest.")
+LOCKED = (423, "In use by the Guest.")
 UNCHANGED = (500, "The upload did not complete. The file is unchanged.")
 NO_FOLDER = (404, "The file cannot be created. Its folder must exist.")
 
@@ -67,9 +68,10 @@ def wait_text(base, wanted, timeout=90):
 
 def download_live(base, ready, done):
     count = 0
+    first = request(base, "image/content?image=/freedos.img&path=/KERNEL.SYS")
+    assert first, "KERNEL.SYS read from the active Guest medium is empty"
     while not done.is_set():
-        image = request(base, "files/content?path=/freedos.img")
-        assert len(image) == 1474560 and image[510:512] == b"\x55\xaa", "Live Disk image download was truncated or lost its boot sector"
+        assert request(base, "image/content?image=/freedos.img&path=/KERNEL.SYS") == first, "A file read from the active Guest medium changed"
         count += 1
         ready.set()
     return count
@@ -183,12 +185,12 @@ def main():
                 wait_text(device.base, r"^storage-ok\s*$", timeout=30)
             finally:
                 done.set()
-            assert download.result() > 1, "File explorer download did not overlap Guest disk commands"
+            assert download.result() > 1, "File explorer reads did not overlap Guest disk commands"
         during = json.loads(request(device.base, "files/job"))
         assert during["state"] == "running", "Zip completed before Guest disk readback, overlap was not proven"
-        downloaded = storage / "download.img"
-        downloaded.write_bytes(request(device.base, "files/content?path=/freedos.img"))
-        print("ok   Guest wrote and read its floppy during File explorer live-image downloads and zip")
+        refused(device.base, "files/content?path=/freedos.img", "GET", LOCKED)
+        downloaded = storage / "freedos.img"
+        print("ok   Guest wrote and read its floppy during File explorer reads inside that image and a zip, the whole image answers 423")
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             job = json.loads(request(device.base, "files/job"))

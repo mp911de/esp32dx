@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 enum { STORAGE_IO_CHUNK = 16384 };
 
@@ -14,6 +16,7 @@ typedef struct {
 } StorageStats;
 
 typedef struct StorageHold StorageHold;
+typedef struct StorageReader StorageReader;
 
 typedef enum {
 	STORAGE_CARD_READY,
@@ -26,6 +29,7 @@ int storage_device_start(void);
 const char* storage_root(void);
 bool storage_public_path(const char* path);
 bool storage_same_path(const char* a, const char* b);
+bool storage_writing(const char* path);
 const char* storage_status(void);
 bool storage_available(void);
 bool storage_last_read(const char* disk, uint32_t* lba);
@@ -46,6 +50,11 @@ int storage_publish(StorageHold* owner, const char* stage, const char* backup,
 int storage_restore(StorageHold* owner, const char* stage, const char* backup,
 					bool replaced);
 void storage_release(StorageHold* hold);
+StorageReader* storage_reader_open(const char* path);
+int storage_reader_stat(StorageReader* reader, struct stat* details);
+ssize_t storage_reader_read(StorageReader* reader, off_t offset, void* data,
+							size_t size);
+void storage_reader_close(StorageReader* reader);
 
 void* storage_startup_checkpoint(void);
 void storage_startup_rollback(void* checkpoint);

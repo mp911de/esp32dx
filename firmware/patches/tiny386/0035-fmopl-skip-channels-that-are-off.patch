@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fmopl: skip channels that are off
+
+Once a program had written to the AdLib, each sample went through all
+channels, silent or not. A channel with both operators off adds nothing
+and changes nothing after two samples, so a block now leaves it out.
+60,000 blocks with random register writes give the same samples.
+
+Gate: check-machine.sh
+---
+--- a/fmopl.c
++++ b/fmopl.c
+@@ -1006,6 +1006,11 @@
+ /*		YM3812 local section                                                   */
+ /*******************************************************************************/
+ 
++static int OPL_SLOT_OFF( const OPL_SLOT *SLOT )
++{
++	return SLOT->evc == EG_OFF && !SLOT->evs && SLOT->eve == EG_OFF+1;
++}
++
+ /* ---------- update one of chip ----------- */
+ void YM3812UpdateOne(FM_OPL *OPL, int16_t *buffer, int length)
+ {
+@@ -1016,6 +1021,8 @@
+ 	uint32_t  vibCnt  = OPL->vibCnt;
+ 	uint8_t rhythm = OPL->rhythm&0x20;
+ 	OPL_CH *CH,*R_CH;
++	OPL_CH *on[9];
++	int channels = 0;
+ 
+ 	if( (void *)OPL != cur_chip ){
+ 		cur_chip = (void *)OPL;
+@@ -1034,6 +1041,26 @@
+ 		vib_table = OPL->vib_table;
+ 	}
+ 	R_CH = rhythm ? &S_CH[6] : E_CH;
++	for(CH=S_CH ; CH < R_CH ; CH++)
++	{
++		if( OPL_SLOT_OFF(&CH->SLOT[SLOT1]) && OPL_SLOT_OFF(&CH->SLOT[SLOT2]) )
++		{
++			if( length > 0 )
++			{
++				CH->op1_out[1] = length > 1 ? 0 : CH->op1_out[0];
++				CH->op1_out[0] = 0;
++			}
++		}
++		else
++			on[channels++] = CH;
++	}
++	if( !channels && !rhythm )
++	{
++		memset(buf, 0, length * sizeof(*buf));
++		OPL->amsCnt = amsCnt + length * amsIncr;
++		OPL->vibCnt = vibCnt + length * vibIncr;
++		return;
++	}
+ 	for( i=0; i < length ; i++ )
+ 	{
+ 		/*            channel A         channel B         channel C      */
+@@ -1042,8 +1069,8 @@
+ 		vib = vib_table[(vibCnt+=vibIncr)>>VIB_SHIFT];
+ 		outd[0] = 0;
+ 		/* FM part */
+-		for(CH=S_CH ; CH < R_CH ; CH++)
+-			OPL_CALC_CH(CH);
++		for(int k=0 ; k < channels ; k++)
++			OPL_CALC_CH(on[k]);
+ 		/* Rythn part */
+ 		if(rhythm)
+ 			OPL_CALC_RH(S_CH);
