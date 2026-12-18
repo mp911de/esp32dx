@@ -48,6 +48,7 @@ def parser():
     cp = top("cp", "Read C:/ or D:/, or write D:/ by ejecting and remounting its folder. Use - for stdout.",
              "edx cp foo.txt d:/", "SOURCE", "DEST", run=copy)
     cp.add_argument("-r", "--recursive", action="store_true", help="Copy a host directory into an Exchange disc.")
+    cp.add_argument("-f", "--force", action="store_true", help="Replace existing files on D:/.")
     hdd = group(top("hdd", "Manage whole Disk images and files inside them."))
     new = hdd("create", "Create a blank disk of SIZE MiB. Ask for a name in a terminal.",
               "edx hdd create 128 --name work.img", "SIZE", run=create)
@@ -94,12 +95,13 @@ def parser():
             sample = example.format(verb)
             if verb == "upload":
                 sample = sample.replace(" /", " ")
-            help_text = f"{text} the target. Default destination is the source basename. Never replace."
-            if verb == "download":
-                help_text += " Use - for stdout."
+            help_text = f"{text} the target. Default destination is the source basename."
+            help_text += " Replace a file only with --force." if verb == "upload" else " Never replace. Use - for stdout."
             leaf = command(verb, help_text, sample, *args, "SOURCE", "[DEST]",
                            run=upload if verb == "upload" else download)
             leaf.set_defaults(scope=scope, image=None, binary=verb == "download")
+            if verb == "upload":
+                leaf.add_argument("-f", "--force", action="store_true", help="Replace an existing file.")
     kvm = group(top("kvm", "Capture the screen and run input scripts."))
     shot = kvm("screenshot", "Save a JPEG without replacing an existing file.",
                "edx kvm screenshot -o boot.jpg", run=lambda client, args: client.screenshot(args.dest))
@@ -159,7 +161,7 @@ def mount_floppy(client, args):
 def upload(client, args):
     local = Path(args.source)
     remote = media.transfer_path(args.scope, args.dest, args.image, local)
-    return client.upload(remote, local)
+    return client.upload(remote, local, args.force)
 
 
 def binary_output(args):
@@ -174,7 +176,7 @@ def download(client, args):
 
 
 def copy(client, args):
-    return media.copy(client, args.source, args.dest, args.recursive)
+    return media.copy(client, args.source, args.dest, args.recursive, args.force)
 
 
 def script(client, args):

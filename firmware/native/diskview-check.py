@@ -4,6 +4,7 @@ import hashlib
 import os
 import random
 import re
+import runpy
 import shutil
 import signal
 import struct
@@ -13,6 +14,7 @@ import zlib
 from pathlib import Path
 
 FIXED_TIME = 946728000
+Fat = runpy.run_path(str(Path(__file__).with_name("net-fat.py")))["Fat"]
 SANITIZER = ("AddressSanitizer", "runtime error", "LeakSanitizer")
 failures = 0
 
@@ -273,6 +275,129 @@ def expect_refusal_full(tool, image, full, label, free_before):
            f"{label}: after the refused write the free space is unchanged and fsck_msdos is clean: {summary}")
 
 
+def clusters_in_order(image):
+    fat = Fat(Path(image).read_bytes())
+    owned, contents = [], {}
+
+    def walk(folder, prefix):
+        for name, attributes, first, size in fat.directory(folder):
+            if name in (".", ".."):
+                continue
+            offsets = list(fat.chain(first))
+            owned.extend((offset - fat.start) // fat.cluster_size + 2 for offset in offsets)
+            if attributes & 16:
+                walk(first, prefix + name + "/")
+            else:
+                contents[prefix + name] = b"".join(fat.data[o:o + fat.cluster_size] for o in offsets)[:size]
+
+    walk(0, "")
+    bad = 0xFF7 if fat.bits == 12 else 0xFFF7
+    used = {cluster for cluster in range(2, fat.clusters + 2) if fat.next(cluster) not in (0, bad)}
+    copies = Volume(image).copies(image)
+    problems = [text for text, found in (("doubly used clusters", len(owned) != len(set(owned))),
+                                         ("lost clusters", used - set(owned)),
+                                         ("free clusters in a chain", set(owned) - used),
+                                         ("different FAT copies", any(copy != copies[0] for copy in copies))) if found]
+    return problems, contents, fat.clusters - len(used)
+
+
+def check_replace(tool, base_image, work, label):
+    image, source = work / "replace.img", work / "source.bin"
+    shutil.copyfile(base_image, image)
+    cluster = Volume(image).cluster
+    generator = random.Random(1986)
+
+    def data(size):
+        source.write_bytes(generator.randbytes(size))
+        os.utime(source, (FIXED_TIME, FIXED_TIME))
+        return source
+
+    def patch(path, offset, value):
+        raw = bytearray(image.read_bytes())
+        name, _, extension = path.partition(".")
+        at = Volume(image).root_entry(raw, f"{name:<8}{extension:<3}".encode())
+        raw[at + offset:at + offset + len(value)] = value
+        image.write_bytes(raw)
+        return struct.unpack_from("<H", raw, at + 26)[0]
+
+    def replaced(path, size, case, stored=None, attributes="---A", count=1):
+        before, entries = clusters_in_order(image), tool.tree(image)
+        new = data(size).read_bytes()
+        result = tool.run(image, "replace", path, source)
+        name = stored or path.upper()
+        report(result is not None and result.returncode == 0
+               and result.stdout.decode().strip() == name.rsplit("/", 1)[-1],
+               f"{label}: {case} is stored as {name} {result and result.stderr.decode().strip()}")
+        after, now = clusters_in_order(image), tool.tree(image)
+        old = len(before[1].get(name, b""))
+        report(after[1].get(name) == new and now.get(name) == (False, size, attributes, "2000-01-01 12:00:00"),
+               f"{label}: {case} has the new bytes, size and time, and attributes {attributes}: {now.get(name)}")
+        for state, listed in ((before, entries), (after, now)):
+            state[1].pop(name, None)
+            listed.pop(name, None)
+        clean, summary = fsck(image)
+        report(before[1] == after[1] and entries == now and not after[0] and clean,
+               f"{label}: {case} leaves every other file as it was and the FAT in order {after[0]}: {summary}")
+        report(after[2] == before[2] - -(-size // cluster) + -(-old // cluster),
+               f"{label}: {case} leaves {after[2]} clusters free, {before[2]} before")
+
+    def refused(arguments, phrase, case, changed_data=False, read_only=False):
+        before, entries, raw = clusters_in_order(image), tool.tree(image), image.read_bytes()
+        result = tool.run(image, *arguments, read_only=read_only)
+        error = result.stderr.decode().strip()
+        report(result.returncode == 1 and phrase in error and clusters_in_order(image) == before
+               and tool.tree(image) == entries and (changed_data or image.read_bytes() == raw),
+               f"{label}: {case} is refused and the old files stay: {error}")
+
+    for command, path, size in (("mkdir", "SUB", None), ("write", "SUB/OLD.BIN", cluster * 3 + 100),
+                                ("write", "PLAIN.TXT", 40), ("write", "LOCKED.TXT", 40)):
+        result = tool.run(image, command, path, *([] if size is None else [data(size)]))
+        report(result.returncode == 0, f"{label}: prepares {path} {result.stderr.decode().strip()}")
+    replaced("sub/old.bin", 17, "a shorter file")
+    replaced("SUB/OLD.BIN", cluster * 5 + 7, "a longer file")
+    replaced("SUB/OLD.BIN", cluster * 5 + 7, "a file of the same size")
+    replaced("SUB/OLD.BIN", cluster * 2, "a file of whole clusters")
+    replaced("SUB/OLD.BIN", 0, "an empty file")
+    replaced("SUB/OLD.BIN", cluster * 4 + 1, "a file over an empty one")
+    replaced("SUB/NEW.BIN", cluster + 1, "a missing name")
+    replaced("Long name.txt", 30, "a name that DOS cannot hold", "LONG_N~1.TXT")
+    patch("PLAIN.TXT", 11, b"\x22")
+    replaced("PLAIN.TXT", cluster + 9, "a hidden file", attributes="-H-A")
+
+    data(cluster * 4)
+    refused(["write", "SUB/OLD.BIN", source], "exists already", "a write without replace")
+    refused(["replace", "SUB/OLD.BIN", source], "open for reading only", "a replace in a read-only image", read_only=True)
+    refused(["replace", "SUB", source], "is a folder", "a folder")
+    refused(["replace", "NONE/OLD.BIN", source], "does not exist", "a missing folder")
+    for stop in (0, 10, cluster * 2 + 100):
+        refused(["replace", "SUB/OLD.BIN", source, stop], "stopped before its end. Nothing was written.",
+                f"a source that breaks after {stop} bytes", changed_data=True)
+    for attributes in (b"\x21", b"\x24"):
+        patch("LOCKED.TXT", 11, attributes)
+        refused(["replace", "LOCKED.TXT", source], "read-only or a system file", f"attribute {attributes[0]:02X}")
+    first = patch("PLAIN.TXT", 11, b"\x20")
+    sound = image.read_bytes()
+    broken = bytearray(sound)
+    volume = Volume(image)
+    volume.put(broken, first, volume.clusters + 5)
+    image.write_bytes(broken)
+    result = tool.run(image, "replace", "PLAIN.TXT", source)
+    report(result.returncode == 1 and b"broken cluster chain" in result.stderr and image.read_bytes() == broken,
+           f"{label}: a file with a broken chain is refused and stays: {result.stderr.decode().strip()}")
+    image.write_bytes(sound)
+
+    free = clusters_in_order(image)[2]
+    data((free + 1) * cluster)
+    refused(["replace", "SUB/OLD.BIN", source], "The disk is full. Nothing was written.", "a file larger than the free space",
+            changed_data=True)
+    result = tool.run(image, "write", "FILL.BIN", data((free - 2) * cluster))
+    report(result.returncode == 0, f"{label}: fills the disk up to 2 clusters {result.stderr.decode().strip()}")
+    data(cluster * 3)
+    refused(["replace", "SUB/OLD.BIN", source], "The disk is full. Nothing was written.", "a file without room for both copies",
+            changed_data=True)
+    replaced("SUB/OLD.BIN", cluster * 2, "a file that takes the last free clusters")
+
+
 def corrupt(source, target, change):
     data = bytearray(source.read_bytes())
     change(data)
@@ -403,7 +528,7 @@ def check_refusals(tool, work):
 
 HOST_IMAGES = (("FreeDOS floppy FAT12", "freedos.img"), ("FreeDOS hard disk FAT16", "freedos-cdrom.img"),
                ("MS-DOS 6.22 hard disk FAT16", "dos/msdos622.img"), ("Windows hard disk FAT16", "windows/wfw311.img"))
-HOST_CASES = [f"readers-{index}" for index in range(len(HOST_IMAGES))] + [f"writes-{index}" for index in range(3)] + ["refusals"]
+HOST_CASES = [f"readers-{index}" for index in range(len(HOST_IMAGES))] + [f"writes-{index}" for index in range(3)] + [f"replace-{index}" for index in range(3)] + ["refusals"]
 
 
 def host_case(build, case):
@@ -419,6 +544,9 @@ def host_case(build, case):
     image = build / image
     if kind == "readers":
         compare_readers(tool, build, image, work, label)
+        return
+    if kind == "replace":
+        check_replace(tool, image, work, label)
         return
     check_torn(tool, image, check_writes(tool, build, image, work, label), work, label)
     if int(index) == 2:
@@ -447,6 +575,7 @@ def host(build):
 
 GUEST_NOTE = b"Written by the Guest\r\n"
 UMLAUT = b"UMLAUT NAME FOUND\r\n"
+REPLACED = b"Replaced by the module\r\n"
 MAPPED = b"Mapped by the Exchange disc rule\r\n"
 
 
@@ -458,7 +587,7 @@ def reference_content():
         "MAKE.BAT": "\r\n".join(["mkdir c:\\guest", "copy a:\\ref.bin c:\\guest\\ref.bin",
                                  "echo Written by the Guest>c:\\guest\\note.txt",
                                  "echo Umlaut>c:\\guest\\öl.txt", "echo Umlaut>c:\\guest\\grüße.txt", ""]).encode("cp850"),
-        "UMLAUT.BAT": "type c:\\host\\grüße.txt\r\n".encode("cp850"),
+        "UMLAUT.BAT": "type c:\\host\\grüße.txt\r\ntype c:\\guest\\note.txt\r\n".encode("cp850"),
     }
 
 
@@ -557,9 +686,13 @@ def guest_first(build, work, kind):
     volume = Volume(image)
     s = work / "source"
     (s / "BIG.BIN").write_bytes(content["BIG.BIN"])
+    (s / "OLD.BIN").write_bytes(content["BIG.BIN"][::-1] + MAPPED * 1000)
+    (s / "NOTE.TXT").write_bytes(REPLACED)
     (s / "Grüße.txt").write_bytes(UMLAUT)
     expect_stored(tool, image, ["mkdir", "host"], "HOST", label)
-    expect_stored(tool, image, ["write", "HOST/big.bin", s / "BIG.BIN"], "BIG.BIN", label)
+    expect_stored(tool, image, ["write", "HOST/big.bin", s / "OLD.BIN"], "BIG.BIN", label)
+    expect_stored(tool, image, ["replace", "HOST/big.bin", s / "BIG.BIN"], "BIG.BIN", label)
+    expect_stored(tool, image, ["replace", "GUEST/NOTE.TXT", s / "NOTE.TXT"], "NOTE.TXT", label)
     expect_stored(tool, image, ["write", "HOST/EMPTY.TXT", s / "EMPTY.TXT"], "EMPTY.TXT", label)
     expect_stored(tool, image, ["write", "HOST/Read me.txt", s / "Read me.txt"], "READ_M~1.TXT", label)
     expect_stored(tool, image, ["write", "HOST/Grüße.txt", s / "Grüße.txt"], "GRÜßE.TXT", label)
@@ -578,7 +711,7 @@ def guest_second(build, work, kind):
     compare_dir(tool, image, work / "host-dir.ppm.txt", "HOST", label)
     read = (work / "host-read.ppm.txt").read_text(errors="replace").splitlines()
     same = "No differences" if kind == "freedos" else "FC: Keine Unterschiede gefunden"
-    for wanted in (same, MAPPED.decode().strip(), UMLAUT.decode().strip()):
+    for wanted in (same, MAPPED.decode().strip(), UMLAUT.decode().strip(), REPLACED.decode().strip()):
         report(any(line.strip() == wanted for line in read), f"{label}: the Guest shows the line {wanted!r}")
     free = dir_listing(work / "root-after.ppm.txt")[1]
     expected = int((work / "expected-free.txt").read_text())

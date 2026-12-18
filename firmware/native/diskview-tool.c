@@ -41,10 +41,18 @@ static int to_stdout(void* context, const void* data, size_t length) {
 	return fwrite(data, 1, length, stdout) == length ? 0 : -1;
 }
 
+typedef struct {
+	FILE* file;
+	size_t stop;
+} input;
+
 static int from_file(void* context, void* buffer, size_t capacity,
 					 size_t* got) {
-	*got = fread(buffer, 1, capacity, context);
-	return ferror((FILE*)context) ? -1 : 0;
+	input* source = context;
+	*got = fread(buffer, 1, capacity < source->stop ? capacity : source->stop,
+				 source->file);
+	source->stop -= *got;
+	return source->stop == 0 || ferror(source->file) ? -1 : 0;
 }
 
 static int collect(void* context, const diskview_entry* entry) {
@@ -93,7 +101,7 @@ static int list(diskview* view, const char* folder, int recursive, char* error,
 static int usage(void) {
 	(void)fputs(
 		"Usage: diskview-tool [--read-only] IMAGE list FOLDER | tree | read FILE [OFFSET] | "
-		"write FILE SOURCE | mkdir FOLDER | delete PATH | rename PATH NAME\n",
+		"write FILE SOURCE | replace FILE SOURCE [STOP] | mkdir FOLDER | delete PATH | rename PATH NAME\n",
 		stderr);
 	return 2;
 }
@@ -111,7 +119,8 @@ int main(int argc, char** argv) {
 		return usage();
 	}
 	const char* command = argv[2];
-	const int writes = !read_only && (strcmp(command, "write") == 0 ||
+	const int replace = strcmp(command, "replace") == 0;
+	const int writes = !read_only && (replace || strcmp(command, "write") == 0 ||
 									  strcmp(command, "mkdir") == 0 ||
 									  strcmp(command, "delete") == 0 ||
 									  strcmp(command, "rename") == 0);
@@ -139,15 +148,17 @@ int main(int argc, char** argv) {
 		result = diskview_read(view, argv[3],
 							   argc == 5 ? strtoull(argv[4], NULL, 10) : 0,
 							   to_stdout, NULL, error, sizeof error);
-	} else if (strcmp(command, "write") == 0 && argc == 5) {
+	} else if ((strcmp(command, "write") == 0 && argc == 5) ||
+			   (replace && (argc == 5 || argc == 6))) {
 		FILE* source = fopen(argv[4], "rb");
+		input limited = {source, argc == 6 ? strtoull(argv[5], NULL, 10) : SIZE_MAX};
 		struct stat source_status;
 		if (source == NULL || fstat(fileno(source), &source_status) != 0) {
 			perror(argv[4]);
 			result = 1;
 		} else {
 			result = diskview_write(view, argv[3], modified(source_status.st_mtime),
-									from_file, source, stored, error,
+									replace, from_file, &limited, stored, error,
 									sizeof error);
 		}
 		if (source != NULL) {

@@ -50,8 +50,8 @@ int diskview_read(diskview* view, const char* file, uint64_t offset,
 				  diskview_sink sink, void* context, char* error,
 				  size_t error_size);
 int diskview_write(diskview* view, const char* file, time_t modified,
-				   diskview_source source, void* context, char* stored,
-				   char* error, size_t error_size);
+				   bool replace, diskview_source source, void* context,
+				   char* stored, char* error, size_t error_size);
 int diskview_make_folder(diskview* view, const char* folder, time_t modified,
 						 char* stored, char* error, size_t error_size);
 int diskview_delete(diskview* view, const char* path, char* error,

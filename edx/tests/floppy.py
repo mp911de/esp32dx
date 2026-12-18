@@ -33,8 +33,21 @@ def floppy(edx, request, work, storage):
     edx("storage", "download", "/Disk1.img", "download.img")
     assert (work / "download.img").read_bytes() == image.read_bytes()
 
+    original = image.read_bytes()
+    image.write_bytes(original[:-512] + b"\1" * 512)
+    listed = [e for e in edx("storage", "list")["entries"] if e["name"] != image.name]
+    edx("storage", "upload", image, expected=3)
+    assert (storage / image.name).read_bytes() == original
+    edx("storage", "upload", "--force", image)
+    assert (storage / image.name).read_bytes() == image.read_bytes()
+    assert [e for e in edx("storage", "list")["entries"] if e["name"] != image.name] == listed
+
     revision = state()["revision"]
     mount("Disk1.img")
+    (work / "other.bin").write_bytes(original)
+    failure = edx("storage", "upload", "--force", "other.bin", "/Disk1.img", expected=3)
+    assert failure["http_status"] == 409 and "In use by the Guest." in failure["message"], failure
+    assert (storage / image.name).read_bytes() == image.read_bytes()
     current = state()
     assert current["revision"] != revision
     request("guest/media?drive=floppy&expected=" + revision, "PUT", expected=409)
@@ -106,6 +119,7 @@ def floppy(edx, request, work, storage):
     mount("/discs/setup", "--read-write")
     edx("cdrom", "mount", "setup", expected=3)
     edx("storage", "upload", local, "/discs/setup/OTHER.DAT", expected=3)
+    edx("storage", "upload", "--force", local, "/discs/setup/", expected=3)
     eject()
 
     folder = storage / "discs/setup-fork"

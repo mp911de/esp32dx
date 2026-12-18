@@ -20,10 +20,12 @@ edx hdd --help
 
 Paths start at the SD root. `Disk1.img` and `/Disk1.img` name the same file.
 Uploads require an existing parent directory. A trailing slash keeps the source filename.
+With `--force` or `-f`, every upload command replaces an existing file.
 
 [source,sh]
 ----
 edx storage upload Disk1.img
+edx storage upload --force Disk1.img
 edx storage list
 edx storage list /setup
 edx storage download /setup/Disk2.img saved.img
@@ -83,6 +85,7 @@ edx ejects the Exchange disc folder for writes and remounts it unless the disc c
 An empty drive uses `/discs/exchange`.
 
 `-r` copies a directory tree and rejects symbolic links.
+`--force` replaces existing files on D:/.
 If a copy fails, edx keeps the copied files and reports their count.
 
 == Disk images
@@ -109,11 +112,13 @@ Scripts require `--name`.
 
 Paths start at the image root.
 Uploads require an inactive image and report the stored DOS filename.
+To replace a file, give its DOS filename and `--force`. The image needs room for both copies until the new file is complete.
 
 [source,sh]
 ----
 edx hdd file list work.img
 edx hdd file upload work.img hello.txt /HELLO.TXT
+edx hdd file upload --force work.img hello.txt /HELLO.TXT
 edx hdd file download work.img /HELLO.TXT ./copy.txt
 ----
 
@@ -185,7 +190,8 @@ The spot below uses the default area and tolerance per channel.
 
 == Output and exit codes
 
-Transfers keep the source filename by default and never overwrite files.
+Transfers keep the source filename by default. Only uploads with `--force` overwrite files.
+A file or medium in use by the Guest is never replaced.
 Use `-` to send a download or screenshot to stdout.
 Use `./-` for a file named `-`.
 
