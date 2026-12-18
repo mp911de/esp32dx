@@ -105,6 +105,7 @@ void native_sound_event(const char* kind, unsigned port, unsigned value,
 		request = port;
 	} else if (!strncmp(kind, "mixer-", 6)) {
 		request = reg;
+		unsupported = unsupported && reg != 0x0e;
 	}
 	if (unsupported) {
 		CPUI386_State state;
