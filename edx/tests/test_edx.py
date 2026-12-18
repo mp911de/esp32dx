@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
@@ -221,6 +222,156 @@ class Service(unittest.TestCase):
             self.assertIn("error", client.probe([[5, 455, 1, 1]], 10))
             with self.assertRaisesRegex(Error, "Invalid spot"):
                 client.probe([], 10)
+
+
+def busy(after=2):
+    return Error("busy", 3, http_status=429, retry_after=after)
+
+
+class Busy(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.sleeps = []
+        self.notes = []
+        self.client = Client(Target("example"), notice=self.notes.append)
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def request(self, replies, *args, **options):
+        with patch.object(self.client, "_send", side_effect=replies) as send, \
+                patch("edxlib.service.time", Mock(monotonic=lambda: self.now, sleep=self.sleep)):
+            try:
+                return self.client._request(*args, **options), send.call_count
+            except Error as exc:
+                return exc, send.call_count
+
+    def test_waits_for_retry_after_and_repeats(self):
+        source = io.BytesIO(b"abc")
+        source.read()
+        result, count = self.request([busy(), busy(3), {"ok": True}], "files/create", "PUT", source=source)
+        self.assertEqual((result, count, self.sleeps, source.tell()), ({"ok": True}, 3, [2, 3], 0))
+        self.assertEqual(self.notes, ["The Device is busy. Waiting up to 10 seconds."])
+
+    def test_gives_up_after_ten_seconds(self):
+        for after in (1, 2, 4, 60):
+            self.setUp()
+            result, count = self.request(lambda *a, **k: self.fail_busy(after), "files/create", "PUT")
+            self.assertEqual((result.code, sum(self.sleeps), len(self.notes)), (3, 10, 1), after)
+            self.assertEqual(str(result), "The Device is busy with other transfers. Nothing was changed.")
+
+    def fail_busy(self, after):
+        raise busy(after)
+
+    def test_other_errors_fail_at_once(self):
+        for status in (404, 408, 409, 422, 423, 503, 507, None):
+            error = Error("refused", 4, http_status=status)
+            result, count = self.request([error], "files/content")
+            self.assertEqual((result, count, self.sleeps, self.notes), (error, 1, [], []), status)
+
+    def test_keeps_the_deadline(self):
+        result, count = self.request(lambda *a, **k: self.fail_busy(4), "status", deadline=6)
+        self.assertEqual((result.code, self.now), (5, 6))
+
+
+class Parts(unittest.TestCase):
+    PART = 256 << 10
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.local = Path(folder.name) / "disk.img"
+        self.data = os.urandom(3 * self.PART + 5)
+        self.local.write_bytes(self.data)
+        self.stored = {}
+        self.calls = []
+        self.fail = {}
+
+    def device(self, route, method="GET", *, query=None, part=None, source=None, **options):
+        if route == "status":
+            return {"upload_part": self.PART}
+        self.calls.append((query["id"], query["offset"], len(part)))
+        kept = self.stored.setdefault(query["id"], bytearray())
+        if not part:
+            return {"offset": len(kept)}
+        if query["offset"] in self.fail:
+            raise self.fail[query["offset"]]
+        self.assertEqual((query["offset"], int(query["crc"], 16)), (len(kept), zlib.crc32(part)))
+        kept += part
+        return {"ok": True, "offset": len(kept), "size": query["total"], "complete": len(kept) == query["total"],
+                "name": "DISK.IMG" if "image" in query else ""}
+
+    def upload(self, remote=None):
+        client = Client(Target("example"))
+        with patch.object(client, "_request", side_effect=self.device):
+            return client.upload(remote or media.Remote("/disk.img"), self.local)
+
+    def test_continues_where_the_last_run_stopped(self):
+        self.fail = {2 * self.PART: Error("dropped.", 4, phase="upload")}
+        with self.assertRaisesRegex(Error, "dropped. 524,288 of 786,437 bytes are stored for 10 minutes. "
+                                           "The same command continues.") as caught:
+            self.upload()
+        self.assertEqual((caught.exception.code, caught.exception.details["stored"]), (4, 2 * self.PART))
+        self.fail, self.calls = {}, []
+        self.assertEqual(self.upload(), {"ok": True, "size": len(self.data), "path": "/disk.img"})
+        self.assertEqual([call[1:] for call in self.calls], [(0, 0), (2 * self.PART, self.PART), (3 * self.PART, 5)])
+        self.assertEqual(bytes(next(iter(self.stored.values()))), self.data)
+
+    def test_busy_message_names_the_stored_part(self):
+        self.fail = {self.PART: busy()}
+        with self.assertRaisesRegex(Error, "^The Device is busy with other transfers. 262,144 of .* continues.$") as caught:
+            self.upload()
+        self.assertEqual(caught.exception.code, 3)
+
+    def test_a_refusal_promises_nothing(self):
+        for status in (409, 423, 507):
+            self.fail = {self.PART: Error("refused", 3, http_status=status)}
+            self.stored = {}
+            with self.assertRaisesRegex(Error, "^refused$"):
+                self.upload()
+
+    def test_a_changed_file_starts_over(self):
+        self.fail = {self.PART: Error("dropped.", 4)}
+        with self.assertRaises(Error):
+            self.upload()
+        self.fail, self.calls = {}, []
+        os.utime(self.local, (1, 1))
+        self.upload()
+        self.assertEqual(self.calls[1][1], self.PART)
+        self.data = b"x" + self.data[1:]
+        self.local.write_bytes(self.data)
+        self.calls = []
+        self.upload()
+        self.assertEqual(self.calls[1][1], 0)
+        self.assertEqual(len(self.stored), 2)
+
+    def test_the_target_belongs_to_the_id(self):
+        for remote in (media.Remote("/a"), media.Remote("/b"), media.Remote("/a", "/images/w.img")):
+            self.upload(remote)
+        self.assertEqual(len(self.stored), 3)
+
+    def test_a_change_during_the_upload_sends_no_mixed_file(self):
+        send = self.device
+
+        def changing(route, *args, query=None, **options):
+            result = send(route, *args, query=query, **options)
+            if query and query["offset"] == self.PART:
+                self.local.write_bytes(b"y" * len(self.data))
+            return result
+
+        with patch.object(self, "device", changing), self.assertRaisesRegex(Error, "local file changed") as caught:
+            self.upload()
+        self.assertEqual(caught.exception.code, 3)
+        self.assertEqual(bytes(next(iter(self.stored.values()))), self.data[:2 * self.PART])
+
+    def test_small_files_and_older_firmware_use_one_request(self):
+        for data, status in ((b"small", None), (self.data, {"system": {}})):
+            self.local.write_bytes(data)
+            client = Client(Target("example"))
+            with patch.object(client, "_request", side_effect=[status, {"ok": True}] if status else [{"ok": True}]) as request:
+                client.upload(media.Remote("/disk.img"), self.local)
+                request.assert_called_with("files/create", "PUT", query={"path": "/disk.img"}, source=ANY)
 
 
 class Transfer(unittest.TestCase):

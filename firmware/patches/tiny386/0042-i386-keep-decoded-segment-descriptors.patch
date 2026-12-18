@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] i386: keep decoded segment descriptors
+
+A load of a segment register in protected mode walked the page tables for
+each half of the descriptor, decoded it and worked out its limits anew.
+Windows loads the same few segments all the time.
+
+The descriptor is still read from memory at every load. When its eight bytes
+are those of the last load of that table slot, the decoded segment is copied
+in place of being decoded again. The page comes from the TLB entry that the
+full path would use.
+
+Gate: check-cpu.sh
+---
+--- a/i386.c
++++ b/i386.c
+@@ -1475,10 +1475,23 @@
+ 		dolog("read_desc: sel %04x base %x limit %x off %x\n", sel, base, limit, off);
+ 		THROW(EX_GP, sel & ~0x3);
+ 	}
+-	TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
++	uword lin = base + off;
++	const struct tlb_entry *ent = &cpu->tlb.tab[(lin >> 12) % tlb_size];
++	if (likely((cpu->cr0 & CR0_PG) && ent->lpgno == lin >> 12 &&
++		   (lin & 4095) <= 4088 && !ent->pte_lookup[0][0])) {
++		const uword addr = ent->xaddr ^ lin;
++		if (likely(direct_page(cpu, addr) && addr + 8 <= cpu->phys_mem_size)) {
++			CLK((w1 ? 2 : 1) * MEM_CLK(read, 4, addr));
++			if (w1)
++				*w1 = pload32(cpu, addr);
++			*w2 = pload32(cpu, addr + 4);
++			return true;
++		}
++	}
++	TRY(translate_laddr(cpu, &meml, 1, lin, 4, 0));
+ 	if (w1)
+ 		*w1 = load32(cpu, &meml);
+-	TRY(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
++	TRY(translate_laddr(cpu, &meml, 1, lin + 4, 4, 0));
+ 	*w2 = load32(cpu, &meml);
+ 	return true;
+ }
+@@ -1560,15 +1573,35 @@
+ 	return load_desc(cpu, seg, sel, w1, w2);
+ }
+ 
++/* segments as their descriptors decode, for the next load of the same descriptor */
++enum { DECODED_N = 32 };
++static struct decoded {
++	uword w1, w2;
++	struct I386Segment seg;
++} decoded[DECODED_N];
++
+ static bool load_desc(CPUI386 *cpu, int seg, int sel, uword w1, uword w2)
+ {
+-	if ((sel & ~0x3) || seg >= SEG_LDT)
+-		cpu->seg[seg] = decode_segment(sel, w1, w2);
+-	else {
+-		cpu->seg[seg].sel = sel;
+-		cpu->seg[seg].flags = 0;
++	if ((sel & ~0x3) && seg < SEG_LDT && cpu->direct_top == 0) {
++		struct decoded *d = &decoded[(sel >> 3) % DECODED_N];
++		if (unlikely(d->w1 != w1 || d->w2 != w2)) {
++			cpu->seg[seg] = decode_segment(sel, w1, w2);
++			seg_bounds(cpu, seg);
++			*d = (struct decoded){ w1, w2, cpu->seg[seg] };
++		} else {
++			cpu->seg[seg] = d->seg;
++			cpu->seg[seg].sel = sel;
++			cpu->seg[seg].host = cpu->phys_mem + d->seg.base;
++		}
++	} else {
++		if ((sel & ~0x3) || seg >= SEG_LDT)
++			cpu->seg[seg] = decode_segment(sel, w1, w2);
++		else {
++			cpu->seg[seg].sel = sel;
++			cpu->seg[seg].flags = 0;
++		}
++		seg_bounds(cpu, seg);
+ 	}
+-	seg_bounds(cpu, seg);
+ 	if (seg == SEG_CS) {
+ //		if ((sel & 3) != cpu->cpl)
+ //			dolog("set_seg: PVL %d => %d\n", cpu->cpl, sel & 3);

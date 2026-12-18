@@ -65,7 +65,7 @@ void service_console_printf(const char* format, ...) {
 
 bool service_console_ready(void) { return atomic_load(&pending) != 0; }
 
-static esp_err_t publish(httpd_req_t* request) {
+esp_err_t service_console_attach(httpd_req_t* request) {
 	EXT_RAM_BSS_ATTR static char copy[HISTORY];
 	xSemaphoreTake(lock, portMAX_DELAY);
 	const size_t length = history_length;
@@ -90,7 +90,7 @@ static esp_err_t publish(httpd_req_t* request) {
 
 void service_console_flush(void) {
 	if (service_console_ready()) {
-		(void)publish(NULL);
+		(void)service_console_attach(NULL);
 	}
 }
 
@@ -114,5 +114,6 @@ esp_err_t service_console_register(void) {
 	if (!init_console_buffers()) {
 		return ESP_ERR_NO_MEM;
 	}
-	return service_register_stream("/api/v1/console", publish, stream);
+	return service_register_stream("/api/v1/console", service_console_attach,
+								   stream);
 }

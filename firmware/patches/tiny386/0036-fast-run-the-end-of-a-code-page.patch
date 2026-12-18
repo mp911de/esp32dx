@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: run the end of a code page
+
+With paging, the code window of a page ended 15 bytes early, and the
+instructions there went to the slow interpreter one by one. They now run
+from a copy of those bytes and the first 15 of the next page. A page that
+is not mapped keeps the slow way, which raises the fault.
+Starting Windows sent 561,000 instructions to the slow interpreter, and
+sends 221,000 now.
+
+Gate: check-machine.sh
+---
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -384,6 +384,28 @@
+ /* ---- code window: the RAM around CS:eip (unpaged: below 640K, or from the BIOS up; paged: the page).
+  * It ends 15 bytes early, so any instruction starting in it lies in it. */
+ struct fast_win { const u8 *pc, *lo; uword len; uintptr_t ipd; };
++/* the last 15 bytes of a page: run from a copy, together with the start of the next page */
++static bool fast_tail(CPUI386 *cpu, uword lin, uword eip, const u8 *page, struct fast_win *w)
++{
++	static u8 tail[30];
++	const uword next = (lin | 0xfff) + 1, cr2 = cpu->cr2, err = cpu->excerr;
++	const int no = cpu->excno;
++	struct ftlb_entry *e = &ftlb[(next >> 12) & (FTLB_N - 1)];
++	const u8 *p = e->rtag == next >> 12 ? (u8 *) (uintptr_t) (next + e->delta) : ftlb_miss(cpu, next, 1, 0);
++	cpu->cr2 = cr2;
++	cpu->excerr = err;
++	cpu->excno = no;
++	if (!p)
++		return false;
++	memcpy(tail, page + 4096 - 15, 15);
++	memcpy(tail + 15, p, 15);
++	w->lo = tail;
++	w->len = 15;
++	w->pc = tail + (lin & 0xfff) - (4096 - 15);
++	w->ipd = (uintptr_t) w->pc - eip;
++	return true;
++}
++
+ static noinline bool fast_window(CPUI386 *cpu, uword eip, struct fast_win *w)
+ {
+ 	uword lin = cpu->seg[SEG_CS].base + eip;
+@@ -423,7 +445,7 @@
+ 		size = b1 - b0;
+ 	}
+ 	if (size <= 15 || (uword) (host - start) >= size - 15)
+-		return false;
++		return size == 4096 && fast_tail(cpu, lin, eip, start, w);
+ 	w->pc = host;
+ 	w->lo = start;
+ 	w->len = size - 15;

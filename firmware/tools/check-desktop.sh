@@ -49,15 +49,15 @@ echo 'ok   status names a running Guest'
 seen 'Do you want to proceed' 'the FreeDOS question after its boot'
 python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#status-text=Guest' \
   --expect '#console-log=Guest: Started' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/1-freedos.png" \
-  --expect '#capture-hint=Click the screen' --click '#screen' --expect '#capture-hint=Ctrl+Alt+G' --key KeyN --key Enter
+  --expect '#link=Up' --click '#screen' --expect '#capture-hint=Ctrl+Alt+G' --key KeyN --key Enter
 seen '^A:\\>' 'the prompt, after N and Enter typed in the Remote desktop'
-python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#capture-hint=Click the screen' \
+python3 "$HERE/browser.py" "$BASE" --wait '#screen' --expect '#link=Up' \
   --click '#screen' --expect '#capture-hint=Ctrl+Alt+G' \
   --key KeyE --key KeyC --key KeyH --key KeyO --key Space --key KeyH --key KeyA --key KeyL --key KeyL --key KeyO \
   --key Enter
 seen '^hallo$' 'the output of echo hallo, typed in the Remote desktop'
 python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/2-typed.png" \
-  --click '[data-code="KeyV"]' --click '[data-code="KeyE"]' --click '[data-code="KeyR"]' --click '[data-code="Enter"]'
+  --click '#keyboard-button' --click '[data-code="KeyV"]' --click '[data-code="KeyE"]' --click '[data-code="KeyR"]' --click '[data-code="Enter"]'
 seen 'FreeCom' 'the output of ver, clicked on the on-screen keyboard without capture'
 python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#refresh-picture' --wait '#no-signal[hidden]' --screenshot "$OUT/3-keyboard.png"
 python3 "$HERE/sound-capture.py" "$BASE" 2 "$OUT/silence.wav" | tee "$OUT/silence.txt"
@@ -84,7 +84,7 @@ refused() {
   [ "$(curl -s -o /dev/null -w '%{http_code}' -X "$1" --data-binary "@$OUT/carried.txt" "$API/$2")" = "$3" ] &&
     echo "ok   refused with $3: $1 $2"
 }
-python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#tab-files' --expect '#crumbs=Storage' \
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#tab-files' --expect '#crumbs=SD:' \
   --select '#disc-select=/discs/GAMES' --expect '#files-message=GAMES is in the CD-ROM drive.' \
   --click '[aria-label="Open discs"]' --expect '#files=CD-ROM' --click '[aria-label="Open GAMES"]' \
   --wait '#files-note:not([hidden])' --wait '#upload-button:disabled' --pause 300 --screenshot "$OUT/4-disc.png"
@@ -93,8 +93,8 @@ curl -fsS "$API/status" | grep -q '"cdrom":"/discs/GAMES"'
 refused PUT 'files/content?path=/discs/GAMES/late.txt' 409
 refused DELETE 'files?path=/discs/GAMES/READ.TXT' 409
 refused POST 'files/move?from=/discs/GAMES&to=/discs/OTHER' 409
-python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#tab-files' --expect '#crumbs=Storage' \
-  --select '#disc-select=' --expect '#files-message=The CD-ROM drive is empty.'
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#tab-files' --expect '#crumbs=SD:' \
+  --click '#disc-eject' --expect '#files-message=The CD-ROM drive is empty.'
 curl -fsS -X PUT --data-binary "@$OUT/carried.txt" "$API/files/content?path=/discs/GAMES/late.txt" > /dev/null
 echo 'ok   the folder in the CD-ROM drive is locked in the File explorer and free again after the drive is emptied'
 curl -fsS "$API/image?$USED&path=/" | grep -q '"writable":false.*"name":"KERNEL.SYS"'
@@ -103,7 +103,8 @@ echo 'ok   the Disk image in drive A: lists read only and gives out a file while
 refused PUT "image/content?$USED&path=/carried.txt" 409
 refused DELETE "image?$USED&path=/SETUP.BAT" 409
 refused DELETE 'files?path=/freedos.img' 409
-curl -fsS "$API/files/content?path=/freedos.img" | cmp - "$NATIVE/freedos.img"
+refused GET 'files/content?path=/freedos.img' 423
+cmp "$OUT/storage/freedos.img" "$NATIVE/freedos.img"
 echo 'ok   the Disk image in drive A: is unchanged'
 curl -fsS -X PUT --data-binary "@$OUT/carried.txt" "$API/image/content?$FREE&path=/note.txt&wall_time=765201600" |
   grep -q '"name":"NOTE.TXT"'
@@ -120,14 +121,14 @@ curl -fsS -X DELETE "$API/image?$FREE&path=/docs" > /dev/null
 curl -fsS "$API/image?$FREE&path=/" |
   grep -q '"writable":true.*"name":"NOTE.TXT","type":"file","size":29,"modified":"1994-04-01T12:00:00"'
 echo 'ok   folder, rename and delete change a free Disk image, and the file keeps the wall time it came with'
-python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#tab-files' --expect '#crumbs=Storage' \
-  --click '[aria-label="Open freedos.img"]' --expect '#crumbs=freedos.img' --expect '#files=KERNEL.SYS' \
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#tab-files' --expect '#crumbs=SD:' \
+  --click '[data-name="freedos.img"]' --click '#open-button' --expect '#crumbs=freedos.img' --expect '#files=KERNEL.SYS' \
   --wait '#files-note:not([hidden])' --wait '#upload-button:disabled' --pause 300 --screenshot "$OUT/5-image-in-use.png" \
-  --click '#crumbs button' --wait '[aria-label="Open freedos.img"]' --click '[aria-label="Open images"]' \
-  --click '[aria-label="Open work.img"]' --expect '#files=NOTE.TXT' --wait '#files-note[hidden]' \
+  --click '#crumbs button' --wait '[data-name="freedos.img"]' --click '[aria-label="Open images"]' \
+  --click '[data-name="work.img"]' --click '#open-button' --expect '#files=NOTE.TXT' --wait '#files-note[hidden]' \
   --click '#folder-button' --wait '#ask[open]' --click '#ask-name' --text 'Saved games' --click '#ask-ok' \
   --expect '#files-message=Created Saved games as SAVED_~1.' \
-  --click '[aria-label="Delete CARRIE~1.TXT"]' --wait '#ask[open]' --click '#ask-ok' \
+  --click '[data-name="CARRIE~1.TXT"]' --click '#delete-button' --wait '#ask[open]' --click '#ask-ok' \
   --expect '#files-message=Deleted CARRIE~1.TXT.' --pause 300 --screenshot "$OUT/6-image.png"
 curl -fsS -X POST "$API/guest/media?drive=floppy&path=/images/work.img" > /dev/null
 curl -fsS -X POST "$API/input/keys?codes=20,-20,21,-21,25,-25,18,-18,57,-57,49,-49,24,-24,20,-20,18,-18,52,-52,20,-20,45,-45,20,-20,28,-28" > /dev/null
@@ -143,13 +144,13 @@ seen 'Please select your language' 'the FreeDOS boot menu again, after reset fro
 curl -fsS -o "$OUT/capture.jpg" "$API/screen.jpg"
 file "$OUT/capture.jpg" | grep -q 'JPEG image data.*720x400'
 echo 'ok   screen capture is the 720x400 text picture of the Guest as a JPEG'
-python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '[data-code="Enter"]'
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#keyboard-button' --click '[data-code="Enter"]'
 seen 'Do you want to proceed' 'the FreeDOS question, after Enter clicked on the on-screen keyboard'
 if grep -q 'Please select your language' "$OUT/screen.txt"; then
   echo 'FAIL the boot menu is still on the Guest screen'
   exit 1
 fi
-python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '[data-code="ControlLeft"]' \
+python3 "$HERE/browser.py" "$BASE" --expect '#status-text=Guest' --click '#keyboard-button' --click '[data-code="ControlLeft"]' \
   --click '[data-code="AltLeft"]' --wait '[data-code="AltLeft"][aria-pressed="true"]' --click '[data-code="Delete"]' \
   --wait '[data-code="AltLeft"][aria-pressed="false"]'
 mac_boot

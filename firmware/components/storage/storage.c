@@ -36,6 +36,13 @@ typedef struct File {
 	bool owner_closed;
 } File;
 
+struct StorageReader {
+	struct StorageReader* next;
+	char* path;
+	int descriptor;
+	off_t position;
+};
+
 struct StorageHold {
 	struct StorageHold* next;
 	char* path;
@@ -56,6 +63,7 @@ static pthread_mutex_t mutex;
 #endif
 static File* files;
 static StorageHold* holds;
+static StorageReader* readers;
 static char* root;
 static atomic_bool available = true;
 static const char* sentence = "Storage: Ready";
@@ -314,6 +322,7 @@ static bool public_path(const char* path) {
 		return false;
 	}
 	bool valid = true;
+	bool temporary = false;
 	for (char* part = copy + strlen(root); valid && *part != '\0';) {
 		if (*part == '/') {
 			part++;
@@ -324,9 +333,13 @@ static bool public_path(const char* path) {
 		*end = '\0';
 		valid = part[0] != '.' && end[-1] != '.' && end[-1] != ' ' &&
 				strpbrk(part, "\\:") == NULL &&
+				!(temporary && strcasecmp(part, "http") == 0) &&
 				strcasecmp(part, "EDXWORK") != 0 &&
 				strcasecmp(part, "ESP386.TMP") != 0 &&
 				strcasecmp(part, "ESP386.BAK") != 0;
+		temporary = strspn(copy + strlen(root), "/") ==
+						(size_t)(part - copy) - strlen(root) &&
+					strcasecmp(part, "temp") == 0;
 #ifndef STORAGE_DEVICE
 		struct stat details;
 		if (valid && lstat(copy, &details) == 0) {
@@ -416,7 +429,7 @@ bool storage_same_path(const char* a, const char* b) {
 }
 
 static int backend_stat(const File* backend, struct stat* details) {
-	if (backend->stream != NULL && fileno(backend->stream) < 0) {
+	if (backend->image != NULL) {
 		return stat(backend->path, details);
 	}
 	return fstat(
@@ -693,6 +706,13 @@ static File* writable_backend(const char* path) {
 	return result;
 }
 
+bool storage_writing(const char* path) {
+	storage_lock();
+	const bool writing = ready() && writable_backend(path) != NULL;
+	storage_unlock();
+	return writing;
+}
+
 static ssize_t stream_transfer(const File* file, void* data, size_t size,
 							   bool writing) {
 #ifdef STORAGE_DEVICE
@@ -872,9 +892,24 @@ void storage_startup_rollback(void* checkpoint) {
 	storage_unlock();
 }
 
+static void stop_readers(const char* path) {
+	char* resolved = readers != NULL ? canonical(path) : NULL;
+	for (StorageReader* reader = readers; resolved != NULL && reader != NULL;
+		 reader = reader->next) {
+		if (reader->descriptor >= 0 && child(reader->path, resolved)) {
+			(void)storage_close(reader->descriptor);
+			reader->descriptor = -1;
+		}
+	}
+	free(resolved);
+}
+
 static FILE* open_stream(const char* path, const char* mode,
 						 const StorageHold* owner) {
 	const bool writable = mode[0] != 'r' || strchr(mode, '+') != NULL;
+	if (writable) {
+		stop_readers(path);
+	}
 	File* backend = !writable && ready() ? writable_backend(path) : NULL;
 	if (backend != NULL) {
 		return shared_stream(backend);
@@ -1184,6 +1219,85 @@ int storage_fstat(int descriptor, struct stat* details) {
 	record(reader != NULL, 0);
 	storage_unlock();
 	return result;
+}
+
+int storage_ftruncate(int descriptor, off_t length) {
+	storage_lock();
+	const int result = ready() ? ftruncate(descriptor, length) : -1;
+	record(true, 0);
+	storage_unlock();
+	return result;
+}
+
+int storage_fsync(int descriptor) {
+	storage_lock();
+	const int result = ready() ? fsync(descriptor) : -1;
+	record(true, 0);
+	storage_unlock();
+	return result;
+}
+
+StorageReader* storage_reader_open(const char* path) {
+	storage_lock();
+	StorageReader* reader = calloc(1, sizeof(*reader));
+	if (reader != NULL) {
+		reader->path = canonical(path);
+		reader->descriptor =
+			reader->path != NULL ? storage_open(path, O_RDONLY, 0) : -1;
+		if (reader->descriptor < 0) {
+			const int reason = errno;
+			free(reader->path);
+			free(reader);
+			errno = reason;
+			reader = NULL;
+		} else {
+			reader->next = readers;
+			readers = reader;
+		}
+	}
+	storage_unlock();
+	return reader;
+}
+
+int storage_reader_stat(StorageReader* reader, struct stat* details) {
+	storage_lock();
+	const int result = reader->descriptor >= 0
+						   ? storage_fstat(reader->descriptor, details)
+						   : -1;
+	storage_unlock();
+	return result;
+}
+
+ssize_t storage_reader_read(StorageReader* reader, off_t offset, void* data,
+							size_t size) {
+	storage_lock();
+	ssize_t result = -1;
+	if (reader->descriptor < 0) {
+		errno = ECANCELED;
+	} else if (offset == reader->position ||
+			   storage_lseek(reader->descriptor, offset, SEEK_SET) == offset) {
+		result = storage_read(reader->descriptor, data, size);
+		reader->position = result < 0 ? -1 : offset + result;
+	}
+	storage_unlock();
+	return result;
+}
+
+void storage_reader_close(StorageReader* reader) {
+	storage_lock();
+	if (reader->descriptor >= 0) {
+		(void)storage_close(reader->descriptor);
+	}
+	for (StorageReader** next = &readers; *next != NULL;
+		 next = &(*next)->next) {
+		if (*next == reader) {
+			*next = reader->next;
+			break;
+		}
+	}
+	free(reader->path);
+	free(reader);
+	storage_unlock();
 }
 
 int storage_stat(const char* path, struct stat* details) {

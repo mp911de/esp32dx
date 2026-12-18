@@ -23,1021 +23,869 @@ const KEYBOARD = [
 	"ShiftLeft:Shift:1.3 IntlBackslash:< KeyZ:Y KeyX KeyC KeyV KeyB KeyN KeyM Comma:, Period:. Slash:- ShiftRight:Shift:2.7 | : ArrowUp:↑ :",
 	"ControlLeft:Strg:1.5 AltLeft:Alt:1.5 Space::7 AltRight:AltGr:1.5 ControlRight:Strg:1.5 :2 | ArrowLeft:← ArrowDown:↓ ArrowRight:→",
 ];
-const LATCHING = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight"]);
-const RELEASE_HINT = "Ctrl+Alt+G releases keyboard and mouse.";
-const CAPTURE_HINT = "Click the screen to control the Guest.";
-const OFFLINE_HINT = "Connecting to the Device.";
+const LATCHING = /^(Shift|Control|Alt)/;
+const SYMBOLS = {
+	wifi: ["0 0 24 19", '<path fill="none" stroke-width="3" d="M2.5 7.1A13 13 0 0 1 21.5 7.1"/>', '<path fill="none" stroke-width="3" d="M6.2 10.6A8 8 0 0 1 17.8 10.6"/>', '<path d="M12 17.2l-3.1-3.2a4.4 4.4 0 0 1 6.2 0z"/>'],
+	on: ["0 0 22 18", '<path d="M1.5 6.5h4l5.5-4.5v14l-5.5-4.5h-4z"/>', '<path fill="none" stroke-width="2" d="M14.8 5.8A5 5 0 0 1 14.8 12.2"/>', '<path fill="none" stroke-width="2" d="M17.9 3.2A9 9 0 0 1 17.9 14.8"/>'],
+	off: ["0 0 22 18", '<path d="M1.5 6.5h4l5.5-4.5v14l-5.5-4.5h-4z"/>', '<path fill="none" stroke-width="2" d="M15 6l6 6M21 6l-6 6"/>'],
+	folder: ["0 0 16 12", '<path d="M0 1h6v2h10v9H0zM1 4v7h14V4z"/>'],
+	hd: ["0 0 16 12", '<path d="M0 1h16v10H0zM1 2v8h14V2zM2 3h7v1H2zM2 5h7v1H2zM2 7h7v1H2z"/>', '<path class="lamp" d="M10 5h4v2h-4z"/>'],
+	fd: ["0 0 16 12", '<path d="M0 1h16v10H0zM1 2v8h14V2zM2 5h8v2H2z"/>', '<path class="lamp" d="M11 4h3v4h-3z"/>'],
+	cd: ["0 0 16 12", '<path d="M0 1h16v10H0zM1 2v8h14V2zM2 4h12v1H2z"/>', '<path class="lamp" d="M10 7h4v2h-4z"/>'],
+	file: ["0 0 16 12", '<path d="M3 0h7v1h1v1h1v1h1v9H3zM4 1v10h8V4H9V1z"/>'],
+	text: ["0 0 16 12", '<path d="M3 0h7v1h1v1h1v1h1v9H3zM4 1v10h8V4H9V1zM5 5h6v1H5zM5 7h6v1H5zM5 9h4v1H5z"/>'],
+	zip: ["0 0 16 12", '<path d="M3 0h7v1h1v1h1v1h1v9H3zM4 1v10h8V4H9V1zM7 1h1v1H7zM6 2h1v1H6zM7 3h1v1H7zM6 4h1v1H6zM6 5h2v3H6z"/>'],
+	exe: ["0 0 16 12", '<path d="M0 1h16v10H0zM1 4v6h14V4zM3 5h1v1H3zM4 6h1v1H4zM3 7h1v1H3zM6 8h4v1H6z"/>'],
+};
+const SCROLLBACK = 200000;
+const HISTORY = 120;
+const RETRY_MS = 1500;
+const BUSY_MS = 10000;
+const PART_BYTES = 262144;
+const CRC = Uint32Array.from({ length: 256 }, (_, sum) => {
+	for (let bit = 0; bit < 8; bit++) {
+		sum = sum & 1 ? 0xEDB88320 ^ (sum >>> 1) : sum >>> 1;
+	}
+	return sum;
+});
 const SOUND_RATE = 44100;
 const SOUND_SETTLE_S = 0.2;
 const SOUND_LEAD_S = 0.045;
 const SOUND_LAG_MAX_S = 0.4;
-const RETRY_MS = 1500;
-const SCROLLBACK = 200000;
-const JOB_POLL_MS = 400;
 const FLOPPY_BYTES = 2949120;
+const MODES = { diagnostics: "Diagnostics", recovery: "Recovery" };
+const KINDS = { keyboard: "Keyboard", mouse: "Mouse", other: "Other device" };
+const BUSY = ["starting", "scanning", "pairing"];
+const FAILED = ["lost", "silent", "refused", "wrong_code", "timeout", "gone"];
 
 const $ = (id) => document.getElementById(id);
+function el(tag, props, ...kids) {
+	const node = Object.assign(document.createElement(tag), typeof props === "string" ? { className: props } : props);
+	node.append(...kids.flat(3).filter((kid) => kid || kid === 0));
+	return node;
+}
+function icon(name, label, dim = []) {
+	const [box, ...parts] = SYMBOLS[name];
+	const holder = el("span", "sym");
+	holder.innerHTML = `<svg viewBox="${box}" ${label ? `role="img" aria-label="${label}"` : 'aria-hidden="true"'}>${parts.map((part, i) => (dim.includes(i) ? `<g class="off">${part}</g>` : part)).join("")}</svg>`;
+	return holder;
+}
+const strength = (signal) => (signal >= -60 ? "Strong" : signal >= -72 ? "Good" : "Weak");
+const signal = (level) => icon("wifi", strength(level), [[0, 1], [0], []][level >= -60 ? 2 : level >= -72 ? 1 : 0]);
+const bar = (percent, warn) => el("i", { className: `bar${warn ? " amb" : ""}`, style: `--v:${percent}%` });
+const pad = (value) => String(value).padStart(2, "0");
+const clock = (date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+const when = (modified) => {
+	const date = new Date(typeof modified === "number" ? modified * 1000 : modified);
+	return modified && !Number.isNaN(date.getTime()) ? `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock(date)}` : "";
+};
+const bytes = (size) => {
+	const unit = size < 1024 ? 0 : size < 1048576 ? 1 : size < 1073741824 ? 2 : 3;
+	const value = size / 1024 ** unit;
+	return `${unit > 1 && value < 100 ? +value.toPrecision(3) : Math.round(value)} ${["B", "KB", "MB", "GB"][unit]}`;
+};
+const base = (path) => path.slice(path.lastIndexOf("/") + 1);
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byName = (a, b) => compare(b.type === "folder", a.type === "folder")
 	|| compare(a.name.toLowerCase(), b.name.toLowerCase()) || compare(a.name, b.name);
 
-function socket(path, onMessage, onState) {
-	let ws = null;
-	let stopped = false;
-	const connect = () => {
-		ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`);
-		ws.binaryType = "arraybuffer";
-		ws.onopen = () => onState && onState(true);
-		ws.onmessage = (event) => onMessage && onMessage(event.data);
-		ws.onclose = () => {
-			onState && onState(false);
-			if (!stopped) {
-				setTimeout(connect, RETRY_MS);
-			}
-		};
+const store = { images: { active: "", images: [] }, discs: [], networks: [] };
+const past = {};
+const ui = {
+	tab: "desktop", topic: "", captured: false, keyboard: false, sound: false, follow: true,
+	path: "/", inside: "", selected: "", writable: true, ssid: "", searched: false, job: null, bays: "", sort: {},
+};
+const decoder = new TextDecoder();
+let socket;
+
+function connect() {
+	socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/socket`);
+	socket.binaryType = "arraybuffer";
+	socket.onopen = () => receive("link", true);
+	socket.onmessage = ({ data }) => {
+		if (typeof data === "string") {
+			const message = JSON.parse(data);
+			receive(message.t, message.d);
+		} else {
+			receive("log", decoder.decode(data, { stream: true }));
+		}
 	};
-	connect();
-	return {
-		send: (text) => ws.readyState === WebSocket.OPEN && ws.send(text),
-		close: () => {
-			stopped = true;
-			ws.close();
-		},
+	socket.onclose = () => {
+		receive("link", false);
+		setTimeout(connect, RETRY_MS);
 	};
+}
+const send = (...words) => socket.readyState === WebSocket.OPEN && socket.send(words.join(" "));
+
+async function transfer(method, url, options) {
+	for (let limit = 0; ;) {
+		const reply = await fetch(url, { method, ...options });
+		if (reply.ok) {
+			return reply;
+		}
+		if (reply.status !== 429) {
+			throw new Error((await reply.text()) || `The Device answered ${reply.status}.`);
+		}
+		const left = (limit ||= Date.now() + BUSY_MS) - Date.now();
+		if (left <= 0) {
+			throw new Error("The Device is busy with other transfers. Nothing was changed.");
+		}
+		say("The Device is busy. Waiting up to 10 seconds.");
+		await new Promise((resolve) => setTimeout(resolve, Math.min(left, 1000 * (Number(reply.headers.get("Retry-After")) || 1))));
+	}
+}
+const call = async (method, url, body) => (await transfer(method, url, { body })).json();
+
+async function download(name, size) {
+	const href = `${route("/content")}?${query("path", join(name))}`;
+	try {
+		size && await (await transfer("GET", href, { headers: { Range: "bytes=0-0" } })).arrayBuffer();
+		el("a", { href, download: name }).click();
+	} catch (error) {
+		say(error.message, true);
+	}
+}
+
+function receive(topic, data) {
+	store[topic] = data;
+	(views[topic] || panel)(data, topic);
+}
+
+function local(change) {
+	Object.assign(ui, change);
+	if (!$(`panel-${ui.tab}`)) {
+		ui.tab = "desktop";
+	}
+	for (const tab of $("tabs").children) {
+		const name = tab.id.slice(4);
+		$(`panel-${name}`).hidden = name !== ui.tab;
+		tab.ariaSelected = String(name === ui.tab);
+		tab.tabIndex = name === ui.tab ? 0 : -1;
+	}
+	const topic = ui.tab === "desktop" || ui.tab === "files" ? "" : ui.tab;
+	if (topic !== ui.topic) {
+		ui.topic && send("unsub", ui.topic);
+		topic && send("sub", topic);
+		ui.topic = topic;
+	}
+	$("monitor").classList.toggle("cap", ui.captured);
+	$("capture-button").textContent = ui.captured ? "Release" : "Capture";
+	$("capture-hint").textContent = ui.captured ? "Ctrl+Alt+G releases" : "";
+	$("keyboard").hidden = !ui.keyboard;
+	$("keyboard-button").ariaExpanded = String(ui.keyboard);
+	$("sound").replaceChildren(icon(ui.sound ? "on" : "off", ui.sound ? "Sound on" : "Sound off"));
+	$("sound").ariaPressed = String(ui.sound);
+	$("follow").ariaPressed = String(ui.follow);
+	files();
 }
 
 function tabs() {
-	const list = [...document.querySelectorAll('[role="tab"]')];
-	const select = (tab) => {
-		for (const other of list) {
-			const selected = other === tab;
-			other.setAttribute("aria-selected", String(selected));
-			other.tabIndex = selected ? 0 : -1;
-			$(other.getAttribute("aria-controls")).hidden = !selected;
-		}
-		tab.focus();
-		if (tab.id === "tab-files") {
-			explorer.open(explorer.path);
-		}
-	};
-	for (const tab of list) {
-		tab.addEventListener("click", () => select(tab));
-		tab.addEventListener("keydown", (event) => {
-			const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-			if (step) {
-				select(list[(list.indexOf(tab) + step + list.length) % list.length]);
-			}
-		});
+	const list = [["desktop", "Remote desktop"], ["files", "File explorer"], ...(store.panels || [])];
+	for (const [name] of store.panels || []) {
+		$(`panel-${name}`) || $("main").append(el("section", { id: `panel-${name}`, className: "pane", role: "tabpanel", hidden: true }));
 	}
+	$("tabs").replaceChildren(...list.map(([name, label]) =>
+		el("button", { type: "button", id: `tab-${name}`, className: "flat", role: "tab", onclick: () => local({ tab: name }) }, label)));
+	local({});
 }
 
-function desktop() {
-	const screen = $("screen");
-	const context = screen.getContext("2d");
-	const held = new Set();
-	let captured = false;
-	let buttons = 0;
-	let dx = 0;
-	let dy = 0;
-	let wheel = 0;
-	let scheduled = false;
+function table({ title, cols, rows }, topic) {
+	const types = cols.map((col) => col.split(":")[1] || "");
+	const numeric = (i) => /^[n%]/.test(types[i]);
+	const key = `${topic}/${title}`;
+	const [at, dir] = ui.sort[key] || [];
+	const order = (a, b) => dir * (numeric(at) ? a[at] - b[at] : compare(String(a[at]).toLowerCase(), String(b[at]).toLowerCase()));
+	const cell = (value, type) => (type[0] === "%" ? el("td", 0, bar(value, type[1]), `${value} %`) : el("td", type, value));
+	return el("div", "scroll", el("table", 0,
+		el("thead", 0, el("tr", 0, cols.map((col, i) => el("th", { className: types[i] === "n" ? "n" : "", ariaSort: i === at ? (dir > 0 ? "ascending" : "descending") : null },
+			el("button", { type: "button", className: "flat", onclick: () => {
+				ui.sort[key] = [i, i === at ? -dir : numeric(i) ? -1 : 1];
+				panel(store[topic], topic, true);
+			} }, col.split(":")[0], el("i")))))),
+		el("tbody", 0, (at === undefined ? rows : [...rows].sort(order)).map((row) => el("tr", 0, row.map((value, i) => cell(value, types[i])))))));
+}
+const facts = (rows) => rows.map(([label, value]) => [el("dt", 0, label), el("dd", 0, value)]);
 
-	const refresh = $("refresh-picture");
-	refresh.addEventListener("click", async () => {
-		refresh.disabled = true;
-		try {
-			const response = await fetch("/api/v1/screen.jpg", { cache: "no-store" });
-			if (!response.ok) {
-				throw new Error(response.statusText);
-			}
-			const picture = await createImageBitmap(await response.blob());
-			screen.width = picture.width;
-			screen.height = picture.height;
-			context.drawImage(picture, 0, 0);
-			picture.close();
-			$("no-signal").hidden = true;
-		} catch {
-			$("no-signal").textContent = "Could not capture the screen. Try again.";
-			$("no-signal").hidden = false;
-		} finally {
-			refresh.disabled = false;
-		}
-	});
-
-	let linked = false;
-	const latched = new Map();
-	const input = socket("/api/v1/input", null, (open) => {
-		linked = open;
-		$("link").classList.toggle("on", open);
-		release();
-		unlatch();
-		$("capture-hint").textContent = open ? CAPTURE_HINT : OFFLINE_HINT;
-	});
-
-	const key = (code, down) => {
-		if (down) {
-			held.add(code);
-		} else {
-			held.delete(code);
-		}
-		input.send(`k ${code} ${down ? 1 : 0}`);
-	};
-
-	function unlatch() {
-		for (const [code, button] of latched) {
-			input.send(`k ${code} 0`);
-			button.setAttribute("aria-pressed", "false");
-		}
-		latched.clear();
+function panel(data, topic, again) {
+	const holder = $(`panel-${topic}`);
+	if (!holder) {
+		return;
 	}
-	const press = (button, down) => {
-		const code = KEY_CODES[button.dataset.code];
-		if (!linked) {
-			return;
-		}
-		if (!LATCHING.has(button.dataset.code)) {
-			input.send(`k ${code} ${down ? 1 : 0}`);
-			if (!down) {
-				unlatch();
-			}
-		} else if (down) {
-			const was = latched.delete(code);
-			if (!was) {
-				latched.set(code, button);
-			}
-			input.send(`k ${code} ${was ? 0 : 1}`);
-			button.setAttribute("aria-pressed", String(!was));
-		}
-	};
-	for (const line of KEYBOARD) {
-		const row = document.createElement("div");
-		for (const part of line.split(" | ")) {
-			const block = document.createElement("div");
-			for (const token of part.split(" ")) {
-				const [code, label, width] = token.split(":");
-				const cell = document.createElement(code ? "button" : "span");
-				cell.style.flexGrow = (code ? width : label) || 1;
-				if (code) {
-					cell.type = "button";
-					cell.dataset.code = code;
-					cell.textContent = label ?? code.replace(/^(Key|Digit)/, "");
-					if (!cell.textContent) {
-						cell.setAttribute("aria-label", code);
-					}
-					if (LATCHING.has(code)) {
-						cell.setAttribute("aria-pressed", "false");
-					}
-					cell.addEventListener("pointerdown", (event) => {
-						cell.setPointerCapture(event.pointerId);
-						press(cell, true);
-					});
-					cell.addEventListener("lostpointercapture", () => press(cell, false));
-					cell.addEventListener("click", (event) => {
-						if (event.detail === 0) {
-							press(cell, true);
-							press(cell, false);
-						}
-					});
-				}
-				block.append(cell);
-			}
-			row.append(block);
-		}
-		$("keyboard").append(row);
-	}
-
-	const flush = () => {
-		scheduled = false;
-		input.send(`m ${dx} ${dy} ${wheel} ${buttons}`);
-		dx = dy = wheel = 0;
-	};
-	const pointer = () => {
-		if (!scheduled) {
-			scheduled = true;
-			requestAnimationFrame(flush);
-		}
-	};
-
-	function release() {
-		if (!captured) {
-			return;
-		}
-		captured = false;
-		for (const code of [...held]) {
-			key(code, false);
-		}
-		if (buttons) {
-			buttons = 0;
-			flush();
-		}
-		screen.classList.remove("captured");
-		$("capture-hint").textContent = CAPTURE_HINT;
-		if (document.pointerLockElement === screen) {
-			document.exitPointerLock();
+	for (const meter of again ? [] : data.meters) {
+		for (const [label, value] of meter.series) {
+			const key = `${topic}/${meter.title}/${label}`;
+			past[key] = [...(past[key] || []), value].slice(-HISTORY);
 		}
 	}
-	const capture = () => {
-		if (!linked) {
-			return;
-		}
-		captured = true;
-		screen.classList.add("captured");
-		$("capture-hint").textContent = RELEASE_HINT;
-		screen.focus();
-		if (screen.requestPointerLock) {
-			Promise.resolve(screen.requestPointerLock()).catch(() => {});
-		}
-	};
-
-	screen.addEventListener("click", () => captured || capture());
-	screen.addEventListener("blur", release);
-	document.addEventListener("pointerlockchange", () => {
-		if (document.pointerLockElement !== screen && captured) {
-			release();
-		}
-	});
-	screen.addEventListener("keydown", (event) => {
-		if (!captured) {
-			if (event.key === "Enter") {
-				capture();
-				event.preventDefault();
-			}
-			return;
-		}
-		if (event.code === "KeyG" && event.ctrlKey && event.altKey) {
-			release();
-			event.preventDefault();
-			return;
-		}
-		const code = KEY_CODES[event.code];
-		if (code) {
-			key(code, true);
-		}
-		event.preventDefault();
-	});
-	screen.addEventListener("keyup", (event) => {
-		const code = KEY_CODES[event.code];
-		if (captured && code) {
-			key(code, false);
-			event.preventDefault();
-		}
-	});
-	screen.addEventListener("mousemove", (event) => {
-		if (captured) {
-			dx += event.movementX;
-			dy += event.movementY;
-			pointer();
-		}
-	});
-	const button = (event) => {
-		if (captured) {
-			buttons = event.buttons & 7;
-			flush();
-			event.preventDefault();
-		}
-	};
-	screen.addEventListener("mousedown", button);
-	screen.addEventListener("mouseup", button);
-	screen.addEventListener("contextmenu", (event) => captured && event.preventDefault());
-	screen.addEventListener("wheel", (event) => {
-		if (captured) {
-			wheel += Math.sign(event.deltaY);
-			pointer();
-			event.preventDefault();
-		}
-	}, { passive: false });
-
-	for (const control of document.querySelectorAll("[data-keys]")) {
-		control.addEventListener("click", () => {
-			for (const code of control.dataset.keys.split(",").map(Number)) {
-				input.send(`k ${Math.abs(code)} ${code > 0 ? 1 : 0}`);
-			}
-		});
+	const selection = getSelection();
+	if (!selection.isCollapsed && holder.contains(selection.anchorNode)) {
+		return;
 	}
+	const heads = () => [...holder.querySelectorAll("th button")];
+	const focused = heads().indexOf(document.activeElement);
+	holder.replaceChildren(...[
+		el("div", "meters", data.meters.map((meter) => {
+			const graph = el("div", "graph");
+			graph.innerHTML = `<svg viewBox="0 0 ${HISTORY - 1} 100" preserveAspectRatio="none">${meter.series.map(([label], i) => {
+				const points = past[`${topic}/${meter.title}/${label}`];
+				return `<polyline class="k${i + 1}" points="${points.map((value, x) => `${HISTORY - points.length + x},${100 - value}`).join(" ")}"/>`;
+			}).join("")}</svg>`;
+			return [
+				el("div", "card", el("h3", "lg", meter.title), el("div", { className: "gauge", style: `--v:${meter.value}%` }, meter.text)),
+				el("div", "card", el("h3", "lg legend", meter.series.map(([label], i) => el("span", 0, el("i", `led k${i + 1}`), label))), graph),
+			];
+		})),
+		el("div", "facts", data.facts.map((fact) => el("div", "card", el("h3", "lg", fact.title), el("dl", 0, facts(fact.rows))))),
+		data.tables.map((entry) => [el("h2", "lg sub", entry.title), table(entry, topic)]),
+	].flat(2));
+	heads()[focused]?.focus();
 }
 
-function sound() {
-	const button = $("sound");
-	let context = null;
-	let stream = null;
-	let next = 0;
-	const play = (data) => {
-		const now = context.currentTime;
-		if (now < SOUND_SETTLE_S) {
-			return;
-		}
-		const samples = new Int16Array(data);
-		const frames = samples.length / 2;
-		const buffer = context.createBuffer(2, frames, SOUND_RATE);
-		for (let channel = 0; channel < 2; channel++) {
-			const out = buffer.getChannelData(channel);
-			for (let frame = 0; frame < frames; frame++) {
-				out[frame] = samples[frame * 2 + channel] / 32768;
-			}
-		}
-		if (next < now || next > now + SOUND_LAG_MAX_S) {
-			next = now + SOUND_LEAD_S;
-		}
-		const source = context.createBufferSource();
-		source.buffer = buffer;
-		source.connect(context.destination);
-		source.start(next);
-		next += buffer.duration;
-	};
-	button.addEventListener("click", () => {
-		if (context) {
-			stream.close();
-			context.close();
-			context = null;
-		} else {
-			context = new AudioContext();
-			next = 0;
-			stream = socket("/api/v1/sound", play);
-		}
-		button.setAttribute("aria-pressed", String(context !== null));
-	});
-}
-
-function debugConsole() {
-	const log = $("console-log");
-	const field = $("console-input");
-	const decoder = new TextDecoder();
-	const history = [];
-	let position = 0;
-	const stream = socket("/api/v1/console", (data) => {
-		const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-		log.textContent = (log.textContent + decoder.decode(data, { stream: true }).replaceAll("\r", "")).slice(-SCROLLBACK);
-		if (follow) {
-			log.scrollTop = log.scrollHeight;
-		}
-	}, (open) => {
-		field.disabled = !open;
-		if (open) {
-			log.textContent = "";
-		}
-	});
-	$("preboot").addEventListener("change", (event) => stream.send(`preboot ${event.target.checked ? "on" : "off"}`));
-	$("countdown").addEventListener("change", (event) => event.target.checkValidity() && stream.send(`countdown ${event.target.value}`));
-	$("console-form").addEventListener("submit", (event) => {
-		event.preventDefault();
-		const line = field.value.trim();
-		if (line) {
-			stream.send(line);
-			history.push(line);
-			position = history.length;
-			field.value = "";
-		}
-	});
-	field.addEventListener("keydown", (event) => {
-		const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
-		if (step && history.length) {
-			position = Math.max(0, Math.min(history.length, position + step));
-			field.value = history[position] || "";
-			event.preventDefault();
-		}
-	});
-}
-
-async function status() {
-	try {
-		const reply = await fetch("/api/v1/status");
-		const state = await reply.json();
-		const minutes = Math.floor(state.uptime_ms / 60000);
-		const name = ({ diagnostics: "Diagnostics", recovery: "Recovery" })[state.system.name] ?? "Guest";
-		for (const [id, value] of [["preboot", "checked"], ["countdown", "value"]]) {
-			const field = $(id);
-			field.disabled = !(id in state.system);
-			if (!field.disabled && document.activeElement !== field) {
-				field[value] = state.system[id];
-			}
-		}
-		$("status-text").textContent = `${name}, up ${minutes < 1 ? "under a minute" : `${minutes} min`}`;
-	} catch {
-		$("status-text").textContent = "Not reachable";
-		$("link").classList.remove("on");
-	}
-}
-
-function ask(title, fields, action) {
-	const dialog = $("ask");
+function ask(title, action, fields = []) {
 	$("ask-title").textContent = title;
 	$("ask-ok").textContent = action;
-	const holder = $("ask-fields");
-	holder.replaceChildren();
-	const inputs = {};
-	for (const field of fields) {
-		if (field.text) {
-			const paragraph = document.createElement("p");
-			paragraph.textContent = field.text;
-			holder.append(paragraph);
-			continue;
-		}
-		const label = document.createElement("label");
-		label.textContent = field.label;
-		const input = document.createElement("input");
-		input.type = field.type || "text";
-		input.value = field.value ?? "";
-		input.required = true;
-		for (const [name, value] of Object.entries(field.attributes || {})) {
-			input.setAttribute(name, value);
-		}
-		input.id = `ask-${field.name}`;
-		label.htmlFor = input.id;
-		holder.append(label, input);
-		inputs[field.name] = input;
-	}
+	const inputs = fields.filter((field) => field.name)
+		.map((field) => [field.name, el("input", { id: `ask-${field.name}`, value: field.value ?? "", required: true, ...field.props })]);
+	$("ask-fields").replaceChildren(...fields.map((field) => (field.name
+		? el("label", 0, field.label, inputs.find(([name]) => name === field.name)[1]) : el("p", 0, field.text))));
 	return new Promise((resolve) => {
-		dialog.addEventListener("close", () => {
-			const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value.trim()]));
-			resolve(dialog.returnValue === "ok" ? values : null);
-		}, { once: true });
-		dialog.returnValue = "cancel";
-		dialog.showModal();
+		$("ask").onclose = () => resolve($("ask").returnValue === "ok"
+			? Object.fromEntries(inputs.map(([name, input]) => [name, input.value.trim()])) : null);
+		$("ask").returnValue = "cancel";
+		$("ask").showModal();
 	});
 }
 
-const explorer = {
-	path: "/",
-	active: "",
-	cdrom: "",
-	inside: "",
-	writable: true,
+const join = (name) => `${ui.path === "/" ? "" : ui.path}/${name}`;
+const route = (suffix = "") => `/api/v1/${ui.inside ? "image" : "files"}${suffix}`;
+const query = (key, path) => `${ui.inside ? `image=${encodeURIComponent(ui.inside)}&` : ""}${key}=${encodeURIComponent(path)}`;
+const wall = (milliseconds) => Math.floor(milliseconds / 1000) - new Date(milliseconds).getTimezoneOffset() * 60;
+const kept = (verb, name, reply) => (reply.name && reply.name !== name ? `${verb} ${name} as ${reply.name}.` : `${verb} ${name}.`);
+const disc = () => store.status?.system.cdrom || "";
+const writable = () => ui.inside ? ui.listed : !(disc() && (ui.path === disc() || ui.path.startsWith(`${disc()}/`)));
+const chosen = () => store.files?.entries.find((entry) => entry.name === ui.selected);
+const ends = (entry, suffix) => entry.type === "file" && entry.name.toLowerCase().endsWith(suffix);
+const SUFFIXES = [["cd", /\.iso$/i], ["zip", /\.zip$/i], ["text", /\.(txt|bat|ini|cfg)$/i], ["exe", /\.(exe|com)$/i]];
+const kind = (entry) => (entry.type === "folder" ? (ui.path === "/discs" && !ui.inside ? "cd" : "folder")
+	: ends(entry, ".img") ? (entry.size > FLOPPY_BYTES ? "hd" : "fd") : SUFFIXES.find(([, test]) => test.test(entry.name))?.[0] || "file");
 
-	say(text, error = false) {
-		$("files-message").textContent = text;
-		$("files-message").classList.toggle("error", error);
-	},
+function say(text, error = false) {
+	$("files-message").textContent = text;
+	$("files-message").classList.toggle("error", error);
+	if (error && ui.tab !== "files") {
+		views.log(`${text}\n`);
+	}
+}
 
-	async call(method, url, body) {
-		const reply = await fetch(url, { method, body });
-		if (!reply.ok) {
-			throw new Error((await reply.text()) || `The Device answered ${reply.status}.`);
+async function open(path = ui.path, image = ui.inside) {
+	const before = ui.inside;
+	ui.inside = image;
+	try {
+		const listing = await call("GET", `${route()}?${query("path", path)}`);
+		store.images = await call("GET", "/api/v1/images").catch(() => store.images);
+		store.discs = await call("GET", "/api/v1/files?path=%2Fdiscs").then((reply) => reply.entries, () => []);
+		ui.path = image ? path : listing.path;
+		ui.listed = listing.writable;
+		store.card = listing.total ? listing : store.card;
+		store.files = { entries: listing.entries.sort(byName) };
+		ui.selected = "";
+		ui.bays = "";
+		views.status(store.status);
+		files();
+	} catch (error) {
+		ui.inside = before;
+		say(error.message, true);
+	}
+}
+
+async function run(done, work) {
+	try {
+		const reply = await work();
+		say(typeof done === "function" ? done(reply) : done);
+	} catch (error) {
+		say(error.message, true);
+	}
+	await open();
+}
+
+const insert = (drive, path, done) => run(done, () =>
+	call("POST", `/api/v1/guest/media?drive=${drive}${path ? `&path=${encodeURIComponent(path)}` : ""}`));
+const activate = (name) => run(`${name} starts with the next Guest restart.`, () =>
+	call("POST", `/api/v1/images/active?name=${encodeURIComponent(name)}`));
+
+const checksum = (data) => (~data.reduce((sum, byte) => CRC[(sum ^ byte) & 255] ^ (sum >>> 8), -1) >>> 0).toString(16);
+
+async function put(file) {
+	const url = `${route("/content")}?${query("path", join(file.name))}&wall_time=${wall(file.lastModified)}`;
+	if (file.size <= PART_BYTES) {
+		return call("PUT", url, file);
+	}
+	const id = [...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	for (let offset = 0; ;) {
+		const part = await file.slice(offset, offset + PART_BYTES).arrayBuffer();
+		const reply = await call("PUT", `${url}&id=${id}&offset=${offset}&total=${file.size}&crc=${checksum(new Uint8Array(part))}`, part);
+		if (reply.complete) {
+			return reply;
 		}
-		return reply.json();
-	},
+		offset = reply.offset;
+		say(`Uploading ${file.name}, ${Math.floor(100 * offset / file.size)} %`);
+	}
+}
 
-	join(name) {
-		return `${this.path === "/" ? "" : this.path}/${name}`;
-	},
+async function upload(list) {
+	for (const file of list) {
+		say(`Uploading ${file.name}`);
+		await run((reply) => kept("Uploaded", file.name, reply), () => put(file));
+	}
+}
 
-	route(suffix = "") {
-		return `/api/v1/${this.inside ? "image" : "files"}${suffix}`;
-	},
+async function archive(action, entry) {
+	const zipping = action === "zip";
+	say(`${zipping ? "Zipping" : "Unzipping"} ${entry.name}`);
+	ui.job = `${zipping ? "Zipped" : "Unzipped"} ${entry.name}.`;
+	try {
+		views.job(await call("POST", `/api/v1/files/${action}?path=${encodeURIComponent(join(entry.name))}`));
+	} catch (error) {
+		ui.job = null;
+		say(error.message, true);
+	}
+}
 
-	query(key, path) {
-		const image = this.inside ? `image=${encodeURIComponent(this.inside)}&` : "";
-		return `${image}${key}=${encodeURIComponent(path)}`;
-	},
-
-	held(path) {
-		return this.cdrom !== "" && (path === this.cdrom || path.startsWith(`${this.cdrom}/`));
-	},
-
-	choose(select, options, value) {
-		select.replaceChildren(...options.map(([label, target]) => new Option(label, target)));
-		select.value = value;
-	},
-
-	when(modified) {
-		const date = new Date(typeof modified === "number" ? modified * 1000 : modified);
-		return modified && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "";
-	},
-
-	wall(milliseconds) {
-		return Math.floor(milliseconds / 1000) - new Date(milliseconds).getTimezoneOffset() * 60;
-	},
-
-	kept(verb, name, reply) {
-		return reply.name && reply.name !== name ? `${verb} ${name} as ${reply.name}.` : `${verb} ${name}.`;
-	},
-
-	size(bytes) {
-		if (bytes < 1024) {
-			return `${bytes} B`;
-		}
-		const units = ["KB", "MB", "GB"];
-		let value = bytes / 1024;
-		let unit = 0;
-		while (value >= 1024 && unit < units.length - 1) {
-			value /= 1024;
-			unit++;
-		}
-		return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
-	},
-
-	async open(path, image = this.inside) {
-		const before = this.inside;
-		this.inside = image;
-		try {
-			const listing = await this.call("GET", `${this.route()}?${this.query("path", path)}`);
-			const images = await this.call("GET", "/api/v1/images");
-			const discs = await this.call("GET", "/api/v1/files?path=%2Fdiscs");
-			this.cdrom = (await this.call("GET", "/api/v1/status")).system.cdrom || "";
-			this.path = image ? path : listing.path;
-			this.writable = image ? listing.writable : !this.held(this.path);
-			this.active = images.active;
-			this.choose($("disk-select"), [...(this.active ? [] : [["None", ""]]),
-				...images.images.sort(byName).map((entry) => [entry.name, entry.name])], this.active);
-			const offered = discs.entries.sort(byName).filter((entry) => entry.type === "folder" || /\.iso$/i.test(entry.name))
-				.map((entry) => [entry.name, `/discs/${entry.name}`]);
-			this.choose($("disc-select"), [["Empty", ""], ...offered,
-				...(this.cdrom && !offered.some(([, target]) => target === this.cdrom) ? [[this.cdrom, this.cdrom]] : [])],
-			this.cdrom);
-			this.render(listing.entries.sort(byName));
-		} catch (error) {
-			this.inside = before;
-			this.say(error.message, true);
-		}
-	},
-
-	crumbs() {
-		const holder = $("crumbs");
-		holder.replaceChildren();
-		const add = (label, target, image) => {
-			if (holder.children.length > 0) {
-				const separator = document.createElement("span");
-				separator.textContent = "/";
-				holder.append(separator);
-			}
-			const button = document.createElement("button");
-			button.type = "button";
-			button.textContent = label;
-			button.addEventListener("click", () => this.open(target, image));
-			holder.append(button);
-		};
-		const walk = (path, image, last) => {
-			const parts = path.split("/").filter(Boolean);
-			parts.forEach((part, index) => {
-				const target = `/${parts.slice(0, index + 1).join("/")}`;
-				if (last && index === parts.length - 1) {
-					add(part, "/", last);
-				} else {
-					add(part, target, image);
-				}
-			});
-		};
-		add("Storage", "/", "");
-		walk(this.inside || this.path, "", this.inside);
-		if (this.inside) {
-			walk(this.path, this.inside, "");
-		}
-	},
-
-	render(entries) {
-		this.crumbs();
-		$("files-note").hidden = this.writable;
-		$("upload-button").disabled = !this.writable;
-		$("folder-button").disabled = !this.writable;
-		$("image-button").hidden = this.inside !== "";
-		const body = $("files").tBodies[0];
-		body.replaceChildren();
-		$("files-empty").hidden = entries.length > 0;
-		$("files").hidden = entries.length === 0;
-		for (const entry of entries) {
-			const row = body.insertRow();
-			const name = row.insertCell();
-			name.className = "name";
-			const full = this.join(entry.name);
-			if (entry.type === "folder") {
-				const open = document.createElement("button");
-				open.type = "button";
-				open.textContent = `${entry.name}/`;
-				open.setAttribute("aria-label", `Open ${entry.name}`);
-				open.addEventListener("click", () => this.open(full));
-				name.append(open);
-			} else {
-				name.textContent = entry.name;
-			}
-			const isImage = !this.inside && this.path === "/images" && entry.name.endsWith(".img");
-			if (isImage && entry.name === this.active) {
-				const badge = document.createElement("span");
-				badge.className = "badge";
-				badge.textContent = "Hard disk";
-				name.append(badge);
-			}
-			const locked = !this.inside && full === this.cdrom;
-			if (locked) {
-				const badge = document.createElement("span");
-				badge.className = "badge";
-				badge.textContent = "CD-ROM";
-				name.append(badge);
-			}
-			const size = row.insertCell();
-			size.className = "number";
-			size.textContent = entry.type === "file" ? this.size(entry.size) : "";
-			row.insertCell().textContent = this.when(entry.modified);
-			const actions = row.insertCell();
-			actions.className = "row-actions";
-			const action = (label, run, danger) => {
-				const button = document.createElement("button");
-				button.type = "button";
-				button.textContent = label;
-				button.setAttribute("aria-label", `${label} ${entry.name}`);
-				if (danger) {
-					button.className = "danger";
-				}
-				button.addEventListener("click", run);
-				actions.append(button);
-			};
-			const lower = entry.name.toLowerCase();
-			const kind = this.inside ? "" : entry.type === "folder" ? "folder" : lower.slice(lower.lastIndexOf("."));
-			if (kind === "folder") {
-				action("Zip", () => this.job("files/zip", full, `Zipping ${entry.name}`, `Zipped ${entry.name}.`));
-			} else if (kind === ".zip") {
-				action("Unzip", () => this.job("files/unzip", full, `Unzipping ${entry.name}`, `Unzipped ${entry.name}.`));
-			} else if (kind === ".img") {
-				action("Open", () => this.open("/", full));
-				if (entry.size <= FLOPPY_BYTES) {
-					action("Insert", () => this.insert("floppy", full, `${entry.name} is in drive A:.`));
-				}
-			}
-			if (entry.type === "file") {
-				const link = document.createElement("a");
-				link.href = `${this.route("/content")}?${this.query("path", full)}`;
-				link.download = entry.name;
-				link.textContent = "Download";
-				link.setAttribute("aria-label", `Download ${entry.name}`);
-				actions.append(link);
-			}
-			if (this.writable && !locked) {
-				action("Rename", () => this.rename(entry.name));
-				action("Delete", () => this.remove(entry), true);
-			}
-		}
-	},
-
-	async run(done, work) {
-		try {
-			const reply = await work();
-			this.say(typeof done === "function" ? done(reply) : done);
-		} catch (error) {
-			this.say(error.message, true);
-		}
-		await this.open(this.path);
-	},
-
-	async insert(drive, path, done) {
-		await this.run(done, () =>
-			this.call("POST", `/api/v1/guest/media?drive=${drive}${path ? `&path=${encodeURIComponent(path)}` : ""}`));
-	},
-
-	async job(route, path, doing, done) {
-		this.say(doing);
-		try {
-			let state = await this.call("POST", `/api/v1/${route}?path=${encodeURIComponent(path)}`);
-			while (state.state === "running") {
-				await new Promise((resolve) => setTimeout(resolve, JOB_POLL_MS));
-				state = await this.call("GET", "/api/v1/files/job");
-			}
-			this.say(state.state === "done" ? done : state.error, state.state !== "done");
-		} catch (error) {
-			this.say(error.message, true);
-		}
-		await this.open(this.path);
-	},
-
-	async upload(files) {
-		for (const file of files) {
-			this.say(`Uploading ${file.name}`);
-			await this.run((reply) => this.kept("Uploaded", file.name, reply), () =>
-				this.call("PUT", `${this.route("/content")}?${this.query("path", this.join(file.name))}&wall_time=${this.wall(file.lastModified)}`, file));
-		}
-	},
-
-	async folder() {
-		const values = await ask("New folder", [{ name: "name", label: "Name" }], "Create");
-		if (values) {
-			await this.run((reply) => this.kept("Created", values.name, reply), () =>
-				this.call("POST", `${this.route("/folder")}?${this.query("path", this.join(values.name))}&wall_time=${this.wall(Date.now())}`));
-		}
-	},
-
-	async image() {
-		const values = await ask("New Disk image", [
-			{ name: "name", label: "File name", value: "disk.img", attributes: { pattern: "[A-Za-z0-9._-]+\\.img" } },
-			{ name: "size", label: "Size in MB", type: "number", value: "64", attributes: { min: 1, max: 2047 } },
+const TOOLS = [
+	["upload", "Upload", () => writable(), () => $("upload-input").click()],
+	["folder", "New folder", () => writable(), async () => {
+		const reply = await ask("New folder", "Create", [{ name: "name", label: "Name" }]);
+		reply && run((made) => kept("Created", reply.name, made), () =>
+			call("POST", `${route("/folder")}?${query("path", join(reply.name))}&wall_time=${wall(Date.now())}`));
+	}],
+	["image", "New Disk image", () => !ui.inside, async () => {
+		const reply = await ask("New Disk image", "Create", [
+			{ name: "name", label: "File name", value: "disk.img", props: { pattern: "[A-Za-z0-9._-]+\\.img" } },
+			{ name: "size", label: "Size in MB", value: "64", props: { type: "number", min: 1, max: 2047 } },
 			{ text: "Blank. Partition and format it in the Guest." },
-		], "Create");
-		if (values) {
-			await this.run(`Created ${values.name}.`, () =>
-				this.call("POST", `/api/v1/images?name=${encodeURIComponent(values.name)}&size_mb=${values.size}`));
-			if (this.path !== "/images") {
-				await this.open("/images");
-			}
+		]);
+		if (reply) {
+			await run(`Created ${reply.name}.`, () => call("POST", `/api/v1/images?name=${encodeURIComponent(reply.name)}&size_mb=${reply.size}`));
+			ui.path === "/images" || open("/images");
+		}
+	}],
+	0,
+	["download", "Download", (entry) => entry?.type === "file", (entry) => download(entry.name, entry.size)],
+	["rename", "Rename", (entry) => entry && writable() && join(entry.name) !== disc(), async (entry) => {
+		const reply = await ask(`Rename ${entry.name}`, "Rename", [{ name: "name", label: "New name", value: entry.name }]);
+		reply && reply.name !== entry.name && run((moved) => `Renamed to ${moved.name || reply.name}.`, () =>
+			call("POST", `${route("/move")}?${query("from", join(entry.name))}&to=${encodeURIComponent(join(reply.name))}`));
+	}],
+	["zip", "Zip", (entry) => entry && !ui.inside && (entry.type === "folder" || ends(entry, ".zip")), (entry) =>
+		archive(entry.type === "folder" ? "zip" : "unzip", entry)],
+	["open", "Open", (entry) => entry && (entry.type === "folder" || (!ui.inside && ends(entry, ".img"))), (entry) =>
+		(entry.type === "folder" ? open(join(entry.name)) : open("/", join(entry.name)))],
+	["delete", "Delete", (entry) => entry && writable() && join(entry.name) !== disc(), async (entry) => {
+		(await ask(`Delete ${entry.name}?`, "Delete", [{ text: "This cannot be undone." }]))
+			&& run(`Deleted ${entry.name}.`, () => call("DELETE", `${route()}?${query("path", join(entry.name))}`));
+	}],
+];
+const OPEN = TOOLS.find((tool) => tool[0] === "open");
+
+function fits(entry) {
+	if (!entry || ui.inside) {
+		return [];
+	}
+	return [
+		ends(entry, ".img") && entry.size <= FLOPPY_BYTES && ["A:", () => insert("floppy", join(entry.name), `${entry.name} is in drive A:.`)],
+		ends(entry, ".img") && ui.path === "/images" && ["C: next restart", () => activate(entry.name)],
+		ui.path === "/discs" && (entry.type === "folder" || ends(entry, ".iso"))
+			&& ["CD-ROM", () => insert("cdrom", join(entry.name), `${entry.name} is in the CD-ROM drive.`)],
+	].filter(Boolean);
+}
+
+function files() {
+	if (!store.files) {
+		return;
+	}
+	const entry = chosen();
+	const offers = fits(entry);
+	$("tools").replaceChildren(
+		...TOOLS.map((tool) => (tool ? el("button", {
+			type: "button", id: `${tool[0]}-button`, className: tool[0] === "delete" ? "no" : "",
+			hidden: tool[0] === "image" && Boolean(ui.inside), disabled: !tool[2](entry), onclick: () => tool[3](entry),
+		}, tool[0] === "zip" && entry && ends(entry, ".zip") ? "Unzip" : tool[1]) : el("span", "sep"))),
+		el("select", { id: "insert-select", ariaLabel: "Insert into a drive", disabled: !offers.length, onchange: (event) => offers[event.target.value][1]() },
+			el("option", { value: "", hidden: true }, "Insert…"), offers.map(([label], index) => el("option", { value: index }, label))));
+	const crumb = (label, path, image) => el("button", { type: "button", className: "flat", onclick: () => open(path, image) }, `${label}\\`);
+	const walk = (path, image, last) => path.split("/").filter(Boolean).map((part, index, parts) =>
+		(last && index === parts.length - 1 ? crumb(part, "/", last) : crumb(part, `/${parts.slice(0, index + 1).join("/")}`, image)));
+	$("crumbs").replaceChildren(crumb("SD:", "/", ""), ...walk(ui.inside || ui.path, "", ui.inside), ...(ui.inside ? walk(ui.path, ui.inside, "") : []));
+	$("files-note").hidden = writable();
+	const card = store.card;
+	$("usage").replaceChildren(...(card ? [`${bytes(card.total - card.free)} used`, bar(100 * (card.total - card.free) / card.total), `${bytes(card.free)} free`] : []));
+	const hold = (item) => {
+		const full = join(item.name);
+		const system = store.status?.system || {};
+		return ui.inside ? "" : full === disc() ? "CD-ROM IN USE" : full === system.floppy?.source ? "A: IN USE"
+			: ui.path !== "/images" ? "" : item.name === system.attached ? "C: IN USE" : item.name === store.images.active ? "C: NEXT RESTART" : "";
+	};
+	const glyph = (item) => {
+		const holder = icon(kind(item), "");
+		holder.classList.toggle("on", Boolean(hold(item)));
+		return holder;
+	};
+	$("files").tBodies[0].replaceChildren(...store.files.entries.map((item) => el("tr", {
+		ariaSelected: String(item.name === ui.selected),
+		onclick: () => local({ selected: item.name }),
+		ondblclick: () => OPEN[2](item) && OPEN[3](item),
+	},
+	el("td", 0, glyph(item), item.type === "folder" ? el("button", {
+		type: "button", className: "flat dir", ariaLabel: `Open ${item.name}`,
+		onclick: (event) => {
+			event.stopPropagation();
+			open(join(item.name));
+		},
+	}, item.name) : item.name),
+	el("td", 0, hold(item) && el("span", "hold", hold(item))),
+	el("td", "n", item.type === "folder" ? "<DIR>" : bytes(item.size)),
+	el("td", "n", when(item.modified)))));
+	for (const row of $("files").rows) {
+		row.dataset.name = row.cells[0].textContent;
+	}
+}
+
+function bays() {
+	const status = store.status;
+	const system = status.system;
+	const floppy = system.floppy?.source || "";
+	const images = store.images.images;
+	const size = (list, name) => {
+		const found = list.find((entry) => entry.name === name);
+		return found?.size ? bytes(found.size) : "";
+	};
+	const floppies = ui.inside ? [] : (store.files?.entries || []).filter((entry) => ends(entry, ".img") && entry.size <= FLOPPY_BYTES);
+	const list = [
+		{ id: "floppy", kind: "fd", name: "A:", medium: base(floppy), size: floppy.slice(0, floppy.lastIndexOf("/")), eject: () => insert("floppy", "", "Drive A: is empty."),
+			options: floppies.map((entry) => [entry.name, join(entry.name), () => insert("floppy", join(entry.name), `${entry.name} is in drive A:.`)]) },
+		{ id: "disk", kind: "hd", name: "C:", medium: system.attached || "", size: size(images, system.attached),
+			next: store.images.active !== (system.attached || "") ? store.images.active : "",
+			options: images.sort(byName).map((entry) => [entry.name, entry.name, () => activate(entry.name)]) },
+		{ id: "disc", kind: "cd", name: "CD-ROM", medium: base(disc()), size: disc().slice(0, disc().lastIndexOf("/")), eject: () => insert("cdrom", "", "The CD-ROM drive is empty."),
+			options: store.discs.sort(byName).filter((entry) => entry.type === "folder" || ends(entry, ".iso"))
+				.map((entry) => [entry.name, `/discs/${entry.name}`, () => insert("cdrom", `/discs/${entry.name}`, `${entry.name} is in the CD-ROM drive.`)]) },
+		{ id: "card", kind: "sd", name: "SD", medium: status.storage.message.replace(/^Storage: /, ""), size: store.card ? bytes(store.card.total) : "" },
+	];
+	for (const lamp of document.querySelectorAll(".bay.hd")) {
+		lamp.classList.toggle("lit", system.led);
+	}
+	const key = JSON.stringify(list, (name, value) => (typeof value === "function" ? 1 : value));
+	if (key === ui.bays) {
+		return;
+	}
+	ui.bays = key;
+	for (const holder of [$("quick"), $("media")]) {
+		const prefix = holder.id === "quick" ? "quick-" : "";
+		holder.replaceChildren(...list.filter((bay) => bay.id === "card" || "cdrom" in system).map((bay) =>
+			el("li", `bay ${bay.kind}${bay.medium ? "" : " empty"}${bay.kind === "hd" && system.led ? " lit" : ""}`,
+				el("div", "slot"),
+				el("div", 0, el("b", 0, `${bay.name} `), bay.medium || "Empty", el("small", bay.next ? "next" : "", bay.next ? `Restart: ${bay.next}` : bay.size)),
+				bay.options && el("div", "row",
+					bay.eject && el("button", { type: "button", id: `${prefix}${bay.id}-eject`, disabled: !bay.medium, onclick: bay.eject }, "Eject"),
+					el("select", { id: `${prefix}${bay.id}-select`, ariaLabel: `${bay.eject ? "Insert into" : "Change"} ${bay.name}`, disabled: !bay.options.length,
+						onchange: (event) => bay.options.find(([, value]) => value === event.target.value)?.[2]() },
+					el("option", { value: "", hidden: true }, bay.eject ? "Insert" : "Change"),
+					bay.options.map(([label, value]) => el("option", { value }, label)))))));
+	}
+}
+
+function row(device, detail, action, run) {
+	return el("li", 0, el("i", `led ${device.connected ? "ok" : ""}`), el("span", 0, device.name, el("small", 0, detail)),
+		el("button", {
+			type: "button", className: action === "Ignore" ? "no" : "", ariaLabel: `${action} ${device.name}`,
+			disabled: BUSY.includes(store.bluetooth.state) && store.bluetooth.state !== "scanning", onclick: () => run(device.address),
+		}, action));
+}
+const radio = (method, url) => fetch(url, { method }).catch(() => null);
+
+const views = {
+	link(up) {
+		$("link-led").className = `led ${up ? "ok" : "bad"}`;
+		$("link").textContent = up ? "Up" : "Down";
+		$("power").className = `led ${up ? "ok" : ""}`;
+		$("main").inert = !up;
+		$("console-input").disabled = !up;
+		if (up) {
+			$("console-log").textContent = "";
+			ui.topic = "";
+			local({});
+			open();
+		} else {
+			release();
+			unlatch();
 		}
 	},
-
-	async activate(name) {
-		await this.run(`${name} starts with the next Guest restart.`, () =>
-			this.call("POST", `/api/v1/images/active?name=${encodeURIComponent(name)}`));
-	},
-
-	async rename(name) {
-		const values = await ask(`Rename ${name}`, [{ name: "name", label: "New name", value: name }], "Rename");
-		if (values && values.name !== name) {
-			await this.run((reply) => `Renamed to ${reply.name || values.name}.`, () =>
-				this.call("POST", `${this.route("/move")}?${this.query("from", this.join(name))}&to=${encodeURIComponent(this.join(values.name))}`));
-		}
-	},
-
-	async remove(entry) {
-		const values = await ask(`Delete ${entry.name}?`, [{ text: "This cannot be undone." }], "Delete");
-		if (values) {
-			await this.run(`Deleted ${entry.name}.`, () =>
-				this.call("DELETE", `${this.route()}?${this.query("path", this.join(entry.name))}`));
-		}
-	},
-
-	start() {
-		$("upload-button").addEventListener("click", () => $("upload-input").click());
-		$("upload-input").addEventListener("change", (event) => {
-			this.upload([...event.target.files]);
-			event.target.value = "";
-		});
-		$("folder-button").addEventListener("click", () => this.folder());
-		$("image-button").addEventListener("click", () => this.image());
-		$("disk-select").addEventListener("change", (event) => event.target.value && this.activate(event.target.value));
-		$("disc-select").addEventListener("change", (event) => {
-			const disc = event.target.value;
-			this.insert("cdrom", disc, disc ? `${disc.split("/").pop()} is in the CD-ROM drive.` : "The CD-ROM drive is empty.");
-		});
-		const drop = $("drop");
-		drop.addEventListener("dragover", (event) => {
-			event.preventDefault();
-			drop.classList.add("over");
-		});
-		drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-		drop.addEventListener("drop", (event) => {
-			event.preventDefault();
-			drop.classList.remove("over");
-			if (this.writable) {
-				this.upload([...event.dataTransfer.files]);
-			}
-		});
-	},
-};
-
-const wifi = {
-	state: null,
-	chosen: "",
-	timer: 0,
-
-	say(text, error = false) {
-		$("wifi-message").textContent = text;
-		$("wifi-state").classList.toggle("error", error);
-	},
-
-	strength(signal) {
-		return signal >= -60 ? "Strong" : signal >= -72 ? "Good" : "Weak";
-	},
-
-	async refresh() {
-		try {
-			this.state = await (await fetch("/api/v1/wifi")).json();
-		} catch {
+	panels: tabs,
+	status(data) {
+		if (!data) {
 			return;
 		}
-		const state = this.state;
-		const button = $("wifi-button");
-		const offered = state.state === "setup" || state.state === "failed";
-		button.hidden = offered || state.state === "absent";
-		button.textContent = state.state === "joined" ? `Wi-Fi ${state.ssid}` : `Joining ${state.ssid}`;
-		$("wifi-banner").hidden = !offered;
-		$("wifi-banner-name").textContent = state.setup_network;
-		const joined = state.state === "joined";
-		const joining = state.state === "joining";
-		$("wifi-details").hidden = !joined;
-		$("wifi-choice").hidden = joined;
-		$("wifi-forget").hidden = !joined;
-		$("wifi-join").hidden = joined;
-		$("wifi-join").disabled = joining;
-		this.secret();
-		if (joined) {
-			this.say("");
-			$("wifi-ssid").textContent = state.ssid;
-			$("wifi-address").textContent = state.address;
-		} else if (joining) {
-			this.say(`Joining ${state.ssid}`);
-		} else if (state.state === "failed") {
-			this.say(state.error, true);
-		} else if (this.state.state === "setup" && !$("wifi-state").classList.contains("error")) {
-			this.say("Select a network");
+		const system = data.system;
+		const minutes = Math.floor(data.uptime_ms / 60000);
+		$("status-text").textContent = MODES[system.name] ?? "Guest";
+		$("uptime").textContent = `${Math.floor(minutes / 1440)} d ${pad(Math.floor(minutes / 60) % 24)}:${pad(minutes % 60)}`;
+		$("preboot").disabled = $("countdown").disabled = !("preboot" in system);
+		$("preboot").ariaChecked = String(Boolean(system.preboot));
+		if ("countdown" in system && document.activeElement !== $("countdown")) {
+			$("countdown").value = system.countdown;
 		}
-		clearTimeout(this.timer);
-		if (joining) {
-			this.timer = setTimeout(() => this.refresh(), 500);
+		bays();
+		const held = [system.cdrom, system.floppy?.source, system.attached].join();
+		if (held !== ui.held && store.files) {
+			ui.held = held;
+			files();
 		}
 	},
-
-	secret() {
-		const network = this.networks?.find((entry) => entry.ssid === this.chosen);
-		const needed = this.state?.state !== "joined" && (!network || network.secured);
+	job(data) {
+		if (ui.job && data.state !== "running") {
+			say(data.state === "done" ? ui.job : data.error, data.state !== "done");
+			ui.job = null;
+			open();
+		}
+	},
+	log(text) {
+		const log = $("console-log");
+		log.textContent = (log.textContent + text.replaceAll("\r", "")).slice(-SCROLLBACK);
+		if (ui.follow) {
+			log.scrollTop = log.scrollHeight;
+		}
+	},
+	wifi(data) {
+		const joined = data.state === "joined";
+		const joining = data.state === "joining";
+		const offered = data.state === "setup" || data.state === "failed";
+		$("wifi-button").hidden = data.state === "absent";
+		$("wifi-button").replaceChildren(joined ? signal(data.signal) : icon("wifi", "Wi-Fi", [0, 1, 2]), joined ? data.ssid : joining ? `Joining ${data.ssid}` : "Setup");
+		$("wifi-banner").hidden = !offered;
+		$("wifi-banner-name").textContent = data.setup_network;
+		$("wifi-title").replaceChildren(...(joined ? [signal(data.signal), data.ssid] : ["Wi-Fi"]));
+		if (joined || joining || data.state === "failed") {
+			$("wifi-state").textContent = joining ? `Joining ${data.ssid}` : data.error;
+			$("wifi-state").classList.toggle("error", data.state === "failed");
+		}
+		$("wifi-details").replaceChildren(...facts(joined ? [["IP", data.address], ["Gateway", data.gateway], ["Signal", `${data.signal} dBm`], ["Channel", data.channel], ["MAC", data.mac]] : [["MAC", data.mac]]).flat());
+		$("wifi-networks").hidden = $("wifi-scan").hidden = $("wifi-join").hidden = joined;
+		$("wifi-forget").hidden = !joined;
+		$("wifi-join").disabled = joining;
+		views.networks(store.networks);
+	},
+	networks(list) {
+		$("wifi-networks").replaceChildren(...list.map((network) => el("li", 0, el("label", 0,
+			el("input", { type: "radio", name: "wifi-network", value: network.ssid, required: true, checked: network.ssid === ui.ssid,
+				onchange: () => Object.assign(ui, { ssid: network.ssid }) && views.networks(list) }),
+			el("span", 0, network.ssid), !network.secured && el("small", 0, "OPEN"), signal(network.signal)))));
+		const network = list.find((entry) => entry.ssid === ui.ssid);
+		const needed = store.wifi?.state !== "joined" && (!network || network.secured);
 		$("wifi-secret").hidden = !needed;
 		$("wifi-password").required = needed;
 	},
-
-	async scan() {
-		const holder = $("wifi-networks");
-		const waiting = document.createElement("p");
-		waiting.textContent = "Scanning";
-		holder.replaceChildren(waiting);
-		try {
-			this.networks = (await (await fetch("/api/v1/wifi/networks")).json()).networks;
-		} catch {
-			this.networks = [];
-		}
-		holder.replaceChildren();
-		if (!this.networks.length) {
-			const none = document.createElement("p");
-			none.textContent = "No networks found";
-			holder.append(none);
-		}
-		for (const network of this.networks) {
-			const label = document.createElement("label");
-			const radio = document.createElement("input");
-			radio.type = "radio";
-			radio.name = "wifi-network";
-			radio.value = network.ssid;
-			radio.required = true;
-			radio.checked = network.ssid === this.chosen;
-			radio.addEventListener("change", () => {
-				this.chosen = network.ssid;
-				this.secret();
-			});
-			const name = document.createElement("span");
-			name.textContent = network.ssid;
-			const detail = document.createElement("span");
-			detail.className = "detail";
-			detail.textContent = `${this.strength(network.signal)}${network.secured ? "" : ", open"}`;
-			label.append(radio, name, detail);
-			holder.append(label);
-		}
-		this.secret();
-	},
-
-	open() {
-		$("wifi").showModal();
-		this.refresh();
-		if (this.state?.state !== "joined") {
-			this.scan();
-		}
-	},
-
-	async join() {
-		const reply = await fetch(`/api/v1/wifi?ssid=${encodeURIComponent(this.chosen)}`,
-			{ method: "POST", body: $("wifi-password").value });
-		$("wifi-password").value = "";
-		if (!reply.ok) {
-			this.say(await reply.text(), true);
-			return;
-		}
-		$("wifi-state").classList.remove("error");
-		await this.refresh();
-	},
-
-	async forget() {
-		await fetch("/api/v1/wifi", { method: "DELETE" });
-		$("wifi-state").classList.remove("error");
-		await this.refresh();
-		this.scan();
-	},
-
-	start() {
-		$("wifi-button").addEventListener("click", () => this.open());
-		$("wifi-banner-button").addEventListener("click", () => this.open());
-		$("wifi-close").addEventListener("click", () => $("wifi").close());
-		$("wifi-scan").addEventListener("click", () => this.scan());
-		$("wifi-forget").addEventListener("click", () => this.forget());
-		$("wifi-form").addEventListener("submit", (event) => {
-			event.preventDefault();
-			this.join();
-		});
-		this.refresh();
-		setInterval(() => this.refresh(), 5000);
+	bluetooth(data) {
+		const connected = data.paired.filter((device) => device.connected).length;
+		const scanning = data.state === "scanning";
+		ui.searched ||= scanning;
+		$("bluetooth-button").hidden = false;
+		$("bluetooth-button").replaceChildren(el("i", `led ${connected ? "ok" : ""}`),
+			data.state === "absent" ? "Off" : `${connected} device${connected === 1 ? "" : "s"}`);
+		$("bluetooth-state").textContent = data.sentence;
+		$("bluetooth-state").classList.toggle("error", FAILED.includes(data.state));
+		$("bluetooth-code").hidden = !data.code;
+		$("bluetooth-code").textContent = data.code;
+		$("bluetooth-compare").hidden = data.prompt !== "compare";
+		$("bluetooth-lists").hidden = $("bluetooth-scan").hidden = data.state === "absent";
+		$("bluetooth-scan").disabled = BUSY.includes(data.state);
+		const show = (holder, rows, empty) => {
+			const focused = holder.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
+			holder.replaceChildren(...(rows.length || !empty ? rows : [el("li", 0, el("span", 0, empty))]));
+			focused && holder.querySelector(`[aria-label="${CSS.escape(focused)}"]`)?.focus();
+		};
+		show($("bluetooth-paired"), data.paired.map((device) => row(device,
+			`${KINDS[device.kind]}, ${device.connected ? "connected" : "not connected"}${device.unreadable ? ", keys not readable" : ""}`,
+			"Ignore", (address) => radio("DELETE", `/api/v1/bluetooth?address=${address}`))), "No device is paired.");
+		show($("bluetooth-found"), data.found.map((device) => row(device,
+			`${KINDS[device.kind]}${device.signal < 0 ? `, ${strength(device.signal).toLowerCase()}` : ""}`,
+			"Pair", (address) => radio("POST", `/api/v1/bluetooth?address=${address}`))),
+		scanning ? "Searching" : ui.searched ? "No device found." : "");
 	},
 };
 
-const bluetooth = {
-	state: null,
-	timer: 0,
-	searched: false,
-	kinds: { keyboard: "Keyboard", mouse: "Mouse", other: "Other device" },
-	busy: new Set(["starting", "scanning", "pairing"]),
-	failed: new Set(["lost", "silent", "refused", "wrong_code", "timeout", "gone"]),
+const held = new Set();
+const latched = new Map();
+const pointer = { dx: 0, dy: 0, wheel: 0, buttons: 0, queued: false };
+const key = (code, down) => {
+	held[down ? "add" : "delete"](code);
+	send("k", code, down ? 1 : 0);
+};
+const flush = () => {
+	send("m", pointer.dx, pointer.dy, pointer.wheel, pointer.buttons);
+	Object.assign(pointer, { dx: 0, dy: 0, wheel: 0, queued: false });
+};
+const move = (change) => {
+	Object.assign(pointer, change);
+	pointer.queued ||= Boolean(requestAnimationFrame(flush));
+};
+function unlatch() {
+	for (const [code, button] of latched) {
+		send("k", code, 0);
+		button.ariaPressed = "false";
+	}
+	latched.clear();
+}
+function press(button, down) {
+	const code = KEY_CODES[button.dataset.code];
+	if (!LATCHING.test(button.dataset.code)) {
+		send("k", code, down ? 1 : 0);
+		down || unlatch();
+	} else if (down) {
+		const was = latched.delete(code);
+		was || latched.set(code, button);
+		send("k", code, was ? 0 : 1);
+		button.ariaPressed = String(!was);
+	}
+}
+function release() {
+	if (!ui.captured) {
+		return;
+	}
+	[...held].forEach((code) => key(code, false));
+	if (pointer.buttons) {
+		pointer.buttons = 0;
+		flush();
+	}
+	document.pointerLockElement === $("screen") && document.exitPointerLock();
+	local({ captured: false });
+}
+function capture() {
+	if (socket.readyState !== WebSocket.OPEN) {
+		return;
+	}
+	local({ captured: true });
+	$("screen").focus();
+	Promise.resolve($("screen").requestPointerLock?.()).catch(() => {});
+}
 
-	row(device, detail, action, run) {
-		const item = document.createElement("li");
-		const name = document.createElement("span");
-		name.className = "name";
-		name.textContent = device.name;
-		const quiet = document.createElement("span");
-		quiet.className = "detail";
-		quiet.textContent = detail;
-		item.append(name, quiet);
-		if (action) {
-			const button = document.createElement("button");
-			button.type = "button";
-			button.textContent = action;
-			button.setAttribute("aria-label", `${action} ${device.name}`);
-			button.disabled = this.busy.has(this.state.state) && this.state.state !== "scanning";
-			button.addEventListener("click", () => run(device.address));
-			item.append(button);
-		}
-		return item;
-	},
-
-	show(holder, rows, empty) {
-		const focused = holder.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
-		if (!rows.length && empty) {
-			const item = document.createElement("li");
-			const note = document.createElement("p");
-			note.textContent = empty;
-			item.append(note);
-			rows = [item];
-		}
-		holder.replaceChildren(...rows);
-		if (focused) {
-			holder.querySelector(`[aria-label="${CSS.escape(focused)}"]`)?.focus();
-		}
-	},
-
-	async refresh() {
-		try {
-			const reply = await fetch("/api/v1/bluetooth");
-			if (!reply.ok) {
-				throw new Error(reply.statusText);
+let audio = null;
+function sound(on) {
+	audio?.stream.close();
+	audio?.context.close();
+	audio = null;
+	if (on) {
+		const context = new AudioContext();
+		const stream = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/sound`);
+		let next = 0;
+		stream.binaryType = "arraybuffer";
+		stream.onmessage = (event) => {
+			const now = context.currentTime;
+			if (now < SOUND_SETTLE_S) {
+				return;
 			}
-			this.state = await reply.json();
-		} catch {
-			this.later();
-			return;
-		}
-		const state = this.state;
-		const absent = state.state === "absent";
-		const scanning = state.state === "scanning";
-		this.searched ||= scanning;
-		$("bluetooth-state").textContent = state.sentence;
-		$("bluetooth-state").classList.toggle("error", this.failed.has(state.state));
-		$("bluetooth-code").hidden = !state.code;
-		$("bluetooth-code").textContent = state.code;
-		$("bluetooth-compare").hidden = state.prompt !== "compare";
-		$("bluetooth-lists").hidden = absent;
-		$("bluetooth-scan").hidden = absent;
-		$("bluetooth-scan").disabled = this.busy.has(state.state);
-		this.show($("bluetooth-paired"), state.paired.map((device) => this.row(device,
-			`${this.kinds[device.kind]}, ${device.connected ? "connected" : "not connected"}${device.unreadable ? ", keys not readable" : ""}`,
-			"Forget", (address) => this.act("DELETE", `/api/v1/bluetooth?address=${address}`))), "No device is paired.");
-		this.show($("bluetooth-found"), state.found.map((device) => this.row(device,
-			`${this.kinds[device.kind]}${device.signal < 0 ? `, ${wifi.strength(device.signal).toLowerCase()}` : ""}`,
-			"Pair", (address) => this.act("POST", `/api/v1/bluetooth?address=${address}`))),
-			scanning ? "Searching" : this.searched ? "No device found." : "");
-		this.later();
-	},
+			const samples = new Int16Array(event.data);
+			const buffer = context.createBuffer(2, samples.length / 2, SOUND_RATE);
+			for (let channel = 0; channel < 2; channel++) {
+				const out = buffer.getChannelData(channel);
+				for (let frame = 0; frame < out.length; frame++) {
+					out[frame] = samples[frame * 2 + channel] / 32768;
+				}
+			}
+			if (next < now || next > now + SOUND_LAG_MAX_S) {
+				next = now + SOUND_LEAD_S;
+			}
+			const source = context.createBufferSource();
+			source.buffer = buffer;
+			source.connect(context.destination);
+			source.start(next);
+			next += buffer.duration;
+		};
+		audio = { context, stream };
+	}
+	local({ sound: on });
+}
 
-	later() {
-		clearTimeout(this.timer);
-		if ($("bluetooth").open) {
-			this.timer = setTimeout(() => this.refresh(), this.busy.has(this.state?.state) ? 700 : 5000);
-		}
-	},
-
-	async act(method, url) {
-		await fetch(url, { method }).catch(() => null);
-		await this.refresh();
-	},
-
-	start() {
-		$("bluetooth-button").addEventListener("click", async () => {
-			await this.refresh();
-			$("bluetooth").showModal();
-			this.later();
-		});
-		$("bluetooth-button").hidden = false;
-		$("bluetooth-close").addEventListener("click", () => $("bluetooth").close());
-		$("bluetooth-scan").addEventListener("click", () => this.act("POST", "/api/v1/bluetooth/scan"));
-		for (const [id, same] of [["bluetooth-same", "yes"], ["bluetooth-different", "no"]]) {
-			$(id).addEventListener("click", () =>
-				this.act("POST", `/api/v1/bluetooth/confirm?address=${this.state.target}&same=${same}`));
-		}
-		const reject = () => {
-			if (this.state?.prompt === "compare") {
-				navigator.sendBeacon(`/api/v1/bluetooth/confirm?address=${this.state.target}&same=no`);
+$("keyboard").append(...KEYBOARD.map((line) => el("div", 0, line.split(" | ").map((part) => el("div", 0, part.split(" ").map((token) => {
+	const [code, label, width] = token.split(":");
+	const text = label ?? code.replace(/^(Key|Digit)/, "");
+	const cell = code ? el("button", { type: "button", ariaLabel: text ? null : code, ariaPressed: LATCHING.test(code) ? "false" : null }, text) : el("span");
+	cell.style.flexGrow = (code ? width : label) || 1;
+	if (code) {
+		cell.dataset.code = code;
+		cell.onpointerdown = (event) => {
+			cell.setPointerCapture(event.pointerId);
+			press(cell, true);
+		};
+		cell.onlostpointercapture = () => press(cell, false);
+		cell.onclick = (event) => {
+			if (event.detail === 0) {
+				press(cell, true);
+				press(cell, false);
 			}
 		};
-		$("bluetooth").addEventListener("close", () => {
-			clearTimeout(this.timer);
-			reject();
-		});
-		window.addEventListener("pagehide", reject);
-	},
+	}
+	return cell;
+}))))));
+
+$("tabs").onkeydown = (event) => {
+	const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+	const list = [...$("tabs").children];
+	if (step) {
+		const next = list[(list.indexOf(document.activeElement) + step + list.length) % list.length];
+		next.click();
+		next.focus();
+	}
+};
+$("refresh-picture").onclick = async () => {
+	$("refresh-picture").disabled = true;
+	try {
+		const reply = await fetch("/api/v1/screen.jpg", { cache: "no-store" });
+		if (!reply.ok) {
+			throw new Error(reply.statusText);
+		}
+		const picture = await createImageBitmap(await reply.blob());
+		$("screen").width = picture.width;
+		$("screen").height = picture.height;
+		$("screen").getContext("2d").drawImage(picture, 0, 0);
+		picture.close();
+		const now = new Date();
+		$("video").textContent = `${$("screen").width}×${$("screen").height}`;
+		$("stamp").textContent = `Refreshed: ${clock(now)}:${pad(now.getSeconds())}`;
+		$("no-signal").hidden = true;
+	} catch {
+		$("no-signal").textContent = "Could not capture";
+		$("no-signal").hidden = false;
+	} finally {
+		$("refresh-picture").disabled = false;
+	}
+};
+$("capture-button").onclick = () => (ui.captured ? release() : capture());
+$("screen").onclick = () => ui.captured || capture();
+$("screen").onblur = release;
+$("screen").onkeydown = (event) => {
+	if (!ui.captured) {
+		if (event.key === "Enter") {
+			capture();
+			event.preventDefault();
+		}
+		return;
+	}
+	if (event.code === "KeyG" && event.ctrlKey && event.altKey) {
+		release();
+	} else if (KEY_CODES[event.code]) {
+		key(KEY_CODES[event.code], true);
+	}
+	event.preventDefault();
+};
+$("screen").onkeyup = (event) => {
+	if (ui.captured && KEY_CODES[event.code]) {
+		key(KEY_CODES[event.code], false);
+		event.preventDefault();
+	}
+};
+$("screen").onmousemove = (event) => ui.captured && move({ dx: pointer.dx + event.movementX, dy: pointer.dy + event.movementY });
+$("screen").onmousedown = $("screen").onmouseup = (event) => {
+	if (ui.captured) {
+		pointer.buttons = event.buttons & 7;
+		flush();
+		event.preventDefault();
+	}
+};
+$("screen").oncontextmenu = (event) => ui.captured && event.preventDefault();
+$("screen").addEventListener("wheel", (event) => {
+	if (ui.captured) {
+		move({ wheel: pointer.wheel + Math.sign(event.deltaY) });
+		event.preventDefault();
+	}
+}, { passive: false });
+document.onpointerlockchange = () => document.pointerLockElement === $("screen") || release();
+$("reset-keys").onclick = () => [[29, 1], [56, 1], [111, 1], [111, 0], [56, 0], [29, 0]].forEach(([code, down]) => send("k", code, down));
+$("keyboard-button").onclick = () => local({ keyboard: !ui.keyboard });
+$("sound").onclick = () => sound(!ui.sound);
+$("follow").onclick = () => local({ follow: !ui.follow });
+$("preboot").onclick = () => send("c", "preboot", store.status.system.preboot ? "off" : "on");
+$("countdown").onchange = (event) => event.target.checkValidity() && send("c", "countdown", event.target.value);
+
+const lines = [];
+let line = 0;
+$("console-form").onsubmit = (event) => {
+	event.preventDefault();
+	const text = $("console-input").value.trim();
+	if (text) {
+		send("c", text);
+		line = lines.push(text);
+		$("console-input").value = "";
+	}
+};
+$("console-input").onkeydown = (event) => {
+	const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+	if (step && lines.length) {
+		line = Math.max(0, Math.min(lines.length, line + step));
+		$("console-input").value = lines[line] || "";
+		event.preventDefault();
+	}
 };
 
+$("upload-input").onchange = (event) => {
+	upload([...event.target.files]);
+	event.target.value = "";
+};
+$("files").onkeydown = (event) => {
+	const entries = store.files.entries;
+	const at = entries.findIndex((entry) => entry.name === ui.selected);
+	const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+	if (step && entries.length) {
+		local({ selected: entries[Math.max(0, Math.min(entries.length - 1, at + step))].name });
+		event.preventDefault();
+	} else if (event.key === "Enter" && OPEN[2](entries[at])) {
+		OPEN[3](entries[at]);
+	}
+};
+$("drop").ondragover = (event) => {
+	event.preventDefault();
+	$("drop").classList.add("over");
+};
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = (event) => {
+	event.preventDefault();
+	$("drop").classList.remove("over");
+	writable() && upload([...event.dataTransfer.files]);
+};
+
+async function scan() {
+	$("wifi-state").textContent = "Scanning";
+	$("wifi-state").classList.remove("error");
+	store.networks = await call("GET", "/api/v1/wifi/networks").then((reply) => reply.networks, () => []);
+	$("wifi-state").textContent = store.networks.length ? "" : "No networks found";
+	views.networks(store.networks);
+}
+$("wifi-button").onclick = $("wifi-banner-button").onclick = () => {
+	$("wifi").showModal();
+	store.wifi?.state === "joined" || scan();
+};
+$("wifi-close").onclick = () => $("wifi").close();
+$("wifi-scan").onclick = scan;
+$("wifi-forget").onclick = async () => {
+	await fetch("/api/v1/wifi", { method: "DELETE" });
+	scan();
+};
+$("wifi-form").onsubmit = async (event) => {
+	event.preventDefault();
+	const reply = await fetch(`/api/v1/wifi?ssid=${encodeURIComponent(ui.ssid)}`, { method: "POST", body: $("wifi-password").value });
+	$("wifi-password").value = "";
+	$("wifi-state").textContent = reply.ok ? "" : await reply.text();
+	$("wifi-state").classList.toggle("error", !reply.ok);
+};
+
+const answer = (same) => `/api/v1/bluetooth/confirm?address=${store.bluetooth.target}&same=${same}`;
+const reject = () => store.bluetooth?.prompt === "compare" && navigator.sendBeacon(answer("no"));
+$("bluetooth-button").onclick = () => $("bluetooth").showModal();
+$("bluetooth-close").onclick = () => $("bluetooth").close();
+$("bluetooth-scan").onclick = () => radio("POST", "/api/v1/bluetooth/scan");
+$("bluetooth-same").onclick = () => radio("POST", answer("yes"));
+$("bluetooth-different").onclick = () => radio("POST", answer("no"));
+$("bluetooth").onclose = reject;
+window.onpagehide = reject;
+
 tabs();
-desktop();
-sound();
-debugConsole();
-explorer.start();
-wifi.start();
-bluetooth.start();
-status();
-setInterval(status, 5000);
+connect();

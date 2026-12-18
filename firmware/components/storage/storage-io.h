@@ -27,6 +27,8 @@ ssize_t storage_read(int descriptor, void* data, size_t size);
 ssize_t storage_write(int descriptor, const void* data, size_t size);
 off_t storage_lseek(int descriptor, off_t offset, int whence);
 int storage_fstat(int descriptor, struct stat* details);
+int storage_ftruncate(int descriptor, off_t length);
+int storage_fsync(int descriptor);
 int storage_stat(const char* path, struct stat* details);
 int storage_unlink(const char* path);
 int storage_remove(const char* path);
@@ -58,6 +60,8 @@ int storage_closedir(DIR* folder);
 #define write storage_write
 #define lseek storage_lseek
 #define fstat storage_fstat
+#define ftruncate storage_ftruncate
+#define fsync storage_fsync
 #define stat(path, details) storage_stat(path, details)
 #define unlink storage_unlink
 #define remove storage_remove

@@ -24,6 +24,7 @@ static const char* const STATES[] = {"idle", "running", "done", "failed"};
 static SemaphoreHandle_t lock;
 static Action action;
 static State state;
+static unsigned serial;
 static char source[SERVICE_PATH];
 static char target[SERVICE_PATH];
 static char error[ERROR];
@@ -89,7 +90,7 @@ static bool start_worker(void) {
 #endif
 }
 
-static esp_err_t send_job_status(httpd_req_t* request) {
+size_t service_job_json(char* json, size_t capacity) {
 	char shown[SERVICE_QUERY * 2];
 	char made[SERVICE_QUERY * 2];
 	char problem[ERROR * 2];
@@ -100,12 +101,19 @@ static esp_err_t send_job_status(httpd_req_t* request) {
 	service_json_escape(problem, sizeof(problem), error);
 	const State now = state;
 	const Action what = action;
+	const unsigned started = serial;
 	xSemaphoreGive(lock);
+	const size_t used = service_json_append(
+		json, capacity, 0,
+		"{\"action\":\"%s\",\"state\":\"%s\",\"path\":\"%s\","
+		"\"result\":\"%s\",\"error\":\"%s\",\"serial\":%u}",
+		ACTIONS[what], STATES[now], shown, made, problem, started);
+	return used < capacity ? used : 0;
+}
+
+static esp_err_t send_job_status(httpd_req_t* request) {
 	EXT_RAM_BSS_ATTR static char json[SERVICE_QUERY * 4 + ERROR * 2 + 96];
-	(void)snprintf(json, sizeof(json),
-				   "{\"action\":\"%s\",\"state\":\"%s\",\"path\":\"%s\","
-				   "\"result\":\"%s\",\"error\":\"%s\"}",
-				   ACTIONS[what], STATES[now], shown, made, problem);
+	(void)service_job_json(json, sizeof(json));
 	return service_reply_json(request, json);
 }
 
@@ -160,6 +168,7 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 		error[0] = '\0';
 		action = wanted;
 		state = RUNNING;
+		serial++;
 		if (!start_worker()) {
 			state = FAILED;
 			(void)snprintf(error, sizeof(error),

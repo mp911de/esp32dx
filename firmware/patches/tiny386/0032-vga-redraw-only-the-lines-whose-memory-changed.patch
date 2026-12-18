@@ -1,0 +1,381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 18 Dec 2026 23:50:00 +0100
+Subject: [PATCH] vga: redraw only the lines whose memory changed
+
+Every retrace redrew the whole picture, also when the Guest had written
+nothing. On a host with slow memory this takes time from the Guest.
+
+Video memory is now split into 1024 pieces of 256 bytes with one byte flag
+each. A write sets the flag of its piece. A redraw skips each line and each
+text row whose pieces have no flag, and clears the flags at the end. The
+row that holds the cursor, and the row the cursor left, are drawn as well.
+A change of the palette, the start address or another register that decides
+a pixel redraws everything. The registers that only steer writes do not, so
+the map mask, the write mode and the bank cost no redraw.
+
+vga_changed() tells the caller whether a redraw would change anything, so
+that it can leave the redraw out. vga_mark() is for writes that do not pass
+through the VGA, such as the linear frame buffer in pc.c. Memory above
+256 KB shares the flags of the memory below it, which can draw a line too
+often but never too rarely.
+
+A write to the font in a text mode redraws everything. Before, characters
+on the screen kept their old shape until their cell changed. The cell the
+cursor left is now found by its address. Before, it was found by its number
+on the screen, which is another cell when a row in memory is wider than the
+screen.
+
+Verified by a random sequence of register and memory writes, after each of
+which the picture has to equal the picture of a second VGA that always
+redraws everything.
+
+Gate: check-picture.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -747,6 +747,7 @@
+ 		addr -= vga_addr2;
+ 		if (addr < pc->vga_mem_size)
+ 			pc->vga_mem[addr] = val;
++		vga_mark(pc->vga, addr, 1);
+ 		return;
+ 	}
+ 	vga_mem_write(pc->vga, addr - 0xa0000, val);
+@@ -767,6 +768,7 @@
+ 		addr -= vga_addr2;
+ 		if (addr + 1 < pc->vga_mem_size)
+ 			*(uint16_t *)&(pc->vga_mem[addr]) = val;
++		vga_mark(pc->vga, addr, 2);
+ 		return;
+ 	}
+ 	vga_mem_write16(pc->vga, addr - 0xa0000, val);
+@@ -788,6 +790,7 @@
+ 		addr -= vga_addr2;
+ 		if (addr + 3 < pc->vga_mem_size)
+ 			*(uint32_t *)&(pc->vga_mem[addr]) = val;
++		vga_mark(pc->vga, addr, 4);
+ 		return;
+ 	}
+ 	vga_mem_write32(pc->vga, addr - 0xa0000, val);
+@@ -817,6 +820,7 @@
+ 		addr -= vga_addr2;
+ 		if (addr + len < pc->vga_mem_size) {
+ 			memcpy(pc->vga_mem + addr, buf, len);
++			vga_mark(pc->vga, addr, len);
+ 			return true;
+ 		}
+ 		return false;
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -109,7 +109,12 @@
+     uint8_t *fb_data; /* current pointer to the pixel data */
+ };
+ 
++#define VGA_PIECE_SHIFT 8
++#define VGA_PIECES (0x40000 >> VGA_PIECE_SHIFT)
++
+ struct VGAState {
++    uint8_t marks[VGA_PIECES];
++    bool redraw_whole;
+     FBDevice *fb_dev;
+     int graphic_mode;
+     uint32_t cursor_blink_time;
+@@ -165,8 +170,6 @@
+     uint16_t last_line_offset;
+     uint16_t last_start_addr;
+     uint16_t last_cursor_offset;
+-    uint8_t last_cursor_start;
+-    uint8_t last_cursor_end;
+     uint8_t last_preset;
+     uint8_t last_cheight;
+     uint8_t last_underline;
+@@ -205,6 +208,25 @@
+     return (a - b) < (1u << 31);
+ }
+ 
++static inline void mark(VGAState *s, uint32_t addr, uint32_t len)
++{
++    for (uint32_t p = addr >> VGA_PIECE_SHIFT;
++         p << VGA_PIECE_SHIFT < addr + len; p++)
++        s->marks[p & (VGA_PIECES - 1)] = 1;
++    const bool writes_font = (addr & 3) + len > 2;
++    if (s->graphic_mode == 1 && writes_font)
++        s->redraw_whole = true;
++}
++
++static inline bool marked(const VGAState *s, uint32_t addr, uint32_t len)
++{
++    for (uint32_t p = addr >> VGA_PIECE_SHIFT;
++         p << VGA_PIECE_SHIFT < addr + len; p++)
++        if (s->marks[p & (VGA_PIECES - 1)])
++            return true;
++    return false;
++}
++
+ static void simplefb_clear(FBDevice *fb_dev)
+ {
+     memset(fb_dev->fb_data, 0, fb_dev->width * fb_dev->height * (BPP / 8));
+@@ -906,6 +928,7 @@
+     uint32_t fgcol, bgcol, cursor_offset, cursor_start, cursor_end;
+     uint32_t now = get_uticks();
+     int blink_changed = 0;
++    full_update |= s->redraw_whole;
+     if (after_eq(now, s->cursor_blink_time)) {
+         s->cursor_blink_time = now + 133333;
+         s->cursor_visible_phase = !s->cursor_visible_phase;
+@@ -944,7 +967,6 @@
+     }
+     if (!blink)
+         blink_changed = 0;
+-    (void) blink_changed;   /* not looked at with FULL_UPDATE */
+ 
+     vga_ram = s->vga_ram;
+ 
+@@ -1057,20 +1079,8 @@
+     cursor_offset = ((s->cr[0x0e] << 8) | s->cr[0x0f]) - start_addr;
+     cursor_start = s->cr[0xa];
+     cursor_end = s->cr[0xb];
+-    if (cursor_offset != s->last_cursor_offset ||
+-        cursor_start != s->last_cursor_start ||
+-        cursor_end != s->last_cursor_end) {
+-#ifndef FULL_UPDATE
+-        /* force refresh of characters with the cursor */
+-        if (s->last_cursor_offset < MAX_TEXT_WIDTH * MAX_TEXT_HEIGHT)
+-            s->last_ch_attr[s->last_cursor_offset] = -1;
+-        if (cursor_offset < MAX_TEXT_WIDTH * MAX_TEXT_HEIGHT)
+-            s->last_ch_attr[cursor_offset] = -1;
+-#endif
+-        s->last_cursor_offset = cursor_offset;
+-        s->last_cursor_start = cursor_start;
+-        s->last_cursor_end = cursor_end;
+-    }
++    const uint32_t left_cursor = (start_addr + s->last_cursor_offset) * 4;
++    s->last_cursor_offset = cursor_offset;
+ 
+     ch_addr1 = (start_addr * 4);
+     cursor_offset = (start_addr + cursor_offset) * 4;
+@@ -1093,6 +1103,14 @@
+ #endif
+     for(cy = 0; cy < height; cy++) {
+         ch_addr = ch_addr1;
++        const uint32_t row = ch_addr1 & 0x1ffff, row_bytes = width * 4;
++        if (!full_update && !blink_changed && row + row_bytes <= 0x20000 &&
++            !marked(s, row, row_bytes) &&
++            cursor_offset - ch_addr1 >= row_bytes &&
++            left_cursor - ch_addr1 >= row_bytes) {
++            ch_addr1 += line_offset;
++            continue;
++        }
+         /* the lines of this row that are in the picture: first to last - 1 */
+         int first = 0, last = cheight;
+ #if defined(SCALE_3_2) || defined(SCALE_2_1) || defined(SWAPXY)
+@@ -1118,6 +1136,7 @@
+             if (1) {
+ #else
+             if (full_update || ch_attr != s->last_ch_attr[cy * width + cx] || cursor_offset == ch_addr ||
++                left_cursor == ch_addr ||
+                 (blink_changed && (ch_attr & 0x8000))) {
+                 s->last_ch_attr[cy * width + cx] = ch_attr;
+ #endif
+@@ -1450,6 +1469,11 @@
+         s->seen_cols = s->seen_rows = 0;
+     }
+ #endif
++#if defined(SCALE_3_2) || defined(SCALE_2_1) || defined(SWAPXY)
++    const bool whole = true;
++#else
++    const bool whole = full_update || s->redraw_whole;
++#endif
+     for (int y = 0; y < h; y++) {
+         uint32_t addr = addr1;
+         if (!(s->cr[0x17] & 1)) {
+@@ -1478,9 +1502,14 @@
+             x0 = w;
+         }
+ 
++        const bool unchanged = !whole && x0 == 0 && !marked(s, addr, line_bytes);
++        if (unchanged)
++            x0 = w;
+ #ifdef VGA_PLANAR_FAST
++        if (unchanged) {
++            fast = fast && trust;
+         /* a line in video memory (x0 0), whose words are aligned */
+-        if (fast && x0 == 0 && !(addr & 3)) {
++        } else if (fast && x0 == 0 && !(addr & 3)) {
+             const uint32_t *src = (const uint32_t *) (vram + addr);
+             uint32_t *seen = s->seen + (size_t) y * s->seen_cols;
+             vga_pixel *d = (vga_pixel *) (fb_dev->fb_data +
+@@ -1741,6 +1770,17 @@
+     timer_mod(&s->timer, clock_now(s->timer.clock) + delay * 1000);
+ }
+ 
++void vga_mark(VGAState *s, uint32_t addr, uint32_t len)
++{
++    mark(s, addr, len);
++}
++
++bool vga_changed(const VGAState *s)
++{
++    return s->redraw_whole || memchr(s->marks, 1, sizeof(s->marks)) ||
++        (s->graphic_mode == 1 && after_eq(get_uticks(), s->cursor_blink_time));
++}
++
+ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update)
+ {
+@@ -1774,6 +1814,8 @@
+     } else if (s->graphic_mode == 1) {
+         vga_text_refresh(s, redraw_func, opaque, full_update);
+     }
++    memset(s->marks, 0, sizeof(s->marks));
++    s->redraw_whole = false;
+ }
+ 
+ /* force some bits to zero */
+@@ -1901,6 +1943,35 @@
+     printf("VGA: read addr=0x%04x data=0x%02x\n", addr, val);
+ #endif
+     return val;
++}
++
++static bool changes_picture(const VGAState *s, uint32_t addr, uint32_t val)
++{
++    switch (addr) {
++    case 0x3c0:
++        if (!s->ar_flip_flop)
++            return (s->ar_index ^ val) & 0x20;
++        return (s->ar_index & 0x1f) < sizeof(s->ar) &&
++            s->ar[s->ar_index & 0x1f] != val;
++    case 0x3c5:
++        return (s->sr_index == 1 || s->sr_index == 3) &&
++            s->sr[s->sr_index] != val;
++    case 0x3cf:
++        return (s->gr_index == 5 && ((s->gr[5] ^ val) & 0x60)) ||
++            (s->gr_index == 6 && (((s->gr[6] ^ val) & 1) || s->comp_ntsc));
++    case 0x3b5:
++    case 0x3d5:
++        return s->cr[s->cr_index] != val &&
++            s->cr_index != 0x0a && s->cr_index != 0x0b &&
++            s->cr_index != 0x0e && s->cr_index != 0x0f;
++    case 0x3c2:
++    case 0x3c6:
++    case 0x3c9:
++    case 0x3d8:
++        return true;
++    default:
++        return false;
++    }
+ }
+ 
+ void vga_ioport_write(VGAState *s, uint32_t addr, uint32_t val)
+@@ -1911,6 +1982,8 @@
+     if ((addr >= 0x3b0 && addr <= 0x3bf && (s->msr & MSR_COLOR_EMULATION)) ||
+         (addr >= 0x3d0 && addr <= 0x3df && !(s->msr & MSR_COLOR_EMULATION)))
+         return;
++    if (changes_picture(s, addr, val))
++        s->redraw_whole = true;
+ 
+ #ifdef DEBUG_VGA
+     printf("VGA: write addr=0x%04x data=0x%02x\n", addr, val);
+@@ -2015,7 +2088,14 @@
+         case 0x0c:
+         case 0x0d:
+         case 0x12: /* vertical display end */
++            s->cr[s->cr_index] = val;
++            break;
++        case 0x0a:
++        case 0x0b:
++        case 0x0e:
++        case 0x0f:
+             s->cr[s->cr_index] = val;
++            mark(s, (s->cr[0x0e] << 8 | s->cr[0x0f]) * 4, 1);
+             break;
+         default:
+             s->cr[s->cr_index] = val;
+@@ -2068,6 +2148,7 @@
+                 s->vbe_regs[s->vbe_index] = val;
+             break;
+         case VBE_DISPI_INDEX_ENABLE:
++            s->redraw_whole = true;
+             if ((val & VBE_DISPI_ENABLED) &&
+                 !(s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED)) {
+                 s->vbe_regs[VBE_DISPI_INDEX_VIRT_WIDTH] =
+@@ -2100,6 +2181,7 @@
+         case VBE_DISPI_INDEX_VIRT_HEIGHT:
+         case VBE_DISPI_INDEX_X_OFFSET:
+         case VBE_DISPI_INDEX_Y_OFFSET:
++            s->redraw_whole = true;
+             s->vbe_regs[s->vbe_index] = val;
+             vbe_fixup_regs(s);
+             vbe_update_vgaregs(s);
+@@ -2272,6 +2354,7 @@
+     mask = (1 << plane);
+     if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
+         * (uint16_t *) &(s->vga_ram[addr]) = val;
++        mark(s, addr, 2);
+     }
+ }
+ 
+@@ -2321,6 +2404,7 @@
+     mask = (1 << plane);
+     if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
+         * (uint32_t *) &(s->vga_ram[addr]) = val;
++        mark(s, addr, 4);
+     }
+ }
+ 
+@@ -2366,6 +2450,7 @@
+     mask = (1 << plane);
+     if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
+         memcpy(s->vga_ram + addr, buf, len);
++        mark(s, addr, len);
+         return true;
+     }
+     return false;
+@@ -2415,6 +2500,7 @@
+         mask = (1 << plane);
+         if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
+             s->vga_ram[addr] = val;
++            mark(s, addr, 1);
+ #ifdef DEBUG_VGA_MEM
+             printf("vga: chain4: [0x" TARGET_FMT_plx "]\n", addr);
+ #endif
+@@ -2431,6 +2517,7 @@
+                 return;
+             }
+             s->vga_ram[addr] = val;
++            mark(s, addr, 1);
+             if (s->vga_text_ops && s->graphic_mode == 1 && !s->term_refresh) {
+                 int width = (s->cr[0x01] + 1);
+                 uint32_t start_addr = s->cr[0x0d] | (s->cr[0x0c] << 8);
+@@ -2519,6 +2606,7 @@
+         ((uint32_t *)s->vga_ram)[addr] =
+             (((uint32_t *)s->vga_ram)[addr] & ~write_mask) |
+             (val & write_mask);
++        mark(s, addr * 4, 4);
+ #ifdef DEBUG_VGA_MEM
+         printf("vga: latch: [0x" TARGET_FMT_plx "] mask=0x%08x val=0x%08x\n",
+                addr * 4, write_mask, val);
+@@ -2631,6 +2719,7 @@
+     s->vbe_regs[VBE_DISPI_INDEX_VIDEO_MEMORY_64K] = s->vga_ram_size >> 16;
+ 
+     vga_initmode(s);
++    s->redraw_whole = true;
+     return s;
+ }
+ 
+diff --git a/vga.h b/vga.h
+--- a/vga.h
++++ b/vga.h
+@@ -25,6 +25,8 @@
+ bool vga_text_visible(const VGAState *s, const uint32_t palette[16],
+                       uint32_t address, int first, int last,
+                       int cursor_first, int cursor_last);
++void vga_mark(VGAState *s, uint32_t addr, uint32_t len);
++bool vga_changed(const VGAState *s);
+ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update);
+ 

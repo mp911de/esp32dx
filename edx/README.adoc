@@ -21,6 +21,8 @@ edx hdd --help
 Paths start at the SD root. `Disk1.img` and `/Disk1.img` name the same file.
 Uploads require an existing parent directory. A trailing slash keeps the source filename.
 With `--force` or `-f`, every upload command replaces an existing file.
+Uploads over 256 KiB can resume within 10 minutes.
+If the Device is busy with other transfers, `edx` retries for 10 seconds, then stops with an error.
 
 [source,sh]
 ----

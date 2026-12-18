@@ -12,7 +12,12 @@ enum {
 	SERVICE_SOUND_FRAME_BYTES = 2 * sizeof(int16_t),
 	SERVICE_SOUND_CHUNK_BYTES =
 		SERVICE_SOUND_RATE / 25 * SERVICE_SOUND_FRAME_BYTES,
-	SERVICE_SOUND_PENDING_BYTES = 8 * SERVICE_SOUND_CHUNK_BYTES
+	SERVICE_SOUND_PENDING_BYTES = 8 * SERVICE_SOUND_CHUNK_BYTES,
+	SERVICE_TRANSFERS = 2,
+	SERVICE_TRANSFER_BLOCK = 32768,
+	SERVICE_TRANSFER_ALIGN = 128,
+	SERVICE_TRANSFER_BYTES =
+		SERVICE_TRANSFERS * SERVICE_TRANSFER_BLOCK + SERVICE_TRANSFER_ALIGN
 };
 
 #define SERVICE_SCREEN_PICTURE_BYTES(width, height) \
@@ -50,6 +55,8 @@ typedef struct {
 	void (*reset)(void* context);
 } ServiceSystem;
 
+typedef size_t (*ServicePanel)(char* json, size_t capacity);
+
 typedef struct {
 	uint16_t port;
 	uint16_t control_port;
@@ -60,6 +67,7 @@ typedef struct {
 esp_err_t service_start(const ServiceConfig* config,
 						const ServiceSystem* system);
 void service_poll(void);
+bool service_panel_add(const char* name, const char* title, ServicePanel build);
 void service_console_write(const char* text, size_t length);
 void service_sound_write(const int16_t* stereo, size_t frames);
 size_t service_screen_bytes(void);

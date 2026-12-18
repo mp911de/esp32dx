@@ -262,7 +262,8 @@ def main(argv=None):
             if formatted:
                 raise Error("Cannot combine --json and binary stdout.")
             args.dest = sys.stdout.buffer
-        client = Client(Target.parse(target), progress if sys.stderr.isatty() and not formatted else None)
+        client = Client(Target.parse(target), progress if sys.stderr.isatty() and not formatted else None,
+                        None if formatted else lambda text: print(text, file=sys.stderr))
         result = args.run(client, args)
         if formatted:
             print(json.dumps({"target": target, "result": result}))
