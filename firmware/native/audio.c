@@ -98,7 +98,7 @@ int audio_finish(Audio* audio, Machine* machine, uint64_t elapsed) {
 }
 
 int audio_close(Audio* audio) {
-	audio->failed |= audio_trace_failed();
+	audio->failed |= audio_trace_unsupported() != audio->unsupported;
 	audio_trace_set(NULL, NULL);
 	if (!audio->wave) {
 		return audio->failed ? 2 : 0;

@@ -1,0 +1,231 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 17 Dec 2026 03:00:00 +0100
+Subject: [PATCH] fast: keep the page of the video memory
+
+With paging, each byte store to the video memory searched its page again. The last one is now kept until the next flush.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -29,10 +29,12 @@
+ struct ftlb_entry {
+ 	uword rtag, wtag;   /* the page mapped for reads / for writes, or -1 */
+ 	uintptr_t delta;    /* host address = linear address + delta */
+-#if UINTPTR_MAX == 0xffffffff
+-	uword pad;          /* 16 bytes: index by shift */
++	uword vtag;
++#if UINTPTR_MAX != 0xffffffff
++	uword pad[3];       /* 32 bytes: index by shift */
+ #endif
+ };
++#define FTLB_VW (1u << 20)
+ /* user pages and supervisor pages differ under paging: one TLB for CPL 3, one for CPL 0-2 */
+ static struct ftlb_entry ftlb_both[2][FTLB_N];
+ static struct ftlb_entry *ftlb = ftlb_both[0];
+@@ -52,7 +54,7 @@
+ {
+ 	for (int k = 0; k < 2; k++)
+ 		for (int i = 0; i < FTLB_N; i++)
+-			ftlb_both[k][i].rtag = ftlb_both[k][i].wtag = -1;
++			ftlb_both[k][i].rtag = ftlb_both[k][i].wtag = ftlb_both[k][i].vtag = -1;
+ 	ftlb_cr0 = cpu->cr0 & FTLB_CR0;
+ 	ftlb_cr3 = cpu->cr3;
+ 	ftlb_gen = tlb_gen;
+@@ -71,10 +73,16 @@
+ 		ftlb = ftlb_for(cpu);
+ }
+ 
++static inline bool fast_vga_page(uword lin, int size, int write)
++{
++	const uword tag = ftlb[(lin >> 12) & (FTLB_N - 1)].vtag;
++	return (write ? tag ^ FTLB_VW : tag & ~FTLB_VW) == lin >> 12 && (lin & 0xfff) <= (uword) (0x1000 - size);
++}
++
+ /* host address of a size-byte access, filling the TLB; NULL if not plain RAM, across pages, or faulting */
+ static noinline u8 *ftlb_miss(CPUI386 *cpu, uword lin, int size, int write)
+ {
+-	if ((lin & 0xfff) > 0x1000 - size)
++	if ((lin & 0xfff) > 0x1000 - size || fast_vga_page(lin, size, write))
+ 		return NULL;
+ 	uword pg = lin >> 12;
+ 	struct ftlb_entry *e = &ftlb[pg & (FTLB_N - 1)];
+@@ -92,23 +100,39 @@
+ 	if (e->delta != delta || e->rtag != pg)
+ 		e->wtag = -1;
+ 	e->delta = delta;
++	e->vtag = -1;
+ 	e->rtag = pg;
+ 	if (write)
+ 		e->wtag = pg;
+ 	return (u8 *) (uintptr_t) (lin + delta);
+ }
+ 
+-/* MMIO (VGA memory): physical address of an access within one page, or -1 */
+-static noinline uword fast_mmio_addr(CPUI386 *cpu, uword lin, int size, int write)
++static noinline uword fast_mmio_walk(CPUI386 *cpu, uword lin, int size, int write)
+ {
+ 	if ((lin & 0xfff) > 0x1000 - size || !cpu->cb.iomem_read8)
+ 		return -1;
+ 	uword paddr = lin;
+ 	if ((cpu->cr0 & CR0_PG) && !translate_lpgno(cpu, write ? 2 : 1, lin >> 12, lin, cpu->cpl, &paddr))
+ 		return -1;
+-	return !direct_page(cpu, paddr) ? paddr : (uword) -1;
++	if (direct_page(cpu, paddr))
++		return -1;
++	if (paddr - 0xa0000 < 0x20000) {
++		struct ftlb_entry *e = &ftlb[(lin >> 12) & (FTLB_N - 1)];
++		e->rtag = e->wtag = -1;
++		e->vtag = lin >> 12 | (write ? FTLB_VW : 0);
++		e->delta = paddr - lin;
++	}
++	return paddr;
+ }
+ 
++/* MMIO (VGA memory): physical address of an access within one page, or -1 */
++static inline uword fast_mmio_addr(CPUI386 *cpu, uword lin, int size, int write)
++{
++	if (likely(fast_vga_page(lin, size, write)))
++		return lin + (uword) ftlb[(lin >> 12) & (FTLB_N - 1)].delta;
++	return fast_mmio_walk(cpu, lin, size, write);
++}
++
+ static inline u32 fast_io_load(CPUI386 *cpu, uword paddr, int size)
+ {
+ 	OptAddr addr = { ADDR_OK1, paddr, 0 };
+@@ -124,11 +148,6 @@
+ };
+ extern struct vga_quick vga_quick;
+ 
+-static inline bool fast_vga_window(CPUI386 *cpu, uword lin, int size)
+-{
+-	return lin - 0xa0000 <= (uword) (0x10000 - size) && !(cpu->cr0 & CR0_PG) && cpu->cb.iomem_read8;
+-}
+-
+ static inline void fast_io_store(CPUI386 *cpu, uword paddr, int size, u32 v)
+ {
+ 	if (likely(vga_quick.ram && paddr - 0xa0000 <= (uword) (0x10000 - size))) {
+@@ -146,6 +165,20 @@
+ 	cpu->cycle = cycle;
+ }
+ 
++static inline bool fast_vga_fill(uword paddr, int size, u32 v, uword cnt)
++{
++	const uword n = cnt * size;
++	if (!vga_quick.ram || paddr < 0xa0000 || paddr + n > 0xb0000)
++		return false;
++	uint32_t *cell = vga_quick.ram + (paddr - 0xa0000);
++	const uint32_t mask = vga_quick.mask;
++	for (uword i = 0; i < n; i++) {
++		cell[i] ^= (cell[i] ^ (v & 0xff) * 0x01010101u) & mask;
++		v = size == 4 ? v >> 8 | v << 24 : size == 2 ? (v >> 8 & 0xff) | v << 8 : v;
++	}
++	return true;
++}
++
+ #define fast_io_read(cpu, paddr, size) \
+ 	(CLK(vram_clocks((cpu), (paddr), (size) == 4 ? 2 : 1, (cpu)->mem_clocks.read)), fast_io_load((cpu), (paddr), (size)))
+ #define fast_io_write(cpu, paddr, size, v) \
+@@ -604,7 +637,9 @@
+ 			goto slow; \
+ 	} while (0)
+ 	/* as FPTR, but an access that isn't to RAM goes to LABEL (mlin, msize set) to try MMIO */
+-#define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
++#define FPTR_IO(p, sg, off, size, wr, LABEL) FPTR_VGA(p, sg, off, size, wr, LABEL, 0)
++#define FPTR_ST8(p, sg, off) FPTR_VGA(p, sg, off, 1, 1, mmio_st, FAST_DIRECT)
++#define FPTR_VGA(p, sg, off, size, wr, LABEL, vga) do { \
+ 		if (FAST_DIRECT && likely((uword) (off) < (sg)->direct[wr])) { \
+ 			p = (sg)->host + (off); \
+ 			break; \
+@@ -612,10 +647,14 @@
+ 		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
+ 		uword _lin = (sg)->base + (off); \
+ 		uword _pg = _lin >> 12; \
++		if ((vga) && _lin - 0xa0000 < 0x10000) { \
++			mlin = _lin; \
++			goto vga_st8; \
++		} \
+ 		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
+ 		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
+ 			p = (u8 *) (uintptr_t) (_lin + _e->delta); \
+-		else if (((wr) && (size) == 1 && fast_vga_window(cpu, _lin, 1)) || \
++		else if (((wr) && (size) == 1 && fast_vga_page(_lin, 1, 1)) || \
+ 			 !(p = ftlb_miss(cpu, _lin, (size), (wr)))) { \
+ 			mlin = _lin; \
+ 			msize = (size); \
+@@ -756,8 +795,28 @@
+ #endif
+ 
+ 	/* MMIO for the MOVs (mlin, msize; mval to store, mreg to load into) */
++vga_st8: {
++	uword cell = mlin + (uword) ftlb[(mlin >> 12) & (FTLB_N - 1)].delta - 0xa0000;
++	if (likely(vga_quick.ram && fast_vga_page(mlin, 1, 1) && cell < 0x10000)) {
++		FV_SKIP;
++		CLK(FAST_MEM_CLK(store, 1, cell) + vram_clocks(cpu, 0xa0000 + cell, 1, cpu->mem_clocks.write));
++		vga_quick.ram[cell] ^= (vga_quick.ram[cell] ^ (mval & 0xff) * 0x01010101u) & vga_quick.mask;
++		NEXT;
++	}
++	u8 *host;
++	uword pa;
++	int where = fast_where(cpu, mlin, 1, 1, &host, &pa);
++	if (where == 1) {
++		fs8(host, mval);
++		NEXT;
++	}
++	if (!where) goto slow;
++	FV_SKIP;
++	CLK(FAST_MEM_CLK(store, 1, pa));
++	fast_io_write(cpu, pa, 1, mval);
++	NEXT; }
+ mmio_st: {
+-	uword pa = msize == 1 && fast_vga_window(cpu, mlin, 1) ? mlin : fast_mmio_addr(cpu, mlin, msize, 1);
++	uword pa = fast_mmio_addr(cpu, mlin, msize, 1);
+ 	if (pa == (uword) -1) goto slow;
+ 	FV_SKIP;
+ 	CLK(FAST_MEM_CLK(store, msize, pa));
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -83,7 +83,7 @@
+ 	NEXT; }
+ FL(op_88): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) fw8(rm, fr8(r));
+-	else { EA_OFF(off, m) mval = fr8(r); u8 *p; FPTR_IO(p, seg, off, 1, 1, mmio_st); fs8(p, mval); }
++	else { EA_OFF(off, m) mval = fr8(r); u8 *p; FPTR_ST8(p, seg, off); fs8(p, mval); }
+ 	NEXT; }
+ FL(op_89): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) {
+@@ -161,7 +161,7 @@
+ FL(op_c6): { u8 m = *pc++; int rm = m & 7;
+ 	if (((m >> 3) & 7) != 0) goto slow;
+ 	if (m >= 0xc0) fw8(rm, *pc++);
+-	else { EA_OFF(off, m) mval = *pc++; u8 *p; FPTR_IO(p, seg, off, 1, 1, mmio_st); fs8(p, mval); }
++	else { EA_OFF(off, m) mval = *pc++; u8 *p; FPTR_ST8(p, seg, off); fs8(p, mval); }
+ 	NEXT; }
+ FL(op_c7): { u8 m = *pc++; int rm = m & 7;
+ 	if (((m >> 3) & 7) != 0) goto slow;
+@@ -180,7 +180,7 @@
+ 	if (opsz16) { u8 *p; FPTR_IO(p, seg, off, 2, 0, mmio_ld); sreg16(0, fm16(p)); }
+ 	else { u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_ld); sreg32(0, fm32(p)); }
+ 	NEXT; }
+-FL(op_a2): { MOFFS(off) mval = fr8(0); u8 *p; FPTR_IO(p, seg, off, 1, 1, mmio_st); fs8(p, mval); NEXT; }
++FL(op_a2): { MOFFS(off) mval = fr8(0); u8 *p; FPTR_ST8(p, seg, off); fs8(p, mval); NEXT; }
+ FL(op_a3): { MOFFS(off)
+ 	if (opsz16) { mval = lreg16(0); u8 *p; FPTR_IO(p, seg, off, 2, 1, mmio_st); fs16(p, mval); }
+ 	else { mval = lreg32(0); u8 *p; FPTR_IO(p, seg, off, 4, 1, mmio_st); fs32(p, mval); }
+@@ -930,7 +930,10 @@
+ 		uword pa = fast_mmio_addr(cpu, mlin, n, 1);
+ 		if (pa == (uword) -1) goto slow;
+ 		FV_SKIP;
+-		for (uword i = 0; i < cnt; i++) fast_io_write(cpu, pa + i * dir, n, v);
++		if (dir > 0 && fast_vga_fill(pa, n, v, cnt))
++			CLK((int) cnt * vram_clocks(cpu, pa, n == 4 ? 2 : 1, cpu->mem_clocks.write));
++		else
++			for (uword i = 0; i < cnt; i++) fast_io_write(cpu, pa + i * dir, n, v);
+ 	}
+ FL(stos_rep_next):
+ 		SET_DI(di + cnt * dir);
+-- 
+2.0

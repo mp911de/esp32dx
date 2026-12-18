@@ -298,6 +298,7 @@ bool guest_start(const GuestConfig* config) {
 					 .height = GUEST_CANVAS_HEIGHT,
 					 .cpu_gen = 3,
 					 .fill_cmos = 1,
+					 .sound = machine_sound_card(),
 					 .bios = config->bios,
 					 .vga_bios = config->vga_bios}};
 	guest.settings.boot.fpu = stored.fpu;

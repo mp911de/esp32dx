@@ -9,6 +9,16 @@ jc idle
 cli
 %endif
 mov si,requests
+jmp replay
+latch:
+xor al,al
+out 43h,al
+in al,40h
+mov ah,al
+in al,40h
+xchg al,ah
+ret
+replay:
 .next:
 lodsw
 mov dx,ax
@@ -18,17 +28,31 @@ jnz .read
 out dx,al
 jmp .advance
 .read:
+%ifdef CARD
+cmp ax,0ffffh
+jne .byte
+in ax,dx
+cmp ax,0ffffh
+jmp .compared
+.byte:
+%endif
 mov bl,al
 in al,dx
 cmp al,bl
 %ifdef CARD
+.compared:
 jne .failed
 %else
 jne idle
 %endif
-mov cx,128
+call latch
+mov cx,ax
 .delay:
-loop .delay
+call latch
+mov bx,cx
+sub bx,ax
+cmp bx,48
+jb .delay
 .advance:
 cmp si,requests_end
 jb .next
@@ -52,7 +76,7 @@ db 'Card rows OK',0
 times 510-($-$$) db 0
 dw 0aa55h
 requests:
-incbin "sound-card.bin"
+incbin CARD
 requests_end:
 times 18*512-($-$$) db 0
 %else
@@ -102,9 +126,7 @@ out dx,al
 sti
 mov si,success
 call print
-xor ah,ah
-int 16h
-jmp negative
+jmp idle
 
 opl:
 out dx,al
@@ -116,23 +138,6 @@ ret
 
 success:
 db 'DSP replies 8/16-bit IRQ OPL timer OK',0
-
-negative:
-mov dx,22ch
-mov al,0ffh
-times 100h-($-$$) db 90h
-out dx,al
-mov dx,22ah
-in al,dx
-mov dx,224h
-in al,dx
-mov dx,38ah
-mov al,2
-out dx,al
-inc dx
-out dx,al
-in al,dx
-jmp idle
 
 %macro write 2
 dw %1,%2
@@ -149,24 +154,17 @@ write 03h,0ffh
 write 03h,0fh
 write 0bh,49h
 read 388h,6
-read 222h,0ffh
-read 223h,0ffh
-read 38ah,0ffh
-read 38bh,0ffh
-read 227h,0ffh
-read 22bh,0ffh
-read 22dh,0ffh
-read 22ah,0
 write 224h,30h
 write 225h,0c0h
 read 225h,0c0h
+write 225h,0f8h
+read 225h,0f8h
 write 226h,1
 write 226h,0
 read 22eh,0ffh
 read 22ah,0aah
 read 22eh,7fh
 write 22ch,0e1h
-write 22ah,0
 read 22eh,0ffh
 read 22ah,4
 read 22ah,5

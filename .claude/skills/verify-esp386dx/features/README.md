@@ -61,7 +61,7 @@ Each of these has a Gate under `firmware/tools`. Run the Gate.
 - The chat program on Windows 3.11: `check-claude.sh`.
 - Recorded Guest sound on the SD card: `check-capture.sh`. With `--line-out INPUT HOST` it compares the line-out of a Device with the captures.
 - `check-sync.sh` verifies one picture per request while sound continues. Supply a HOST on a Device. `native/camera-check.py VIDEO` checks the panel and the line-out from a film.
-- Sound Blaster and AdLib sound: `check-sound.sh`. It runs test programs of its own, not the front end.
+- For Sound Blaster and AdLib playback, run `firmware/tools/check-sound.sh` from the repository root. It boots sound probes in the headless front end, checks recorded samples, and checks guest DMA completion with audible playback at 80% and 95% guest speed.
 - Video modes and the placement on the panel and on HDMI: `check-display.sh`.
 - The Exchange disc under MS-DOS: `check-exchange.sh`.
 - The Disk image view: `check-diskview.sh` and `check-desktop.sh`.

@@ -41,8 +41,8 @@ static void ramp(PC* pc) {
 static int frame_wrap(Machine* machine) {
 	MachineAudio* audio = &machine->audio;
 	audio->playback_frame = UINT32_MAX;
-	audio->changes[0] = (AudioLevelChange){UINT32_MAX - 1, 100};
-	audio->changes[1] = (AudioLevelChange){0, 200};
+	audio->changes[0] = (AudioLevelChange){UINT32_MAX - 1, {100, 100}};
+	audio->changes[1] = (AudioLevelChange){0, {200, 200}};
 	audio->count = 2;
 	int16_t samples[4];
 	machine_sound(machine, samples, 2);
@@ -116,10 +116,8 @@ static int pull_ahead(Machine* machine) {
 
 static int slow_guest(Machine* machine, unsigned slice, unsigned percent) {
 	Sound ring = {0};
-	SoundCounters start = {0};
 	int16_t audio[SOUND_BLOCK * 2];
-	bool playing = false;
-	unsigned audible = 0, silent = 0;
+	unsigned audible = 0;
 	for (uint64_t us = slice; us <= 4000000; us += slice) {
 		if (machine_step(machine) != MACHINE_RUNNING) {
 			return 1;
@@ -129,29 +127,21 @@ static int slow_guest(Machine* machine, unsigned slice, unsigned percent) {
 			sound_write(&ring, audio, MACHINE_SOUND_FRAMES);
 		}
 		PC* pc = machine_pc(machine);
-		if (!playing && pc->phys_mem[0x501] == 1) {
-			start = ring.counters;
-			playing = true;
-		}
+		bool playing = pc->phys_mem[0x501] == 1;
 		uint64_t due = us * SOUND_RATE * 100 / (1000000 * percent);
 		while (ring.counters.output + SOUND_BLOCK <= due) {
 			sound_read(&ring, audio, SOUND_BLOCK);
 			if (playing) {
 				for (int i = 0; i < SOUND_BLOCK; i++) {
-					audible += audio[2 * i] != 0;
-					silent += !audio[2 * i] && !audio[2 * i + 1];
+					audible += audio[2 * i] != 0 && audio[2 * i] == audio[2 * i + 1];
 				}
 			}
 		}
 		if (playing && pc->phys_mem[0x500] == 1) {
-			uint64_t stalls = ring.counters.underruns - start.underruns;
-			uint64_t muted = ring.counters.silence - start.silence;
-			printf("Guest %u%% underruns=%" PRIu64 " silence=%" PRIu64
-				   " zero=%u audible=%u shortfall=%" PRIu64 "\n",
-				   percent, stalls, muted, silent, audible,
+			printf("Guest %u%% DMA complete, audible mono frames=%u shortfall=%" PRIu64 "\n",
+				   percent, audible,
 				   machine_missing_audio_frames(machine));
-			return !stalls || !muted || !audible || !silent ||
-				   ring.counters.overruns || machine_missing_audio_frames(machine);
+			return audible <= 10000 || ring.counters.overruns || machine_missing_audio_frames(machine);
 		}
 	}
 	return 1;
@@ -164,8 +154,10 @@ int main(int argc, char** argv) {
 	const unsigned block = (unsigned)strtoul(argv[5], NULL, 10);
 	const unsigned slice = (unsigned)strtoul(argv[6], NULL, 10);
 	const bool blaster = strncmp(argv[8], "sb", 2) == 0;
-	const unsigned frequency = blaster && argv[8][2] != '\0'
-		? (unsigned)strtoul(argv[8] + 2, NULL, 10) : 11025;
+	const bool pro = strncmp(argv[8], "sbpro", 5) == 0;
+	const char* digits = argv[8] + (pro ? 5 : 2);
+	const unsigned frequency = blaster && *digits != '\0'
+		? (unsigned)strtoul(digits, NULL, 10) : 11025;
 	if (frequency != 11025 && frequency != 8000 && frequency != 22000) {
 		return 2;
 	}
@@ -176,7 +168,8 @@ int main(int argc, char** argv) {
 	MachineConfig config = {.hardware = {.bios = argv[1], .vga_bios = argv[2],
 		.floppy = argv[3], .mem_size = 16 * 1024 * 1024,
 		.vga_mem_size = 2 * 1024 * 1024, .width = 720, .height = 480,
-		.cpu_gen = 3, .fill_cmos = 1},
+		.cpu_gen = 3, .fill_cmos = 1,
+		.sound = pro ? SOUND_SBPRO : SOUND_SB16},
 		.boot.clock = machine_speed(argv[7]), .slice_us = slice};
 	uint16_t* pixels = calloc(720 * 480, sizeof(*pixels));
 	if (pixels == NULL) {

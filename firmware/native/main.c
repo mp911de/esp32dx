@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
 	if (audio_open(&audio, pc, options.wav, options.sound_trace)) {
 		return 2;
 	}
+	audio.unsupported = options.unsupported_sound;
 	signal(SIGINT, stop);
 	signal(SIGTERM, stop);
 	uint64_t elapsed = 0;

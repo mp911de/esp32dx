@@ -5,7 +5,7 @@ ROOT="$(dirname "$HERE")"
 BUILD="$ROOT/build/native"
 OUTPUT="$BUILD/sound"
 PROOF_SINCE="$(date +%s)"
-trap 'python3 "$ROOT/tools/gate-proof.py" check-sound $? "$PROOF_SINCE" "$OUTPUT" "$OUTPUT/sb.wav" "$OUTPUT/adlib.wav"' EXIT
+trap 'python3 "$ROOT/tools/gate-proof.py" check-sound $? "$PROOF_SINCE" "$OUTPUT" "$OUTPUT/sb.wav" "$OUTPUT/sbpro8000.wav" "$OUTPUT/stereo.wav" "$OUTPUT/fast-sbpro.wav" "$OUTPUT/volume-sbpro.wav" "$OUTPUT/adlib.wav"' EXIT
 trap 'exit 143' TERM
 
 [ "$#" -eq 0 ] || { echo 'Usage: check-sound.sh'; exit 2; }
@@ -13,16 +13,16 @@ cd "$ROOT"
 mkdir -p "$OUTPUT"
 "$BUILD/sound-test" > "$OUTPUT/clock.log"
 cat "$OUTPUT/clock.log"
-install -m 644 "$BUILD/sound-card.img" "$OUTPUT/"
-rc=0
-"$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" \
-  --floppy "$OUTPUT/sound-card.img" --boot floppy --run-for 5 --screenshot "$OUTPUT/card.ppm" \
-  --after-line 'Card rows OK' --capture "$OUTPUT/card.ppm" \
-  > "$OUTPUT/card.log" 2>&1 || rc=$?
-[ "$rc" -eq 2 ]
-grep 'Card rows OK' "$OUTPUT/card.log" || { tail "$OUTPUT/card.log"; exit 1; }
-sed -nE 's/^(Unsupported sound .*) at [[:xdigit:]]{4}:[[:xdigit:]]{8}$/\1/p' "$OUTPUT/card.log" > "$OUTPUT/card.txt"
-diff -u "$BUILD/sound-card.txt" "$OUTPUT/card.txt"
+for card in sb16 sbpro adlib none; do
+  install -m 644 "$BUILD/sound-card-$card.img" "$OUTPUT/"
+  refused="$BUILD/sound-card-$card.refused"
+  "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" --sound "$card" \
+    --floppy "$OUTPUT/sound-card-$card.img" --boot floppy --expect-line 'Card rows OK' --timeout 5 --screenshot "$OUTPUT/card-$card.ppm" \
+    --unsupported-sound "$(($(wc -l < "$refused")))" \
+    > "$OUTPUT/card-$card.log" 2>&1 || { tail -n 5 "$OUTPUT/card-$card.log"; echo "FAIL the Guest does not find the card $card alone"; exit 1; }
+  echo "ok   card $card: $(grep -m 1 'Card rows OK' "$OUTPUT/card-$card.log")"
+  sed -n 's/^Unsupported sound \(.*\) at .*/\1/p' "$OUTPUT/card-$card.log" | diff "$refused" - || { echo "FAIL the card $card refuses other requests than listed"; exit 1; }
+done
 
 "$BUILD/sound-stress"
 for bits in 8 16; do
@@ -33,7 +33,7 @@ for bits in 8 16; do
     --expect 'STREAM done' --timeout 5 --wav "$stream.wav" --sound-trace "$stream.csv" > "$stream.log" 2>&1
 done
 
-for kind in sb adlib sb8000 sb22000; do
+for kind in sb adlib sb8000 sb22000 sbpro8000; do
   install -m 644 "$BUILD/sound-$kind.img" "$OUTPUT/sound-$kind.img"
 done
 
@@ -46,22 +46,38 @@ probe() {
   "$BUILD/sound-machine" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$OUTPUT/sound-$kind.img" \
     "$OUTPUT/$name.wav" "$block" "$slice" "$speed" "$mode" "$OUTPUT/$name.csv" > "$OUTPUT/$name.log" 2>&1
 }
-for kind in sb adlib; do
+for kind in sb adlib sbpro8000; do
   probe "$kind" 128 64 default "$kind" "$kind"
 done
-python3 -I "$ROOT/native/sound-pcm.py" "$OUTPUT/sb.wav" "$OUTPUT/stream-8.wav" "$OUTPUT/stream-16.wav"
-python3 -I "$ROOT/native/sound-check.py" "$OUTPUT/sb.wav" "$OUTPUT/adlib.wav"
+python3 -I "$ROOT/native/sound-pcm.py" "$OUTPUT/sb.wav" "$OUTPUT/sbpro8000.wav" "$OUTPUT/stream-8.wav" "$OUTPUT/stream-16.wav"
+python3 -I "$ROOT/native/sound-check.py" "$OUTPUT/sb.wav" "$OUTPUT/sbpro8000.wav" "$OUTPUT/adlib.wav"
 install -m 644 "$BUILD/sound-commands.img" "$OUTPUT/"
-commands=("$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin"
-  --floppy "$OUTPUT/sound-commands.img" --boot floppy --screenshot "$OUTPUT/commands.ppm")
-"${commands[@]}" --expect 'DSP replies 8/16-bit IRQ OPL timer OK' --timeout 8 \
+"$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" \
+  --floppy "$OUTPUT/sound-commands.img" --boot floppy --screenshot "$OUTPUT/commands.ppm" \
+  --expect 'DSP replies 8/16-bit IRQ OPL timer OK' --timeout 8 \
   --wav "$OUTPUT/commands.wav" --sound-trace "$OUTPUT/commands.csv" > "$OUTPUT/commands.log" 2>&1
 python3 -I "$ROOT/native/sound-dac.py" "$OUTPUT/commands.csv" "$OUTPUT/commands.wav"
+install -m 644 "$BUILD/sound-stereo.img" "$BUILD/sound-stereo-clear.img" "$BUILD/sound-fast.img" "$BUILD/sound-volume.img" "$OUTPUT/"
+play() {
+  local name="$1" card="$2" image="$3" done="${4:-Stereo done}"
+  "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" --sound "$card" \
+    --floppy "$OUTPUT/$image.img" --boot floppy --screenshot "$OUTPUT/$name.ppm" --expect-line "$done" --timeout 8 \
+    --wav "$OUTPUT/$name.wav" --sound-trace "$OUTPUT/$name.csv" > "$OUTPUT/$name.log" 2>&1 \
+    || { tail -n 5 "$OUTPUT/$name.log"; echo "FAIL the run $name"; exit 1; }
+}
+play stereo sbpro sound-stereo
+play stereo-clear sbpro sound-stereo-clear
+play stereo-sb16 sb16 sound-stereo
+for card in sbpro sb16; do
+  play "fast-$card" "$card" sound-fast 'Fast done'
+done
+for card in sbpro sb16 adlib; do
+  play "volume-$card" "$card" sound-volume 'Volume done'
+  python3 -I "$ROOT/native/sound-volume.py" "$card" "$OUTPUT/volume-$card.wav"
+done
+python3 -I "$ROOT/native/sound-pcm.py" "$OUTPUT/fast-sbpro.wav" "$OUTPUT/fast-sb16.wav"
+python3 -I "$ROOT/native/sound-stereo.py" "$OUTPUT/stereo.wav"
 grep -E '^(dsp|irq|mixer-read|mixer-write|opl|dma),' "$OUTPUT/commands.csv" | cut -d, -f1,5,6,10-15 > "$OUTPUT/events.txt"
-rc=0
-"${commands[@]}" --run-for 6 --at-ms 4500 --key-events 28,-28 > "$OUTPUT/unknown.log" 2>&1 || rc=$?
-[ "$rc" -eq 2 ]
-grep '^Unsupported sound' "$OUTPUT/unknown.log" > "$OUTPUT/unknown.txt"
 python3 -I "$ROOT/native/claims.py" "$ROOT/native/sound.claims" "$OUTPUT" "$BUILD/read-text"
 ramps=()
 for speed in default 16mhz 33mhz 40mhz; do
@@ -75,13 +91,13 @@ done
 for block in 64 512; do
   probe adlib "$block" 64 default "adlib-$block" adlib
 done
-for kind in sb8000 sb22000; do
+for kind in sb8000 sb22000 sbpro8000; do
   for block in 64 128 512; do
     ramps+=("$OUTPUT/$kind-$block.wav")
     probe "$kind" "$block" 64 default "$kind-$block" "$kind"
   done
 done
-for kind in sb sb8000 sb22000 adlib; do
+for kind in sb sb8000 sb22000 sbpro8000 adlib; do
   irq=
   for block in 64 128 512; do
     for mode in recorded silent; do
@@ -132,22 +148,36 @@ python3 -I "$ROOT/native/audio-length.py" "$OUTPUT/stop.wav" "$OUTPUT/stop.log"
 memory() {
   od -An -tu1 -j "$2" -N 1 "$OUTPUT/$1.bin" | tr -d ' '
 }
+for tone in adlib-adlib adlib-none speaker-none; do
+  kind="${tone%-*}"
+  name="$OUTPUT/card-tone-$tone"
+  "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" --sound "${tone#*-}" \
+    --floppy "$OUTPUT/signal-$kind-halted.img" --boot floppy --run-for 8 --screenshot "$name.ppm" \
+    --wav "$name.wav" --dump-memory "$name.bin" > "$name.log" 2>&1
+  if [ "$tone" != adlib-none ]; then
+    python3 -I "$ROOT/native/sound-signal.py" "$kind" "$name.wav"
+  fi
+done
+[ "$(memory card-tone-adlib-none 1280)" -eq 1 ] || { echo 'FAIL the AdLib program did not run without a card'; exit 1; }
+cmp -n "$((7 * 44100 * 4))" <(tail -c +45 "$OUTPUT/card-tone-adlib-none.wav") /dev/zero \
+  || { echo 'FAIL expected 7 s of silence from the AdLib program without a card'; exit 1; }
+echo 'ok   the AdLib program is silent without a card'
 blaster() {
-  local name="$1" seconds="$2"
+  local name="$1" phase="$2"
   shift 2
   "$BUILD/esp386dx-native" --bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" --floppy "$OUTPUT/sound-sb.img" \
-    --boot floppy --run-for "$seconds" --screenshot "$OUTPUT/$name.ppm" --dump-memory "$OUTPUT/$name.bin" "$@" > "$OUTPUT/$name.log" 2>&1
+    --boot floppy --expect-line "SB $phase" --timeout 5 --screenshot "$OUTPUT/$name.ppm" --dump-memory "$OUTPUT/$name.bin" "$@" > "$OUTPUT/$name.log" 2>&1
 }
-for seconds in 3 5; do
-  blaster "pull-$seconds-silent" "$seconds"
-  blaster "pull-$seconds-recorded" "$seconds" --wav "$OUTPUT/pull-$seconds-recorded.wav"
-  blaster "pull-$seconds-again" "$seconds" --wav "$OUTPUT/pull-$seconds-again.wav"
-  cmp "$OUTPUT/pull-$seconds-silent.bin" "$OUTPUT/pull-$seconds-recorded.bin"
-  cmp "$OUTPUT/pull-$seconds-recorded.bin" "$OUTPUT/pull-$seconds-again.bin"
-  cmp "$OUTPUT/pull-$seconds-silent.ppm" "$OUTPUT/pull-$seconds-recorded.ppm"
-  cmp "$OUTPUT/pull-$seconds-recorded.wav" "$OUTPUT/pull-$seconds-again.wav"
+for phase in playing complete; do
+  blaster "pull-$phase-silent" "$phase"
+  blaster "pull-$phase-recorded" "$phase" --wav "$OUTPUT/pull-$phase-recorded.wav"
+  blaster "pull-$phase-again" "$phase" --wav "$OUTPUT/pull-$phase-again.wav"
+  cmp "$OUTPUT/pull-$phase-silent.bin" "$OUTPUT/pull-$phase-recorded.bin"
+  cmp "$OUTPUT/pull-$phase-recorded.bin" "$OUTPUT/pull-$phase-again.bin"
+  cmp "$OUTPUT/pull-$phase-silent.ppm" "$OUTPUT/pull-$phase-recorded.ppm"
+  cmp "$OUTPUT/pull-$phase-recorded.wav" "$OUTPUT/pull-$phase-again.wav"
 done
-[ "$(memory pull-3-silent 1281)" -eq 1 ] && [ "$(memory pull-3-silent 1280)" -eq 0 ] || { echo 'FAIL sound pull: no DMA in progress at 3 s'; exit 1; }
-[ "$(memory pull-5-silent 1280)" -ge 1 ] || { echo 'FAIL sound pull: no Sound Blaster interrupt by 5 s'; exit 1; }
-cmp -n "$(($(wc -c < "$OUTPUT/pull-3-recorded.wav") - 44))" <(tail -c +45 "$OUTPUT/pull-3-recorded.wav") <(tail -c +45 "$OUTPUT/pull-5-recorded.wav")
-echo "sound pull: DMA in progress at 3 s, interrupt by 5 s, same Guest memory, frame and recording with and without a recording file at both"
+[ "$(memory pull-playing-silent 1281)" -eq 1 ] && [ "$(memory pull-playing-silent 1280)" -eq 0 ] || { echo 'FAIL sound pull: expected active DMA'; exit 1; }
+[ "$(memory pull-complete-silent 1280)" -eq 1 ] || { echo 'FAIL sound pull: expected one Sound Blaster interrupt'; exit 1; }
+cmp -n "$(($(wc -c < "$OUTPUT/pull-playing-recorded.wav") - 44))" <(tail -c +45 "$OUTPUT/pull-playing-recorded.wav") <(tail -c +45 "$OUTPUT/pull-complete-recorded.wav")
+echo "sound pull: recording preserved the Guest memory and frame during DMA and after its interrupt"

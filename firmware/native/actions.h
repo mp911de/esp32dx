@@ -47,6 +47,7 @@ typedef struct {
 	const char* screenshot;
 	const char* dump_memory;
 	int run_for;
+	unsigned long unsupported_sound;
 	const char* absent;
 	Action actions[MAX_ACTIONS];
 	size_t action_count;

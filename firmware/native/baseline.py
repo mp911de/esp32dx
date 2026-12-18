@@ -387,13 +387,13 @@ class Builder:
         self.write_file('BASECHK.BAT', batch.replace('\n', '\r\n').encode('ascii'))
         self.write_file('CDCHK.BAT', f'@echo off\r\ncls\r\ntype {letter}:\\ALPHA.TXT\r\necho.\r\necho CDROM_READ_OK\r\n'.encode('ascii'))
         self.write_file('MEMCHK.BAT', b'@echo off\r\ncls\r\nMEM /C\r\necho BASELINE_GUEST_OK\r\n')
-        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--disk', str(self.image), '--cdrom', str(self.build / 'cdrom/first.iso'), '--network', 'peer', '--keyboard', 'de', '--after-line', 'C:\\>', '--capture', str(self.folder / 'boot.ppm'), '--after-line', 'C:\\>', '--type', 'C:\\BASECHK.BAT\r', '--after-line', 'BASE_DEVICES_READY', '--capture', str(self.folder / 'devices.ppm'), '--after-line', 'BASE_DEVICES_READY', '--type', 'C:\\CDCHK.BAT\r', '--after-line', 'CDROM_READ_OK', '--capture', str(self.folder / 'cdrom.ppm'), '--after-line', 'CDROM_READ_OK', '--type', 'C:\\MEMCHK.BAT\r', '--expect-line', 'BASELINE_GUEST_OK', '--timeout', '120', '--screenshot', str(self.folder / 'checked.ppm')]
+        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--sound', 'sbpro', '--disk', str(self.image), '--cdrom', str(self.build / 'cdrom/first.iso'), '--network', 'peer', '--keyboard', 'de', '--after-line', 'C:\\>', '--capture', str(self.folder / 'boot.ppm'), '--after-line', 'C:\\>', '--type', 'C:\\BASECHK.BAT\r', '--after-line', 'BASE_DEVICES_READY', '--capture', str(self.folder / 'devices.ppm'), '--after-line', 'BASE_DEVICES_READY', '--type', 'C:\\CDCHK.BAT\r', '--after-line', 'CDROM_READ_OK', '--capture', str(self.folder / 'cdrom.ppm'), '--after-line', 'CDROM_READ_OK', '--type', 'C:\\MEMCHK.BAT\r', '--expect-line', 'BASELINE_GUEST_OK', '--timeout', '120', '--screenshot', str(self.folder / 'checked.ppm')]
         with (self.folder / 'check.log').open('wb') as log:
             result = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT)
         output = (self.folder / 'check.log').read_text(errors='replace')
         print(output[output.find('Guest text screen:'):])
         result.check_returncode()
-        required = ('MS-DOS Version 6.22', 'MOUSE_INT33=FFFF', 'SB_DSP=04.05', f'BLASTER={self.settings["sound_blaster"]}', 'First Exchange disc', 'CDROM_READ_OK', 'Konventioneller', 'BASELINE_GUEST_OK')
+        required = ('MS-DOS Version 6.22', 'MOUSE_INT33=FFFF', 'SB_DSP=03.02', f'BLASTER={self.settings["sound_blaster"]}', 'First Exchange disc', 'CDROM_READ_OK', 'Konventioneller', 'BASELINE_GUEST_OK')
         for expected in required:
             if expected not in output:
                 raise RuntimeError('Guest did not report: ' + expected)
@@ -405,7 +405,7 @@ class Builder:
         subprocess.run([sys.executable, '-I', str(HERE / 'winnet-check.py'), str(self.folder / 'baseline.pcap')], check=True)
         self.image = self.folder / 'windows-exit.img'
         shutil.copyfile(self.folder / 'baseline.img', self.image)
-        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--disk', str(self.image), '--keyboard', 'de', '--network', 'peer', '--slice-us', '512', '--wav', str(self.folder / 'windows-sound.wav')]
+        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--sound', 'sbpro', '--disk', str(self.image), '--keyboard', 'de', '--network', 'peer', '--slice-us', '512', '--wav', str(self.folder / 'windows-sound.wav')]
         if not self.settings['windows_autostart']:
             args.extend(['--after-line', 'C:\\>', '--type', 'WIN\r'])
         args.extend(['--at-ms', '58000', '--capture', str(self.folder / 'windows-running.ppm'), '--at-ms', '60000', '--key-events', '42,62,-62,-42', '--at-ms', '62000', '--key-events', '56,62,-62,-56', '--at-ms', '64000', '--key-events', '28,-28', '--after-line', 'C:\\>', '--type', 'echo WINDOWS_EXITED\r', '--expect-line', 'WINDOWS_EXITED', '--timeout', '100', '--screenshot', str(self.folder / 'windows-exited.ppm')])
@@ -465,7 +465,7 @@ class Builder:
         self.write_file('WINDOWS/WIN.INI', patch_ini(text, {'Sounds': {'SystemStart': '', 'SystemExit': ''}}).encode('cp850'))
         self.write_file('BASEAUD.EXE', (self.folder / 'BASEAUD.EXE').read_bytes())
         self.write_file('AUDCHK.BAT', b'@echo off\r\nwin C:\\BASEAUD.EXE\r\ntype C:\\BASEAUD.TXT\r\necho AUDIO_CHECKED\r\n')
-        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--disk', str(self.image), '--keyboard', 'de', '--network', 'peer', '--slice-us', '512', '--wav', str(self.folder / 'audio-midi.wav'), '--after-line', 'C:\\>', '--type', 'C:\\AUDCHK.BAT\r', '--after-line', 'AUDIO_CHECKED', '--capture', str(self.folder / 'audio-checked.ppm'), '--expect-line', 'C:\\>', '--timeout', '100', '--screenshot', str(self.folder / 'audio-midi.ppm')]
+        args = [str(self.build / 'esp386dx-native'), '--bios', str(self.build / 'bios.bin'), '--vga-bios', str(self.build / 'vgabios.bin'), '--sound', 'sbpro', '--disk', str(self.image), '--keyboard', 'de', '--network', 'peer', '--slice-us', '512', '--wav', str(self.folder / 'audio-midi.wav'), '--after-line', 'C:\\>', '--type', 'C:\\AUDCHK.BAT\r', '--after-line', 'AUDIO_CHECKED', '--capture', str(self.folder / 'audio-checked.ppm'), '--expect-line', 'C:\\>', '--timeout', '100', '--screenshot', str(self.folder / 'audio-midi.ppm')]
         with (self.folder / 'audio-midi.log').open('wb') as log:
             subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True)
         output = (self.folder / 'audio-midi.log').read_text()

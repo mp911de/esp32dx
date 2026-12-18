@@ -20,6 +20,17 @@ mov dx,22ah
 in al,dx
 cmp al,0aah
 jne idle
+%ifdef SOUND_PRO
+mov al,0e1h
+call dsp
+mov dx,22ah
+in al,dx
+cmp al,3
+jne idle
+in al,dx
+cmp al,2
+jne idle
+%endif
 mov di,8000h
 mov cx,4096
 .wave:
@@ -44,27 +55,49 @@ mov al,49h
 out 0bh,al
 mov al,1
 out 0ah,al
-mov al,41h
-call dsp
 %ifndef SOUND_FREQUENCY
 %define SOUND_FREQUENCY 11025
 %endif
+%ifdef SOUND_PRO
+mov al,40h
+call dsp
+mov al,256-1000000/SOUND_FREQUENCY
+call dsp
+%else
+mov al,41h
+call dsp
 mov al,SOUND_FREQUENCY >> 8
 call dsp
 mov al,SOUND_FREQUENCY & 0ffh
 call dsp
+%endif
 mov al,0d1h
 call dsp
+%ifdef SOUND_PRO
+mov al,14h
+call dsp
+%else
 mov al,0c0h
 call dsp
 xor al,al
 call dsp
+%endif
 mov al,0ffh
 call dsp
 mov al,0fh
 call dsp
 mov byte [501h],1
+mov si,started
+call print
+.wait_irq:
+hlt
+cmp byte [500h],0
+je .wait_irq
+mov si,completed
+call print
 jmp idle
+started: db 'SB playing',13,10,0
+completed: db 'SB complete',13,10,0
 dsp:
 push ax
 mov dx,22ch

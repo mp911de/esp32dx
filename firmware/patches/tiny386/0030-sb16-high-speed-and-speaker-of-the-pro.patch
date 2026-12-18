@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Fri, 18 Dec 2026 19:00:00 +0100
+Subject: [PATCH] sb16: high speed mode and the speaker switch of the Pro
+
+DSP 3.02 runs commands 90h and 91h in high speed mode. While it lasts,
+22Ch reads busy and drops every write, and 22Eh shows no data. 91h leaves
+the mode at the end of the block, 90h through a reset only. That reset
+stops the transfer and keeps the time constant, the block length and the
+speaker state. It answers AAh as any reset does. This is our choice,
+because the guide does not say. A second reset is a normal one.
+
+D1h and D3h connect and disconnect the sound on DSP 3.02, and it is
+disconnected after a normal reset. A muted transfer runs on and raises its
+interrupt on time. A transfer does not change the switch. DSP 4.05 keeps
+the switch as a status only.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -83,6 +83,7 @@
+     uint32_t hdma;
+     uint32_t port;
+     uint32_t ver;
++    int pro;
+     IsaDma *isa_dma;
+     IsaDma *isa_hdma;
+ 
+@@ -195,6 +196,17 @@
+     }
+     s->speaker = on;
+     /* AUD_enable (s->voice, on); */
++}
++
++static void transfer_speaker(SB16State *s, int on)
++{
++    if (!s->pro)
++        speaker(s, on);
++}
++
++static int muted(const SB16State *s)
++{
++    return s->pro && !s->speaker;
+ }
+ 
+ static uint64_t mix_frames(uint64_t ns)
+@@ -353,7 +365,7 @@
+             s->block_size, s->dma_auto, s->fifo, s->highspeed);
+ 
+     continue_dma8 (s);
+-    speaker (s, 1);
++    transfer_speaker(s, 1);
+ }
+ 
+ static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
+@@ -417,7 +429,7 @@
+     }
+ 
+     control (s, 1);
+-    speaker (s, 1);
++    transfer_speaker(s, 1);
+ }
+ 
+ static inline void dsp_out_data (SB16State *s, uint8_t val)
+@@ -440,7 +452,7 @@
+ {
+     SOUND_EVENT("dac", s->port + 0x0c, s->args[0], 0, 0);
+     if (s->dac_write)
+-        s->dac_write(s->dac_opaque, (s->args[0] - 128) * 256);
++        s->dac_write(s->dac_opaque, muted(s) ? 0 : (s->args[0] - 128) * 256);
+ }
+ 
+ static void play_single(SB16State *s)
+@@ -456,6 +468,7 @@
+ static void play_fast(SB16State *s)
+ {
+     dma_cmd8(s, ((s->cmd & 1) == 0) | DMA8_HIGH, -1);
++    s->highspeed = s->pro;
+ }
+ 
+ static void play_pcm(SB16State *s)
+@@ -744,24 +757,29 @@
+ 
+ static void reset (SB16State *s)
+ {
++    int fast = s->highspeed;
++
+     s->set_irq(s->pic, s->irq, 0);
+     timer_del(&s->aux_ts);
+     s->mixer_regs[0x82] = 0;
+     s->dma_auto = 0;
+     s->in_index = 0;
+     s->out_data_len = 0;
+-    s->left_till_irq = 0;
+-    s->block_size = -1;
+-    s->nzero = 0;
+     s->highspeed = 0;
+     s->cmd = -1;
+ 
++    dsp_out_data (s, 0xaa);
++    control (s, 0);
++    if (fast)
++        return;
++
++    s->left_till_irq = 0;
++    s->block_size = -1;
++    s->nzero = 0;
+     s->e2_valadd = 0xaa;
+     s->e2_valxor = 0x96;
+ 
+-    dsp_out_data (s, 0xaa);
+     speaker (s, 0);
+-    control (s, 0);
+     legacy_reset (s);
+ }
+ 
+@@ -782,7 +800,8 @@
+         break;
+ 
+     case 0x0c:
+-        dsp_write_byte(s, val);
++        if (!s->highspeed)
++            dsp_write_byte(s, val);
+         break;
+ 
+     default:
+@@ -822,7 +841,7 @@
+         break;
+ 
+     case 0x0c:                  /* 0 can write */
+-        retval = s->can_write ? 0 : 0x80;
++        retval = s->can_write && !s->highspeed ? 0 : 0x80;
+         break;
+ 
+     case 0x0d:
+@@ -1000,8 +1019,8 @@
+ {
+     int wide = s->fmt_bits == 16;
+     render_pcm(s, s->next_frame);
+-    s->pcm[0] = pcm_sample(bytes, wide, s->fmt_signed);
+-    s->pcm[1] = s->fmt_stereo ? pcm_sample(bytes + 1 + wide, wide, s->fmt_signed) : s->pcm[0];
++    s->pcm[0] = muted(s) ? 0 : pcm_sample(bytes, wide, s->fmt_signed);
++    s->pcm[1] = s->fmt_stereo && !muted(s) ? pcm_sample(bytes + 1 + wide, wide, s->fmt_signed) : s->pcm[0];
+     s->mix_phase += MIX_RATE;
+     while (s->mix_phase >= (unsigned)s->freq) {
+         s->mix_phase -= s->freq;
+@@ -1045,7 +1064,8 @@
+         s->set_irq(s->pic, s->irq, 1);
+         if (s->dma_auto == 0) {
+             control (s, 0);
+-            speaker (s, 0);
++            transfer_speaker(s, 0);
++            s->highspeed = 0;
+         }
+     }
+ 
+@@ -1137,7 +1157,8 @@
+ 
+     s->sample_rate = 11025;
+     s->ver = ver;
+-    s->mixer = ver >> 8 == 3 ? ct1345 : ct1745;
++    s->pro = ver >> 8 == 3;
++    s->mixer = s->pro ? ct1345 : ct1745;
+     s->port = port;
+     s->irq = irq;
+     s->dma = 1;
