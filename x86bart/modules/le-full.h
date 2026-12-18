@@ -70,6 +70,17 @@ static void lef_commit(CPUI386 *cpu, const LeCall *call)
     cpu->cc.mask = 0;
 }
 
+static bool lef_match(CPUI386 *cpu, const Candidate *c, u32 base)
+{
+    const u8 *h = (const u8 *)&c->hint;
+    if (base > 0xffffffffu - (c->hi - c->lo))
+        return false;
+    for (unsigned i = 0; i < 3; i++)
+        if (h[78 + i] < 1 || h[78 + i] > 16 || !le_bytes(cpu, base + bart_ne_word(h + 24 + 18 * i), h + 26 + 18 * i, h[78 + i]))
+            return false;
+    return true;
+}
+
 static LeFull *lef_find(CPUI386 *cpu, u32 ip, const u8 *at)
 {
     u32 page = ip >> 12;
@@ -84,12 +95,12 @@ static LeFull *lef_find(CPUI386 *cpu, u32 ip, const u8 *at)
     LeFull *owner = NULL;
     for (unsigned i = 0; i < lef_total && !owner; i++) {
         LeFull *m = &lef_modules[i];
-        if (m->placed && ip - m->base < m->size && le_match(cpu, &m->c, m->base))
+        if (m->placed && ip - m->base < m->size && lef_match(cpu, &m->c, m->base))
             owner = m;
     }
     for (unsigned i = 0; i < lef_total && !owner; i++) {
         LeFull *m = &lef_modules[i];
-        if (m->placed)
+        if (m->placed && m->size >= 256)
             continue;
         const u8 *hint = (const u8 *)&m->c.hint;
         u32 anchor = bart_ne_word(hint + 24);
@@ -101,7 +112,7 @@ static LeFull *lef_find(CPUI386 *cpu, u32 ip, const u8 *at)
             const u8 *p = le_page(cpu, address, n);
             for (const u8 *hit = p; hit && (hit = memchr(hit, hint[26], (size_t)(p + n - hit))); hit++) {
                 u32 found = address + (u32)(hit - p) - anchor;
-                if (le_match(cpu, &m->c, found)) {
+                if (lef_match(cpu, &m->c, found)) {
                     if (!m->placed || m->base != found)
                         printf("BART LE32FULL placed %s base=%08x size=%u\n", m->c.path, found, m->size);
                     m->base = found;

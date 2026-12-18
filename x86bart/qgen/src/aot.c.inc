@@ -86,6 +86,7 @@ static const char *aot_envname(intptr_t off)
     return NULL;
 }
 
+static bool aot_tmp[TCG_MAX_TEMPS];
 static const char *aot_arg(TCGContext *s, TCGArg a)
 {
     static char b[16][40]; static int k;
@@ -97,6 +98,7 @@ static const char *aot_arg(TCGContext *s, TCGArg a)
     } else if (t->kind == TEMP_GLOBAL) {
         return t->name;
     } else {
+        aot_tmp[temp_idx(t)] = true;
         sprintf(r, "t%d", (int)temp_idx(t));
     }
     return r;
@@ -184,21 +186,8 @@ static bool aot_emit(TCGContext *s, Blk *b)
     int insn = 0;
     aot_far = 0;
     bool eip_known = false; uint32_t eip_val = 0;
-    GString *decl = g_string_new("");
-    for (int i = s->nb_globals; i < s->nb_temps; i++) {
-        TCGTemp *t = &s->temps[i];
-        if (t->kind == TEMP_CONST) continue;
-        bool used = false;
-        QTAILQ_FOREACH(op, &s->ops, link) {
-            int n = op->opc == INDEX_op_call ? TCGOP_CALLO(op) + TCGOP_CALLI(op)
-                                             : tcg_op_defs[op->opc].nb_oargs + tcg_op_defs[op->opc].nb_iargs;
-            for (int k = 0; k < n && !used; k++) used = op->args[k] == temp_arg(t);
-            if (used) break;
-        }
-        if (used) g_string_append_printf(decl, "    %s t%d;\n", t->type == TCG_TYPE_I64 ? "u64" : "u32", i);
-    }
-    g_string_append(b->c, decl->str);
-    g_string_free(decl, true);
+    int32_t target_cs = aot_cs;
+    memset(aot_tmp, 0, sizeof(aot_tmp));
     QTAILQ_FOREACH(op, &s->ops, link) {
         const TCGOpDef *d = &tcg_op_defs[op->opc];
         TCGArg *a = op->args;
@@ -213,7 +202,7 @@ static bool aot_emit(TCGContext *s, Blk *b)
         switch (op->opc) {
         case INDEX_op_insn_start: insn++; OUT("FIP(0x%x, %u);\n", (unsigned)((a[0] - aot_cs * 16) & 0xffff), (unsigned)a[1]); break;
         case INDEX_op_discard: case INDEX_op_mb: break;
-        case INDEX_op_set_label: OUT("X%08x_%d: ;\n", b->key, arg_label(a[0])->id); eip_known = false; break;
+        case INDEX_op_set_label: OUT("X%08x_%d: ;\n", b->key, arg_label(a[0])->id); eip_known = false; if (target_cs != (int32_t)aot_cs) target_cs = -1; break;
         case INDEX_op_br: OUT("goto X%08x_%d;\n", b->key, arg_label(a[0])->id); break;
         case INDEX_op_brcond_i32: case INDEX_op_brcond_i64:
             OUT("if (%s) goto X%08x_%d;\n", aot_cond(a[2], w, A(0), A(1)), b->key, arg_label(a[3])->id); break;
@@ -266,6 +255,8 @@ static bool aot_emit(TCGContext *s, Blk *b)
             const char *n = aot_envname(a[2]);
             if (a[2] < 0) break;
             if (!n) { char e[60]; sprintf(e, "env store %ld", (long)a[2]); aot_fail_insn = insn; return aot_fail(e); }
+            if (a[2] == offsetof(CPUX86State, segs[R_CS].selector))
+                target_cs = arg_temp(a[0])->kind == TEMP_CONST ? (int32_t)(uint16_t)arg_temp(a[0])->val : -1;
             OUT("%s = %s;\n", n, A(0)); break; }
         case INDEX_op_qemu_ld_i32: case INDEX_op_qemu_ld_i64: {
             MemOp m = get_memop(a[2]);
@@ -281,17 +272,23 @@ static bool aot_emit(TCGContext *s, Blk *b)
             OUT("ST%d(%s, %s);\n", sz, A(1), A(0)); break; }
         case INDEX_op_call:
             if (!aot_call(s, op, b)) { aot_fail_insn = insn; return false; }
+            if (!strcmp(tcg_call_info(op)->name, "lcall_real")) eip_known = false;
             break;
         case INDEX_op_goto_tb: break;
         case INDEX_op_exit_tb: case INDEX_op_goto_ptr:
             if (aot_far && LIN(aot_far) >= aot_lo && LIN(aot_far) < aot_hi) aot_jump_key(b, aot_far);
             else if (aot_far) OUT("LEAVE();\n");
-            else if (eip_known) aot_jump(b, eip_val);
+            else if (eip_known && target_cs >= 0) aot_jump_key(b, (uint32_t)target_cs << 16 | (eip_val & 0xffff));
             else OUT("LEAVE();\n");
             break;
         default: aot_fail_insn = insn; return aot_fail(d->name);
         }
     }
+    GString *decl = g_string_new("");
+    for (int i = s->nb_globals; i < s->nb_temps; i++)
+        if (aot_tmp[i]) g_string_append_printf(decl, "    %s t%d;\n", s->temps[i].type == TCG_TYPE_I64 ? "u64" : "u32", i);
+    g_string_prepend(b->c, decl->str);
+    g_string_free(decl, true);
     return true;
 }
 
@@ -330,9 +327,44 @@ static int aot_translate(CPUState *cpu, TCGContext *s, uint32_t key, int max, ui
     return 0;
 }
 
+static uint8_t *aot_reloc;
+static unsigned aot_reloc_exits;
+
+static bool aot_dynamic_insn(uint32_t pc, uint32_t end)
+{
+    if (end < pc || end - pc > 15 || aot_reloc[pc] == 2) return true;
+    for (uint32_t at = pc; at < end; at++) {
+        if (aot_reloc[at] != 1) continue;
+        int rep, seg, os;
+        uint32_t opcode = pc + aot_prefix(pc, &rep, &seg, &os);
+        if (opcode >= end || rep || (os & 1)) return true;
+        uint8_t op = aot_mem[opcode];
+        if (((op >= 0xb8 && op <= 0xbf) || op == 0x68) && end == opcode + 3 && at == opcode + 1) continue;
+        if ((op == 0x9a || op == 0xea) && end == opcode + 5 && at == opcode + 3) continue;
+        if (op == 0xc7 && end >= opcode + 4 && !(aot_mem[opcode + 1] & 0x38) && at == end - 2) continue;
+        return true;
+    }
+    return false;
+}
+
+static uint32_t aot_dynamic_pc(TCGContext *s, Blk *b, uint32_t pc, uint32_t end)
+{
+    if (!aot_reloc) return 0;
+    if (b->kind == B_CODE) {
+        TCGOp *op;
+        QTAILQ_FOREACH(op, &s->ops, link) {
+            if (op->opc != INDEX_op_insn_start) continue;
+            uint32_t next = op->args[0];
+            if (pc != next && aot_dynamic_insn(pc, next)) return pc;
+            pc = next;
+        }
+    }
+    return aot_dynamic_insn(pc, end) ? pc : 0;
+}
+
 static void aot_block(CPUState *cpu, TCGContext *s, uint32_t key)
 {
-    if (has(aot_blk, key)) return;
+    if (has(aot_blk, key) || has(aot_hole, LIN(key))) return;
     Blk *b = g_new0(Blk, 1);
     b->key = key; aot_cs = key >> 16; b->c = g_string_new(""); b->jumps = g_array_new(false, false, 4);
     uint32_t pc = LIN(key), end = 0;
@@ -375,6 +407,17 @@ again:
             max = aot_fail_insn - 1;
             goto again;
         }
+    }
+    uint32_t dynamic = aot_dynamic_pc(s, b, pc, end);
+    if (dynamic) {
+        aot_reloc_exits++;
+        g_hash_table_add(aot_bad, P(dynamic));
+        g_hash_table_add(aot_hole, P(dynamic));
+        if (dynamic != pc) aot_add(key, false);
+        g_string_free(b->c, true);
+        g_array_free(b->jumps, true);
+        g_free(b);
+        return;
     }
     b->icount = ic;
     b->next = aot_cs << 16 | ((end - aot_cs * 16) & 0xffff);
@@ -446,6 +489,13 @@ int aot_main(CPUState *cpu, const char *mem, const char *list, const char *outdi
     while (fscanf(f, "%15s %x %x", what, &x, &y) == 3) {
         uint32_t k = x << 16 | y;
         if (!strcmp(what, "range")) { aot_lo = x; aot_hi = y; continue; }
+        if (!strcmp(what, "fixup")) {
+            uint32_t at = LIN(k);
+            if (at + 1 >= len) return 1;
+            if (!aot_reloc) aot_reloc = g_malloc0(len);
+            aot_reloc[at] = 1; aot_reloc[at + 1] = 2;
+            continue;
+        }
         if (!strcmp(what, "bad")) { g_hash_table_add(aot_bad, P(LIN(k))); g_hash_table_add(aot_hole, P(LIN(k))); continue; }
         if (!strcmp(what, "proc")) g_hash_table_add(aot_proc, P(k));
         g_array_append_val(seeds, k);
@@ -544,6 +594,8 @@ int aot_main(CPUState *cpu, const char *mem, const char *list, const char *outdi
     for (int i = 0; i < parts; i++) fclose(out[i]);
     g_autofree char *h = g_strdup_printf("%s/aot_cfg.h", outdir);
     f = fopen(h, "w");
+    fprintf(f, "#define AOT_RELOC_EXITS %u\n", aot_reloc_exits);
+    fputs("#define AOT_SEGMENTED_EXITS 1\n", f);
     fprintf(f, "#define AOT_LO 0x%x\n#define AOT_HI 0x%x\n#define AOT_FUNCS %d\n#define AOT_ENTRIES %d\n", aot_lo, aot_hi, nf, entries);
     for (int i = 0; i < nf; i++) fprintf(f, "u32 aot_f%d(AotState *, u32);\n", i);
     fclose(f);
