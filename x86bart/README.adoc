@@ -133,7 +133,7 @@ Each switch costs time because the runtime copies registers, flags and segment i
 |===
 |Stage |What happens |Tool |State
 
-|Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`container/lzexe.c`, `frinc/unlz.c` |Built
+|Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`cle/lzexe.c`, `frinc/unlz.c` |Built
 |Trace |Run the program on the Mac. Save guest RAM in `mem.bin` and executed addresses in `trace.txt`. |`qgen/run.sh` with a `trace` binary |Built. Build flags unknown.
 |Seeds |Load the image twice. Relocate the second copy by `0xd` paragraphs. Use the trace to identify `proc` and `entry` addresses. |`tools/seeds.py` |Built with Wolf3D constants
 |Front end |QEMU 8.0.5 decodes each x86 block into TCG operations, then runs `tcg_optimize` and its liveness passes. |`qgen/build.sh`, `qgen/gen.sh` |Built

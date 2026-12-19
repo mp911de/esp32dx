@@ -1,0 +1,66 @@
+#ifndef BART_CLE_H
+#define BART_CLE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define CLE_ERROR 128
+
+enum { CLE_COM = 1, CLE_SHORT_FINAL_PAGE = 2, CLE_DOS_PRIMARY = 4 };
+enum cle_packer { CLE_LZEXE, CLE_PKLITE, CLE_EXEPACK, CLE_SLR };
+enum { CLE_HEADER = 16 };
+
+struct cle_file {
+    uint32_t origin;
+    uint32_t nfixup, nentry;
+    uint32_t size;
+    const uint8_t *image, *fixup, *entry;
+};
+
+struct cle_image {
+    uint8_t *data;
+    size_t size;
+    uint32_t *fixup;
+    size_t nfixup, room;
+    uint16_t cs, ip;
+};
+
+struct cle_program {
+    struct cle_image image;
+    int mz;
+    enum cle_packer packer[2];
+    size_t npacker;
+    size_t short_by, root_end, trailing;
+};
+
+struct cle_start {
+    uint32_t lo;
+    uint16_t cs, ip;
+};
+
+struct cle_member {
+    size_t offset, size;
+    uint16_t cs, ip, nfixup;
+};
+
+static inline uint32_t cle_u32(const uint8_t *at)
+{
+    return at[0] | (uint32_t)at[1] << 8 | (uint32_t)at[2] << 16 | (uint32_t)at[3] << 24;
+}
+
+int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
+                   const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry);
+const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out);
+
+int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_program *out, char error[CLE_ERROR]);
+int cle_place(struct cle_program *program, uint16_t segment, struct cle_start *out, char error[CLE_ERROR]);
+void cle_free(struct cle_program *program);
+
+int cle_lzexe(const uint8_t *data, size_t size, struct cle_image *out, uint16_t stack[2], char error[CLE_ERROR]);
+void cle_image_free(struct cle_image *image);
+
+int cle_driver(const uint8_t *data, size_t size, uint16_t roots[2], char error[CLE_ERROR]);
+int cle_next_member(const uint8_t *data, size_t size, size_t from, struct cle_member *out);
+
+#endif

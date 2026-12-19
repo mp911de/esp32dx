@@ -38,7 +38,7 @@ static unsigned bit(Stream *s)
     return value;
 }
 
-static const char *relocations(const uint8_t *module, size_t size, size_t header, struct bc_image *out)
+static const char *relocations(const uint8_t *module, size_t size, size_t header, struct cle_image *out)
 {
     Stream s = { .data = module, .size = size, .at = header + RELOCATION_TABLE };
     uint32_t segment = 0, offset = 0;
@@ -59,7 +59,7 @@ static const char *relocations(const uint8_t *module, size_t size, size_t header
         segment += (offset & ~0xfu) >> 4;
         offset &= 0xf;
         if (segment > 0xffff || out->nfixup == RELOCATION_LIMIT) return "relocation table out of range";
-        bc_push(out, segment * 16 + offset);
+        cle_push(out, segment * 16 + offset);
     }
 }
 
@@ -105,25 +105,25 @@ static const char *expand(const uint8_t *module, size_t size, uint8_t *out, size
     return NULL;
 }
 
-int bc_lzexe(const uint8_t *data, size_t size, struct bc_image *out, uint16_t stack[2], char error[BC_ERROR])
+int cle_lzexe(const uint8_t *data, size_t size, struct cle_image *out, uint16_t stack[2], char error[CLE_ERROR])
 {
-    *out = (struct bc_image){0};
+    *out = (struct cle_image){0};
     if (size < 32 || memcmp(data, "MZ", 2) || memcmp(data + 28, "LZ91", 4))
-        return bc_fail(error, "not an LZEXE 0.91 executable");
-    size_t module = (size_t)bc_u16(data + 8) * 16;
-    size_t header = (size_t)bc_u16(data + 22) * 16;
-    if (module >= size || header + 16 > size - module) return bc_fail(error, "header outside the file");
+        return cle_fail(error, "not an LZEXE 0.91 executable");
+    size_t module = (size_t)cle_u16(data + 8) * 16;
+    size_t header = (size_t)cle_u16(data + 22) * 16;
+    if (module >= size || header + 16 > size - module) return cle_fail(error, "header outside the file");
     const uint8_t *m = data + module;
-    out->ip = (uint16_t)bc_u16(m + header);
-    out->cs = (uint16_t)bc_u16(m + header + 2);
-    stack[1] = (uint16_t)bc_u16(m + header + 4);
-    stack[0] = (uint16_t)bc_u16(m + header + 6);
+    out->ip = (uint16_t)cle_u16(m + header);
+    out->cs = (uint16_t)cle_u16(m + header + 2);
+    stack[1] = (uint16_t)cle_u16(m + header + 4);
+    stack[0] = (uint16_t)cle_u16(m + header + 6);
     const char *what = relocations(m, size - module, header, out);
     if (!what) {
-        out->data = bc_alloc(IMAGE_LIMIT);
+        out->data = cle_alloc(IMAGE_LIMIT);
         what = expand(m, size - module, out->data, &out->size);
     }
     if (!what) return 0;
-    bc_image_free(out);
-    return bc_fail(error, what);
+    cle_image_free(out);
+    return cle_fail(error, what);
 }

@@ -1,11 +1,13 @@
 import hashlib
 import io
+import os
 import runpy
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -210,6 +212,41 @@ int main(void) {
         struct.pack_into("<H", expected, 7, struct.unpack_from("<H", expected, 7)[0] + 0x2000)
         self.assertEqual(image, expected)
         self.assertEqual((lo, entry, relocations), (0x20000, (0x2000, 0), [7]))
+
+    def test_clets_format_overrides_name_and_content(self):
+        clets = Path(os.environ["FRINC"]).parent / "cle/clets"
+        com = b"\xb4\x4c\xcd\x21"
+        mz = bytearray(48)
+        struct.pack_into("<5H", mz, 0, 0x5A4D, 48, 1, 0, 2)
+        mz = bytes(mz)
+
+        def run(source, *options, stdin=None):
+            done = subprocess.run([clets, source, "-o", "-", *options], input=stdin, capture_output=True)
+            return done.returncode, done.stdout
+
+        def flat(data):
+            body = struct.pack("<4I", 0x100, len(data), 0, 1) + data + struct.pack("<HH", 0x100, 0)
+            return 0, body + struct.pack("<I", zlib.crc32(body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (("a.com", com), ("a.exe", com), ("m.exe", mz), ("m.com", mz), ("n.com", com)):
+                (Path(tmp) / name).write_bytes(data)
+            t = Path(tmp)
+            self.assertEqual(run(t / "a.com"), flat(com))
+            self.assertEqual(run("-", "--format", "com", stdin=com), flat(com))
+            self.assertEqual(run(t / "a.exe", "--format", "com"), flat(com))
+            self.assertEqual(run(t / "m.exe", "--format", "com"), flat(mz))
+            self.assertEqual(run("-", "--format", "com", stdin=mz), flat(mz))
+            parsed = run(t / "m.exe")
+            self.assertEqual(parsed[0], 0)
+            self.assertNotEqual(parsed, flat(mz))
+            self.assertEqual(run(t / "m.com", "--format", "exe"), parsed)
+            self.assertEqual(run("-", "--format", "exe", stdin=mz), parsed)
+            self.assertEqual(run(t / "n.com", "--format", "exe"), (1, b""))
+            self.assertEqual(run("-", stdin=com), (1, b""))
+            self.assertEqual(run("-", "--format", "com", stdin=b""), (1, b""))
+            self.assertEqual(run("-", "--format", "com", stdin=bytes(0xFF01)), (1, b""))
+            self.assertEqual(run(t / "a.com", "--format", "bin"), (2, b""))
 
     def test_rejected_mz_keeps_notes(self):
         load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]

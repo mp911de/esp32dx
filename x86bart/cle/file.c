@@ -5,10 +5,8 @@
 
 #define FILE_LIMIT 0x10000000u
 
-uint8_t *read_file(const char *path, size_t *size)
+uint8_t *read_stream(FILE *f, size_t *size)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
     uint8_t *data = NULL;
     size_t length = 0, got;
     do {
@@ -17,10 +15,21 @@ uint8_t *read_file(const char *path, size_t *size)
         got = fread(data + length, 1, 65536, f);
         length += got;
     } while (got && length < FILE_LIMIT);
-    bool broken = ferror(f) || got;
-    fclose(f);
-    if (broken) { free(data); errno = EIO; return NULL; }
+    if (ferror(f) || got) {
+        free(data);
+        errno = EIO;
+        return NULL;
+    }
     *size = length;
+    return data;
+}
+
+uint8_t *read_file(const char *path, size_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t *data = read_stream(f, size);
+    fclose(f);
     return data;
 }
 

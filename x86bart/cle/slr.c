@@ -20,7 +20,7 @@ static const uint8_t *take(Stream *s, size_t n)
     return start;
 }
 
-static unsigned word(Stream *s) { return bc_u16(take(s, 2)); }
+static unsigned word(Stream *s) { return cle_u16(take(s, 2)); }
 
 static unsigned bit(Stream *s)
 {
@@ -63,7 +63,7 @@ static unsigned high_distance(Stream *s)
 static bool stub_word(const uint8_t *stub, size_t size, size_t at, unsigned *out)
 {
     if (size < 2 || at > size - 2) return false;
-    *out = bc_u16(stub + at);
+    *out = cle_u16(stub + at);
     return true;
 }
 
@@ -75,7 +75,7 @@ static bool stream_at(Stream *s, const uint8_t *data, size_t size, long long at)
     return true;
 }
 
-static const char *expand(const uint8_t *data, size_t length, size_t start, struct bc_image *out)
+static const char *expand(const uint8_t *data, size_t length, size_t start, struct cle_image *out)
 {
     static const struct { unsigned char base, bits; } counts[] = { {2, 1}, {4, 1}, {6, 1}, {8, 2}, {12, 3} };
     const uint8_t *stub = data + start;
@@ -88,9 +88,9 @@ static const char *expand(const uint8_t *data, size_t length, size_t start, stru
     Stream s;
     if (!stream_at(&s, data, start, (long long)prefix)) return "invalid SLR stream bounds";
     size_t n = prefix;
-    out->data = bc_alloc((prefix > BC_CONVENTIONAL ? prefix : BC_CONVENTIONAL) + 0x200);
+    out->data = cle_alloc((prefix > CLE_CONVENTIONAL ? prefix : CLE_CONVENTIONAL) + 0x200);
     memcpy(out->data, data, prefix);
-    while (n < BC_CONVENTIONAL) {
+    while (n < CLE_CONVENTIONAL) {
         unsigned selector = bit(&s);
         if (s.error) return s.error;
         if (selector) {
@@ -132,7 +132,7 @@ static const char *expand(const uint8_t *data, size_t length, size_t start, stru
     return "SLR output exceeds conventional RAM";
 }
 
-static const char *relocate(const uint8_t *data, size_t length, size_t start, struct bc_image *out)
+static const char *relocate(const uint8_t *data, size_t length, size_t start, struct cle_image *out)
 {
     const uint8_t *stub = data + start;
     size_t stub_size = length - start;
@@ -142,10 +142,10 @@ static const char *relocate(const uint8_t *data, size_t length, size_t start, st
     if (!stream_at(&s, data, start, (long long)start - 16ll * back)) return "invalid SLR stream bounds";
     if (!stub_word(stub, stub_size, 0x146, &command)) return "truncated SLR word";
     size_t n = 0;
-    out->data = bc_alloc(BC_CONVENTIONAL + 0x10000);
-    uint8_t *relocated = bc_alloc(BC_CONVENTIONAL + 0x10000);
+    out->data = cle_alloc(CLE_CONVENTIONAL + 0x10000);
+    uint8_t *relocated = cle_alloc(CLE_CONVENTIONAL + 0x10000);
     const char *what = "SLR output exceeds conventional RAM";
-    while (n <= BC_CONVENTIONAL) {
+    while (n <= CLE_CONVENTIONAL) {
         if (command < 0x8000) {
             const uint8_t *literal = take(&s, command + 1u);
             if (s.error) break;
@@ -169,7 +169,7 @@ static const char *relocate(const uint8_t *data, size_t length, size_t start, st
                 out->cs = (uint16_t)cs;
                 out->ip = (uint16_t)ip;
                 for (size_t pos = 0; pos < n; pos++)
-                    if (relocated[pos]) bc_push(out, (uint32_t)pos);
+                    if (relocated[pos]) cle_push(out, (uint32_t)pos);
                 what = NULL;
                 break;
             }
@@ -182,7 +182,7 @@ static const char *relocate(const uint8_t *data, size_t length, size_t start, st
                     size_t pos = base + offset;
                     if (pos < n && relocated[pos]) { bad = "duplicate SLR relocation"; break; }
                     if (n < 2 || pos > n - 2) { bad = "truncated SLR word"; break; }
-                    offset = bc_u16(out->data + pos);
+                    offset = cle_u16(out->data + pos);
                     relocated[pos] = 1;
                     out->data[pos] = (uint8_t)value;
                     out->data[pos + 1] = (uint8_t)(value >> 8);
@@ -198,14 +198,14 @@ static const char *relocate(const uint8_t *data, size_t length, size_t start, st
     return s.error ? s.error : what;
 }
 
-int bc_slr(const struct bc_image *in, struct bc_image *out, char error[BC_ERROR])
+int cle_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR])
 {
     static const char notice[] = "Copyright (C) SLR Systems 1990-91";
     size_t start = in->cs * 16u;
     if (in->ip || start > in->size || in->size - start < 0x208) return 0;
     if (memcmp(in->data + start, "\x87\xc0\xeb\x0b", 4) || memcmp(in->data + start + 0x1e7, notice, sizeof notice - 1))
         return 0;
-    struct bc_image packed = {0};
+    struct cle_image packed = {0};
     const char *what = expand(in->data, in->size, start, &packed);
     if (!what) {
         size_t next = packed.cs * 16u;
@@ -216,8 +216,8 @@ int bc_slr(const struct bc_image *in, struct bc_image *out, char error[BC_ERROR]
         else
             what = relocate(packed.data, packed.size, next, out);
     }
-    bc_image_free(&packed);
+    cle_image_free(&packed);
     if (!what) return 1;
-    bc_image_free(out);
-    return bc_fail(error, what);
+    cle_image_free(out);
+    return cle_fail(error, what);
 }

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 12:00:00 +0100
+Subject: [PATCH] resume: reset the machine from virtual 8086 mode
+
+A program may restart the PC with a jump to f000:e05b. Alley Cat does so
+in its own keyboard handler on Ctrl+Alt+Del. Under EMM386 the CPU is then
+in virtual 8086 mode. The resume path loads the IDT to enter 32bit mode
+before it tries a hard reboot. LIDT is privileged, so EMM386 stops with
+"Unrecoverable privileged operation error #01".
+
+A resume after a CPU reset always starts in real mode. When SMSW shows
+protected mode, the jump came from virtual 8086 mode. Ask the keyboard
+controller for a reset right there, with no privileged instruction.
+
+Verified with Alley Cat on MS-DOS 6.22 with EMM386: Ctrl+Alt+Del showed
+the error before and restarts MS-DOS now.
+
+Gate: check-alleycat.sh
+---
+diff --git a/src/romlayout.S b/src/romlayout.S
+--- a/src/romlayout.S
++++ b/src/romlayout.S
+@@ -227,6 +227,13 @@
+         // Disable interrupts
+         cli
+         cld
++        smsw %ax
++        testb $CR0_PE, %al
++        jz 2f
++        movb $0xfe, %al
++1:      outb %al, $0x64
++        jmp 1b
++2:
+         // Use the ExtraStack in low mem.
+         movl $_zonelow_seg, %eax
+         movw %ax, %ds

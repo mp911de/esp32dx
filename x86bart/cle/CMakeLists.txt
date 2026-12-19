@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.24)
+project(cle C)
+
+add_library(cle STATIC mz.c lzexe.c pklite.c exepack.c slr.c cle-file.c file.c)
+target_include_directories(cle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(cle PUBLIC c_std_11)
+target_compile_options(cle PRIVATE -Wall -Wextra -Werror)
+
+add_executable(clets clets.c)
+target_link_libraries(clets PRIVATE cle)
+target_compile_options(clets PRIVATE -Wall -Wextra -Werror)
+
+add_executable(cle-damage EXCLUDE_FROM_ALL ../tests/cle-damage.c)
+target_link_libraries(cle-damage PRIVATE cle)
+target_compile_options(cle-damage PRIVATE -Wall -Wextra -Werror)

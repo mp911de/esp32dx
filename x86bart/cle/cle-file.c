@@ -1,0 +1,68 @@
+#include "cle.h"
+
+static uint32_t crc32(uint32_t crc, const uint8_t *data, size_t size)
+{
+    static uint32_t table[256];
+    if (!table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c >> 1 ^ (c & 1 ? 0xedb88320u : 0);
+            table[i] = c;
+        }
+    crc = ~crc;
+    while (size--) crc = crc >> 8 ^ table[(crc ^ *data++) & 255];
+    return ~crc;
+}
+
+static void put(FILE *f, uint32_t *crc, const uint8_t *data, size_t size)
+{
+    fwrite(data, 1, size, f);
+    *crc = crc32(*crc, data, size);
+}
+
+static void put32(FILE *f, uint32_t *crc, uint32_t v)
+{
+    put(f, crc, (uint8_t[]){ (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) }, 4);
+}
+
+int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
+                   const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry)
+{
+    uint32_t crc = 0;
+    put32(f, &crc, origin);
+    put32(f, &crc, size);
+    put32(f, &crc, nfixup);
+    put32(f, &crc, nentry);
+    put(f, &crc, image, size);
+    for (uint32_t i = 0; i < nfixup; i++) put32(f, &crc, fixup[i]);
+    for (uint32_t i = 0; i < nentry; i++) put32(f, &crc, entry[i]);
+    put32(f, &crc, crc);
+    return ferror(f);
+}
+
+const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out)
+{
+    if (size < CLE_HEADER + 9) return "too short";
+    size_t end = size - 4;
+    if (crc32(0, data, end) != cle_u32(data + end)) return "checksum differs";
+    struct cle_file c = { .origin = cle_u32(data), .size = cle_u32(data + 4),
+                          .nfixup = cle_u32(data + 8), .nentry = cle_u32(data + 12) };
+    if (!c.nentry || CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nfixup + c.nentry) != end)
+        return "sizes do not fit the file";
+    if (!c.size || c.origin > 0xffff || c.size > 0x100000) return "image does not fit real mode";
+    c.image = data + CLE_HEADER;
+    c.fixup = c.image + c.size;
+    c.entry = c.fixup + 4 * (size_t)c.nfixup;
+    uint64_t from = 0;
+    for (uint32_t i = 0; i < c.nfixup; i++) {
+        uint32_t at = cle_u32(c.fixup + 4 * i);
+        if (at < from || (uint64_t)at + 2 > c.size) return "fixup outside the image or out of order";
+        from = (uint64_t)at + 2;
+    }
+    for (uint32_t i = 0; i < c.nentry; i++) {
+        uint32_t e = cle_u32(c.entry + 4 * i), at = ((e >> 16) * 16 + (e & 0xffff)) & 0xfffff;
+        if (at < c.origin || at - c.origin >= c.size) return "entry outside the image";
+    }
+    *out = c;
+    return NULL;
+}

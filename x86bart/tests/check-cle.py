@@ -202,7 +202,7 @@ def mutate(data, rng):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compare the C container with a reference build")
+    parser = argparse.ArgumentParser(description="Compare the cle library with a reference build")
     parser.add_argument("--frinc", required=True, type=Path)
     parser.add_argument("--reference", required=True, type=Path, help="frinc built before the change")
     parser.add_argument("--mutants", type=int, default=0, help="damaged copies of each packed input")

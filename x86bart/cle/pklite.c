@@ -82,17 +82,17 @@ static size_t find(const uint8_t *data, size_t from, size_t to, const uint8_t *n
     return 0;
 }
 
-static const char *unpack(const uint8_t *data, size_t size, size_t header, struct bc_image *out)
+static const char *unpack(const uint8_t *data, size_t size, size_t header, struct cle_image *out)
 {
     static const uint8_t table_end[] = {
         0x01, 0x02, 0, 0, 0x03, 0x04, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
     };
-    unsigned version = bc_u16(data + 28);
+    unsigned version = cle_u16(data + 28);
     if (version != 0x010f && version != 0x210c && version != 0x210f && version != 0x110d && version != 0x310d)
         return "unsupported PKLITE version or flags";
     const uint8_t *stub = data + header;
     size_t length = size - header;
-    if (bc_u16(data + 20) != 0x100 || bc_u16(data + 22) != 0xfff0 || !length || stub[0] != 0xb8)
+    if (cle_u16(data + 20) != 0x100 || cle_u16(data + 22) != 0xfff0 || !length || stub[0] != 0xb8)
         return "unsupported PKLITE DOS entry";
     uint8_t setup[16] = {0};
     size_t have = length > 0x44 ? length - 0x44 : 0;
@@ -131,7 +131,7 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
     offsets(&high_bytes);
     Stream s = { .data = stub, .size = length, .at = start, .remaining = 16 };
     s.bits = word(&s);
-    out->data = bc_alloc(BC_CONVENTIONAL + 0x200);
+    out->data = cle_alloc(CLE_CONVENTIONAL + 0x200);
     size_t n = 0;
     while (!s.truncated) {
         if (!bit(&s)) {
@@ -153,10 +153,10 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
             size_t distance = high * 256u + byte(&s);
             if (s.truncated) break;
             if (!distance || distance > n) return "invalid PKLITE match distance";
-            if (run > BC_CONVENTIONAL + 0x200 - n) return "PKLITE output exceeds conventional DOS memory";
+            if (run > CLE_CONVENTIONAL + 0x200 - n) return "PKLITE output exceeds conventional DOS memory";
             for (; run; run--, n++) out->data[n] = out->data[n - distance];
         }
-        if (n > BC_CONVENTIONAL) return "PKLITE output exceeds conventional DOS memory";
+        if (n > CLE_CONVENTIONAL) return "PKLITE output exceeds conventional DOS memory";
     }
     if (s.truncated) return "truncated PKLITE stream";
     out->size = n;
@@ -170,20 +170,20 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
             uint32_t at = segment * 16u + word(&s);
             if (s.truncated) return "truncated PKLITE stream";
             if (at + 2 > n) return "PKLITE fixup outside decoded image";
-            bc_push(out, at);
+            cle_push(out, at);
         }
         if (extra) segment += 0xfff;
     }
     unsigned ss = word(&s), sp = word(&s), cs = word(&s), ip = word(&s);
     if (s.truncated) return "truncated PKLITE stream";
     if (!extra) {
-        size_t at = bc_u16(data + 24) + 4u * bc_u16(data + 6);
+        size_t at = cle_u16(data + 24) + 4u * cle_u16(data + 6);
         if (at + 26 > header) return "truncated original PKLITE DOS header";
         const uint8_t *h = data + at;
-        unsigned last = bc_u16(h), pages = bc_u16(h + 2);
-        long long body = ((long long)pages - 1) * 512 + (last ? last : 512) - bc_u16(h + 6) * 16ll;
-        if ((long long)n != body || out->nfixup != bc_u16(h + 4) || ss != bc_u16(h + 12) || sp != bc_u16(h + 14)
-            || cs != bc_u16(h + 20) || ip != bc_u16(h + 18))
+        unsigned last = cle_u16(h), pages = cle_u16(h + 2);
+        long long body = ((long long)pages - 1) * 512 + (last ? last : 512) - cle_u16(h + 6) * 16ll;
+        if ((long long)n != body || out->nfixup != cle_u16(h + 4) || ss != cle_u16(h + 12) || sp != cle_u16(h + 14)
+            || cs != cle_u16(h + 20) || ip != cle_u16(h + 18))
             return "PKLITE original header disagrees with decoded image";
     }
     out->cs = (uint16_t)cs;
@@ -191,10 +191,10 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
     return NULL;
 }
 
-int bc_pklite(const uint8_t *data, size_t size, size_t header, struct bc_image *out, char error[BC_ERROR])
+int cle_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR])
 {
     const char *what = size < 30 ? "unsupported PKLITE version or flags" : unpack(data, size, header, out);
     if (!what) return 0;
-    bc_image_free(out);
-    return bc_fail(error, what);
+    cle_image_free(out);
+    return cle_fail(error, what);
 }

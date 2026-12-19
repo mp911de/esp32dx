@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "container.h"
+#include "cle.h"
 #include "file.h"
 #include "unlz.h"
 
@@ -17,11 +17,11 @@ int unlz(const char *input, const char *image_path, const char *relocation_path)
     size_t size;
     uint8_t *data = read_file(input, &size);
     if (!data) return fail(input, strerror(errno));
-    struct bc_image image;
+    struct cle_image image;
     uint16_t stack[2];
-    char error[BC_ERROR];
+    char error[CLE_ERROR];
     int status = 1;
-    if (bc_lzexe(data, size, &image, stack, error)) {
+    if (cle_lzexe(data, size, &image, stack, error)) {
         fail(input, error);
     } else {
         FILE *r = write_file(image_path, image.data, image.size) ? fopen(relocation_path, "w") : NULL;
@@ -41,7 +41,7 @@ int unlz(const char *input, const char *image_path, const char *relocation_path)
             fail(input, "cannot write the output");
         }
     }
-    bc_image_free(&image);
+    cle_image_free(&image);
     free(data);
     return status;
 }
