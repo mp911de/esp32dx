@@ -143,7 +143,9 @@ Each step ends in a state that can be committed. Git is blocked for agents in th
 
 The CLE file format is settled. `clets` is built and `qgen` reads its file, see [Command line](#command-line). `qgen` finds further starts itself. Next inside step 6, in this order: the NE and LE readers, discovery, relocation, the producers, and the Bartfile.
 
-Relocation moves in step 6 from a text diff of two C trees to an IR annotation. The 16 of 88 DOS modules that fail today are the test for that part.
+Relocation moves in step 6 from a text diff of two C trees to an IR annotation. The IR has the annotation. These still load a program at two addresses and compare the C text: `tools/dosblocks.py`, used by `tools/translate-mov.py`, `tools/dosbanks.py`, `tools/dosboot.py` and `tools/doskernel.py`, `tools/merge.py`, used by `modules/wolf_irq.py` and `qgen/pfbuild.sh`, and `tools/topbench/merge.py`, used by `qgen/topbench-gen.sh` [C31].
+
+Of the 16 of 88 DOS modules that failed, all translate today. `WINDOWS/SETUP.EXE` and `DOS/DRVSPACE.EXE` then overflow the 3 MiB module slot, which is for the Bank work [C32].
 
 ### Pass acceptance, for every tier after tier 0
 
@@ -189,9 +191,9 @@ Proposed by the owner and checked against the code. Only `clets` and `qgen` are 
 |---|---|---|---|
 | `frinc` | input of any stage in, Bartfile out | `gcc` driver | reads files only: `load`, `driver`, `members`, `unlz` |
 | `clets` | `win.exe` in, `win.exe.cle` out | angr's CLE | built, with `--format com\|exe` to override detection. `qgen` reads its output |
-| `qgen` | `.cle` in, `.ir` out | `cc1` | built: `qgen IN.cle [--starts LIST] [--base SEGMENT] -o OUT.ir` [C27]. The older environment form is still used [C23] |
-| `lisa` | `.ir` in, `.ir` out | `opt` | `lisa IN OUT --tier N` |
-| `qgen-emit` | `.ir` in, folder of C out | `llc` | writes 16 C files, a table file and a config file |
+| `qgen` | `.cle` in, `.ir` out | `cc1` | built: `qgen IN.cle [--starts LIST] -o OUT.ir`, marked IR [C29]. The older environment form is still used [C23] |
+| `lisa` | `.ir` in, `.ir` out | `opt` | `lisa IN OUT --tier N [--base SEGMENT]` |
+| `qgen-emit` | `.ir` in, folder of C out | `llc` | `qgen-emit IR OUTDIR [--base SEGMENT]`, writes 16 C files, a table file and a config file |
 | `$(CC)`, `ld -r` | folder in, one `.o` out | cross GCC | one linked unit per Bank |
 | `frinc-pack` | `.o` in, Bartfile out | `ld` | `modules/pack.py`, `tools/dosbanks.py` |
 | `frinc-dump` | CLE file or Bartfile in, text out | `objdump`, `javap` | none |
@@ -200,7 +202,9 @@ Proposed by the owner and checked against the code. Only `clets` and `qgen` are 
 - The driver has no verbs. It starts at the stage the input suffix names. Its options: `-o FILE`, `-d DIR` for a Disk image, `-O N` for the Tier, `--emit=cle,ir,c,obj,bart`, `-x KIND`, `-v`, `-n`, `--save-temps`, `-j N`, and `--backend=c` kept free for a second back end.
 - Switches for single Passes exist only in `lisa`, for development. This waits for the owner's word. A Pass is accepted per Tier, so the driver takes only the Tier.
 - `qgen` builds its fixed QEMU arguments itself. The environment form still takes them from the caller.
-- `--base` is the load segment, `0x2000` without it. It stays until the IR marks values that depend on the load address.
+- The IR from a CLE file is `bart-ir 2`. It names the load segment it was built at, `0x2000`, and marks the values that move with it: `!` for a segment, `^` for a linear address. `range`, block keys and `next` always move. A literal segment is not marked. `lisa` and `qgen-emit` fill the marks for `--base`, and the result is `bart-ir 1`. `qgen-emit` uses `0x2000` without `--base`. The environment form still writes `bart-ir 1` [C29].
+- Every fixup word in a translated instruction ends in a mark, or the instruction goes to the interpreter, or `qgen` fails. The case seen: `xor eax,eax` then `mov ax,SEG`, where QEMU folds the value into a plain number [C30].
+- `lisa --base` refuses a segment at which the code itself would wrap.
 - Without `--starts`, `qgen` starts at the entries of the CLE file and feeds the starts it finds back, with one more run for the layout above 1,024 blocks [C28].
 - A `--starts` list has lines of `proc` or `entry`, segment and offset, the segment relative to the load segment. It replaces the entries of the CLE file.
 - `frinc-pack` cuts Banks. The compiled code does not depend on the cut: a jump to another function already returns to the runner with a function number, and the runner calls through a table [C24]. With program-wide function numbers the code is compiled once. Today `tools/dosbanks.py` cuts the C text before compiling, at about 2.1 MB and 1,023 functions for each Bank. Banks cover ascending ranges of Guest addresses, so the cut is a cut of an ordered list.
@@ -270,6 +274,10 @@ Run from the repository root. `B` is `firmware/build/bart-suite`.
 | C23 | `grep -rln 'AOT_MEM' x86bart B/baseline.py B/cle-proto` | `glue.c` reads it. Users: `tools/dosblocks.py`, `tools/translate-mov.py`, `modules/wolf_irq.py`, `tests/probe-entry.py`, `qgen/gen.sh`, `qgen/topbench-gen.sh`, `B/baseline.py`, `B/cle-proto/common.py` and `qgen.py`. |
 | C24 | `grep -n 'define CHAIN\|define JUMP_OUT' x86bart/runtime/aot_gen.h`, `grep -n 'aot_fn\[f\]' x86bart/runtime/aot_run.h`, `sed -n 54,61p x86bart/tools/dosbanks.py` | `CHAIN` stores function and label and leaves the function. The runner calls `aot_fn[f]`. `dosbanks.py` turns a jump to another Bank into `JUMP_OUT`. |
 | C25 | `grep -n 'define SLOT\|define PAGE\|mmu_hal_map_region' x86bart/modules/p4/loader.c`, `grep -n '0x4a000000' x86bart/modules/pack.py` | Slot `0x4a000000`, page 65,536, mapped by the loader. `pack.py` links every unit at that address. |
-| C26 | `bash B/cle-proto/prove.sh` | 173 of 173 programs give the same QGen output through `clets` at two load addresses. The damage test accepts no damaged file. |
-| C27 | `bash B/cle-proto/prove.sh`, part `qgen.py` | 173 programs at two load addresses: the IR from the CLE file is identical to the IR from the memory image, with the entries of the file and with a start list, 346 of each. 2,768 damaged or non-CLE inputs are rejected with no output file. |
-| C28 | `x86bart/tests/check-qgen.py --clets CLETS --frinc FRINC --qgen QGEN --bios PC_BIOS --damage CLE_DAMAGE B/inputs/guest software` | 1,619 inputs, 390 programs at two load addresses. The CLE file holds what `frinc load` gives. The IR of one `qgen` run is identical to the IR of the loop over the memory image, 780 of 780, 81 programs above 1,024 blocks among them. |
+| C26 | `bash B/cle-proto/prove.sh` | 172 of 172 programs gave the same QGen output through `clets` at two load addresses. Measured before `--base` was removed. The damage test accepts no damaged file. |
+| C27 | `bash B/cle-proto/prove.sh`, part `qgen.py`, run before `--base` was removed. It no longer runs. | 172 programs at two load addresses: the IR from the CLE file is identical to the IR from the memory image, with the entries of the file and with a start list, 344 of each. 2,752 damaged or non-CLE inputs are rejected with no output file. |
+| C28 | `x86bart/tests/check-qgen.py --clets CLETS --frinc FRINC --qgen QGEN --bios PC_BIOS --lisa LISA --emit QGEN_EMIT --damage CLE_DAMAGE B/inputs/guest software` | 1,619 inputs, 390 programs, 389 distinct. The CLE file holds what `frinc load` gives. |
+| C29 | the same run | At three load addresses the filled IR is identical to the IR of the loop over the memory image, 1,170 of 1,170, and 2,340 of 2,340 with start lists. `qgen-emit` writes the same C from the marked IR, 390 of 390. A removed mark is noticed, 214 of 214. 81 programs above 1,024 blocks. |
+| C30 | the same run, then with the fallback removed from a copy of `adapter.c` | 4 constructed programs pass, no program of the run uses the fallback. Without it `qgen` fails on `xor eax,eax / mov ax,SEG`. |
+| C31 | `grep -rn 'dosblocks\.\|merge\.py' x86bart --include='*.py' --include='*.sh'` | the files named under Ledger |
+| C32 | `translate-mov.py --full-blocks` on the 16 files, `B/reloc-proto/sixteen.py` | 14 are built, packed and signed. 2 fail with `ld: slot overflow`. None was run. |

@@ -205,11 +205,15 @@ int qgen_layout(const Ir *ir, int *fn, uint8_t *entry, int *first)
     return nf;
 }
 
-int qgen_emit(const char *path, const char *outdir)
+int qgen_emit(const char *path, const char *outdir, long base)
 {
     char error[512];
     Ir *ir = ir_read(path, error, sizeof error);
-    if (!ir) { fprintf(stderr, "%s: %s\n", path, error); return 1; }
+    if (!ir || ((ir->marked || base >= 0) && !ir_fill(ir, base < 0 ? ir->base : (unsigned)base, error, sizeof error))) {
+        fprintf(stderr, "%s: %s\n", path, error);
+        ir_free(ir);
+        return 1;
+    }
     nblk = ir->nblock;
     blk = calloc(nblk + 1, sizeof *blk);
     for (int i = 0; i < nblk; i++) { blk[i].ir = &ir->block[i]; blk[i].key = ir->block[i].key; }

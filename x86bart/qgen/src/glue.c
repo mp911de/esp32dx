@@ -7,6 +7,7 @@
 #include "qgen.h"
 
 #define MEMORY 0x110000u
+#define QGEN_SEGMENT 0x2000u
 
 int qemu_default_main(void)
 {
@@ -25,7 +26,7 @@ static void finish(int status)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: qgen IN.cle [--starts LIST] [--base SEGMENT] -o OUT.ir\n"
+    fprintf(stderr, "usage: qgen IN.cle [--starts LIST] -o OUT.ir\n"
                     "       AOT_MEM=FILE AOT_LIST=FILE AOT_OUT=DIR qgen QEMU-ARGUMENT...\n");
     exit(2);
 }
@@ -63,22 +64,16 @@ static void read_starts(const char *path, uint16_t base, GArray *start, GArray *
 
 static int translate(int argc, char **argv)
 {
-    const char *input = NULL, *output = NULL, *list = NULL, *segment = NULL;
+    const char *input = NULL, *output = NULL, *list = NULL;
     for (int i = 1; i < argc; i++) {
         bool more = i + 1 < argc;
         if (!strcmp(argv[i], "-o") && more && !output) output = argv[++i];
         else if (!strcmp(argv[i], "--starts") && more && !list) list = argv[++i];
-        else if (!strcmp(argv[i], "--base") && more && !segment) segment = argv[++i];
         else if (!input && (argv[i][0] != '-' || !argv[i][1])) input = argv[i];
         else usage();
     }
     if (!input || !output || (list && !strcmp(list, "-") && !strcmp(input, "-"))) usage();
-    unsigned long base = 0x2000;
-    if (segment) {
-        char *end;
-        base = strtoul(segment, &end, 0);
-        if (!*segment || *end || base > 0xffff) usage();
-    }
+    const uint32_t base = QGEN_SEGMENT;
 
     size_t size;
     uint8_t *data = strcmp(input, "-") ? read_file(input, &size) : read_stream(stdin, &size);
@@ -86,7 +81,7 @@ static int translate(int argc, char **argv)
     struct cle_file c;
     const char *why = cle_file_read(data, size, &c);
     if (why) reject(input, why);
-    uint32_t lo = (uint32_t)base * 16 + c.origin;
+    uint32_t lo = base * 16 + c.origin;
     if (lo + c.size > MEMORY) reject(input, "image does not fit at that segment");
 
     uint8_t *memory = g_malloc0(MEMORY);
@@ -100,7 +95,7 @@ static int translate(int argc, char **argv)
         at[1] = (uint8_t)(value >> 8);
     }
     GArray *start = g_array_new(false, false, 4), *proc = g_array_new(false, false, 1);
-    if (list) read_starts(list, (uint16_t)base, start, proc);
+    if (list) read_starts(list, base, start, proc);
     else
         for (uint32_t i = 0; i < c.nentry; i++) {
             uint32_t e = cle_u32(c.entry + 4 * i);
@@ -108,7 +103,7 @@ static int translate(int argc, char **argv)
         }
     QgenProgram program = {
         .memory = memory, .size = MEMORY, .lo = lo, .hi = lo + c.size,
-        .fixup = fixup, .nfixup = c.nfixup,
+        .base = base, .fixup = fixup, .nfixup = c.nfixup,
         .start = (const uint32_t *)start->data, .proc = (const uint8_t *)proc->data, .nstart = start->len,
         .loop = !list,
     };
