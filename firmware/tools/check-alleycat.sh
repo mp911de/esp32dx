@@ -44,4 +44,22 @@ grep -q '^RUN completed:  (90.000' "$CAT/play.log"
 grep -Eq '^Speaker: active_samples=[1-9][0-9]* divisor_changes=[1-9][0-9]* mode=3' "$CAT/play.log"
 grep -q '^Frame: BIOS_mode=04 colours=4' "$CAT/play.log"
 python3 "$ROOT/native/check-audio.py" "$CAT/play.wav" "$CAT/play-audio.csv" "$title_exit_divisor"
+install -m 644 "$CAT/play.img" "$CAT/restart.img"
+MACHINE=(--bios "$BUILD/bios.bin" --vga-bios "$BUILD/vgabios.bin" --disk "$CAT/restart.img" --keyboard de)
+rc=0
+"$BUILD/esp386dx-native" "${MACHINE[@]}" \
+  --after 'MODE Codeseite Ausw' --capture "$CAT/restart-setup-boot.ppm" \
+  --after-line 'C:\>' --type $'echo DEVICE=C:\\DOS\\EMM386.EXE NOEMS>>C:\\CONFIG.SYS\recho CONFIGURED\r' \
+  --expect-line CONFIGURED --timeout 90 --screenshot "$CAT/restart-setup.ppm" > "$CAT/restart-setup.log" 2>&1 || rc=$?
+[ "$rc" -eq 0 ] || { sed -n '/^Guest text screen:/,$p' "$CAT/restart-setup.log"; exit "$rc"; }
+"$BUILD/esp386dx-native" "${MACHINE[@]}" --wav "$CAT/restart.wav" --sound-trace "$CAT/restart.csv" \
+  --after 'MODE Codeseite Ausw' --capture "$CAT/restart-boot.ppm" \
+  --after-line 'C:\>' --type $'cat\r' \
+  --after-tone 3255 --capture "$CAT/restart-title.ppm" \
+  --after-tone 3255 --key-events 29,56,83 \
+  --after 'Starten von MS-DOS' --capture "$CAT/restarted.ppm" \
+  --expect 'MODE Codeseite Ausw' --timeout 90 --screenshot "$CAT/restart-end.ppm" > "$CAT/restart.log" 2>&1 || rc=$?
+sed -n '/^Guest text screen:/,$p' "$CAT/restart.log"
+[ "$rc" -eq 0 ] || exit "$rc"
+grep -Eq '^Guest CPU: .* VM_seen=1$' "$CAT/restart.log"
 python3 -I "$ROOT/native/claims.py" "$ROOT/native/alleycat.claims" "$CAT" "$BUILD/read-text"
