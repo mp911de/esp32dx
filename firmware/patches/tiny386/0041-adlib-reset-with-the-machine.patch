@@ -11,7 +11,7 @@ Gate: check-machine.sh
 ---
 --- a/adlib.c
 +++ b/adlib.c
-@@ -103,6 +103,12 @@
+@@ -116,6 +116,12 @@
      OPLGenerate(s->opl, (void *) stream, samples);
  }
  
@@ -24,17 +24,17 @@ Gate: check-machine.sh
  void adlib_free(AdlibState *s)
  {
      if (s->opl) {
-@@ -151,6 +157,10 @@
- void adlib_callback (void *opaque, uint8_t *stream, int free)
- {
+@@ -166,6 +172,10 @@
      return;
-+}
-+
-+void adlib_reset(AdlibState *s)
-+{
  }
  
++void adlib_reset(AdlibState *s)
++{
++}
++
  void adlib_free(AdlibState *s)
+ {
+ }
 --- a/adlib.h
 +++ b/adlib.h
 @@ -9,6 +9,7 @@

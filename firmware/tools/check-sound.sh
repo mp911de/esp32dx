@@ -119,6 +119,15 @@ for kind in sb sb8000 sb22000 sbpro8000 adlib; do
   done
 done
 python3 -I "$ROOT/native/sound-pcm.py" "${ramps[@]}"
+for mode in REAL VIRTUAL_8086; do
+  name="$OUTPUT/detect-$mode"
+  install -m 644 "$BUILD/sound-detect-$mode.img" "$name.img"
+  for speed in 3500000 58000000; do
+    "$BUILD/sound-live" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$name.img" "$name.wav" "$speed" 200 1 > "$name.log" 2>&1 \
+      || { echo "FAIL 100 status reads do not find the AdLib, mode $mode at $speed"; exit 1; }
+  done
+  echo "ok   100 status reads find the AdLib, mode $mode"
+done
 for kind in speaker sb adlib; do
   live=()
   for load in halted busy; do

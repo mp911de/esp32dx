@@ -10,7 +10,12 @@ reloads the timer. Its counters use four and sixteen ticks per unit,
 respectively, giving the nominal 80 and 320 us of YM3812 page 5.
 
 Probe FFh on registers 02h and 03h and observe the first status change.
-The 100-read sound check also needs ISA port timing at higher clocks.
+
+A program finds the card by starting timer 1 and reading the status port
+100 times, which takes longer than 80 us on an ISA bus. A build without
+I386_TIMING does not charge the bus time of a port. Each status read
+takes 1 us off a running timer. The timer ends when its time is over or
+when the reads have used it up, whichever is first.
 
 Gate: check-sound.sh
 ---
@@ -43,12 +48,18 @@ index 661d40d..3984c76 100644
  #if defined(USE_FMOPL) || defined(USE_NUKED_OPL3)
  #ifdef USE_FMOPL
  #include "fmopl.h"
-@@ -60,31 +42,20 @@
+@@ -57,34 +39,26 @@
+ #define SHIFT 2
+ #endif
+ 
++enum { STATUS_READ_NS = 1000 };
++
  struct AdlibState {
      uint32_t freq;
      uint32_t port;
 -    int ticking[2];
 +    GuestTimer timers[2];
++    uint64_t left_ns[2];
      int enabled;
      int active;
 -#ifdef DEBUG
@@ -80,7 +91,7 @@ index 661d40d..3984c76 100644
  }
  
  void adlib_write(void *opaque, uint32_t nport, uint32_t val)
-@@ -93,10 +64,6 @@ void adlib_write(void *opaque, uint32_t nport, uint32_t val)
+@@ -93,10 +67,6 @@
      int a = nport & 3;
  
      s->active = 1;
@@ -91,11 +102,19 @@ index 661d40d..3984c76 100644
      OPLWrite (s->opl, a, val);
  }
  
-@@ -105,32 +72,23 @@ uint32_t adlib_read(void *opaque, uint32_t nport)
+@@ -105,32 +75,33 @@
      AdlibState *s = opaque;
      int a = nport & 3;
  
 -    adlib_kill_timers (s);
++    if (!(a & 1)) {
++        for (int c = 0; c < 2; c++) {
++            if (s->left_ns[c] > STATUS_READ_NS)
++                s->left_ns[c] -= STATUS_READ_NS;
++            else if (s->left_ns[c])
++                OPLTimerOver(s->opl, c);
++        }
++    }
      return OPLRead (s->opl, a);
  }
  
@@ -112,6 +131,7 @@ index 661d40d..3984c76 100644
 -        s->ticking[n] = 0;
 +    GuestTimer *timer = &s->timers[c];
 +    if (interval_Sec == 0) {
++        s->left_ns[c] = 0;
 +        timer_del(timer);
          return;
      }
@@ -128,11 +148,12 @@ index 661d40d..3984c76 100644
  #endif
 -
 -//    AUD_init_time_stamp_out (s->voice, &s->ats);
++    s->left_ns[c] = ns;
 +    timer_mod(timer, clock_now(timer->clock) + ns);
  }
  
  void adlib_callback (void *opaque, uint8_t *stream, int free)
-@@ -148,6 +106,8 @@ void adlib_callback (void *opaque, uint8_t *stream, int free)
+@@ -148,6 +119,8 @@
  void adlib_free(AdlibState *s)
  {
      if (s->opl) {
@@ -141,7 +162,7 @@ index 661d40d..3984c76 100644
          OPLDestroy (s->opl);
          s->opl = NULL;
      }
-@@ -157,7 +117,7 @@ void adlib_free(AdlibState *s)
+@@ -157,7 +130,7 @@
      free(s);
  }
  
@@ -150,7 +171,7 @@ index 661d40d..3984c76 100644
  {
      AdlibState *s = malloc(sizeof(AdlibState));
      memset(s, 0, sizeof(AdlibState));
-@@ -168,6 +128,8 @@ AdlibState *adlib_new()
+@@ -168,6 +141,8 @@
          return NULL;
      }
      else {
@@ -159,7 +180,7 @@ index 661d40d..3984c76 100644
          OPLSetTimerHandler(s->opl, timer_handler, s);
          s->enabled = 1;
      }
-@@ -195,7 +157,7 @@ void adlib_free(AdlibState *s)
+@@ -195,7 +170,7 @@
  {
  }
  
