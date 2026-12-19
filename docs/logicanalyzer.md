@@ -35,7 +35,7 @@ This is the one wiring for every measurement. Start from it, and change this tab
 
 ## Trace
 
-The preset `p4pc+radio+trace` turns on `CONFIG_ESP386_TRACE`. `trace_start()` is the first call in `app_main`, and `trace_send(event, value)` marks a moment. Without the option both are empty. A new event goes into the list in `firmware/components/trace/trace.h` and the table below.
+The firmware feature `+trace`, for example in the build folder `build/p4pc+radio+trace`, turns on `CONFIG_ESP386_TRACE`. `trace_start()` is the first call in `app_main`, and `trace_send(event, value)` marks a moment. Without the option both are empty. A new event goes into the list in `firmware/components/trace/trace.h` and the table below.
 
 The events leave on D2 as UART, 5 Mbit/s, 8N1. The start bit of a message is the time of the event. One message has 5 bytes and takes 10 µs.
 

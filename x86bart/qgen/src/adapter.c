@@ -461,6 +461,7 @@ int aot_main(CPUState *cpu, const char *mem, const char *list, const char *outdi
     aot_hole = g_hash_table_new(NULL, NULL); aot_bad = g_hash_table_new(NULL, NULL); aot_entry = g_hash_table_new(NULL, NULL); aot_work = g_queue_new();
     aot_cut = g_hash_table_new(NULL, NULL);
     FILE *f = fopen(list, "r");
+    if (!f) { perror(list); return 1; }
     char what[16]; unsigned x, y;
     GArray *seeds = g_array_new(false, false, 4);
     while (fscanf(f, "%15s %x %x", what, &x, &y) == 3) {
@@ -478,6 +479,10 @@ int aot_main(CPUState *cpu, const char *mem, const char *list, const char *outdi
         g_array_append_val(seeds, k);
     }
     fclose(f);
+    if (aot_lo >= aot_hi || aot_hi > len) {
+        fprintf(stderr, "%s: range %x %x outside the %zu byte dump\n", list, aot_lo, aot_hi, (size_t)len);
+        return 1;
+    }
     for (guint i = 0; i < seeds->len; i++) aot_add(g_array_index(seeds, uint32_t, i), true);
     aot_drain(cpu, s);
 
@@ -512,6 +517,9 @@ int aot_main(CPUState *cpu, const char *mem, const char *list, const char *outdi
     if (!ir_write(&ir, p, error, sizeof error)) { fprintf(stderr, "%s: %s\n", p, error); return 1; }
 
     g_autofree char *im = g_strdup_printf("%s/aot_image.bin", outdir);
-    f = fopen(im, "wb"); fwrite(aot_mem + aot_lo, 1, aot_hi - aot_lo, f); fclose(f);
+    f = fopen(im, "wb");
+    if (!f) { perror(im); return 1; }
+    bool written = fwrite(aot_mem + aot_lo, 1, aot_hi - aot_lo, f) == aot_hi - aot_lo;
+    if (fclose(f) || !written) { fprintf(stderr, "%s: write failed\n", im); return 1; }
     return qgen_emit(p, outdir);
 }

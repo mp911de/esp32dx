@@ -1,0 +1,57 @@
+= Performance Worklog
+
+* Execute firmware from PSRAM instead from Flash: Windows startup 29 to 20 s
+* Skip redundant VGA operations and run on EMM386: Wolf3D 3.26 to 10.54 FPS
+* Optimize interpreter and audio: Wolf3D 10.54 to 14.42 FPS
+* link:x86bart/README.adoc[Static binary translation]: TopBench score 63 to 769
+* Translate Wolf3D. Work in progress 13 to 22 FPS
+
+== Lessons learned
+
+|===
+| Problem | Solution | Impact
+
+3+| `CPU Instruction Cache`
+| Overall slow instruction fetching, firmware loaded from flash
+| Load firmware into much faster PSRAM
+| 9 sec faster Windows startup
+
+
+3+| `Graphics: Static Redraw`
+| ~34 full redraws per second even without a change
+Observed: Windows 3.11 startup screen
+| Redraw only what changes, screen memory dirty bit tracking.
+Dirty tracking of 1024 individual memory regions, 256 bytes each.
+| 7.2 sec less CPU work
+
+3+| `Graphics: Memory buffer writes`
+| Graphics memory writes one byte at a time causing large overhead
+| Fill video memory in one go instead of byte by byte
+| 0.44 s
+
+3+| `Audio Init`
+| Emulator calculates all channels for every sample
+| Skip AdLib channels that are off
+| 0.8 sec
+
+3+| `Audio Reset`
+| Restarting emulated PC does not reset AdLib
+| Reset the AdLib "chip"
+| 0.1 to 1.5 sec
+
+3+| `Disk Free Space slow`
+| DOS calculates free space by iterating all FAT entries
+| Detect loop in emulator, use own implementation (Replaces functionality)
+| 1.4 sec
+
+3+| `Slow emulator fallbacks`
+| The emulator has a fast and a slow mode (both interpreters) and often the fast mode assumptions require slow-mode fallback when e.g. memory pages not align, code accesses a port or after faults/interrupts
+| Various patches, keeping decoded instructions instead re-decode, exchange with video memory, and hardware ports, keep going after a fault, interrupt or mode switch
+| 1.5 sec
+
+3+| `Instruction overhead`
+| Too granular machine slices (pause instructions to allow switch into emulator tasks), costly memory access
+| 2 ms instead of 0.5 ms slices, direct memory access without paging
+| 0.9 sec
+
+|===

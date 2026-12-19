@@ -18,7 +18,30 @@ Finding where code begins also belongs to the Check step. How to do that
 without a recording of a real run is open, see
 [issue 0003](../docs/issues/0003-find-code-starts-without-a-recording.md).
 
-The `clets` program and the CLE file format are not built or designed yet.
+The `clets` program is not built yet.
+
+## CLE file
+
+Little-endian. Covers the DOS programs that QGen reads today.
+
+| Offset | Field | Size |
+|---|---|---|
+| 0 | Origin: segment offset of the first image byte | 4 |
+| 4 | Image size | 4 |
+| 8 | Number of fixups | 4 |
+| 12 | Number of entries | 4 |
+| 16 | Image, unpacked, not relocated | image size |
+| then | Fixups: image offsets, ascending | 4 each |
+| then | Entries: offset, then segment relative to the load segment | 2 + 2 each |
+| end | CRC-32 of everything before it | 4 |
+
+- A reader uses nothing from the file before the CRC has matched. Memory after the image reads as zero. Every entry is a `proc` start.
+- There is no magic and no version, by owner decision. A later change of the layout has to come with all its readers.
+- A start that QGen finds in its own output is not in the file. That loop belongs in QGen.
+
+Derived from a prototype in `firmware/build/bart-suite/cle-proto`, rerun with `prove.sh`. 173 of 173 programs give the same QGen output through the file as without it, at two load addresses. Of the 2,130 recorded emitter jobs, 1,344 are identical. The others hold facts that are not in the program file. This shows that the file loses nothing. It does not show that a Translation runs correctly.
+
+Not carried: the DOS kernel, whose starts are of another kind. The boot files need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. NE, LE and W3 wait until QGen reads them. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
 
 Flat and MZ are built. NE, LE and W3 are design only.
 

@@ -4,7 +4,7 @@ The original TopBench and Wolf3D packages use captured guest images. The DOS ful
 
 ## What runs
 
-For DOS full-block translations larger than the fixed 3 MiB slot or its 1,024 verification ranges, publish a directory of signed banks. The generator reads the original executable. The output directory must be new.
+For DOS full-block translations larger than the fixed 3 MiB slot or its 1,024 verification ranges, publish a directory of signed banks. The generator reads the original executable with the `frinc` program named in `FRINC`, built as in [the main README](../README.adoc). The output directory must be new.
 
 ```sh
 python3 x86bart/tools/translate-mov.py PROGRAM.EXE banks --dos-banks \

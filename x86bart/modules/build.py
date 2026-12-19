@@ -8,7 +8,21 @@ from pathlib import Path
 
 def patch_copy(directory, patch_file):
     with patch_file.open() as patch:
-        subprocess.run(["patch", "-p1", "-F0"], cwd=directory, stdin=patch, check=True)
+        subprocess.run(["patch", "-p1", "-F0", "-s"], cwd=directory, stdin=patch, check=True)
+
+
+def patch_sources(tiny, runtime, mac, le_reference):
+    here = Path(__file__).parent.resolve()
+    for prefix in ("0048", "0036"):
+        patch_copy(tiny, next((here.parent / "firmware-patches").glob(prefix + "-*")))
+    for name in ("probes", "full", "le", "boot-fast"):
+        patch_copy(tiny, here / (name + ".diff"))
+    if le_reference:
+        patch_copy(tiny, here.parent / "tests/le-observe.diff")
+    elif mac:
+        patch_copy(tiny, here / "le-full.diff")
+    for name in ("runtime", "hma-blocks", "boot-run"):
+        patch_copy(runtime, here / (name + ".diff"))
 
 
 def build(options):
@@ -26,21 +40,9 @@ def build(options):
             raise SystemExit("Linked comparison requires --mac")
         generated, inputs = options.linked
         shutil.copy(generated / "aot_cfg.h", runtime)
-    for prefix in ("0034", "0036"):
-        patch_copy(tiny, next((here.parent / "firmware-patches").glob(prefix + "*")))
-    patch_copy(tiny, here / "probes.diff")
-    patch_copy(tiny, here / "full.diff")
-    patch_copy(tiny, here / "le.diff")
-    patch_copy(tiny, here / "boot-fast.diff")
-    if options.mac and not options.le_reference:
-        patch_copy(tiny, here / "le-full.diff")
-    if options.le_reference:
-        if not options.mac:
-            raise ValueError("LE reference capture requires --mac")
-        patch_copy(tiny, here.parent / "tests/le-observe.diff")
-    patch_copy(runtime, here / "runtime.diff")
-    patch_copy(runtime, here / "hma-blocks.diff")
-    patch_copy(runtime, here / "boot-run.diff")
+    if options.le_reference and not options.mac:
+        raise ValueError("LE reference capture requires --mac")
+    patch_sources(tiny, runtime, options.mac, options.le_reference)
     sources = ["pc.c", "i8257.c", "vga.c", "fast/fast.c", "aot_rt.c"]
     if options.historical:
         for prefix in ("0027", "0028", "0029"):

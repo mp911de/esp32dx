@@ -132,7 +132,7 @@ def main():
     images = {args.image.stem: str(args.image)} if args.image else IMAGES
     fat = runpy.run_path(str(root / "firmware/native/net-fat.py"))["Fat"]
     check_mz = runpy.run_path(str(root / "x86bart/tests/check-corpus.py"))["check_mz"]
-    embedded_mz = runpy.run_path(str(root / "x86bart/tools/mz_members.py"))["members"]
+    embedded_mz = runpy.run_path(str(root / "x86bart/tools/frinc.py"))["members"]
     result = {}
     for name, image in images.items():
         data = (root / image).read_bytes()

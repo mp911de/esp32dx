@@ -118,6 +118,16 @@ static inline bool aot_store_overlaps(u32 addr, u32 bytes, u32 lo, u32 size)
 {
 	return size && (addr < lo ? lo - addr < bytes : addr - lo < size);
 }
+static inline bool aot_rep_overlaps(const AotState *s, u32 base, u32 di, u32 bytes, u32 size)
+{
+	u32 low = (s->df < 0 ? di + size - bytes : di) & 0xffff, end = 0x10000 + size - 1;
+	if (bytes >= 0x10000)
+		return aot_store_overlaps(base, end, s->code_lo, s->code_n);
+	if (low + bytes <= 0x10000)
+		return aot_store_overlaps(base + low, bytes, s->code_lo, s->code_n);
+	return aot_store_overlaps(base + low, end - low, s->code_lo, s->code_n) ||
+		aot_store_overlaps(base, low + bytes - 0x10000, s->code_lo, s->code_n);
+}
 #ifdef AOT_NO_SMCCHECK
 #define AOT_SMC(a, n) ((void)0)
 #else
@@ -203,7 +213,7 @@ u32 aot_lods(AotState *, u32 sb, u32 si, u32 n, u32 sz);
 u32 aot_stos(AotState *, u32 eb, u32 di, u32 n, u32 sz, u32 v);
 u32 aot_scan(AotState *, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 sz, int eq, int cmps, u32 *a, u32 *b);
 #define SET16(r, v) (r = R16 ? (u32)(u16)(v) : (r & ~0xffffu) | ((v) & 0xffff))
-#define AOT_REP_STORE(s, base, di, n, size) aot_code_range(s, (base) + (di), (n) * (size))
+#define AOT_REP_STORE(s, base, di, n, size) (aot_rep_overlaps(s, base, di, (n) * (size), size) && aot_code_range(s, (s)->code_lo, 1))
 #define REP_A4(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_movs(s, seg, lo16(esi), es_base, lo16(edi), n, z); \
 	SET16(esi, esi + s->df * k * (z)); SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
 #define REP_AA(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_stos(s, es_base, lo16(edi), n, z, eax); \

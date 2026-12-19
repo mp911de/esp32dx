@@ -104,7 +104,7 @@ static void op(FILE *o, Blk *b, char *const *v, int n)
         uint64_t mk = (len == 64 ? ~0ull : (1ull << len) - 1) << pos;
         O("%s = (%s & ~(%s)0x%" PRIx64 "ull) | (((%s)%s << %d) & (%s)0x%" PRIx64 "ull);\n", arg(v[2]), arg(v[3]), T, mk, T, arg(v[4]), pos, T, mk);
     }
-    else if (!strcmp(m, "extract")) O("%s = (%s >> %d) & (%s)0x%" PRIx64 "ull;\n", arg(v[2]), arg(v[3]), atoi(v[4]), T, (1ull << atoi(v[5])) - 1);
+    else if (!strcmp(m, "extract")) O("%s = (%s >> %d) & (%s)0x%" PRIx64 "ull;\n", arg(v[2]), arg(v[3]), atoi(v[4]), T, atoi(v[5]) == 64 ? ~0ull : (1ull << atoi(v[5])) - 1);
     else if (!strcmp(m, "sextract")) O("%s = (%s)((%s)((%s)%s << %d) >> %d);\n", arg(v[2]), T, S, T, arg(v[3]), bits - atoi(v[4]) - atoi(v[5]), bits - atoi(v[5]));
     else if (!strcmp(m, "extract2")) O("%s = (u32)((((u64)%s << 32) | %s) >> %d);\n", arg(v[2]), arg(v[4]), arg(v[3]), atoi(v[5]));
     else if (!strcmp(m, "clz")) { const char *d = arg(v[2]), *x = arg(v[3]); O("%s = %s ? (u32)__builtin_clz(%s) : %s;\n", d, x, x, arg(v[4])); }
@@ -158,6 +158,21 @@ static void body(FILE *o, Blk *b)
     free(buf);
 }
 
+static FILE *out_open(const char *outdir, const char *name)
+{
+    char path[4096];
+    snprintf(path, sizeof path, "%s/%s", outdir, name);
+    FILE *f = fopen(path, "w");
+    if (!f) { perror(path); exit(1); }
+    return f;
+}
+
+static void out_close(FILE *f, const char *outdir)
+{
+    int failed = ferror(f);
+    if (fclose(f) || failed) { fprintf(stderr, "%s: write failed\n", outdir); exit(1); }
+}
+
 int qgen_emit(const char *path, const char *outdir)
 {
     char error[512];
@@ -182,10 +197,8 @@ int qgen_emit(const char *path, const char *outdir)
             Blk *t = find(strtoul(o->v[1], NULL, 16));
             if (t && (t->fn != blk[i].fn || t->key <= blk[i].key)) t->entry = 1;
         }
-    char p[4096];
     int entries = 0, insns = 0, interp = 0;
-    snprintf(p, sizeof p, "%s/aot_tab.inc", outdir);
-    FILE *tab = fopen(p, "w");
+    FILE *tab = out_open(outdir, "aot_tab.inc");
     for (int i = 0; i < nf; i++) {
         int lab = 0; uint32_t l0 = ~0u, h0 = 0;
         for (int j = first[i]; j < first[i + 1]; j++) {
@@ -198,9 +211,9 @@ int qgen_emit(const char *path, const char *outdir)
         }
         fprintf(tab, "F(%d, 0x%x, 0x%x)\n", i, l0, h0);
     }
-    fclose(tab);
+    out_close(tab, outdir);
     FILE *out[16];
-    for (int i = 0; i < 16; i++) { snprintf(p, sizeof p, "%s/aot_gen%d.c", outdir, i); out[i] = fopen(p, "w"); fprintf(out[i], "#include \"aot_gen.h\"\n"); }
+    for (int i = 0; i < 16; i++) { char name[16]; snprintf(name, sizeof name, "aot_gen%d.c", i); out[i] = out_open(outdir, name); fprintf(out[i], "#include \"aot_gen.h\"\n"); }
     for (int i = 0; i < nf; i++) {
         FILE *o = out[i % 16];
         fprintf(o, "\nu32 aot_f%d(AotState *s, u32 entry)\n{\n    LOAD();\n    switch (entry) {\n", i);
@@ -215,14 +228,13 @@ int qgen_emit(const char *path, const char *outdir)
         }
         fprintf(o, "STORE();\n}\n");
     }
-    for (int i = 0; i < 16; i++) fclose(out[i]);
-    snprintf(p, sizeof p, "%s/aot_cfg.h", outdir);
-    FILE *f = fopen(p, "w");
+    for (int i = 0; i < 16; i++) out_close(out[i], outdir);
+    FILE *f = out_open(outdir, "aot_cfg.h");
     fprintf(f, "#define AOT_RELOC_EXITS %u\n", ir->reloc_exits);
     fputs("#define AOT_SEGMENTED_EXITS 1\n", f);
     fprintf(f, "#define AOT_LO 0x%x\n#define AOT_HI 0x%x\n#define AOT_FUNCS %d\n#define AOT_ENTRIES %d\n", ir->lo, ir->hi, nf, entries);
     for (int i = 0; i < nf; i++) fprintf(f, "u32 aot_f%d(AotState *, u32);\n", i);
-    fclose(f);
+    out_close(f, outdir);
     printf("functions %d blocks %d instructions %d interpreted blocks %d entries %d\n", nf, nblk, insns, interp, entries);
     free(first);
     free(blk);

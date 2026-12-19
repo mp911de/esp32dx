@@ -15,100 +15,12 @@ import dosblocks
 import dosboot
 import dosdriver
 import doskernel
-import exepack
-import mz_members
-import pklite
-import slr
+import frinc
 import win16
 from rvmodule import publish
 
 BART = Path(__file__).resolve().parents[1]
 BASE = 0x2000
-
-
-def load_image(path, work, data=None, *, short_final_page=False, dos_primary=False):
-    if data is None:
-        data = path.read_bytes()
-    if dos_primary and (len(data) < 64 or data[:2] != b"MZ"):
-        raise ValueError("expected an MZ DOS primary with an NE, LE or W3 header")
-    if data[:2] != b"MZ":
-        if path.suffix.lower() != ".com" or not 0 < len(data) <= 0xFF00:
-            raise ValueError("expected a DOS MZ or a 1..65280 byte flat COM file")
-        return bytearray(data), BASE * 16 + 0x100, (BASE, 0x100), []
-    if len(data) < 28:
-        raise ValueError("truncated MZ header")
-    last, pages, nr, paragraphs = struct.unpack_from("<4H", data, 2)
-    header = paragraphs * 16
-    end = (pages - 1) * 512 + (last or 512)
-    ip, cs, table, overlay = struct.unpack_from("<4H", data, 20)
-    if short_final_page and (pages - 1) * 512 < len(data) < end:
-        print(
-            f"MZ final page short by {end - len(data)} bytes, translating through EOF",
-            file=sys.stderr,
-        )
-        end = len(data)
-    if not pages or last > 511 or not 28 <= header < end <= len(data):
-        raise ValueError("invalid MZ image extent")
-    if nr and (table < 28 or table + 4 * nr > header):
-        raise ValueError("invalid MZ relocation table")
-    if overlay:
-        raise ValueError("secondary MZ overlay has no standalone load address")
-    if dos_primary:
-        extra = struct.unpack_from("<I", data, 60)[0]
-        if (
-            table < 64
-            or not 64 <= header <= extra
-            or data[extra : extra + 2] not in (b"NE", b"LE", b"W3")
-        ):
-            raise ValueError("expected an MZ DOS primary with an NE, LE or W3 header")
-        end = min(end, extra)
-    elif header >= 64:
-        extra = struct.unpack_from("<I", data, 60)[0]
-        if extra and data[extra : extra + 2] in (b"NE", b"PE", b"LE", b"LX", b"W3"):
-            raise ValueError("extended executable headers are unsupported")
-    if end < len(data):
-        print(
-            f"MZ root ends at {end}, {len(data) - end} trailing bytes excluded",
-            file=sys.stderr,
-        )
-    if data[28:32] == b"LZ91":
-        packed = path
-        if end < len(data):
-            packed = work / "root.mz"
-            packed.write_bytes(data[:end])
-        unpacked, reloc = work / "unpacked.bin", work / "unpacked.rel"
-        frinc = os.environ.get("FRINC")
-        if not frinc:
-            raise ValueError("LZEXE input: set FRINC to the frinc program")
-        subprocess.run([frinc, "unlz", packed, unpacked, reloc], check=True)
-        records = [line.split() for line in reloc.read_text().splitlines()]
-        cs, ip = [int(x, 16) for x in records[0][1:]]
-        fixups = [int(s, 16) * 16 + int(o, 16) for s, o in records[2:]]
-        image = bytearray(unpacked.read_bytes())
-    elif data[30:36] == b"PKLITE":
-        image, cs, ip, fixups = pklite.unpack(data[:end], header)
-    else:
-        image = bytearray(data[header:end])
-        fixups = [
-            seg * 16 + off
-            for off, seg in struct.iter_unpack("<HH", data[table : table + 4 * nr])
-        ]
-    if not fixups:
-        expanded = exepack.unpack(image, cs, ip) or slr.unpack(image, cs, ip)
-        if expanded is not None:
-            image, cs, ip, fixups = expanded
-    entry_cs = (BASE + cs) & 0xFFFF
-    entry_offset = (entry_cs - BASE) * 16 + ip
-    if not 0 <= entry_offset < len(image) or BASE * 16 + len(image) > 0xA0000:
-        raise ValueError("entry or image outside supported conventional memory")
-    last_end = 0
-    for pos in sorted(fixups):
-        if not last_end <= pos <= len(image) - 2:
-            raise ValueError("out-of-range or overlapping DOS relocations")
-        last_end = pos + 2
-        old = struct.unpack_from("<H", image, pos)[0]
-        struct.pack_into("<H", image, pos, (old + BASE) & 0xFFFF)
-    return image, BASE * 16, (entry_cs, ip), sorted(fixups)
 
 
 def discovered_keys(source, instructions):
@@ -290,7 +202,7 @@ def translate(args, work):
     if getattr(args, "mz_member", None) is not None:
         container = args.input.read_bytes()
         offset = args.mz_member
-        member = mz_members.candidate(container, offset)
+        member = next((m for m in frinc.members(container) if m["offset"] == offset), None)
         if member is None:
             raise ValueError(f"no file-backed embedded MZ image at offset {offset}")
         args = argparse.Namespace(**vars(args))
@@ -311,8 +223,8 @@ def translate(args, work):
             loaded = data, BASE * 16, (BASE, strategy), []
             additional = [(BASE, interrupt)]
         else:
-            loaded = load_image(
-                args.input, work, data,
+            loaded = frinc.load(
+                args.input, work,
                 short_final_page=args.dos_short_read, dos_primary=args.dos_primary,
             )
             image = loaded[0]
@@ -332,8 +244,8 @@ def translate(args, work):
         if args.dos_driver:
             fixups = []
             if args.dos_primary or data[:2] == b"MZ":
-                data, _, _, fixups = load_image(
-                    args.input, work, data, dos_primary=args.dos_primary
+                data, _, _, fixups = frinc.load(
+                    args.input, work, dos_primary=args.dos_primary
                 )
             sites = dosdriver.emit(work, data, BASE, fixups)
         else:
@@ -345,7 +257,7 @@ def translate(args, work):
         emit(work, image, lo, [], set(), entries, signature)
         sites = len(entries)
     else:
-        image, lo, entry, fixups = load_image(
+        image, lo, entry, fixups = frinc.load(
             args.input, work,
             short_final_page=args.dos_short_read, dos_primary=args.dos_primary,
         )
@@ -393,7 +305,7 @@ def main():
         help="SD module path b*.bin, or a new directory for --dos-banks",
     )
     parser.add_argument(
-        "--qgen", type=Path, help="patched qgen executable for DOS COM/MZ"
+        "--qgen", type=Path, help="qgen executable for DOS COM/MZ"
     )
     parser.add_argument(
         "--bios", type=Path, help="qgen PC BIOS directory for DOS COM/MZ"

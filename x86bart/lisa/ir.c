@@ -111,6 +111,16 @@ static bool operand(char type, const char *s, const bool *defined, const bool *l
     return false;
 }
 
+static bool bit_field(const IrOp *o)
+{
+    bool two = !strcmp(o->v[0], "extract2");
+    if (!two && strcmp(o->v[0], "deposit") && strcmp(o->v[0], "extract") && strcmp(o->v[0], "sextract")) return true;
+    int width = atoi(o->v[1]);
+    if (two) return width == 32 && atoi(o->v[o->n - 1]) <= width;
+    int pos = atoi(o->v[o->n - 2]), len = atoi(o->v[o->n - 1]);
+    return len >= 1 && pos <= width - len;
+}
+
 static bool validate_block(const IrBlock *b, char *error, size_t size)
 {
     static bool labels[65536];
@@ -135,6 +145,7 @@ static bool validate_block(const IrBlock *b, char *error, size_t size)
                 snprintf(error, size, "bad operand of %s: %s", f->name, o->v[j + 1]);
                 return false;
             }
+        if (!bit_field(o)) return fail(error, size, "bad bit field", f->name);
         for (int j = 0; j < want; j++)
             if (f->operands[j] == 'd' && temporary(o->v[j + 1])) defined[atoi(o->v[j + 1] + 1)] = true;
     }
