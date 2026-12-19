@@ -111,7 +111,7 @@ The address-check merge prototype is not carried over. It was unsafe, and the pe
 
 | Place | Content | Lines |
 |---|---|---|
-| `qgen` | 12 shell scripts, `CMakeLists.txt`, 5 files in `src`. No QEMU patches, no `aot.c.inc`. | 805 in `src` |
+| `qgen` | 12 shell scripts, `CMakeLists.txt`, 5 files in `src`. No QEMU patches, no `aot.c.inc`. | 1,084 in `src` |
 | `lisa` | `ir.c`, `tier.c`, `main.c`, 2 headers. A static library and the `lisa` CLI. | 406 |
 | `frinc` | `main.c`, `load.c`, `unlz.c`, 2 headers. A program over `cle`. | 164 |
 | `cle` | 8 C files and 3 headers. A static library and the `clets` program. | 1,137 |
@@ -141,7 +141,7 @@ Each step ends in a state that can be committed. Git is blocked for agents in th
 | 8. Documents | Update PLAN.md line 106, ADR 0009 and README.adoc to the new structure. | Review. |
 | Later | Instruction counting on the Mac, then tier 1 and up. | See pass acceptance. |
 
-The CLE file format is settled. `clets` is built. Next: `qgen` reading the CLE file, see [Command line](#command-line). Then inside step 6, in this order: the NE and LE readers, discovery, relocation, the producers, and the Bartfile.
+The CLE file format is settled. `clets` is built and `qgen` reads its file, see [Command line](#command-line). `qgen` finds further starts itself. Next inside step 6, in this order: the NE and LE readers, discovery, relocation, the producers, and the Bartfile.
 
 Relocation moves in step 6 from a text diff of two C trees to an IR annotation. The 16 of 88 DOS modules that fail today are the test for that part.
 
@@ -183,13 +183,13 @@ The suggestion that came with them: return parsed records as they are in the fil
 
 ## Command line
 
-Proposed by the owner and checked against the code. Only `clets` of it is built. The model is GCC: one driver, one tool per stage, a file between every two stages.
+Proposed by the owner and checked against the code. Only `clets` and `qgen` are built. The model is GCC: one driver, one tool per stage, a file between every two stages.
 
 | Tool | In, out | Like | Today |
 |---|---|---|---|
 | `frinc` | input of any stage in, Bartfile out | `gcc` driver | reads files only: `load`, `driver`, `members`, `unlz` |
-| `clets` | `win.exe` in, `win.exe.cle` out | angr's CLE | built, with `--format com\|exe` to override detection. No tool reads its output yet |
-| `qgen` | `.cle` in, `.ir` out | `cc1` | takes a memory image, a list of start addresses and an output place from its environment [C23] |
+| `clets` | `win.exe` in, `win.exe.cle` out | angr's CLE | built, with `--format com\|exe` to override detection. `qgen` reads its output |
+| `qgen` | `.cle` in, `.ir` out | `cc1` | built: `qgen IN.cle [--starts LIST] [--base SEGMENT] -o OUT.ir` [C27]. The older environment form is still used [C23] |
 | `lisa` | `.ir` in, `.ir` out | `opt` | `lisa IN OUT --tier N` |
 | `qgen-emit` | `.ir` in, folder of C out | `llc` | writes 16 C files, a table file and a config file |
 | `$(CC)`, `ld -r` | folder in, one `.o` out | cross GCC | one linked unit per Bank |
@@ -199,7 +199,10 @@ Proposed by the owner and checked against the code. Only `clets` of it is built.
 - Every tool takes `-o` for its output and `-` for stdin and stdout. Pipes end at the IR, because the C stage is a folder.
 - The driver has no verbs. It starts at the stage the input suffix names. Its options: `-o FILE`, `-d DIR` for a Disk image, `-O N` for the Tier, `--emit=cle,ir,c,obj,bart`, `-x KIND`, `-v`, `-n`, `--save-temps`, `-j N`, and `--backend=c` kept free for a second back end.
 - Switches for single Passes exist only in `lisa`, for development. This waits for the owner's word. A Pass is accepted per Tier, so the driver takes only the Tier.
-- `qgen` builds its fixed QEMU arguments itself. Today they are one line in `qgen/gen.sh`.
+- `qgen` builds its fixed QEMU arguments itself. The environment form still takes them from the caller.
+- `--base` is the load segment, `0x2000` without it. It stays until the IR marks values that depend on the load address.
+- Without `--starts`, `qgen` starts at the entries of the CLE file and feeds the starts it finds back, with one more run for the layout above 1,024 blocks [C28].
+- A `--starts` list has lines of `proc` or `entry`, segment and offset, the segment relative to the load segment. It replaces the entries of the CLE file.
 - `frinc-pack` cuts Banks. The compiled code does not depend on the cut: a jump to another function already returns to the runner with a function number, and the runner calls through a table [C24]. With program-wide function numbers the code is compiled once. Today `tools/dosbanks.py` cuts the C text before compiling, at about 2.1 MB and 1,023 functions for each Bank. Banks cover ascending ranges of Guest addresses, so the cut is a cut of an ordered list.
 - The Device maps code pages itself, 64 KiB each, into a fixed address [C25]. Every Bank is linked for that one address, so two Bartfiles cannot be mapped together today. How Bartfiles are linked and chosen at run time is open.
 
@@ -264,7 +267,9 @@ Run from the repository root. `B` is `firmware/build/bart-suite`.
 | C20 | All `translate` jobs of `B/baseline.py full` and `fast`, run before and after the switch, result folders compared byte for byte | 2,405 jobs, 0 differ. 1,555 succeed and 850 are rejected with the same message. 125,003 instruction sites, 118,824 basic blocks, 184,439 DOS block entries. |
 | C21 | `check-packed-mz.py --image IMG` for `dos.img` and `windows.img`, `FRINC` set | 20 and 21 file images match original x86 at entry, as before |
 | C22 | `B/baseline.sh fast` after the switch | 7 of 23 agree, 16 differ, the same 16 and the same 813 files as before the switch. The kept results predate the REP check in `runtime/aot_gen.h` and are not yet accepted. |
-| C23 | `grep -n 'getenv\|qemu_init' x86bart/qgen/src/glue.c`, `sed -n 7p x86bart/qgen/gen.sh` | `AOT_MEM`, `AOT_LIST`, `AOT_OUT`. The QEMU arguments are fixed in `gen.sh`. |
+| C23 | `grep -rln 'AOT_MEM' x86bart B/baseline.py B/cle-proto` | `glue.c` reads it. Users: `tools/dosblocks.py`, `tools/translate-mov.py`, `modules/wolf_irq.py`, `tests/probe-entry.py`, `qgen/gen.sh`, `qgen/topbench-gen.sh`, `B/baseline.py`, `B/cle-proto/common.py` and `qgen.py`. |
 | C24 | `grep -n 'define CHAIN\|define JUMP_OUT' x86bart/runtime/aot_gen.h`, `grep -n 'aot_fn\[f\]' x86bart/runtime/aot_run.h`, `sed -n 54,61p x86bart/tools/dosbanks.py` | `CHAIN` stores function and label and leaves the function. The runner calls `aot_fn[f]`. `dosbanks.py` turns a jump to another Bank into `JUMP_OUT`. |
 | C25 | `grep -n 'define SLOT\|define PAGE\|mmu_hal_map_region' x86bart/modules/p4/loader.c`, `grep -n '0x4a000000' x86bart/modules/pack.py` | Slot `0x4a000000`, page 65,536, mapped by the loader. `pack.py` links every unit at that address. |
 | C26 | `bash B/cle-proto/prove.sh` | 173 of 173 programs give the same QGen output through `clets` at two load addresses. The damage test accepts no damaged file. |
+| C27 | `bash B/cle-proto/prove.sh`, part `qgen.py` | 173 programs at two load addresses: the IR from the CLE file is identical to the IR from the memory image, with the entries of the file and with a start list, 346 of each. 2,768 damaged or non-CLE inputs are rejected with no output file. |
+| C28 | `x86bart/tests/check-qgen.py --clets CLETS --frinc FRINC --qgen QGEN --bios PC_BIOS --damage CLE_DAMAGE B/inputs/guest software` | 1,619 inputs, 390 programs at two load addresses. The CLE file holds what `frinc load` gives. The IR of one `qgen` run is identical to the IR of the loop over the memory image, 780 of 780, 81 programs above 1,024 blocks among them. |

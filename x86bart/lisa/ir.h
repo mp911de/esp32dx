@@ -25,7 +25,7 @@ typedef struct {
     int nop, room;
 } IrBlock;
 
-typedef struct {
+typedef struct Ir {
     uint32_t lo, hi;
     unsigned reloc_exits;
     IrBlock *block;

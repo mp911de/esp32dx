@@ -173,6 +173,38 @@ static void out_close(FILE *f, const char *outdir)
     if (fclose(f) || failed) { fprintf(stderr, "%s: write failed\n", outdir); exit(1); }
 }
 
+static int position(const Ir *ir, uint32_t key)
+{
+    int a = 0, b = ir->nblock - 1;
+    while (a <= b) {
+        int m = (a + b) / 2;
+        if (ir->block[m].key == key) return m;
+        if (ir->block[m].key < key) a = m + 1;
+        else b = m - 1;
+    }
+    return -1;
+}
+
+int qgen_layout(const Ir *ir, int *fn, uint8_t *entry, int *first)
+{
+    int nf = 0, in_fn = 0; uint32_t pcs = ~0u;
+    for (int i = 0; i < ir->nblock; i++) {
+        const IrBlock *c = &ir->block[i];
+        entry[i] = c->seed != 0;
+        if (c->key >> 16 != pcs || c->proc || in_fn > 400) { first[nf++] = i; in_fn = 0; pcs = c->key >> 16; entry[i] = 1; }
+        fn[i] = nf - 1; in_fn++;
+    }
+    first[nf] = ir->nblock;
+    for (int i = 0; i < ir->nblock; i++)
+        for (int j = 0; j < ir->block[i].nop; j++) {
+            const IrOp *o = &ir->block[i].op[j];
+            if (strcmp(o->v[0], "jump")) continue;
+            int t = position(ir, strtoul(o->v[1], NULL, 16));
+            if (t >= 0 && (fn[t] != fn[i] || ir->block[t].key <= ir->block[i].key)) entry[t] = 1;
+        }
+    return nf;
+}
+
 int qgen_emit(const char *path, const char *outdir)
 {
     char error[512];
@@ -181,22 +213,12 @@ int qgen_emit(const char *path, const char *outdir)
     nblk = ir->nblock;
     blk = calloc(nblk + 1, sizeof *blk);
     for (int i = 0; i < nblk; i++) { blk[i].ir = &ir->block[i]; blk[i].key = ir->block[i].key; }
-    int nf = 0, in_fn = 0; uint32_t pcs = ~0u;
-    int *first = malloc((nblk + 1) * sizeof *first);
-    for (int i = 0; i < nblk; i++) {
-        Blk *c = &blk[i];
-        if (c->key >> 16 != pcs || c->ir->proc || in_fn > 400) { first[nf++] = i; in_fn = 0; pcs = c->key >> 16; c->entry = 1; }
-        c->fn = nf - 1; in_fn++;
-        if (c->ir->seed) c->entry = 1;
-    }
-    first[nf] = nblk;
-    for (int i = 0; i < nblk; i++)
-        for (int j = 0; j < blk[i].ir->nop; j++) {
-            const IrOp *o = &blk[i].ir->op[j];
-            if (strcmp(o->v[0], "jump")) continue;
-            Blk *t = find(strtoul(o->v[1], NULL, 16));
-            if (t && (t->fn != blk[i].fn || t->key <= blk[i].key)) t->entry = 1;
-        }
+    int *first = malloc((nblk + 1) * sizeof *first), *fn = malloc((nblk + 1) * sizeof *fn);
+    uint8_t *entry = malloc(nblk + 1);
+    int nf = qgen_layout(ir, fn, entry, first);
+    for (int i = 0; i < nblk; i++) { blk[i].fn = fn[i]; blk[i].entry = entry[i]; }
+    free(fn);
+    free(entry);
     int entries = 0, insns = 0, interp = 0;
     FILE *tab = out_open(outdir, "aot_tab.inc");
     for (int i = 0; i < nf; i++) {

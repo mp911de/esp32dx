@@ -21,6 +21,7 @@ add_custom_command(OUTPUT qemu.built
 add_custom_command(OUTPUT "${build}/qgen"
     COMMAND "${CMAKE_COMMAND}" -E env "QEMU=${qemu_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/build.sh"
     DEPENDS qemu.built build.sh src/adapter.c src/glue.c src/emit.c src/qgen.h ../lisa/ir.c ../lisa/ir.h
+            ../cle/cle-file.c ../cle/file.c ../cle/cle.h ../cle/file.h
     VERBATIM)
 add_custom_target(emitter ALL DEPENDS "${build}/qgen")
 
