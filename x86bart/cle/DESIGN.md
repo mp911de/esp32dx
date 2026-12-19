@@ -118,6 +118,10 @@ tested. The repro scripts are in `firmware/build/bart-suite/container/reviewers/
 
 ## Proof
 
+`x86bart/tests/check-qgen.py` compares every CLE file with what `frinc load`
+gives for the same program, and the IR that `qgen` writes from it with the IR
+from the memory image.
+
 `x86bart/tests/check-cle.py` compares a new `frinc` with one built before
 the change, on every distinct file it is given, in all four flag combinations,
 and on damaged copies of the packed ones. Device driver entries are also
