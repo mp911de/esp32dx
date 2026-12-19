@@ -226,6 +226,7 @@ static void reply_store(const Reply* reply) {
 		talk_show(&done->chat);
 		InvalidateRect(entry, NULL, TRUE);
 	}
+	MessageBeep(0);
 }
 
 static void gateway_update(GatewayEvent event, const char* text,
