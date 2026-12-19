@@ -449,6 +449,13 @@ foreach(kind e2 commands fast volume)
             -o "${CMAKE_BINARY_DIR}/sound-${kind}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-${kind}.asm"
     DEPENDS sound-${kind}.asm probe.inc VERBATIM)
 endforeach()
+foreach(mode REAL VIRTUAL_8086)
+  add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/sound-detect-${mode}.img"
+    COMMAND "${NASM_EXECUTABLE}" -f bin -D${mode}
+            -o "${CMAKE_BINARY_DIR}/sound-detect-${mode}.img" "${CMAKE_CURRENT_SOURCE_DIR}/sound-detect.asm"
+    DEPENDS sound-detect.asm VERBATIM)
+  list(APPEND signal_media "${CMAKE_BINARY_DIR}/sound-detect-${mode}.img")
+endforeach()
 foreach(bits 8 16)
   add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/stream-${bits}.img"
     COMMAND "${NASM_EXECUTABLE}" -f bin -i "${CMAKE_CURRENT_SOURCE_DIR}/" -DBITS_DMA=${bits}

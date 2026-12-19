@@ -4,6 +4,7 @@
 #include <sys/time.h>
 
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_chip_info.h"
 #include "esp_clk_tree.h"
 #include "esp_heap_caps.h"
@@ -80,6 +81,19 @@ void device_console_status(void* context) {
 	service_console_printf(
 		"Free: SRAM %zu KB, PSRAM %zu KB (largest block %zu KB)", sram / 1024,
 		psram_free() / 1024, psram_largest() / 1024);
+}
+
+static void print_line(const char* line) { service_console_printf("%s", line); }
+
+void device_usb_status(void* context) {
+	(void)context;
+	EXT_RAM_BSS_ATTR static UsbDevice list[USB_DEVICES];
+	usb_devices_print(list, input_usb_devices(list), print_line);
+}
+
+size_t device_usb_table(char* json, size_t capacity) {
+	EXT_RAM_BSS_ATTR static UsbDevice list[USB_DEVICES];
+	return usb_devices_json(list, input_usb_devices(list), json, capacity);
 }
 
 size_t device_status(char* json, size_t capacity) {

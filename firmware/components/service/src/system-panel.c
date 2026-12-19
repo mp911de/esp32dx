@@ -158,7 +158,13 @@ size_t service_system_panel(char* json, size_t capacity) {
 		(unsigned long)errors.retries, (unsigned long)errors.saved_reads,
 		(unsigned long)errors.failures, reset,
 		(unsigned)uxTaskGetNumberOfTasks());
+	const size_t usb =
+		service_config->usb_table != NULL && used < capacity
+			? service_config->usb_table(json + used, capacity - used)
+			: 0;
+	used += usb;
 #if configGENERATE_RUN_TIME_STATS && configUSE_TRACE_FACILITY
+	used = service_json_append(json, capacity, used, "%s", usb != 0 ? "," : "");
 	used = append_tasks(json, capacity, used);
 #endif
 	used = service_json_append(json, capacity, used, "]}");

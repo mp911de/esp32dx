@@ -43,6 +43,11 @@ target_compile_options(card-test PRIVATE -Wall -Wextra -Werror -Wno-unused-param
 target_link_libraries(card-test PRIVATE card-fatfs)
 add_test(NAME storage.card COMMAND card-test)
 
+add_executable(usb-devices-test "${FIRMWARE}/native/usb-devices-test.c" "${FIRMWARE}/components/input/usb-devices.c")
+target_include_directories(usb-devices-test PRIVATE "${FIRMWARE}/components/input/include")
+target_compile_options(usb-devices-test PRIVATE -Wall -Wextra -Werror -pedantic)
+add_test(NAME input.usb-devices COMMAND usb-devices-test)
+
 add_test(NAME firmware.includes
         COMMAND "${CMAKE_COMMAND}" "-DFIRMWARE=${FIRMWARE}" -P "${CMAKE_CURRENT_LIST_DIR}/includes.cmake")
 set_tests_properties(firmware.includes PROPERTIES LABELS firmware)
