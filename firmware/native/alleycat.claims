@@ -17,6 +17,10 @@ jump.ppm is at least 22% 000000 in 146,336 40x32: the cat is in the air beside t
 jump.ppm is at most 15% 000000 in 170,398 60x24: the cat left the ground
 dog.ppm is at least 30% adaaad in 350,398 60x24: the dog came
 
+restart-title.ppm is in mode 04 with 4 colours
+restart-title.ppm reads "Alley Cat" in 152,124 186x46
+restarted.ppm reads "Starten von MS-DOS"
+
 play.wav is 44100 Hz stereo
 play.wav lasts 90 s
 play.wav plays the same on both sides
