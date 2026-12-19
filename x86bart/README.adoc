@@ -124,13 +124,13 @@ Each switch costs time because the runtime copies registers, flags and segment i
 |===
 |Stage |What happens |Tool |State
 
-|Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`tools/unlz.py` |Built
+|Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`frinc/unlz.c` |Built
 |Trace |Run the program on the Mac. Save guest RAM in `mem.bin` and executed addresses in `trace.txt`. |`qgen/run.sh` with a `trace` binary |Built. Build flags unknown.
 |Seeds |Load the image twice. Relocate the second copy by `0xd` paragraphs. Use the trace to identify `proc` and `entry` addresses. |`tools/seeds.py` |Built with Wolf3D constants
 |Front end |QEMU 8.0.5 decodes each x86 block into TCG operations, then runs `tcg_optimize` and its liveness passes. |`qgen/build.sh`, `qgen/gen.sh` |Built
 |Intermediate model |Represent the program in x86bart between TCG and C. |None |Planned
 |Optimizers |Optimize the intermediate model. |None |Planned
-|C generation |Generate C statements for each block and group blocks into functions. Repeat for the second image. |`qgen/src/aot.c.inc` |Built
+|C generation |Write the blocks as the text IR `aot.ir`, then generate C from it and group blocks into functions. Repeat for the second image. |`qgen/src/adapter.c`, `qgen/src/emit.c` |Built
 |Merge |Compare both outputs token by token. Mark constants that differ by the relocation offset. Group functions by execution frequency and write the lookup tables. |`tools/merge.py` |Built with Wolf3D constants
 |Runtime |Copy the runtime alongside the generated C and mark blocks that start with `IRET`. |`tools/glue.py` |Built
 |Mac check |Clang compiles the generated C for the Mac. With `-DAOT_VERIFY`, the runtime compares each translated block against the interpreter. |`qgen/aot.sh`, `qgen/native.sh` |Built
@@ -178,8 +178,8 @@ Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_ST
 |===
 |Tool |Version |Use
 
-|QEMU |8.0.5, `qemu-8.0.5.tar.xz` |Apply `qgen/src/qemu-tcg.patch` and `qgen/src/qemu-frontend.patch` with `patch -p1`. `qgen/build.sh` compiles the emitter from this checkout.
-|Meson in a Python virtual environment |Compatible with QEMU 8.0.5 |`qgen/conf.sh`
+|QEMU |8.0.5, pinned in `firmware/cmake/dependencies.json` |`qgen/CMakeLists.txt` downloads it, builds QEMU unpatched and links the emitter from this checkout against it.
+|Meson and setuptools in a Python virtual environment |Meson 1.5.2 |`qgen/conf.sh`
 |ESP-IDF |6.1, GCC |Board build
 |clang |Xcode |Mac check
 |Python 3, nasm, ndisasm, perl, rsync |any recent |Tools and scripts
@@ -191,7 +191,8 @@ Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_ST
 |===
 |Variable |Path
 
-|`QEMU` |QEMU source tree
+|`BUILD` |Build directory of the emitter
+|`QEMU` |QEMU source tree, `$BUILD/_deps/qemu-src`
 |`VENV` |Python virtual environment
 |`WORK` |Working directory for inputs and generated files
 |`NATIVE` |Native Mac build directory
@@ -203,9 +204,9 @@ Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_ST
 
 [source,bash]
 ----
-qgen/conf.sh && ninja -C "$QEMU/build" qemu-system-i386
-qgen/build.sh
-python3 tools/unlz.py WOLF3D.EXE "$WORK/wolf.bin" "$WORK/wolf.rel"
+cmake -S qgen -B "$BUILD" -G Ninja -DVENV="$VENV" && cmake --build "$BUILD"
+export QEMU="$BUILD/_deps/qemu-src"
+"$BUILD/frinc/frinc" unlz WOLF3D.EXE "$WORK/wolf.bin" "$WORK/wolf.rel"
 qgen/real.sh trace t1
 python3 tools/seeds.py "$WORK/run/t1/mem.bin" "$WORK/run/t1/trace.txt"
 qgen/gen.sh

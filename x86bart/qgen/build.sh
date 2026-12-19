@@ -1,23 +1,29 @@
 #!/bin/bash
 set -eu
-: "${QEMU:?QEMU 8.0.5 tree with qemu-tcg.patch and qemu-frontend.patch applied and built once}"
+: "${QEMU:?built QEMU 8.0.5 tree}"
 S=$(cd "$(dirname "$0")/src" && pwd)
 cd "$QEMU/build"
 out=${QGEN_OUT:-$PWD/qgen}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp "$QEMU/tcg/tcg.c" "$tmp/tcg.c"
-ln -s "$S/aot.c.inc" "$tmp/aot.c.inc"
-printf -v tcg_obj '%q' "$tmp/tcg.o"
-printf -v tcg_source '%q' "$tmp/tcg.c"
-printf -v tcg_include '%q' "$QEMU/tcg"
-printf -v qgen_exe '%q' "$out"
-c=$(ninja -t commands qemu-system-i386 | grep -E -- '-c \.\./tcg/tcg\.c' | head -1)
-c=${c/-MD -MQ libqemu-i386-softmmu.fa.p\/tcg_tcg.c.o -MF libqemu-i386-softmmu.fa.p\/tcg_tcg.c.o.d/}
-c=${c/-o libqemu-i386-softmmu.fa.p\/tcg_tcg.c.o/-o $tcg_obj}
-c=${c/-c ..\/tcg\/tcg.c/-iquote $tcg_include -c $tcg_source}
-eval "$c"
-l=$(ninja -t commands qemu-system-i386 | grep -- '^c++  -o qemu-system-i386-unsigned ' | head -1)
-l=${l/libqemu-i386-softmmu.fa.p\/tcg_tcg.c.o/$tcg_obj}
-l=${l/-o qemu-system-i386-unsigned/-o $qgen_exe}
-eval "$l"
+commands=$(ninja -t commands qemu-system-i386)
+link=$(grep -- '^c++  -o qemu-system-i386-unsigned ' <<<"$commands")
+
+I=$(cd "$S/../../lisa" && pwd)
+
+replace() {
+  local c object mine
+  c=$(grep -- " -c \.\./$1\$" <<<"$commands" | head -1)
+  object=${c##* -o }
+  object=${object%% -c *}
+  mine=$tmp/$(basename "$2").o
+  eval "${c%% -MD *} -iquote $(printf '%q' "$QEMU/$(dirname "$1")") -iquote $(printf '%q' "$I") -o $(printf '%q' "$mine") -c $(printf '%q' "$S/$2")"
+  link=${link/ $object / $(printf '%q' "$mine") }
+}
+
+replace tcg/tcg.c adapter.c
+replace softmmu/main.c glue.c
+cc -O2 -Wall -I "$I" -c "$S/emit.c" -o "$tmp/emit.o"
+cc -O2 -Wall -c "$I/ir.c" -o "$tmp/ir.o"
+link=${link/-o qemu-system-i386-unsigned/-o $(printf '%q' "$out") $(printf '%q' "$tmp/emit.o") $(printf '%q' "$tmp/ir.o")}
+eval "$link"

@@ -13,7 +13,7 @@ These runs start at the executable entry from each development image, with no ca
 Run from the repository root with the prebuilt Wolf QEMU generator, its PC BIOS directory and a new output directory.
 
 ```sh
-python3 -B x86bart/tests/probe-entry.py "$QGEN" "$PC_BIOS" "$OUTPUT"
+FRINC="$BUILD/frinc/frinc" python3 -B x86bart/tests/probe-entry.py "$QGEN" "$PC_BIOS" "$OUTPUT"
 ```
 
 In Monkey Island a presumed return from an indirect call leads to relative 0f5c:4299. The byte at that location belongs to an MZ relocation word at image offset 13859h. Changing the load segment changed the decoded instruction count and produced an extra dispatch entry. A second experiment identified the overlapping block leader from the relocation table and excluded it from discovery. At segments 2000h, 3900h and 2a70h the resulting 6,266 block labels, classifications and instruction counts and 2,432 dispatch entries agreed. One 42-second interpreter run reached the quiz without visiting that leader. Instruction semantics and paths beyond the quiz remain open.

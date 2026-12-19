@@ -77,10 +77,10 @@ def load_image(path, work, data=None, *, short_final_page=False, dos_primary=Fal
             packed = work / "root.mz"
             packed.write_bytes(data[:end])
         unpacked, reloc = work / "unpacked.bin", work / "unpacked.rel"
-        subprocess.run(
-            [sys.executable, "-B", BART / "tools/unlz.py", packed, unpacked, reloc],
-            check=True,
-        )
+        frinc = os.environ.get("FRINC")
+        if not frinc:
+            raise ValueError("LZEXE input: set FRINC to the frinc program")
+        subprocess.run([frinc, "unlz", packed, unpacked, reloc], check=True)
         records = [line.split() for line in reloc.read_text().splitlines()]
         cs, ip = [int(x, 16) for x in records[0][1:]]
         fixups = [int(s, 16) * 16 + int(o, 16) for s, o in records[2:]]
