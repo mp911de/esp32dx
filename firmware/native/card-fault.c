@@ -71,13 +71,12 @@ static void faulty_clearerr(FILE* file) {
 	clearerr(file);
 }
 
-#define INTERPOSE(type, replacement, original)                  \
-	static const struct {                                       \
-		type replacing;                                         \
-		type replaced;                                          \
-	} interpose_##original                                      \
-		__attribute__((used, section("__DATA,__interpose"))) = { \
-			replacement, original}
+#define INTERPOSE(type, replacement, original) \
+	static const struct {                      \
+		type replacing;                        \
+		type replaced;                         \
+	} interpose_##original __attribute__((     \
+		used, section("__DATA,__interpose"))) = {replacement, original}
 
 typedef size_t Read(void*, size_t, size_t, FILE*);
 typedef size_t Write(const void*, size_t, size_t, FILE*);

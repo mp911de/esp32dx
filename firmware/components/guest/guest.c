@@ -249,7 +249,7 @@ static void run(void* config) {
 			sound();
 		}
 		light();
-		if (now != before && disk_failed) {
+		if (now != before && stop != NULL && stop->disk) {
 			if (failed) {
 				failed(guest.settings.framebuffer, stop->reason);
 			}
