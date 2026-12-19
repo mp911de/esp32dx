@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include "container.h"
+#include "cle.h"
 #include "file.h"
 #include "load.h"
 
@@ -25,20 +25,20 @@ static int named_com(const char *path)
 
 int load(const char *input, const char *image_path, const char *layout_path, int nflag, char **flag)
 {
-    unsigned flags = named_com(input) ? BC_COM : 0;
+    unsigned flags = named_com(input) ? CLE_COM : 0;
     for (int i = 0; i < nflag; i++) {
-        if (!strcmp(flag[i], "--short-final-page")) flags |= BC_SHORT_FINAL_PAGE;
-        else if (!strcmp(flag[i], "--dos-primary")) flags |= BC_DOS_PRIMARY;
+        if (!strcmp(flag[i], "--short-final-page")) flags |= CLE_SHORT_FINAL_PAGE;
+        else if (!strcmp(flag[i], "--dos-primary")) flags |= CLE_DOS_PRIMARY;
         else return fail(flag[i], "unknown option");
     }
     size_t size;
     uint8_t *data = read_file(input, &size);
     if (!data) return fail(input, strerror(errno));
-    struct bc_program program;
-    struct bc_start start;
-    char error[BC_ERROR];
+    struct cle_program program;
+    struct cle_start start;
+    char error[CLE_ERROR];
     int status = 1;
-    int rejected = bc_read(data, size, flags, &program, error) || bc_place(&program, BASE, &start, error);
+    int rejected = cle_read(data, size, flags, &program, error) || cle_place(&program, BASE, &start, error);
     if (program.short_by)
         fprintf(stderr, "MZ final page short by %zu bytes, translating through EOF\n", program.short_by);
     if (program.trailing)
@@ -55,7 +55,7 @@ int load(const char *input, const char *image_path, const char *layout_path, int
         }
         if (status) fail(input, "cannot write the output");
     }
-    bc_free(&program);
+    cle_free(&program);
     free(data);
     return status;
 }
@@ -66,8 +66,8 @@ int driver(const char *input)
     uint8_t *data = read_file(input, &size);
     if (!data) return fail(input, strerror(errno));
     uint16_t roots[2];
-    char error[BC_ERROR];
-    int status = bc_driver(data, size, roots, error) ? fail(input, error) : 0;
+    char error[CLE_ERROR];
+    int status = cle_driver(data, size, roots, error) ? fail(input, error) : 0;
     if (!status) printf("%x %x\n", roots[0], roots[1]);
     free(data);
     return status;
@@ -78,8 +78,8 @@ int members(const char *input)
     size_t size;
     uint8_t *data = read_file(input, &size);
     if (!data) return fail(input, strerror(errno));
-    struct bc_member member;
-    for (size_t from = 0; bc_next_member(data, size, from, &member); from = member.offset + 1)
+    struct cle_member member;
+    for (size_t from = 0; cle_next_member(data, size, from, &member); from = member.offset + 1)
         printf("%zu %zu %u %u %u\n", member.offset, member.size, member.cs, member.ip, member.nfixup);
     free(data);
     return 0;

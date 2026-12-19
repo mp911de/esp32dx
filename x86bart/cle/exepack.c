@@ -1,12 +1,12 @@
 #include "internal.h"
 
-static int fail(struct bc_image *out, char error[BC_ERROR], const char *what)
+static int fail(struct cle_image *out, char error[CLE_ERROR], const char *what)
 {
-    bc_image_free(out);
-    return bc_fail(error, what);
+    cle_image_free(out);
+    return cle_fail(error, what);
 }
 
-int bc_exepack(const struct bc_image *in, struct bc_image *out, char error[BC_ERROR])
+int cle_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR])
 {
     size_t stub = in->cs * 16u;
     if (stub > in->size || in->size - stub < 20) return 0;
@@ -15,20 +15,20 @@ int bc_exepack(const struct bc_image *in, struct bc_image *out, char error[BC_ER
     if (in->ip == 16 && !memcmp(header + 14, "RB\x8b\xe8\x8c\xc0", 6)) table_load = 0xa1;
     else if (in->ip == 18 && !memcmp(header + 14, "\x01\x00RB\x8c\xc0", 6)) table_load = 0x9e;
     else return 0;
-    unsigned entry_ip = bc_u16(header), entry_cs = bc_u16(header + 2);
-    size_t stub_size = bc_u16(header + 6), size = bc_u16(header + 12) * 16u;
+    unsigned entry_ip = cle_u16(header), entry_cs = cle_u16(header + 2);
+    size_t stub_size = cle_u16(header + 6), size = cle_u16(header + 12) * 16u;
     if (length != stub_size || length < table_load + 5 || header[table_load] != 0xbe
         || memcmp(header + table_load + 3, "\x0e\x1f", 2))
-        return bc_fail(error, "unsupported EXEPACK decompressor");
-    if (!stub || stub > size) return bc_fail(error, "invalid EXEPACK segment bounds");
+        return cle_fail(error, "unsupported EXEPACK decompressor");
+    if (!stub || stub > size) return cle_fail(error, "invalid EXEPACK segment bounds");
     const uint8_t *image = in->data;
-    out->data = bc_alloc(size);
+    out->data = cle_alloc(size);
     out->size = size;
     size_t source = stub, dest = size;
     while (source && image[source - 1] == 0xff && stub - source < 16) source--;
     for (;;) {
         if (source < 3) return fail(out, error, "missing final EXEPACK run");
-        size_t count = bc_u16(image + source - 3);
+        size_t count = cle_u16(image + source - 3);
         unsigned op = image[source - 1];
         source -= 3;
         if (count > dest || op < 0xb0 || op > 0xb3) return fail(out, error, "invalid EXEPACK run");
@@ -43,15 +43,15 @@ int bc_exepack(const struct bc_image *in, struct bc_image *out, char error[BC_ER
     }
     if (source != dest) return fail(out, error, "unsupported EXEPACK prefix");
     memcpy(out->data, image, source);
-    size_t at = bc_u16(header + table_load + 1);
+    size_t at = cle_u16(header + table_load + 1);
     if (at < table_load + 5) return fail(out, error, "invalid EXEPACK relocation table");
     for (uint32_t group = 0; group < 16; group++) {
         if (at + 2 > stub_size) return fail(out, error, "truncated EXEPACK relocation count");
-        size_t count = bc_u16(header + at);
+        size_t count = cle_u16(header + at);
         at += 2;
         size_t end = at + count * 2;
         if (end > stub_size) return fail(out, error, "truncated EXEPACK relocations");
-        for (; at < end; at += 2) bc_push(out, group * 65536u + bc_u16(header + at));
+        for (; at < end; at += 2) cle_push(out, group * 65536u + cle_u16(header + at));
     }
     if (at != stub_size) return fail(out, error, "unexpected EXEPACK relocation trailer");
     out->cs = (uint16_t)entry_cs;
