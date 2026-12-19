@@ -85,7 +85,7 @@ _Avoid_: File manager, file browser
 ### Translation
 
 **BART**:
-BART tiered adaptive recompiler. The tool suite that turns a whole Guest program into native code for the Device. It translates the entire program and never picks parts by profiling. Its parts are QGen, LISA and FRINC.
+BART tiered adaptive recompiler. The tool suite that turns a whole Guest program into native code for the Device. It translates the entire program and never picks parts by profiling. Its parts are CLE, QGen, LISA and FRINC.
 _Avoid_: Translator, JIT, profiler, x86bart (that is the folder of the x86 part)
 
 **Translation**:
@@ -96,6 +96,10 @@ _Avoid_: AOT, native program, compiled Guest
 The stored description of Guest code that the parts of BART hand to each other. It is the contract between them.
 _Avoid_: TCG ops, intermediate model, generated C
 
+**CLE**:
+CLE Loads Everything. The part of BART that makes a Guest program ready for Translation and writes its CLE file. Its steps spell SPUCLR: scan, parse, unpack and check, load, reject. The name follows CLE, the loader of the angr project.
+_Avoid_: Container, reader, unpacker, loader
+
 **QGen**:
 The part of BART that reads x86 code and produces the Translation IR, and that produces C from the Translation IR.
 _Avoid_: Generator, qgen binary, front end
@@ -105,7 +109,7 @@ The long instruction sequence analyzer. The part of BART that analyses the Trans
 _Avoid_: Optimizer, middle end
 
 **FRINC**:
-The fast RISC instruction compiler. The part of BART that takes a Guest program and delivers its Bartfile, using QGen and LISA on the way.
+The fast RISC instruction compiler. The part of BART that takes a Guest program and delivers its Bartfile, using CLE, QGen and LISA on the way.
 _Avoid_: Producer, driver, build script
 
 **Pass**:
@@ -127,6 +131,10 @@ _Avoid_: Module, payload, plugin, binary
 **Bank**:
 One part of a Bartfile that the Device makes ready to run at one time. A Bartfile holds one or more Banks.
 _Avoid_: Chunk, unit, module, segment
+
+**CLE file**:
+The file that holds one Guest program made ready for Translation: its bytes unpacked and placed as the Guest would load them, where it can be entered, and which bytes depend on the load address. It carries the name of that program with `.cle` added. CLE writes it and QGen reads it.
+_Avoid_: Load file, load map, image, dump
 
 ### Project
 

@@ -1,12 +1,10 @@
 import runpy
 import struct
-import sys
 import tempfile
 from pathlib import Path
 
 tools = Path(__file__).resolve().parents[1] / "tools"
-sys.path.insert(0, str(tools))
-load_image = runpy.run_path(str(tools / "translate-mov.py"))["load_image"]
+load = runpy.run_path(str(tools / "frinc.py"))["load"]
 
 
 def packed(extra):
@@ -60,7 +58,7 @@ def main():
         for extra in (False, True):
             path = work / "sample.exe"
             path.write_bytes(packed(extra))
-            image, lo, entry, fixups = load_image(path, work)
+            image, lo, entry, fixups = load(path, work)
             assert image == b"ab\x83abc"
             assert (lo, entry, fixups) == (0x20000, (0x2000, 3), [1])
     print(

@@ -11,6 +11,15 @@ The decision and the rejected options are in link:../docs/adr/0009-x86-translati
 
 The experimental link:tools/translate-mov.py[file-only producer] accepts flat DOS COM and MZ executables, including tested LZ91 and Microsoft EXEPACK variants. The default emits immediate-to-register MOV instructions. Use `--full-blocks` for reachable DOS basic blocks or `--dos-driver` for a raw or MZ device driver's strategy and interrupt entries. The original guest files stay on the DOS disk. Instructions outside the installed translation run in tiny386. Wolf3D and TopBench use the legacy generation path.
 
+The producer reads DOS programs with the `frinc` program named in `FRINC`. Build it once and export its path.
+
+[source,sh]
+----
+cmake -S x86bart/frinc -B "$FRINC_BUILD"
+cmake --build "$FRINC_BUILD"
+export FRINC="$FRINC_BUILD/frinc"
+----
+
 [source,sh]
 ----
 python3 x86bart/tools/translate-mov.py GAME.EXE bgame.bin \
@@ -21,7 +30,7 @@ edx storage upload bgame.bin /bgame.bin
 
 For an executable embedded in another DOS file, run `x86bart/tests/workload-inventory.py --image DISK.img` and look for `embedded_mz_candidates`. Pass the original containing file to the producer with `--mz-member OFFSET`, using the reported byte offset. Each candidate gets its own SD module.
 
-Use the patched x86bart QEMU generator, ESP RISC-V GCC tools on PATH and a signing directory provisioned for the experimental loader. The flags file is the P4 build's `toolchain/cflags`. The output is a signed module for the SD root. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution. See the link:modules/p4/REGENERATED.md[device measurements and verified workloads].
+Use the x86bart QEMU generator `qgen`, ESP RISC-V GCC tools on PATH and a signing directory provisioned for the experimental loader. The flags file is the P4 build's `toolchain/cflags`. The output is a signed module for the SD root. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution. See the link:modules/p4/REGENERATED.md[device measurements and verified workloads].
 
 The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622` and a Win16 NE code segment with `--ne-segment N`. Both modes generate signed RV32 modules from guest files. The link:modules/p4/DOS-WIN16.md[DOS high memory and Windows protected-mode tests] cover resident file services and a Windows Calculator interaction on the P4.
 
@@ -124,7 +133,7 @@ Each switch costs time because the runtime copies registers, flags and segment i
 |===
 |Stage |What happens |Tool |State
 
-|Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`frinc/unlz.c` |Built
+|Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`container/lzexe.c`, `frinc/unlz.c` |Built
 |Trace |Run the program on the Mac. Save guest RAM in `mem.bin` and executed addresses in `trace.txt`. |`qgen/run.sh` with a `trace` binary |Built. Build flags unknown.
 |Seeds |Load the image twice. Relocate the second copy by `0xd` paragraphs. Use the trace to identify `proc` and `entry` addresses. |`tools/seeds.py` |Built with Wolf3D constants
 |Front end |QEMU 8.0.5 decodes each x86 block into TCG operations, then runs `tcg_optimize` and its liveness passes. |`qgen/build.sh`, `qgen/gen.sh` |Built

@@ -7,7 +7,7 @@ OUT=${OUT:-$WORK/out}
 export IDF_COMPONENT_MANAGER=0
 mkdir -p "$WORK/native-src" "$WORK/img"; rsync -a --delete --checksum "$OUT/" "$R/" "$WORK/native-src/"
 cd "$FW" || exit 2
-cmake -S . -B "build/$n" -G Ninja -DIDF_TARGET=esp32p4 -DIDF_TOOLCHAIN=gcc -DESP386_BOARD_CONFIG=sdkconfig.board.p4pc -DESP386_MODE_CONFIG=sdkconfig.radio -DESP386_RADIO=ON -DPYTHON="$IDF_PYTHON_ENV_PATH/bin/python" -DSDKCONFIG="$PWD/build/$n/sdkconfig" -DESP386_TRANSLATED="$WORK/native-src" "$@" || { echo "STEP FAILED configure $n"; exit 3; }
-cmake --build "build/$n" || { echo "STEP FAILED build $n"; exit 4; }
-{ cp "build/$n/esp386dx.bin" "$WORK/img/$n.bin" && cp "build/$n/esp386dx.elf" "$WORK/img/$n.elf"; } || { echo "STEP FAILED image $n"; exit 5; }
+cmake -S . -B "build/$n/p4pc+radio" -G Ninja -DIDF_TARGET=esp32p4 -DIDF_TOOLCHAIN=gcc -DPYTHON="$IDF_PYTHON_ENV_PATH/bin/python" -DESP386_TRANSLATED="$WORK/native-src" "$@" || { echo "STEP FAILED configure $n"; exit 3; }
+cmake --build "build/$n/p4pc+radio" || { echo "STEP FAILED build $n"; exit 4; }
+{ cp "build/$n/p4pc+radio/esp386dx.bin" "$WORK/img/$n.bin" && cp "build/$n/p4pc+radio/esp386dx.elf" "$WORK/img/$n.elf"; } || { echo "STEP FAILED image $n"; exit 5; }
 ls -la "$WORK/img/$n.bin"; echo "STEP done $n"

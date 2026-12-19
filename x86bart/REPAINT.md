@@ -95,7 +95,7 @@ Order: 1, 2, 3, 4. Unit 2 needs 1. Unit 3 needs 1 and must land with it, or the 
 - [ ] Mark looks at the live result before it lands. The first picture after a change comes no later than today.
 
 ### 3. x86bart: keep the quick paths honest
-- [ ] Files: `x86bart/firmware-patches/0027` to `0038`, `prepare.cmake`, documents that name the numbers.
+- [ ] Files: `x86bart/firmware-patches/0027` to `0037` and `0048`, `prepare.cmake`, documents that name the numbers.
 - [ ] Change: renumber the overlays from 0040. Today 0027 and 0028 sort before 0031 and shift its lines, and the build allows no offset. Rebase 0027, 0028, 0030 and 0034. Put the flag into `vga_quick_update` and `vga_text_window`.
 - [ ] Unit: the random test of unit 1 on the prepared tree, 0 missed. Without the rule it fails.
 - [ ] Live: Windows start and Wolf3D turning on the Mac. Same final picture as unit 2.

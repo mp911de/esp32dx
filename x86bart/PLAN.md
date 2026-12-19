@@ -76,6 +76,8 @@ The target is an object linked into a host. Guest relocation changes x86 segment
 
 ## Translation pipeline
 
+BART now has four parts: CLE, QGen, LISA and FRINC ([ADR 0010](../docs/adr/0010-bart-is-three-parts-with-a-stored-ir.md)). CLE reads the Guest program file and writes the CLE file. QGen reads that file. The Translation IR is a stored text file, which replaces "private and in memory" below. The tools and their command lines are in [SUITE.md](SUITE.md#command-line). The rest of this section describes the pipeline before that split.
+
 ```text
 COM / MZ / imported snapshot
           |
@@ -175,7 +177,7 @@ During host replay, group fallback episodes by initial guest CS:IP and reason. C
 | Mixed execution | A changed instruction, an unpacking stub, and an overlay pair | Match guest output and memory. Record the first guarded exit, interpreted work and any native reentry. Report unsupported formats separately. |
 | Blind release | At least one real COM utility and one independently sourced multi-segment MZ from outside the development programs and their variants | Run G on both. Reserve another unseen executable for a future release after a failure is diagnosed. |
 
-- [x] Unit check. The [host check](tests/check-corpus.py) verified the development inputs and ran positive and negative controls for all nine scenarios. Its MZ extent checks rejected invalid headers and a relocation table extending beyond the header. The pinned SORT.EXE also declares 13 bytes beyond EOF.
+- [x] Unit check. The [host check](tests/check-corpus.py) verified the development inputs and ran the Alley Cat jump-frame control. Its MZ extent checks rejected invalid headers and a relocation table extending beyond the header. The pinned SORT.EXE also declares 13 bytes beyond EOF.
 - [x] Live check. [Host replays](tests/reference-runs.md) passed for all nine development executables. Wolf3D turns, stops and exits the replay with status 0 under plain DOS and EMM386. Both traces include the ignored SB16 mixer write. The blind pair stays sealed until G.
 - [ ] Performance check. Five host interpreter runs of TopBench scored 223 on all 35 samples. Median host time was 1.600 s for the 70 s guest script. Guest instruction counts, remaining workload timings and paired translated comparisons are open. Use identical configurations for each pair.
 

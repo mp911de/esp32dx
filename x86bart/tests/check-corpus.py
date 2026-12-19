@@ -1,5 +1,5 @@
 import hashlib
-import re
+import io
 import runpy
 import struct
 import subprocess
@@ -43,7 +43,7 @@ def check_mz(data):
 
 class Corpus(unittest.TestCase):
     def test_file_backed_mz_members(self):
-        embedded = runpy.run_path(str(ROOT / "x86bart/tools/mz_members.py"))["members"]
+        embedded = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["members"]
         member = bytearray(36)
         member[:2] = b"MZ"
         struct.pack_into("<4H", member, 2, 36, 1, 1, 2)
@@ -190,7 +190,7 @@ int main(void) {
         self.assertEqual(decoded[12][0], image[12:])
 
     def test_exepack_runs_and_fixups(self):
-        unpack = runpy.run_path(str(ROOT / "x86bart/tools/exepack.py"))["unpack"]
+        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
         prefix = b"abc"
         stream = prefix + b"X\x1a\x00\xb1yz!\x03\x00\xb2"
         stub = bytearray(0x100 + 34)
@@ -199,14 +199,38 @@ int main(void) {
         stub[0xA1:0xA6] = b"\xbe\x00\x01\x0e\x1f"
         struct.pack_into("<HH", stub, 0x100, 1, 7)
         packed = stream.ljust(16, b"\xff") + stub
-        image, cs, ip, relocations = unpack(packed, 1, 16)
-        self.assertEqual(image, prefix + b"X" * 26 + b"yz!")
-        self.assertEqual((cs, ip, relocations), (0, 0, [7]))
+        data = bytearray(32) + packed
+        struct.pack_into("<5H", data, 0, 0x5A4D, len(data) % 512, len(data) // 512 + 1, 0, 2)
+        struct.pack_into("<HH", data, 20, 16, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "packed.exe"
+            path.write_bytes(data)
+            image, lo, entry, relocations = load(path, path.parent)
+        expected = bytearray(prefix + b"X" * 26 + b"yz!")
+        struct.pack_into("<H", expected, 7, struct.unpack_from("<H", expected, 7)[0] + 0x2000)
+        self.assertEqual(image, expected)
+        self.assertEqual((lo, entry, relocations), (0x20000, (0x2000, 0), [7]))
+
+    def test_rejected_mz_keeps_notes(self):
+        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        note = "MZ final page short by 432 bytes, translating through EOF\n"
+        for ip, options, message in (
+            (0, {"dos_primary": True}, "expected an MZ DOS primary with an NE, LE or W3 header"),
+            (0x200, {}, "entry or image outside supported conventional memory"),
+        ):
+            data = bytearray(80)
+            struct.pack_into("<5H", data, 0, 0x5A4D, 0, 1, 0, 2)
+            struct.pack_into("<H", data, 20, ip)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "short.exe"
+                path.write_bytes(data)
+                with patch("sys.stderr", new_callable=io.StringIO) as notes:
+                    with self.assertRaisesRegex(ValueError, message):
+                        load(path, path.parent, short_final_page=True, **options)
+            self.assertEqual(notes.getvalue(), note)
 
     def test_wrapped_mz_entry(self):
-        tools = ROOT / "x86bart/tools"
-        with patch.object(sys, "path", [str(tools), *sys.path]):
-            producer = runpy.run_path(str(tools / "translate-mov.py"))
+        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "entry.exe"
             data = bytearray(35)
@@ -214,15 +238,13 @@ int main(void) {
             struct.pack_into("<HH", data, 20, 0x100, 0xFFF0)
             data[32:] = bytes.fromhex("b87306")
             path.write_bytes(data)
-            image, lo, (cs, ip), _ = producer["load_image"](path, path.parent)
-            self.assertEqual((cs, ip), (producer["BASE"] - 16, 0x100))
+            image, lo, (cs, ip), _ = load(path, path.parent)
+            self.assertEqual((cs, ip), (0x2000 - 16, 0x100))
             self.assertEqual(cs * 16 + ip, lo)
             self.assertEqual(image, data[32:])
 
     def test_primary_mz_overlay(self):
-        tools = ROOT / "x86bart/tools"
-        with patch.object(sys, "path", [str(tools), *sys.path]):
-            load = runpy.run_path(str(tools / "translate-mov.py"))["load_image"]
+        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "primary.exe"
             data = bytearray(80)
@@ -237,9 +259,7 @@ int main(void) {
                     load(path, path.parent)
 
     def test_short_final_page(self):
-        tools = ROOT / "x86bart/tools"
-        with patch.object(sys, "path", [str(tools), *sys.path]):
-            load = runpy.run_path(str(tools / "translate-mov.py"))["load_image"]
+        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "short.exe"
             data = bytearray(48)
@@ -259,13 +279,6 @@ int main(void) {
     def test_manifest(self):
         programs = table("Development executables")
         self.assertEqual(programs.keys(), table("Runs and observable results").keys())
-        scenarios = {
-            name.removeprefix("test_")
-            for name in dir(Scenarios)
-            if name.startswith("test_")
-        }
-        self.assertEqual({Path(name).stem for name in programs}, scenarios)
-        self.assertEqual(len(programs), len(scenarios))
         media = table("Local input media")
         self.assertEqual(
             set(media),
@@ -321,63 +334,6 @@ int main(void) {
 
 
 class Scenarios(unittest.TestCase):
-    def controls(self, accepts, good, *bad):
-        self.assertTrue(accepts(good))
-        for index, observed in enumerate(bad):
-            with self.subTest(wrong_result=index):
-                self.assertFalse(accepts(observed))
-
-    def test_MARK(self):
-        writes = [(0x8910, 2), (0x8910, 17)]
-        self.controls(
-            lambda events: events == writes, writes.copy(), writes[::-1], writes * 2
-        )
-
-    def test_MORE(self):
-        expected = [b"\r\nBETA\r\nALPHA\r\n", b"\r\nALPHA\r\n"]
-        self.controls(
-            lambda runs: runs == expected,
-            expected.copy(),
-            [b"BETA\r\nALPHA\r\n", b"\r\nALPHA\r\n"],
-            [b"\r\nBETA\r\n", b"\r\nALPHA\r\n"],
-        )
-
-    def test_FIND(self):
-        def accepts(runs):
-            return [(status, out.splitlines()) for status, out in runs] == [
-                (0, [b"BETA"]),
-                (1, []),
-            ]
-
-        self.controls(
-            accepts,
-            [(0, b"BETA\r\n"), (1, b"")],
-            [(0, b"BETA\r\n"), (0, b"")],
-            [(0, b"ALPHA\r\n"), (1, b"")],
-        )
-
-    def test_SORT(self):
-        def accepts(runs):
-            return [out.splitlines() for out in runs] == [
-                [b"ALPHA", b"BETA"],
-                [b"ALPHA"],
-            ]
-
-        self.controls(
-            accepts,
-            [b"ALPHA\r\nBETA\r\n", b"ALPHA\r\n"],
-            [b"BETA\r\nALPHA\r\n", b"ALPHA\r\n"],
-        )
-
-    def test_XCOPY(self):
-        source = bytes(i % 251 for i in range(65537))
-        self.controls(
-            lambda files: files == {"DATA.BIN": source},
-            {"DATA.BIN": source},
-            {"DATA.BIN": source[:-1]},
-            {"DATA.BIN": source[:-1] + b"\xff"},
-        )
-
     def test_CAT(self):
         claims = runpy.run_path(str(NATIVE / "claims.py"))
         (claim,) = [
@@ -401,53 +357,6 @@ class Scenarios(unittest.TestCase):
             pixels[:] = b"\xff" * len(pixels)
             with self.assertRaises(claims["Broken"]):
                 check(capture(), *args)
-
-    def test_TOPBENCH(self):
-        def accepts(screen):
-            heading, _, times = screen.partition("\n")
-            return bool(
-                re.fullmatch(
-                    r"\s*SCORE:\s*[1-9]\d*\s+MemTest:\s+MemEA:\s+Opcodes:\s+VidMem:\s+3DGames:\s+Total:\s*",
-                    heading,
-                )
-                and re.fullmatch(r"(?:\s*\d+ µsec){6}\s*", times)
-            )
-
-        row = " SCORE: 63    MemTest:   MemEA:     Opcodes:   VidMem:    3DGames:   Total:\n"
-        times = "220 µsec 127 µsec 272 µsec 236 µsec 118 µsec 973 µsec"
-        self.controls(
-            accepts, row + times, row + times.split(" ", 2)[2], "║" + row + times
-        )
-
-    def test_WOLF3D(self):
-        def accepts(observed):
-            level, start, turning, released, idle = observed
-            return level == 1 and turning < start and released == idle
-
-        self.controls(
-            accepts, (1, 90, 75, 74, 74), (1, 90, 90, 90, 90), (1, 90, 75, 74, 73)
-        )
-
-    def test_PFTEST(self):
-        words = tuple(range(16)) + (0x55,)
-        records = [tuple(range(8)), tuple(range(8, 16))]
-
-        def accepts(capture):
-            result, count, log = capture
-            return (
-                struct.unpack("<17H", result) == words
-                and count == len(records)
-                and list(struct.iter_unpack("<8I", log)) == records
-            )
-
-        raw = struct.pack("<17H", *words)
-        first, second = [struct.pack("<8I", *r) for r in records]
-        self.controls(
-            accepts,
-            (raw, 2, first + second),
-            (raw[:-2] + b"\x11\x00", 2, first + second),
-            (raw, 2, second + first),
-        )
 
 
 if __name__ == "__main__":

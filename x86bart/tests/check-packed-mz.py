@@ -2,14 +2,11 @@ import argparse
 import runpy
 import struct
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "tools"))
-import exepack
-import slr
+load = runpy.run_path(str(HERE.parent / "tools/frinc.py"))["load"]
 
 
 def check(path, data, folder):
@@ -19,15 +16,21 @@ def check(path, data, folder):
     end = (pages - 1) * 512 + (last or 512)
     if nr or not 28 <= paragraphs * 16 < end <= len(data):
         return False
-    ip, cs = struct.unpack_from("<HH", data, 20)
-    packed = data[paragraphs * 16 : end]
-    result = exepack.unpack(packed, cs, ip) or slr.unpack(packed, cs, ip)
-    if result is None:
+    if data[28:32] == b"LZ91" or data[30:36] == b"PKLITE":
         return False
-    image, cs, ip, fixups = result
     original = folder / "original.mz"
     snapshot = folder / "guest.bin"
     original.write_bytes(data)
+    try:
+        image, lo, (cs, ip), fixups = load(original, folder)
+    except ValueError:
+        return False
+    if data[paragraphs * 16 : end].startswith(image):
+        return False
+    cs = (cs - lo // 16) & 65535
+    for pos in fixups:
+        value = struct.unpack_from("<H", image, pos)[0]
+        struct.pack_into("<H", image, pos, (value - lo // 16) & 65535)
     for base in (0x1100, 0x2301, 0x293D, 0x4010):
         expected = bytearray(image)
         for pos in fixups:

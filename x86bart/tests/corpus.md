@@ -6,7 +6,7 @@ These are input identities and proposed checks. P's live run records the actual 
 
 Paths after an image name are FAT paths. A leading slash denotes its root. SHA-256 identifies the original executable bytes.
 
-Run `python3 -B x86bart/tests/check-corpus.py` from the repository root to verify the development pins and exercise each scenario with a plausible observation and a deliberately wrong one. These host controls use synthetic observations. For example, the Wolf3D control follows the horizontal position of a wall feature during and after a right turn. The Alley Cat control exercises the existing jump-frame colour check.
+Run `python3 -B x86bart/tests/check-corpus.py` from the repository root to verify the development pins. The Alley Cat control exercises the existing jump-frame colour check.
 
 | Executable | Source | SHA-256 |
 |---|---|---|

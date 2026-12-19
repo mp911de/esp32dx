@@ -21,13 +21,7 @@ A fun experiment to burn tokens based on https://github.com/hchunhui/tiny386[tin
 
 Compares to somewhere around 386 at 16 to 40 MHz.
 
-Work on performance:
-
-* Execute firmware from PSRAM instead from Flash: Windows startup 29 to 20 s
-* Skip redundant VGA operations and run on EMM386: Wolf3D 3.26 to 10.54 FPS
-* Optimize interpreter and audio: Wolf3D 10.54 to 14.42 FPS
-* link:x86bart/README.adoc[Static binary translation]: TopBench score 63 to 769
-* Translate Wolf3D. Work in progress 13 to 22 FPS
+See link:PERFORMANCE.adoc[]
 
 === Serviceability
 
@@ -111,6 +105,34 @@ Choose the preset by the hardware you have.
 
 To build without a board, drop `-flash` from the preset name.
 The build writes the image to `firmware/build/images`.
+
+The name of the build folder chooses the features.
+`p4pc` is the base. Add features in the order of this table.
+
+[cols="1,3"]
+|===
+|Feature |Adds
+
+|`+radio`
+|Support for the Radio module.
+
+|`+trace`
+|Timing events for the link:docs/logicanalyzer.md[logic analyzer].
+
+|`+test`
+|Audio recording on the SD card, for Device tests. The task watchdog is off.
+
+|`+debug`
+|Debug optimization, debug log and a frame rate display.
+|===
+
+Run this in `firmware`. Leave out `--target flash-device` to build without a board.
+
+[source,sh]
+----
+tools/idf-run.sh cmake --preset p4pc -B build/p4pc+radio+trace
+tools/idf-run.sh cmake --build build/p4pc+radio+trace --target flash-device
+----
 
 When more than one board is on USB, name the port of the board that you flash.
 

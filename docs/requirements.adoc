@@ -112,7 +112,7 @@ HTTP API::
 * WebSocket streams for keyboard, mouse and debug events.
 * A screen capture endpoint that returns one frame of the Guest screen as a JPEG, encoded by the hardware JPEG codec of the P4. It is the cheap check: no sound, no motion.
 * Guest sound streams independently when the user turns it on.
-* SD audio recording is disabled in normal firmware. The Mac and `p4pc+test` presets enable `CONFIG_ESP386_AUDIO_RECORDING`. In these builds, the Debug console command `record on` records the Guest sound to the folder `audio-capture` in captures of 10 s. The last 10 captures stay and the oldest goes first. `record off` ends it. Recording starts off. `check-capture.sh` verifies that no frame is lost, and compares a line-out recording with the captures when it gets an audio input.
+* SD audio recording is disabled in normal firmware. The Mac preset and the firmware feature `+test` enable `CONFIG_ESP386_AUDIO_RECORDING`. In these builds, the Debug console command `record on` records the Guest sound to the folder `audio-capture` in captures of 10 s. The last 10 captures stay and the oldest goes first. `record off` ends it. Recording starts off. `check-capture.sh` verifies that no frame is lost, and compares a line-out recording with the captures when it gets an audio input.
 * Endpoints to submit mouse and keyboard input.
 
 Virtual console::
@@ -126,6 +126,9 @@ Refresh picture requests one JPEG of the Guest screen. The picture stays still u
 Debug console view::
 A terminal that mirrors the Debug console on the USB port.
 
+System view::
+Shows load, memory, SD card errors, tasks and the tree of USB devices: port, name, ID, type, speed, declared maximum current, and whether the Device uses it. A device plugged in or removed shows without a restart.
+
 File explorer::
 Uploads and downloads files, in the manner of Windows Explorer.
 It can zip and unzip.
@@ -136,6 +139,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 * The Debug console runs on the default USB port, the one used for flashing the firmware.
 * The Debug console uses linenoise, as in the airgrep firmware.
 * Service commands are always present: `reboot`, `uptime`, `status`.
+* `usb` prints the tree of USB devices. It prints only when a person runs it.
 * Commands exist to un-brick the Device.
 * Device tests run directly from the Debug console while their task is open.
 * The Debug console stays clean and tidy.

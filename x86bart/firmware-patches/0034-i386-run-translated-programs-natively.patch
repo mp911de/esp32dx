@@ -68,7 +68,7 @@ diff --git a/i8257.c b/i8257.c
 diff --git a/pc.c b/pc.c
 --- a/pc.c
 +++ b/pc.c
-@@ -807,6 +807,13 @@
+@@ -777,6 +777,13 @@
  }
  #endif
  

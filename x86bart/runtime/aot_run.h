@@ -211,7 +211,7 @@ int aot_code_range(AotState *s, u32 a, u32 n)
 #ifdef AOT_NO_SMCCHECK
 	return 0;
 #endif
-	if (a + n <= s->code_lo || a - n >= s->code_lo + s->code_n) return 0;
+	if (a + n <= s->code_lo || a >= s->code_lo + s->code_n + n) return 0;
 	aot_epoch++; aot_smc_exits++;
 	return 1;
 }

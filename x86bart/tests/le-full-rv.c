@@ -253,5 +253,5 @@ int main(int argc, char **argv)
         sites += (N32)owned;
     }
     printf("sites=%u trials=%u completed=%u bytes=%u\n", sites, trials, done, h[4]);
-    return 0;
+    return !done;
 }

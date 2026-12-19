@@ -1,19 +1,39 @@
 # BART suite: what survives
 
-This is a proposal. It questions the suite plan (QGen, LISA, FRINC with a stored IR) against what is already measured. No code has changed. [PLAN.md](PLAN.md) and [ADR 0009](../docs/adr/0009-x86-translation-through-c.md) stay in force until this is cleared.
+The suite plan (CLE, QGen, LISA, FRINC with stored files between them) and how far it is on disk. [ADR 0010](../docs/adr/0010-bart-is-three-parts-with-a-stored-ir.md) and [ADR 0011](../docs/adr/0011-lisa-optimizes-in-tiers.md) record the decisions. ADR 0010 replaces parts of [ADR 0009](../docs/adr/0009-x86-translation-through-c.md) and one point of [PLAN.md](PLAN.md).
+
+Claims about code name their command, as `[C1]` to `[C25]` under [Commands](#commands).
 
 Labels: **P4** measured on the board, **Mac** measured on the host, **inferred**, **guess**. Speed counts only when it is P4.
 
 ## Result in short
 
-- Three components, all in C: QGen, LISA, FRINC. The stored text IR is the contract between them.
+- Four components, all in C: CLE, QGen, LISA, FRINC. The CLE file and the stored text IR are the contracts between them.
 - LISA keeps fusion tiers. This is the owner's decision and it stands independent of GCC results.
 - The Python producers and their text rewriting of C are cruft. FRINC replaces them in C.
 - Foundation first: clean up, move components into place, commit. Measuring and new passes come after.
 
+## Status
+
+| Step | State | Evidence |
+|---|---|---|
+| 1. Sort | Done | `firmware/build/bart-suite/step1-inventory.md`, 228 files [C1] |
+| 2. Delete | Done. 58 of 61 listed files are gone. The other 3 are `.pyc` files that exist again. | [C1] |
+| 3. Baseline | **Not done.** The kept fast set of 23 jobs is out of date for 16 jobs since the REP check. The full set has never been run to completion. | [C3], [C22] |
+| 4. QGen | Done, except that there is no QGen library target. | [C4], [C5] |
+| 5. LISA | Done. Tier 0 only. | [C5], [C6] |
+| 6. FRINC | Started. Flat and MZ reading, with all four unpackers, is in C. `translate-mov.py` and the tests read through `frinc`, and the Python readers it replaces are deleted. | [C7], [C20] |
+| 7. Gates | Not started | [C8] |
+| 8. Documents | ADR 0009 is trimmed to the route through C. Not started for PLAN.md line 106. README.adoc already names `frinc/unlz.c` and `qgen/src/emit.c`. | [C9] |
+| Container | Flat and MZ built and in use, NE, LE and W3 designed only. Same results as the deleted Python readers. | [C10], [C18], [C20] |
+| Host lint and docs paths | Pass | [C17] |
+| Packer and corpus checks | Pass | [C19], [C21] |
+
 ## Ledger
 
 ### Speed, all P4
+
+Sources read with `sed -n` and `grep -n` on the named lines. The runs themselves were not repeated.
 
 | Fact | Source |
 |---|---|
@@ -31,18 +51,20 @@ Labels: **P4** measured on the board, **Mac** measured on the host, **inferred**
 
 ### Known limits of our own checks
 
+Sources read the same way.
+
 | Fact | Source |
 |---|---|
-| The sampled verifier counts flag differences as good and tolerates some RAM differences. "0 differences" in ADR 0009 comes from it. | PLAN.md line 195, [modules/README.md](modules/README.md) line 152 |
+| The sampled verifier counts flag differences as good and tolerates some RAM differences. "0 differences" in older documents comes from it. | PLAN.md line 195, [modules/README.md](modules/README.md) line 152 |
 | No measurement separates dispatch, guards, helpers and bodies. "No evidence that GCC is the bottleneck." | PLAN.md lines 145 and 153 |
 | SD against static cannot give a dispatch cost, because identical launches vary. | RESULTS.md line 37 |
 | Module slot is 3 MiB. TopBench leaves 133,714 bytes. | [SD-MODULES.md](SD-MODULES.md) lines 13 to 18 |
 | DOS batch: 16 of 88 failed because the lowered streams differed at the second load address. | [OS-COVERAGE.md](modules/p4/OS-COVERAGE.md) line 121 |
 | The JIT gains of 1.02x to 1.11x come from an uncalibrated model. | `firmware/build/jit-study/README.md:94` |
 
-### This session, all Mac
+### Earlier sessions, all Mac
 
-Sources and repro scripts are saved in `firmware/build/bart-suite`.
+Prototype sources are in `firmware/build/bart-suite/ir-proto` [C11]. None of these rows was re-run for this update. They describe the prototypes, and the code on disk is checked under [Status](#status).
 
 | Fact | Label |
 |---|---|
@@ -51,7 +73,7 @@ Sources and repro scripts are saved in `firmware/build/bart-suite`.
 | Glue without QEMU patches gives identical C on 2,130 inputs. A straight block over 4,096 bytes is split, synthetic input only. | Mac |
 | Address-check merge: 4.4% more static RV32 instructions, 4.1% larger module. An estimate on synthetic states says 9% fewer executed in hot code. | Mac, estimate |
 | The merge pass missed a segment reload after 8 register writes and wrote to raw memory instead of the video device. Wolf3D never hits it, so all Wolf3D checks passed. Reported in 132 of 2,130 inputs. | Mac |
-| With the pass on, `doskernel.py` kept 12,890 of 12,985 sites and exited 0. It reads the C text. | Mac |
+| With the pass on, `doskernel.py` kept 12,890 of 12,985 sites and exited 0. It reads the C text [C12]. | Mac |
 
 ## Decisions
 
@@ -59,12 +81,15 @@ Owner decisions from this session. They are settled.
 
 | Decision | Detail |
 |---|---|
-| Components | `x86bart/{qgen,lisa,frinc}`. The QEMU adapter sits inside `qgen`. |
-| Language | C for all three. No new Python in the pipeline. Shell only to call the build. |
+| Components | CLE, QGen, LISA, FRINC. Today in `x86bart/{container,qgen,lisa,frinc}`. The QEMU adapter sits inside `qgen`. We are still finding out which parts are needed. |
+| CLE | CLE Loads Everything. Guest program file in, CLE file out. Library `cle`, program `clets`, file `win.exe.cle`. Steps SPUCLR: scan, parse, unpack and check, load, reject. |
+| CLE file | Binary, because CLE is the first step and is meant to run on the Device later. `frinc-dump` prints it, with the bytes only on `--verbose`. The layout is in [DESIGN.md](container/DESIGN.md), derived from a prototype. No magic and no version, by owner decision. |
+| Language | C for all four. No new Python in the pipeline. Shell only to call the build. |
 | QGen | x86 to IR, and IR to C. A library and a small CLI. QEMU's front end stays essential and unmodified. |
 | LISA | Analysis and optimization passes on the IR, in tiers. Fusion tiers stay. A library and a small CLI. |
 | FRINC | x86 binary in, LISA applied, compiled Bartfile out. Not `translate-mov.py`. |
-| IR | A stored text file. It carries no QEMU types. |
+| IR | A stored text file. It carries no QEMU types. It may carry QEMU's `cc_op` numbers and register names (ADR 0010). |
+| QEMU | Pinned at 8.0.5. An upgrade is not planned (ADR 0010). |
 | Order | Foundation, cleanup and commit first. Instruction counting later. |
 
 ## What the evidence changes
@@ -75,7 +100,7 @@ The measurements do not change the decisions. They change how the work is done.
 |---|---|
 | A pass passed every Wolf3D check and still wrote to raw memory on other inputs. | Every pass is checked on all 2,130 inputs with the exact verifier. |
 | A producer lost 95 sites and exited 0. | Every step compares site counts and fails on a drop. |
-| Six tools parse generated C as text. | No tool reads generated C. They read the IR. |
+| 10 Python files still read generated C as text [C12]. | No tool reads generated C. They read the IR. |
 | TopBench has 133,714 bytes left in the 3 MiB slot. | Each tier reports module size, and a tier that overflows the slot fails. |
 | Identical launches scored 833 and 709. | Speed is reported only from paired P4 runs in alternating order. |
 | The address-check merge needed two new IR primitives. | A tier may need IR additions. Those are versioned changes to the contract, made in QGen. |
@@ -86,12 +111,19 @@ The address-check merge prototype is not carried over. It was unsafe, and the pe
 
 | Place | Content | Lines |
 |---|---|---|
-| `tools` | 27 Python files: image readers, unpackers, discovery, merge, producers | 5,109 |
-| `tools/topbench`, `tools/analysis` | 7 Python files, partly duplicates of `tools` | 237 |
-| `modules`, `modules/p4` | 9 Python files, 28 C files and headers, 10 `.diff` files | 1,135 Python, 4,213 C |
-| `tests` | 19 Python files, 14 C files, 3 assembly files | 2,999 Python, 1,709 C |
-| `qgen` | 12 shell scripts, `aot.c.inc`, 2 QEMU patches | 608 C |
-| Leftovers | 3 `.orig` files, 4 `__pycache__` folders | |
+| `qgen` | 12 shell scripts, `CMakeLists.txt`, 5 files in `src`. No QEMU patches, no `aot.c.inc`. | 805 in `src` |
+| `lisa` | `ir.c`, `tier.c`, `main.c`, 2 headers. A static library and the `lisa` CLI. | 406 |
+| `frinc` | `main.c`, `load.c`, `unlz.c`, `file.c`, 3 headers. A program over `container`. | 208 |
+| `container` | 5 C files and 2 headers. A static library. | 902 |
+| `tools` | 22 Python files: image readers, `frinc.py`, discovery, merge, producers | 4,630 |
+| `tools/topbench` | 2 Python files. Not duplicates of `tools`: other constants, inputs and outputs. | 162 |
+| `modules`, `modules/p4` | 9 Python files, 28 C files and headers, 9 `.diff` files | 1,135 Python, 4,213 C |
+| `tests` | 21 Python files, 12 C files, 3 headers, 3 assembly files | 3,216 Python, 1,847 C |
+| `runtime` | 5 C files and headers | |
+| `firmware-patches` | 12 patches, 0027 to 0037 and 0048. 0048 is 0034 rebased for `modules/build.py`. | |
+| Leftovers | `tools/__pycache__`, empty `tools/analysis`. No `.orig` files. | |
+
+Counted with [C13].
 
 ## Plan
 
@@ -106,8 +138,10 @@ Each step ends in a state that can be committed. Git is blocked for agents in th
 | 5. LISA | Library with IR reader, writer and validator, a tier table, and tier 0 that changes nothing. CLI `lisa IN OUT --tier N`. | Tier 0 output equals its input. A corrupted IR is rejected. |
 | 6. FRINC | C program that drives QGen, LISA and GCC and writes the Bartfile. Port image readers and unpackers first, then discovery, relocation, and the module producers. Fold the TopBench variants of `seeds.py` and `merge.py` into one path. One producer at a time, and its Python file is deleted in the same step. | Module equal to the Python producer's module for every input of that producer. Same site count. |
 | 7. Gates | Point the Gates and `qgen/*.sh` at the three programs. Remove the shell wrappers that scrape Ninja commands. | Gates pass. Host lint passes. |
-| 8. Documents | Update PLAN.md line 104, ADR 0009 and README.adoc to the new structure. | Review. |
+| 8. Documents | Update PLAN.md line 106, ADR 0009 and README.adoc to the new structure. | Review. |
 | Later | Instruction counting on the Mac, then tier 1 and up. | See pass acceptance. |
+
+The CLE file format is settled. Next: build `clets`, then `qgen` reading the CLE file, see [Command line](#command-line). Then inside step 6, in this order: the NE and LE readers, discovery, relocation, the producers, and the Bartfile.
 
 Relocation moves in step 6 from a text diff of two C trees to an IR annotation. The 16 of 88 DOS modules that fail today are the test for that part.
 
@@ -119,9 +153,61 @@ Relocation moves in step 6 from a text diff of two C trees to an IR annotation. 
 - A change outside `lisa` is allowed only as a versioned IR addition.
 - Speed stated only from paired P4 runs. Otherwise marked unmeasured.
 
+## Container design
+
+[DESIGN.md](container/DESIGN.md) describes `x86bart/container`. Flat and MZ are built, with LZEXE, PKLITE, EXEPACK and SLR [C10]. It is CLE, the fourth part of BART (ADR 0010). The folder and the `bc_` prefix keep their old names until the rename.
+
+Comparison of the library with the Python readers, made before they were deleted [C20]:
+
+| What | Inputs | Result |
+|---|---|---|
+| `load_image` against `tools/frinc.py`, all 4 flag combinations | 1,607 distinct files (347 MZ, 27 COM, 11 device driver, 1,222 other) and 12 embedded members | same image, entry, fixups, notes and rejection message. `frinc load` did not print notes for a rejected file before this switch, and does now. |
+| Damaged copies of the packed files | 5,600, 100 for each of 56 packed files | same. On 79 of the 22,400 loads the Python reader died, and `frinc` rejects. |
+| `mz_members.members` against `frinc.members` | 1,607 files | same, 12 members |
+
+For LZEXE the Python reader called the C decoder, so that part was not a second implementation. Files inside compressed setup archives other than ZIP were not opened. `check-container.py` now compares a new `frinc` with one built before a change [C18].
+
+Three reviewers found these seven gaps in the first design. DESIGN.md now answers them. The NE and LE answers are untested. The repro scripts are copied to `firmware/build/bart-suite/container/reviewers` [C14] and were not re-run.
+
+| Finding | Change needed |
+|---|---|
+| Failing the whole file is too strict: 213 of 215 NE files have a rejected segment, `SORT.EXE` needs a short-page flag. | Status per region, flags on open |
+| The DOS program inside NE, LE and W3 files is unreachable, 258 such loads. | Always expose it as its own module |
+| The entry loses CS:IP. Two CS:IP values give the same offset. | Keep segment and offset |
+| NE fixups cannot say internal, import or additive. | Separate target kind and additive flag, keep the OS subtype |
+| LE without an MZ header counts as flat, and COM and driver rules are missing, 40 driver files. | Detect `LE` and `W3` at offset 0, pass a COM or driver hint |
+| File facts are lost: segment sector, long names, fixup order, member length. Sorting changes 10 LE objects. | Keep them as parsed, in file order |
+| Packers stack: 6 files are PKLITE then EXEPACK. | State the order, drop the single `packer` field |
+
+The suggestion that came with them: return parsed records as they are in the file, and let the caller decide what to reject, relocate or ignore. The bare LE, rejected segment and long name cases use constructed or altered inputs for part of their proof.
+
+## Command line
+
+Proposed by the owner and checked against the code. Nothing of it is built. The model is GCC: one driver, one tool per stage, a file between every two stages.
+
+| Tool | In, out | Like | Today |
+|---|---|---|---|
+| `frinc` | input of any stage in, Bartfile out | `gcc` driver | reads files only: `load`, `driver`, `members`, `unlz` |
+| `clets` | `win.exe` in, `win.exe.cle` out | angr's CLE | `frinc load` writes an image file and a layout file |
+| `qgen` | `.cle` in, `.ir` out | `cc1` | takes a memory image, a list of start addresses and an output place from its environment [C23] |
+| `lisa` | `.ir` in, `.ir` out | `opt` | `lisa IN OUT --tier N` |
+| `qgen-emit` | `.ir` in, folder of C out | `llc` | writes 16 C files, a table file and a config file |
+| `$(CC)`, `ld -r` | folder in, one `.o` out | cross GCC | one linked unit per Bank |
+| `frinc-pack` | `.o` in, Bartfile out | `ld` | `modules/pack.py`, `tools/dosbanks.py` |
+| `frinc-dump` | CLE file or Bartfile in, text out | `objdump`, `javap` | none |
+
+- Every tool takes `-o` for its output and `-` for stdin and stdout. Pipes end at the IR, because the C stage is a folder.
+- The driver has no verbs. It starts at the stage the input suffix names. Its options: `-o FILE`, `-d DIR` for a Disk image, `-O N` for the Tier, `--emit=cle,ir,c,obj,bart`, `-x KIND`, `-v`, `-n`, `--save-temps`, `-j N`, and `--backend=c` kept free for a second back end.
+- Switches for single Passes exist only in `lisa`, for development. This waits for the owner's word. A Pass is accepted per Tier, so the driver takes only the Tier.
+- `qgen` builds its fixed QEMU arguments itself. Today they are one line in `qgen/gen.sh`.
+- `frinc-pack` cuts Banks. The compiled code does not depend on the cut: a jump to another function already returns to the runner with a function number, and the runner calls through a table [C24]. With program-wide function numbers the code is compiled once. Today `tools/dosbanks.py` cuts the C text before compiling, at about 2.1 MB and 1,023 functions for each Bank. Banks cover ascending ranges of Guest addresses, so the cut is a cut of an ordered list.
+- The Device maps code pages itself, 64 KiB each, into a fixed address [C25]. Every Bank is linked for that one address, so two Bartfiles cannot be mapped together today. How Bartfiles are linked and chosen at run time is open.
+
+Order: the CLE file format and `clets`, then `qgen` reading it, then `-o` on every tool, then the driver, then `frinc-pack`.
+
 ## Bartfile
 
-Owner decisions. The prototype in `firmware/build/bart-suite/bartfile` predates some of them and still uses SHA-256, a hash per Bank and a signature.
+Owner decisions. The prototype in `firmware/build/bart-suite/bartfile` predates some of them and still uses SHA-256, a hash per Bank and a signature [C15].
 
 | Decision | Detail |
 |---|---|
@@ -134,18 +220,50 @@ Owner decisions. The prototype in `firmware/build/bart-suite/bartfile` predates 
 | No signature | No keys, no signing, no cryptography. The Device checks two things: the firmware version the Bartfile was built for, and the CRC of the Guest program. Revisit when this runs into a limit. |
 | Entry map in memory | Kept resident while in use, as small as possible, and dropped least recently used first. |
 
-The 3 MiB slot is a firmware choice from the loader experiment, with no recorded reason. The number is written out in about 20 places, among them `modules/p4/loader.c:27` and `modules/catalog.h:23`. It is information for tuning, not a format limit.
+The 3 MiB slot is a firmware choice from the loader experiment, with no recorded reason. The number is written out on 20 code lines in `modules`, `tools` and `tests`, among them `modules/p4/loader.c:27` and `modules/catalog.h:23` [C16]. It is information for tuning, not a format limit.
 
 ## Open
 
-- Which assembly files count as cruft. x86bart holds only three, all test inputs: `tests/far-jump.asm`, `tests/dos-exec.asm`, `tests/pf/pftest.asm`.
+- Which assembly files count as cruft. x86bart holds only three, all test inputs: `tests/far-jump.asm`, `tests/dos-exec.asm`, `tests/pf/pftest.asm` [C13].
 - Where translated time goes on the P4. Deferred by decision until the foundation is committed.
+- [Issue 0003](docs/issues/0003-find-code-starts-without-a-recording.md): discovery against "translate the whole program, no profiling". `tools/seeds.py` and `tools/topbench/seeds.py` take code starts for Wolf3D and TopBench from a memory dump and an execution trace of a real run. How much executed code static discovery from entry and fixups misses is not measured. Measure before discovery is ported, and before translation on the Device is planned.
 
 ## Contradictions with current documents
 
-| Document | Says | This proposal |
+Lines checked with [C9].
+
+| Document | Says | Now |
 |---|---|---|
-| PLAN.md line 104 | IR private and in memory, no optimizer framework. | IR stored as text, with a tier table in LISA. |
-| ADR 0009 | A QEMU upgrade means new patches. The model goes in `qgen/src`. | No patches. Passes live in `lisa`. |
-| ADR 0009 line 21 | Translating ahead of time costs no device RAM and no device time. | The ledger shows a 3 MiB arena, 400 to 520 ms loads and a slower Windows start. |
-| ADR 0009 line 5 | 0 differences. | True only for the sampled verifier. |
+| PLAN.md line 106 | IR private and in memory, no optimizer framework. | IR stored as text, with a tier table in LISA. |
+
+## Commands
+
+Run from the repository root. `B` is `firmware/build/bart-suite`.
+
+| Id | Command | Result |
+|---|---|---|
+| C1 | `python3 -B` script: every row of `B/step1-inventory.md` against `os.path.exists` in `x86bart` | keep 132 of 134 present, port 31 of 33, delete 3 of 61 present. The 4 absent keep and port files are `aot.c.inc`, `unlz.py` and the 2 QEMU patches. |
+| C2 | `B/baseline.sh fast` | 23 jobs: 7 agree, 16 differ. See [C22]. |
+| C3 | `find B/baseline/kept -name result \| wc -l`, `wc -l B/inputs/jobs.txt` | 23 kept results. 2,130 emitter inputs. |
+| C4 | `cat x86bart/qgen/CMakeLists.txt x86bart/qgen/build.sh`, `ls x86bart/qgen/src`, `grep -n 'tcg.c\|ir_write\|split' x86bart/qgen/src/adapter.c` | No patch is applied. `adapter.c` includes `tcg.c`, writes through LISA's `ir_write` and reports split blocks. Only `qgen` and `qgen-emit` programs. A fresh QEMU build was not repeated. |
+| C5 | `qgen` on inputs `j1`, `j3`, `j2130`, then `lisa IN OUT --tier 0` and `cmp` | identical on 3 of 3. The previous session reported all 2,130, not repeated. |
+| C6 | `lisa` on an IR with a changed header | rejected, exit 1. A wrong but well-formed value is accepted, as there is no checksum (reported, not repeated). |
+| C7 | `grep -n 'frinc\.\|FRINC' x86bart/tools/translate-mov.py x86bart/tests/probe-entry.py` | `translate-mov.py` needs `FRINC` set for every DOS program it loads. `probe-entry.py` was not run. |
+| C8 | `ls x86bart/qgen/*.sh`, `cat x86bart/qgen/build.sh` | `build.sh` still takes commands from `ninja -t commands` |
+| C9 | `grep -n` and `sed -n` on `x86bart/PLAN.md`, `x86bart/README.adoc`, `docs/adr/0009-*` | lines as named |
+| C10 | `ls x86bart/container`, `cat x86bart/container/container.h` | library and `DESIGN.md` present |
+| C11 | `ls B/ir-proto` | prototype sources present |
+| C12 | `grep -rnE '(aot_.*read\(\)|aot.*read_text|read\(\)\.count|open\(f\)\.read|source\.read_text|path\.read_text\(\)|dosblocks\.generate\()' x86bart/tools x86bart/modules --include='*.py'` | 10 files read generated C: `dosboot.py`, `merge.py`, `topbench/merge.py`, `glue.py`, `translate-mov.py`, `dosblocks.py`, `doskernel.py`, `segments.py`, `wolf_irq.py`, `pack.py` |
+| C13 | `ls` and `wc -l` per folder, `find . -name '*.asm'` | as in the tables |
+| C14 | `ls B/container/reviewers/*/repro` | scripts for 3 reviewers |
+| C15 | `grep -n 'SHA\|sign\|hash' B/bartfile/bartfile.c` | SHA-256, `chunk-hash`, signature |
+| C16 | `grep -rnwE '0x300000\|3u << 20' x86bart/modules x86bart/tools x86bart/tests --include='*.[ch]' --include='*.py'` | 20 lines |
+| C17 | `ctest --test-dir firmware/build/host -R '^(lint\.\|docs\.paths)'` | 10 of 10 pass. Ruff and shellcheck include `x86bart`. |
+| C18 | `x86bart/tests/check-container.py --frinc NEW --reference OLD --mutants 100 B/inputs/guest software` | 0 differences. A planted bug in the PKLITE fixups was reported. The check does not compare the notes of a rejected file, `check-corpus.py` does. |
+| C19 | `python3 -B x86bart/tests/check-pklite.py`, `check-corpus.py` with `FRINC` set | pass, 16 corpus tests |
+| C20 | All `translate` jobs of `B/baseline.py full` and `fast`, run before and after the switch, result folders compared byte for byte | 2,405 jobs, 0 differ. 1,555 succeed and 850 are rejected with the same message. 125,003 instruction sites, 118,824 basic blocks, 184,439 DOS block entries. |
+| C21 | `check-packed-mz.py --image IMG` for `dos.img` and `windows.img`, `FRINC` set | 20 and 21 file images match original x86 at entry, as before |
+| C22 | `B/baseline.sh fast` after the switch | 7 of 23 agree, 16 differ, the same 16 and the same 813 files as before the switch. The kept results predate the REP check in `runtime/aot_gen.h` and are not yet accepted. |
+| C23 | `grep -n 'getenv\|qemu_init' x86bart/qgen/src/glue.c`, `sed -n 7p x86bart/qgen/gen.sh` | `AOT_MEM`, `AOT_LIST`, `AOT_OUT`. The QEMU arguments are fixed in `gen.sh`. |
+| C24 | `grep -n 'define CHAIN\|define JUMP_OUT' x86bart/runtime/aot_gen.h`, `grep -n 'aot_fn\[f\]' x86bart/runtime/aot_run.h`, `sed -n 54,61p x86bart/tools/dosbanks.py` | `CHAIN` stores function and label and leaves the function. The runner calls `aot_fn[f]`. `dosbanks.py` turns a jump to another Bank into `JUMP_OUT`. |
+| C25 | `grep -n 'define SLOT\|define PAGE\|mmu_hal_map_region' x86bart/modules/p4/loader.c`, `grep -n '0x4a000000' x86bart/modules/pack.py` | Slot `0x4a000000`, page 65,536, mapped by the loader. `pack.py` links every unit at that address. |

@@ -1,6 +1,6 @@
 # Working in this repo
 
-gh and git commands are blocked.
+gh and git commands are blocked. Trial and error is forbidden. Only work grounded in evidence or investigation is allowed.
 
 | Open | When |
 |---|---|
@@ -39,12 +39,15 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | Before a fix, write "Root cause: X because Y" from evidence, with file and line. A workaround that hides the problem does not count. | Review |
 | Status is reported against the stage table in `docs/way-of-working.adoc`, in the owner's stages. | Nothing yet |
 | No explanatory comments in our code. | Nothing automatic. The last comment pass found none |
+| A check you repeat while working rebuilds only what its changed inputs affect. A full rebuild runs once, before the work is called done. | Review |
 
 ## Agent skills
 
 ### Issue tracker
 
 Issues are local markdown files, one file per issue. See `docs/agents/issue-tracker.md`.
+
+Open BART issues are in `x86bart/docs/issues/`.
 
 ### Triage labels
 
