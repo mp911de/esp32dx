@@ -39,6 +39,21 @@ typedef int (*diskview_source)(void* context, void* buffer, size_t capacity,
 
 typedef struct diskview diskview;
 
+typedef struct {
+	uint32_t cluster;
+	uint32_t mark;
+	uint32_t steps;
+	uint32_t limit;
+} diskview_chain;
+
+typedef struct {
+	const char* path;
+	uint32_t size;
+	uint32_t first;
+	uint32_t index;
+	diskview_chain chain;
+} diskview_file;
+
 diskview* diskview_open(diskview_read_at read_at, diskview_write_at write_at,
 						void* context, uint64_t size, char* error,
 						size_t error_size);
@@ -46,6 +61,11 @@ void diskview_close(diskview* view);
 
 int diskview_list(diskview* view, const char* folder, diskview_each each,
 				  void* context, char* error, size_t error_size);
+int diskview_find(diskview* view, const char* path, diskview_file* file,
+				  char* error, size_t error_size);
+int diskview_file_read(diskview* view, diskview_file* file, uint64_t offset,
+					   void* buffer, size_t length, char* error,
+					   size_t error_size);
 int diskview_read(diskview* view, const char* file, uint64_t offset,
 				  diskview_sink sink, void* context, char* error,
 				  size_t error_size);

@@ -20,6 +20,20 @@ add_test(NAME panel.same COMMAND "${CMAKE_COMMAND}" -E compare_files
     "${CMAKE_BINARY_DIR}/panel-original.txt" "${CMAKE_BINARY_DIR}/panel-alternate.txt")
 set_tests_properties(panel.same PROPERTIES FIXTURES_REQUIRED panel)
 
+set(fatfs "$ENV{IDF_PATH}/components/fatfs")
+set(card_test "${FIRMWARE}/native/card-test")
+add_library(card-fatfs STATIC "${fatfs}/src/ff.c" "${fatfs}/src/ffunicode.c" "${fatfs}/diskio/diskio.c"
+    "${fatfs}/diskio/diskio_sdmmc.c" "${fatfs}/port/linux/ffsystem.c")
+target_include_directories(card-fatfs PUBLIC "${card_test}" "${fatfs}/src" "${fatfs}/diskio")
+target_compile_options(card-fatfs PRIVATE -w)
+add_executable(card-test "${card_test}/card-test.c" "${FIRMWARE}/components/storage/storage.c"
+    "${FIRMWARE}/components/storage/storage-idf.c")
+target_include_directories(card-test PRIVATE "${FIRMWARE}/components/storage")
+target_compile_definitions(card-test PRIVATE STORAGE_DEVICE)
+target_compile_options(card-test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+target_link_libraries(card-test PRIVATE card-fatfs)
+add_test(NAME storage.card COMMAND card-test)
+
 add_test(NAME firmware.includes
         COMMAND "${CMAKE_COMMAND}" "-DFIRMWARE=${FIRMWARE}" -P "${CMAKE_CURRENT_LIST_DIR}/includes.cmake")
 set_tests_properties(firmware.includes PROPERTIES LABELS firmware)

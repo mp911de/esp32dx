@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
 		machine_draw(machine);
 		elapsed = machine_clock_us();
 		cpui386_get_state(pc->cpu, &state);
-		const MachineStop shutdown = {"CPU shutdown", state.seg[1], state.ip};
+		const MachineStop shutdown = {"CPU shutdown", state.seg[1], state.ip, false};
 		const MachineStop* halt =
 			options.end_on_shutdown && cpui386_shutdown(pc->cpu) ? &shutdown
 			: machine_state == MACHINE_STOPPED ? machine_stop(machine)

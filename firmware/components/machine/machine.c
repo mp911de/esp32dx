@@ -69,6 +69,7 @@ static void construct(void* argument) {
 	machine->pc =
 		pc_new(construction->redraw, construction->redraw_data,
 			   (uint8_t*)construction->pixels, &pc, &machine->cpu.timers);
+	ide_watch_disk_error(machine->pc->ide, machine_disk_error, machine);
 	if (pc.disks[2] == NULL) {
 		ide_attach_cd(machine->pc->ide2, 0, NULL);
 	}
@@ -124,7 +125,9 @@ MachineState machine_step(Machine* machine) {
 	if (aborted) {
 		CPUI386_State state;
 		cpui386_get_state(machine->pc->cpu, &state);
-		machine->stop = (MachineStop){"CPU core abort", state.seg[1], state.ip};
+		const char* disk = machine->disk_error;
+		machine->stop = (MachineStop){disk != NULL ? disk : "CPU core abort",
+									  state.seg[1], state.ip, disk != NULL};
 		machine->state = MACHINE_STOPPED;
 	} else {
 		ps2_mouse_event(machine->pc->mouse, 0, 0, 0, machine->ps2.buttons);
@@ -178,6 +181,7 @@ int machine_boot(Machine* machine, MachineBoot boot) {
 	cpui386_set_vram_wait(pc->cpu, boot.clock->video_wait);
 	pc->boot_start_time = (uint32_t)(machine->cpu.time_base_ns / 1000);
 	pc->reset_request = pc->shutdown_state = 0;
+	machine->disk_error = NULL;
 	memset(pc->vga_mem, 0, pc->vga_mem_size);
 	cpu_clock_start(machine);
 	pc->full_update = 2;

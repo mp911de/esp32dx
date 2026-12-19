@@ -60,6 +60,7 @@ typedef struct {
 	const char* reason;
 	uint32_t cs;
 	uint32_t ip;
+	bool disk;
 } MachineStop;
 
 typedef struct Machine Machine;

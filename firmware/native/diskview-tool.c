@@ -22,9 +22,12 @@ typedef struct {
 	const char* folder;
 } collected;
 
+static unsigned image_reads;
+
 static int read_at(void* context, uint64_t offset, void* buffer,
 				   size_t length) {
 	const int* fd = context;
+	image_reads++;
 	return pread(*fd, buffer, length, (off_t)offset) == (ssize_t)length ? 0
 																		: -1;
 }
@@ -100,10 +103,31 @@ static int list(diskview* view, const char* folder, int recursive, char* error,
 
 static int usage(void) {
 	(void)fputs(
-		"Usage: diskview-tool [--read-only] IMAGE list FOLDER | tree | read FILE [OFFSET] | "
+		"Usage: diskview-tool [--read-only] IMAGE list FOLDER | tree | read FILE [OFFSET] | blocks FILE BYTES | "
 		"write FILE SOURCE | replace FILE SOURCE [STOP] | mkdir FOLDER | delete PATH | rename PATH NAME\n",
 		stderr);
 	return 2;
+}
+
+static int blocks(diskview* view, const char* path, size_t length, char* error,
+				  size_t error_size) {
+	diskview_file file;
+	int result = diskview_find(view, path, &file, error, error_size);
+	char* block = malloc(length);
+	image_reads = 0;
+	for (uint64_t offset = 0; result == 0 && offset < file.size;) {
+		const size_t wanted =
+			file.size - offset < length ? (size_t)(file.size - offset) : length;
+		result = diskview_file_read(view, &file, offset, block, wanted, error,
+									error_size);
+		if (result == 0) {
+			result = to_stdout(NULL, block, wanted);
+		}
+		offset += wanted;
+	}
+	free(block);
+	(void)fprintf(stderr, "%u image reads\n", image_reads);
+	return result;
 }
 
 static time_t modified(time_t fallback) {
@@ -148,6 +172,9 @@ int main(int argc, char** argv) {
 		result = diskview_read(view, argv[3],
 							   argc == 5 ? strtoull(argv[4], NULL, 10) : 0,
 							   to_stdout, NULL, error, sizeof error);
+	} else if (strcmp(command, "blocks") == 0 && argc == 5) {
+		result = blocks(view, argv[3], strtoul(argv[4], NULL, 10), error,
+						sizeof error);
 	} else if ((strcmp(command, "write") == 0 && argc == 5) ||
 			   (replace && (argc == 5 || argc == 6))) {
 		FILE* source = fopen(argv[4], "rb");

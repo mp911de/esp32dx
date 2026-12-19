@@ -37,7 +37,7 @@ for kind in sb adlib sb8000 sb22000 sbpro8000; do
   install -m 644 "$BUILD/sound-$kind.img" "$OUTPUT/sound-$kind.img"
 done
 
-for mode in frame-wrap resets ahead 80 95; do
+for mode in frame-wrap resets speaker-reset ahead 80 95; do
   "$BUILD/sound-device" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$OUTPUT/sound-sb.img" - 128 64 default "$mode"
 done
 

@@ -57,12 +57,7 @@ typedef struct {
 	uint8_t raw[ENTRY];
 } slot;
 
-typedef struct {
-	uint32_t cluster;
-	uint32_t mark;
-	uint32_t steps;
-	uint32_t limit;
-} chain;
+typedef diskview_chain chain;
 
 typedef struct {
 	bool root;
@@ -876,64 +871,106 @@ int diskview_list(diskview* view, const char* folder, diskview_each each,
 	return l.stopped ? FAIL(v, "The listing of %s was stopped.", folder) : 0;
 }
 
+int diskview_find(diskview* view, const char* path, diskview_file* file,
+				  char* error, size_t error_size) {
+	diskview* v = view;
+	begin_operation(v, error, error_size);
+	found f;
+	if (resolve_path(v, path, strlen(path), &f) != 0) {
+		return -1;
+	}
+	if (f.folder) {
+		return FAIL(v, "%s is a folder, not a file.", path);
+	}
+	*file = (diskview_file){
+		.path = path, .size = le32(f.entry.raw + 28), .first = f.first};
+	if (file->size > 0 && !valid_cluster(v, f.first)) {
+		return FAIL(v, "%s has a broken cluster chain.", path);
+	}
+	chain_start(&file->chain, f.first);
+	return 0;
+}
+
+static int next_cluster(diskview* v, diskview_file* file) {
+	const int step = chain_next(v, &file->chain, file->path);
+	file->index += step > 0;
+	return step != 0 ? step
+					 : FAIL(v, "%s ends before its size of %u bytes.",
+							file->path, (unsigned)file->size);
+}
+
+static int read_file(diskview* v, diskview_file* file, uint64_t offset,
+					 void* buffer, size_t length) {
+	if (offset > file->size || length > file->size - offset) {
+		return FAIL(v, "%s holds %u bytes, fewer than the offset %llu.",
+					file->path, (unsigned)file->size,
+					(unsigned long long)offset + length);
+	}
+	if (length == 0) {
+		return 0;
+	}
+	const uint32_t wanted = (uint32_t)(offset / v->cluster_bytes);
+	if (wanted < file->index) {
+		chain_start(&file->chain, file->first);
+		file->index = 0;
+	}
+	while (file->index < wanted) {
+		if (next_cluster(v, file) < 0) {
+			return -1;
+		}
+	}
+	uint32_t within = (uint32_t)(offset % v->cluster_bytes);
+	for (size_t done = 0; done < length; within = 0) {
+		const uint64_t at = cluster_offset(v, file->chain.cluster) + within;
+		size_t run = v->cluster_bytes - within;
+		while (run < length - done) {
+			const uint32_t last = file->chain.cluster;
+			if (next_cluster(v, file) < 0) {
+				return -1;
+			}
+			if (file->chain.cluster != last + 1) {
+				break;
+			}
+			run += v->cluster_bytes;
+		}
+		run = run < length - done ? run : length - done;
+		if (read_bytes(v, at, (uint8_t*)buffer + done, run) != 0) {
+			return -1;
+		}
+		done += run;
+	}
+	return 0;
+}
+
+int diskview_file_read(diskview* view, diskview_file* file, uint64_t offset,
+					   void* buffer, size_t length, char* error,
+					   size_t error_size) {
+	begin_operation(view, error, error_size);
+	return read_file(view, file, offset, buffer, length);
+}
+
 int diskview_read(diskview* view, const char* file, uint64_t offset,
 				  diskview_sink sink, void* context, char* error,
 				  size_t error_size) {
 	diskview* v = view;
-	begin_operation(v, error, error_size);
-	found f;
-	if (resolve_path(v, file, strlen(file), &f) != 0) {
+	diskview_file open;
+	if (diskview_find(v, file, &open, error, error_size) != 0) {
 		return -1;
 	}
-	if (f.folder) {
-		return FAIL(v, "%s is a folder, not a file.", file);
-	}
-	const uint32_t size = le32(f.entry.raw + 28);
-	if (offset > size) {
+	if (offset > open.size) {
 		return FAIL(v, "%s holds %u bytes, fewer than the offset %llu.", file,
-					(unsigned)size, (unsigned long long)offset);
+					(unsigned)open.size, (unsigned long long)offset);
 	}
-	if (offset == size) {
-		return 0;
-	}
-	if (!valid_cluster(v, f.first)) {
-		return FAIL(v, "%s has a broken cluster chain.", file);
-	}
-	chain c;
-	chain_start(&c, f.first);
-	for (uint64_t skip = offset / v->cluster_bytes; skip > 0; skip--) {
-		const int step = chain_next(v, &c, file);
-		if (step <= 0) {
-			return step < 0 ? -1
-							: FAIL(v, "%s ends before its size of %u bytes.",
-								   file, (unsigned)size);
-		}
-	}
-	uint64_t position = offset;
-	uint32_t within = (uint32_t)(offset % v->cluster_bytes);
-	while (position < size) {
-		if (within == v->cluster_bytes) {
-			const int step = chain_next(v, &c, file);
-			if (step <= 0) {
-				return step < 0
-						   ? -1
-						   : FAIL(v, "%s ends before its size of %u bytes.",
-								  file, (unsigned)size);
-			}
-			within = 0;
-		}
-		uint64_t n = v->cluster_bytes - within;
-		n = n < CHUNK ? n : CHUNK;
-		n = n < size - position ? n : size - position;
-		if (read_bytes(v, cluster_offset(v, c.cluster) + within, v->chunk,
-					   (size_t)n) != 0) {
+	while (offset < open.size) {
+		const size_t length =
+			open.size - offset < CHUNK ? (size_t)(open.size - offset) : CHUNK;
+		if (read_file(v, &open, offset, v->chunk, length) != 0) {
 			return -1;
 		}
-		if (sink(context, v->chunk, (size_t)n) != 0) {
+		if (sink(context, v->chunk, length) != 0) {
 			return FAIL(v, "The reading of %s was stopped.", file);
 		}
-		position += n;
-		within += (uint32_t)n;
+		offset += length;
 	}
 	return 0;
 }

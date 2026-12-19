@@ -15,6 +15,16 @@ typedef struct {
 	uint32_t largest_io;
 } StorageStats;
 
+typedef struct {
+	uint32_t retries;
+	uint32_t saved_reads;
+	uint32_t failures;
+	uint32_t last_code;
+	uint32_t last_sector;
+	uint32_t last_uptime_ms;
+} StorageErrors;
+
+typedef int StorageAttempt(void* context);
 typedef struct StorageHold StorageHold;
 typedef struct StorageReader StorageReader;
 
@@ -41,6 +51,9 @@ void storage_unavailable(const char* problem);
 void storage_lock(void);
 void storage_unlock(void);
 StorageStats storage_stats(void);
+StorageErrors storage_errors(void);
+int storage_card_transfer(StorageAttempt* attempt, void* context,
+						  uint32_t sector, bool writing);
 bool storage_accessed(void);
 StorageHold* storage_hold(const char* path);
 StorageHold* storage_reserve(const char* path);

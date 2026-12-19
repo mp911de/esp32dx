@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "device-status.h"
+#include "disk-problem.h"
 #include "esp_app_desc.h"
 #include "esp_core_dump.h"
 #include "esp_heap_caps.h"
@@ -116,6 +117,12 @@ void failure_storage(Framebuffer* framebuffer, const char* disk) {
 						   "%-16s0x%08X", "Last read LBA", (unsigned)lba);
 		}
 	}
+	failure_show(framebuffer, &problem);
+}
+
+void failure_disk(Framebuffer* framebuffer, const char* reason) {
+	Problem problem;
+	disk_problem(&problem, reason);
 	failure_show(framebuffer, &problem);
 }
 

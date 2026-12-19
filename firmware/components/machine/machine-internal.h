@@ -69,6 +69,7 @@ struct Machine {
 	bool hold_reset;
 	MachineState state;
 	MachineStop stop;
+	const char* disk_error;
 	MachineCpu cpu;
 	MachineVideo video;
 	MachineAudio audio;
@@ -90,6 +91,7 @@ void audio_reset(Machine* machine);
 void video_retrace(void* opaque);
 void video_init(Machine* machine, const MachineConfig* config,
 				uint16_t* pixels);
+void machine_disk_error(void* context, int writing);
 int machine_disk(Machine* machine, const char* path);
 const char* cdrom_folder(const char* path);
 #endif

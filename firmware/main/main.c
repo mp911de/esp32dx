@@ -186,6 +186,7 @@ void esp386_app_main(void) {
 			.before_boot = app_splash_finish,
 			.cpu_abort = failure_cpu,
 			.storage_lost = failure_storage,
+			.disk_failed = failure_disk,
 			.storage_root = storage_root(),
 			.bios = ":bios",
 			.vga_bios = ":vgabios",
