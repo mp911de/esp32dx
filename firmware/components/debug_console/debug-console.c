@@ -93,6 +93,14 @@ static void display(void) {
 	}
 }
 
+static void usb(void) {
+	if (configuration.usb != NULL) {
+		configuration.usb(configuration.context);
+	} else {
+		service_console_printf("USB is not available.");
+	}
+}
+
 static void uptime(void) {
 	service_console_printf(
 		"Up for %llu s.",
@@ -255,6 +263,7 @@ static const Command commands[] = {
 	{"status", .run = status},
 	{"radio", .run = service_radio_describe},
 	{"display", .run = display},
+	{"usb", .run = usb},
 	{"uptime", .run = uptime},
 	{"reboot", .run = reboot},
 	{"speed", "default|16mhz|33mhz|40mhz", .apply = speed},

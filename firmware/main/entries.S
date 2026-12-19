@@ -36,3 +36,6 @@ fixed_entry tuh_hid_set_report_complete_cb
 
 // Fixed entry for tuh_hid_get_report_complete_cb keeps caller sectors stable during differential flashing.
 fixed_entry tuh_hid_get_report_complete_cb
+
+// Fixed entry for tuh_enum_descriptor_configuration_cb keeps caller sectors stable during differential flashing.
+fixed_entry tuh_enum_descriptor_configuration_cb

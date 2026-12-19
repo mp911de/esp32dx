@@ -128,6 +128,7 @@ void esp386_app_main(void) {
 		.storage_root = "/sdcard",
 		.status = device_console_status,
 		.display = device_display_status,
+		.usb = device_usb_status,
 		.reboot = reboot,
 #if CONFIG_ESP386_AUDIO_RECORDING
 		.record = sound_capture,
@@ -218,7 +219,8 @@ void esp386_app_main(void) {
 	system = console_bind(system);
 	atomic_store(&running, system);
 	static ServiceConfig service = {.port = PORT,
-									.device_status = device_status};
+									.device_status = device_status,
+									.usb_table = device_usb_table};
 	service.storage_root = storage_root();
 	report("Service interface", service_start(&service, system));
 	if (console_result != ESP_OK) {

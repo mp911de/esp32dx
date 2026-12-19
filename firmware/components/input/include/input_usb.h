@@ -3,6 +3,7 @@
 
 #include "esp_err.h"
 #include "input.h"
+#include "usb-devices.h"
 
 typedef struct {
 	uint8_t address;
@@ -27,5 +28,6 @@ bool input_usb_feature_read(InputUsbDevice device, size_t size);
 void input_usb_leds(unsigned ps2_leds);
 size_t input_usb_status(char* text, size_t capacity);
 bool input_usb_keyboard(void);
+bool input_usb_devices(UsbDevice list[USB_DEVICES]);
 
 #endif

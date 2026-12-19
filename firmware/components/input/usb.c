@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_bit_defs.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -28,7 +29,11 @@ enum {
 	LED_BUFFER = 64,
 	FEATURE_BUFFER = 128,
 	MEDIA_INTERFACES = 4,
+	NAMES_QUIET_US = 500000,
 };
+
+_Static_assert(USB_DEVICES == CFG_TUH_DEVICE_MAX + CFG_TUH_HUB,
+			   "the device list has one entry for each USB address");
 
 typedef struct {
 	InputUsbDevice device;
@@ -58,6 +63,11 @@ CFG_TUH_MEM_ALIGN static uint8_t led_report[LED_BUFFER];
 CFG_TUH_MEM_ALIGN static uint8_t feature_report[FEATURE_BUFFER];
 static const InputUsbDriver* registered_driver;
 static InputUsbDevice driver_interface;
+EXT_RAM_BSS_ATTR static UsbDevice devices[USB_DEVICES];
+static unsigned known_devices;
+static uint64_t bus_changed_at;
+static UsbNames names;
+CFG_TUH_MEM_ALIGN static uint8_t name_descriptor[USB_NAMES_BUFFER];
 
 static uint64_t now_us(void) { return (uint64_t)esp_timer_get_time(); }
 
@@ -394,6 +404,92 @@ static void send_leds(InputUsbDevice target, uint8_t report_id) {
 	}
 }
 
+bool esp386_tuh_enum_descriptor_configuration_cb(
+	uint8_t daddr, uint8_t cfg_index,
+	const tusb_desc_configuration_t* desc_config) {
+	(void)cfg_index;
+	known_devices &= ~(1U << (daddr - 1));
+	usb_names_remove(&names, daddr);
+	xSemaphoreTake(lock, portMAX_DELAY);
+	devices[daddr - 1] = (UsbDevice){0};
+	usb_device_configuration(&devices[daddr - 1], (const uint8_t*)desc_config,
+							 desc_config->wTotalLength);
+	xSemaphoreGive(lock);
+	return true;
+}
+
+static void list_device(uint8_t address) {
+	UsbDevice* device = &devices[address - 1];
+	tuh_bus_info_t bus = {0};
+	tusb_desc_device_t descriptor = {0};
+	(void)tuh_bus_info_get(address, &bus);
+	(void)tuh_descriptor_get_device_local(address, &descriptor);
+	xSemaphoreTake(lock, portMAX_DELAY);
+	device->vendor = descriptor.idVendor;
+	device->product = descriptor.idProduct;
+	device->hub = bus.hub_addr;
+	device->port = bus.hub_port;
+	device->maker_string = descriptor.iManufacturer;
+	device->model_string = descriptor.iProduct;
+	device->speed = speed_name(bus.speed);
+	xSemaphoreGive(lock);
+	usb_names_add(&names, address);
+}
+
+static void unlist_device(uint8_t address) {
+	xSemaphoreTake(lock, portMAX_DELAY);
+	devices[address - 1] = (UsbDevice){0};
+	xSemaphoreGive(lock);
+	usb_names_remove(&names, address);
+}
+
+static void name_received(tuh_xfer_t* transfer) {
+	const bool done = transfer->result == XFER_RESULT_SUCCESS;
+	usb_names_received(&names, done ? transfer->actual_len : 0,
+					   !done && transfer->result != XFER_RESULT_STALLED);
+}
+
+static void read_names(void) {
+	xSemaphoreTake(lock, portMAX_DELAY);
+	const bool wanted = usb_names_next(&names, devices, name_descriptor);
+	xSemaphoreGive(lock);
+	if (wanted) {
+		usb_names_sent(
+			&names, tuh_descriptor_get_string(names.address, names.string,
+											  names.language, name_descriptor,
+											  names.asked, name_received, 0));
+	}
+}
+
+static void track_devices(void) {
+	unsigned mounted = 0;
+	bool busy = tuh_connected(0);
+	for (unsigned index = 0; index < USB_DEVICES; index++) {
+		const uint8_t address = (uint8_t)(index + 1);
+		const unsigned bit = 1U << index;
+		if (tuh_connected(address)) {
+			if (tuh_mounted(address)) {
+				mounted |= bit;
+			} else {
+				busy = true;
+			}
+		}
+		if ((mounted & ~known_devices & bit) != 0) {
+			list_device(address);
+		} else if ((known_devices & ~mounted & bit) != 0) {
+			unlist_device(address);
+		}
+	}
+	if (busy || mounted != known_devices) {
+		bus_changed_at = now_us();
+	}
+	known_devices = mounted;
+	if (names.waiting != 0 && !names.pending &&
+		now_us() - bus_changed_at >= NAMES_QUIET_US) {
+		read_names();
+	}
+}
+
 static esp_err_t reset_hub(void) {
 	const gpio_config_t pin = {.pin_bit_mask = BIT64(HUB_RESET_GPIO),
 							   .mode = GPIO_MODE_OUTPUT};
@@ -440,6 +536,7 @@ static void usb_host_task(void* unused) {
 	vTaskPrioritySet(NULL, PRIORITY_USB);
 	for (;;) {
 		(void)tuh_task_ext(POLL_MS, false);
+		track_devices();
 		xSemaphoreTake(lock, portMAX_DELAY);
 		input_keyboard_repeat(&keyboard, now_us());
 		input_mouse_poll(&mouse, now_us());
@@ -503,4 +600,28 @@ size_t input_usb_status(char* text, size_t capacity) {
 
 bool input_usb_keyboard(void) {
 	return atomic_load(&usb_ready) && keyboard_interface.address != 0;
+}
+
+bool input_usb_devices(UsbDevice list[USB_DEVICES]) {
+	if (!atomic_load(&usb_ready)) {
+		return false;
+	}
+	xSemaphoreTake(lock, portMAX_DELAY);
+	memcpy(list, devices, sizeof(devices));
+	const uint8_t keys = keyboard_interface.address;
+	const uint8_t pointer = mouse_interface.address;
+	unsigned used = 1U << keys | 1U << pointer | 1U << driver_interface.address;
+	for (size_t slot = 0; slot < MEDIA_INTERFACES; slot++) {
+		used |= 1U << media_interfaces[slot].device.address;
+	}
+	xSemaphoreGive(lock);
+	for (size_t index = 0; index < USB_DEVICES; index++) {
+		UsbDevice* device = &list[index];
+		const size_t address = index + 1;
+		device->kinds |= (address == keys ? USB_KIND_KEYBOARD : 0) |
+						 (address == pointer ? USB_KIND_MOUSE : 0);
+		device->used =
+			(used & 1U << address) != 0 || (device->kinds & USB_KIND_HUB) != 0;
+	}
+	return true;
 }
