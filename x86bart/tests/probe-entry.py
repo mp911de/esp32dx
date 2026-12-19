@@ -4,7 +4,6 @@ import re
 import runpy
 import struct
 import subprocess
-import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
@@ -44,9 +43,8 @@ def load(path, source, work):
         (work / "packed.exe").write_bytes(source)
         subprocess.run(
             [
-                sys.executable,
-                "-B",
-                str(root / "x86bart/tools/unlz.py"),
+                os.environ["FRINC"],
+                "unlz",
                 "packed.exe",
                 "unpacked.bin",
                 "unpacked.rel",
