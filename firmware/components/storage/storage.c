@@ -797,9 +797,8 @@ static int stream_attempt(void* context) {
 		return errno;
 	}
 	errno = 0;
-	part->done = part->writing
-					 ? fwrite(part->data, 1, part->size, part->stream)
-					 : fread(part->data, 1, part->size, part->stream);
+	part->done = part->writing ? fwrite(part->data, 1, part->size, part->stream)
+							   : fread(part->data, 1, part->size, part->stream);
 	if (!ferror(part->stream)) {
 		return 0;
 	}

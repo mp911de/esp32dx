@@ -26,7 +26,8 @@ static void change_disk(void* argument) {
 void machine_disk_error(void* context, int writing) {
 	Machine* machine = context;
 	if (storage_available()) {
-		machine->disk_error = writing ? "Disk write failed" : "Disk read failed";
+		machine->disk_error =
+			writing ? "Disk write failed" : "Disk read failed";
 		machine_core_abort();
 	}
 }

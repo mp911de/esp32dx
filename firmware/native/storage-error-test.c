@@ -154,9 +154,9 @@ static void transient(IDEIFState* ide) {
 	check(reading(ide, READ_SECTORS, 100, 4, 0),
 		  "one failed read: the Guest gets the right data");
 	const StorageErrors errors = storage_errors();
-	check(errors.retries == 1 && errors.saved_reads == 1 &&
-			  errors.failures == 0,
-		  "one failed read counts as one retry and one saved read");
+	check(
+		errors.retries == 1 && errors.saved_reads == 1 && errors.failures == 0,
+		"one failed read counts as one retry and one saved read");
 	check(stops == 0, "one failed read does not stop the Guest");
 	card_works();
 }
@@ -220,8 +220,8 @@ static unsigned read_disc(IDEIFState* ide) {
 	ide_ioport_write(ide, 5, 0xff);
 	ide_ioport_write(ide, 7, PACKET);
 	for (size_t word = 0; word < 6; word++) {
-		ide_data_writew(ide, (uint32_t)(request[word * 2] |
-										request[word * 2 + 1] << 8));
+		ide_data_writew(
+			ide, (uint32_t)(request[word * 2] | request[word * 2 + 1] << 8));
 	}
 	return ide_ioport_read(ide, 7);
 }
