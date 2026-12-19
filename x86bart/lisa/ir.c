@@ -89,6 +89,21 @@ static const Form *form(const char *name)
     return NULL;
 }
 
+static bool marked_operand(const char *op, int at, const char *s)
+{
+    char plain[16];
+    size_t n = strlen(s);
+    if (n < 2 || n > sizeof plain) return false;
+    char mark = s[n - 1];
+    memcpy(plain, s, n - 1);
+    plain[n - 1] = 0;
+    if (!strcmp(op, "jump")) return mark == '!' && strlen(plain) == 8 && hex(plain, 8);
+    if (plain[0] != '$' || !hex(plain + 1, 8)) return false;
+    unsigned long v = strtoul(plain + 1, NULL, 16);
+    if (mark == '!') return v <= 0xffff && at >= 0;
+    return mark == '^' && v <= 0xffff0 && !(v & 15);
+}
+
 static bool operand(char type, const char *s, const bool *defined, const bool *labels)
 {
     switch (type) {
@@ -121,7 +136,7 @@ static bool bit_field(const IrOp *o)
     return len >= 1 && pos <= width - len;
 }
 
-static bool validate_block(const IrBlock *b, char *error, size_t size)
+static bool validate_block(const IrBlock *b, bool marked, char *error, size_t size)
 {
     static bool labels[65536];
     bool defined[IR_MAX_TEMPS] = { false };
@@ -141,7 +156,8 @@ static bool validate_block(const IrBlock *b, char *error, size_t size)
         if (!strcmp(f->name, "load") && have == want + 1 && !strcmp(o->v[o->n - 1], "rmw")) have--;
         if (have != want) return fail(error, size, "wrong operand count", f->name);
         for (int j = 0; j < want; j++)
-            if (!operand(f->operands[j], o->v[j + 1], defined, labels)) {
+            if (!operand(f->operands[j], o->v[j + 1], defined, labels) &&
+                !(marked && (f->operands[j] == 'v' || f->operands[j] == 'k') && marked_operand(f->name, j, o->v[j + 1]))) {
                 snprintf(error, size, "bad operand of %s: %s", f->name, o->v[j + 1]);
                 return false;
             }
@@ -161,7 +177,7 @@ bool ir_validate(const Ir *ir, char *error, size_t size)
         snprintf(where, sizeof where, "block %08x", b->key);
         if (i && ir->block[i - 1].key >= b->key) return fail(error, size, where, "out of order or repeated");
         if (LIN(b->key) < ir->lo || LIN(b->key) >= ir->hi) return fail(error, size, where, "outside the range");
-        if (!validate_block(b, detail, sizeof detail)) return fail(error, size, where, detail);
+        if (!validate_block(b, ir->marked, detail, sizeof detail)) return fail(error, size, where, detail);
     }
     return true;
 }
@@ -220,8 +236,16 @@ bool ir_add_op(IrBlock *b, char *line)
 static bool parse(Ir *ir, char *at, char *error, size_t size)
 {
     char *line = next_line(&at), expect[128];
-    if (!line || strcmp(line, IR_HEADER)) return fail(error, size, "not " IR_HEADER, NULL);
+    ir->marked = line && !strcmp(line, IR_MARKED_HEADER);
+    if (!line || (!ir->marked && strcmp(line, IR_HEADER)))
+        return fail(error, size, "not " IR_HEADER " or " IR_MARKED_HEADER, NULL);
     line = next_line(&at);
+    if (ir->marked) {
+        if (!line || sscanf(line, "base %x", &ir->base) != 1 || ir->base > 0xffff) return fail(error, size, "bad base line", line);
+        snprintf(expect, sizeof expect, "base %x", ir->base);
+        if (strcmp(line, expect)) return fail(error, size, "bad base line", line);
+        line = next_line(&at);
+    }
     if (!line || sscanf(line, "range %x %x", &ir->lo, &ir->hi) != 2) return fail(error, size, "bad range line", line);
     snprintf(expect, sizeof expect, "range %x %x", ir->lo, ir->hi);
     if (strcmp(line, expect)) return fail(error, size, "bad range line", line);
@@ -274,7 +298,9 @@ bool ir_write(const Ir *ir, const char *path, char *error, size_t size)
 {
     FILE *f = fopen(path, "wb");
     if (!f) return fail(error, size, "cannot write", strerror(errno));
-    fprintf(f, IR_HEADER "\nrange %x %x\nreloc_exits %u\n", ir->lo, ir->hi, ir->reloc_exits);
+    if (ir->marked) fprintf(f, IR_MARKED_HEADER "\nbase %x\n", ir->base);
+    else fputs(IR_HEADER "\n", f);
+    fprintf(f, "range %x %x\nreloc_exits %u\n", ir->lo, ir->hi, ir->reloc_exits);
     for (int i = 0; i < ir->nblock; i++) {
         const IrBlock *b = &ir->block[i];
         fprintf(f, "block %08x %s %08x %u %d %d\n", b->key, kinds[b->kind], b->next, b->icount, b->proc, b->seed);
@@ -291,9 +317,54 @@ bool ir_write(const Ir *ir, const char *path, char *error, size_t size)
     return true;
 }
 
+static uint32_t moved(uint32_t key, unsigned delta)
+{
+    return (((key >> 16) + delta) & 0xffff) << 16 | (key & 0xffff);
+}
+
+static char *own(Ir *ir, const char *format, uint32_t value)
+{
+    char text[16];
+    snprintf(text, sizeof text, format, value);
+    if (ir->nown == ir->own_room) ir->own = realloc(ir->own, (ir->own_room = ir->own_room ? ir->own_room * 2 : 256) * sizeof *ir->own);
+    char *copy = malloc(strlen(text) + 1);
+    if (!ir->own || !copy) abort();
+    ir->own[ir->nown++] = strcpy(copy, text);
+    return copy;
+}
+
+bool ir_fill(Ir *ir, unsigned base, char *error, size_t size)
+{
+    if (!ir->marked) return fail(error, size, "the IR has no load-address marks", NULL);
+    unsigned delta = (base - ir->base) & 0xffff;
+    int64_t shift = ((int64_t)base - ir->base) * 16;
+    if ((int64_t)ir->lo + shift < 0) return fail(error, size, "the program does not fit at that segment", NULL);
+    ir->lo = (uint32_t)(ir->lo + shift);
+    ir->hi = (uint32_t)(ir->hi + shift);
+    for (int i = 0; i < ir->nblock; i++) {
+        IrBlock *b = &ir->block[i];
+        b->key = moved(b->key, delta);
+        b->next = moved(b->next, delta);
+        for (int j = 0; j < b->nop; j++)
+            for (int k = 1; k < b->op[j].n; k++) {
+                char *s = b->op[j].v[k], mark = s[strlen(s) - 1];
+                if (mark != '!' && mark != '^') continue;
+                uint32_t v = (uint32_t)strtoul(s + (s[0] == '$'), NULL, 16);
+                if (s[0] != '$') b->op[j].v[k] = own(ir, "%08x", moved(v, delta));
+                else if (mark == '!') b->op[j].v[k] = own(ir, "$%x", (v + delta) & 0xffff);
+                else b->op[j].v[k] = own(ir, "$%x", (((v >> 4) + delta) & 0xffff) << 4);
+            }
+    }
+    ir->marked = false;
+    ir->base = 0;
+    return ir_validate(ir, error, size);
+}
+
 void ir_free(Ir *ir)
 {
     if (!ir) return;
+    for (int i = 0; i < ir->nown; i++) free(ir->own[i]);
+    free(ir->own);
     for (int i = 0; i < ir->nblock; i++) free(ir->block[i].op);
     free(ir->block);
     free(ir->text);

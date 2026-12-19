@@ -57,7 +57,7 @@ Little-endian. Covers the DOS programs that QGen reads today.
 - There is no magic and no version, by owner decision. A later change of the layout has to come with all its readers.
 - A start that QGen finds in its own output is not in the file. That loop belongs in QGen.
 
-Derived from a prototype in `firmware/build/bart-suite/cle-proto`, whose `prove.sh` now builds and checks this library and `clets`. 173 of 173 programs give the same QGen output through the file as without it, at two load addresses. Of the 2,130 recorded emitter jobs, 1,344 are identical. The others hold facts that are not in the program file. This shows that the file loses nothing. It does not show that a Translation runs correctly.
+Derived from a prototype in `firmware/build/bart-suite/cle-proto`, whose `prove.sh` now builds and checks this library and `clets`. 172 of 172 programs gave the same QGen output through the file as without it, at two load addresses. Of the 2,130 recorded emitter jobs, 1,344 are identical. The others hold facts that are not in the program file. This shows that the file loses nothing. It does not show that a Translation runs correctly.
 
 Not carried: the DOS kernel, whose starts are of another kind. The boot files need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. NE, LE and W3 wait until QGen reads them. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
 
@@ -119,8 +119,9 @@ tested. The repro scripts are in `firmware/build/bart-suite/container/reviewers/
 ## Proof
 
 `x86bart/tests/check-qgen.py` compares every CLE file with what `frinc load`
-gives for the same program, and the IR that `qgen` writes from it with the IR
-from the memory image.
+gives for the same program. It fills the marked IR that `qgen` writes from it
+for three load addresses with `lisa`, and compares each with the IR from the
+memory image at that address.
 
 `x86bart/tests/check-cle.py` compares a new `frinc` with one built before
 the change, on every distinct file it is given, in all four flag combinations,

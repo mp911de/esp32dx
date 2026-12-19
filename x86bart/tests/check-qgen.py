@@ -21,7 +21,9 @@ import dosblocks  # noqa: E402
 
 gather = runpy.run_path(str(HERE / "check-cle.py"), run_name="gather")["gather"]
 SEGMENT = 0x2000
-SEGMENTS = (SEGMENT, 0x3900)
+SEGMENTS = (SEGMENT, 0x3900, 0x6B70)
+HIGH = 0xF000
+FILES = [f"aot_gen{i}.c" for i in range(16)] + ["aot_tab.inc", "aot_cfg.h"]
 FLAGS = ([], ["--short-final-page"], ["--dos-primary"], ["--short-final-page", "--dos-primary"])
 
 
@@ -125,6 +127,62 @@ def driver_loop(args, work, loaded, segment):
     return {"entries": (given, first), "final": (rows(), final), "blocks": len(keys)}
 
 
+def filled(args, marked, segment, out):
+    done = run([args.lisa, marked, out, "--tier", "0", "--base", hex(segment)])
+    return None if done.returncode else out.read_bytes()
+
+
+def emitted(args, marked, segment, folder):
+    folder.mkdir()
+    if run([args.emit, marked, folder, "--base", hex(segment)]).returncode:
+        return None
+    return [(folder / name).read_bytes() for name in FILES]
+
+
+def program(code, fixup):
+    header = struct.pack("<2s13H", b"MZ", (32 + len(code)) % 512, 1, 1, 2, 0, 0xFFFF, 0, 0x100, 0, 0, 0, 28, 0)
+    return header + struct.pack("<HH", fixup, 0) + code
+
+
+def fallback(args, work):
+    count, failures = collections.Counter(), []
+    cases = (
+        ("xor ax,ax / mov ax,SEG", "31c0b8050050f4", 3, 0, 0),
+        ("xor eax,eax / mov ax,SEG", "6631c0b8050050f4", 4, 1, 1),
+        ("xor eax,eax / mov eax,SEG", "6631c066b80500000050f4", 5, 1, 0),
+        ("mov ax,SEG that wraps", "b8003050f4", 1, 0, 0),
+    )
+    for index, (name, code, at, exits, folded) in enumerate(cases):
+        folder = work / f"case{index}"
+        folder.mkdir()
+        data = program(bytes.fromhex(code), at)
+        (folder / "program.exe").write_bytes(data)
+        cle, marked = folder / "program.cle", folder / "marked.ir"
+        run([args.clets, folder / "program.exe", "-o", cle])
+        done = run([args.qgen, cle, "-o", marked])
+        count["fallback programs"] += 1
+        if done.returncode:
+            failures.append(f"{name}: qgen exit {done.returncode} {done.stderr.decode()[-200:]}")
+            continue
+        text = marked.read_text()
+        lines = [line for line in done.stderr.decode().splitlines() if line.startswith("unmarked")]
+        if f"\nreloc_exits {exits}\n" not in text or len(lines) != folded:
+            failures.append(f"{name}: expected {exits} interpreted and {folded} from the fallback")
+        if exits:
+            count["fallback programs sent to the interpreter"] += 1
+            if re.search(r"\$[0-9a-f]*005\b", text):
+                failures.append(f"{name}: a segment value is in the IR without a mark")
+            continue
+        loaded = layout(args, data, ".exe", folder)
+        for segment in (*SEGMENTS, HIGH):
+            reference = driver_loop(args, folder / f"{segment:x}", loaded, segment)
+            if reference is None or filled(args, marked, segment, folder / "filled.ir") != reference["final"][1]:
+                failures.append(f"{name} {segment:x}: filled IR differs")
+            else:
+                count["fallback programs filled IR compared"] += 1
+    return count, failures
+
+
 def check(args, item):
     number, name, suffix, data = item
     count, failures, large = collections.Counter(), [], []
@@ -146,19 +204,36 @@ def check(args, item):
         if not good or (image, origin, entries, fixups) != (loaded[0], loaded[1], loaded[2], sorted(loaded[3])):
             failures.append(f"{name}: CLE file differs from what frinc loads")
         count["CLE files compared with frinc"] += 1
+        marked = work / "marked.ir"
+        done = run([args.qgen, cle, "-o", marked])
+        text = marked.read_text() if not done.returncode else ""
+        for line in done.stderr.decode(errors="replace").splitlines():
+            if line.startswith("unmarked"):
+                count["instructions the fallback sends to the interpreter"] += 1
+                large.append((0, f"{name}: {line}", number))
+        wrong = work / "wrong.ir"
+        wrong.write_text(re.sub(r"(\$[0-9a-f]+)!", r"\1", text, count=1))
         for segment in SEGMENTS:
             here = work / f"{segment:x}"
             reference = driver_loop(args, here, loaded, segment)
-            out = work / f"{segment:x}.ir"
-            done = run([args.qgen, cle, "--base", hex(segment), "-o", out])
             if reference is None:
                 count["loads the driver loop cannot finish"] += 1
-                if not done.returncode:
+                if text:
                     failures.append(f"{name} {segment:x}: qgen finished where the driver loop did not")
                 continue
             count["loop IR compared"] += 1
-            if done.returncode or out.read_bytes() != reference["final"][1]:
-                failures.append(f"{name} {segment:x}: loop IR differs, exit {done.returncode} {done.stderr[-200:]}")
+            if not text or filled(args, marked, segment, work / "filled.ir") != reference["final"][1]:
+                failures.append(f"{name} {segment:x}: filled IR differs from the loop IR")
+            if segment != SEGMENT and re.search(r"\$[0-9a-f]+!", text):
+                count["wrong marks tried"] += 1
+                if filled(args, wrong, segment, work / "wrongly.ir") == reference["final"][1]:
+                    failures.append(f"{name} {segment:x}: a removed mark was not noticed")
+                else:
+                    count["wrong marks caught"] += 1
+            if segment == SEGMENTS[1]:
+                count["emitted C trees compared"] += 1
+                if emitted(args, marked, segment, work / "emit") != [(here / "code" / f).read_bytes() for f in FILES]:
+                    failures.append(f"{name} {segment:x}: qgen-emit output differs")
             if reference["blocks"] > 1024 and segment == SEGMENT:
                 large.append((reference["blocks"], name, number))
             for label in ("entries", "final"):
@@ -166,9 +241,9 @@ def check(args, item):
                 starts = work / "starts"
                 starts.write_text("".join(f"{k} {(s - segment) & 65535:x} {o:x}\n" for k, s, o in rows))
                 given = work / "given.ir"
-                done = run([args.qgen, cle, "--base", hex(segment), "--starts", starts, "-o", given])
+                done = run([args.qgen, cle, "--starts", starts, "-o", given])
                 count["given start IR compared"] += 1
-                if done.returncode or given.read_bytes() != expected:
+                if done.returncode or filled(args, given, segment, work / "filled.ir") != expected:
                     failures.append(f"{name} {segment:x}: IR with {label} starts differs, exit {done.returncode}")
         good = cle.read_bytes()
 
@@ -187,16 +262,18 @@ def check(args, item):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check CLE files and the start loop of qgen")
+    parser = argparse.ArgumentParser(description="Check CLE files, the start loop of qgen and the load-address marks")
     parser.add_argument("--clets", required=True, type=Path)
     parser.add_argument("--frinc", required=True, type=Path)
     parser.add_argument("--qgen", required=True, type=Path)
     parser.add_argument("--bios", required=True, type=Path)
+    parser.add_argument("--lisa", required=True, type=Path)
+    parser.add_argument("--emit", required=True, type=Path, help="qgen-emit program")
     parser.add_argument("--damage", type=Path, help="cle-damage program to run on every CLE file")
     parser.add_argument("--out", type=Path, default=ROOT / "firmware/build/check-qgen")
     parser.add_argument("inputs", nargs="+", type=Path)
     args = parser.parse_args()
-    for key in ("clets", "frinc", "qgen", "bios", "damage", "out"):
+    for key in ("clets", "frinc", "qgen", "bios", "lisa", "emit", "damage", "out"):
         if getattr(args, key):
             setattr(args, key, getattr(args, key).resolve())
     shutil.rmtree(args.out, ignore_errors=True)
@@ -218,9 +295,19 @@ def main():
             count += more
             failures += bad
             large += big
+    with tempfile.TemporaryDirectory(dir=args.out) as folder:
+        more, bad = fallback(args, Path(folder))
+    count += more
+    failures += bad
     print(f"{len(items):8} inputs")
+    print(f"{len({data for _, _, _, data in items}):8} distinct inputs")
+    readable = {int(p.stem) for p in (args.out / "cle").glob("*.cle")}
+    print(f"{len({items[n][3] for n in readable}):8} distinct programs")
     for key, value in sorted(count.items()):
         print(f"{value:8} {key}")
+    for _, line, _ in [x for x in large if not x[0]]:
+        print("         " + line.removeprefix(str(ROOT) + "/"))
+    large = [x for x in large if x[0]]
     print(f"{len(large):8} programs above 1,024 blocks")
     for blocks, name, _ in sorted(large, reverse=True):
         print(f"         {blocks} blocks {name.removeprefix(str(ROOT) + '/')}")
