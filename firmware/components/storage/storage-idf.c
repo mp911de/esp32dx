@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "diskio_impl.h"
 #include "diskio_sdmmc.h"
 #include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
@@ -27,14 +28,17 @@ enum {
 	SD_DATA3 = 42,
 	SD_SLOT = 0,
 	SD_WIDTH = 4,
-	SD_FREQUENCY_KHZ = SDMMC_FREQ_SDR50,
+	SD_FREQUENCY_KHZ = SDMMC_FREQ_HIGHSPEED,
 	SD_POWER_SETTLE_MS = 100,
 	SD_OPEN_FILES = 24,
 	SD_LDO = 4,
+	FILE_DIRTY = 0x80,
 };
 
 static bool mounted;
 static BYTE drive;
+static sdmmc_card_t* card;
+static esp_err_t blocks_error;
 
 bool storage_device_present(void);
 bool storage_device_inserted(void);
@@ -51,11 +55,18 @@ uint32_t storage_device_offset(void* image);
 typedef struct {
 	FIL file;
 	DWORD* map;
+	FSIZE_t position;
 } Image;
+
+typedef struct {
+	void* data;
+	uint32_t sector;
+	UINT count;
+} Blocks;
 
 uint32_t storage_device_offset(void* image) {
 	const Image* source = image;
-	return (uint32_t)f_tell(&source->file);
+	return (uint32_t)source->position;
 }
 
 bool storage_device_present(void) {
@@ -64,29 +75,108 @@ bool storage_device_present(void) {
 
 bool storage_device_inserted(void) { return gpio_get_level(SD_DETECT) == 0; }
 
+static esp_err_t transaction(int slot, sdmmc_command_t* command) {
+	const esp_err_t result = sdmmc_host_do_transaction(slot, command);
+	const esp_err_t error = result != ESP_OK ? result : command->error;
+	if (error != ESP_OK && command->opcode == MMC_WRITE_BLOCK_MULTIPLE) {
+		blocks_error = error;
+	}
+	return result;
+}
+
+static int read_blocks(void* context) {
+	const Blocks* blocks = context;
+	return sdmmc_read_sectors(card, blocks->data, blocks->sector,
+							  blocks->count);
+}
+
+static int write_blocks(void* context) {
+	const Blocks* blocks = context;
+	blocks_error = ESP_OK;
+	const esp_err_t result =
+		sdmmc_write_sectors(card, blocks->data, blocks->sector, blocks->count);
+	return result != ESP_OK ? result : blocks_error;
+}
+
+static DSTATUS card_status(BYTE volume) {
+	(void)volume;
+	return 0;
+}
+
+static DRESULT card_read(BYTE volume, BYTE* data, uint32_t sector, UINT count) {
+	(void)volume;
+	Blocks blocks = {data, sector, count};
+	return storage_card_transfer(read_blocks, &blocks, sector, false) == ESP_OK
+			   ? RES_OK
+			   : RES_ERROR;
+}
+
+static DRESULT card_write(BYTE volume, const BYTE* data, uint32_t sector,
+						  UINT count) {
+	(void)volume;
+	Blocks blocks = {(BYTE*)data, sector, count};
+	return storage_card_transfer(write_blocks, &blocks, sector, true) == ESP_OK
+			   ? RES_OK
+			   : RES_ERROR;
+}
+
+static DRESULT card_control(BYTE volume, BYTE command, void* value) {
+	(void)volume;
+	switch (command) {
+		case CTRL_SYNC:
+			return RES_OK;
+		case GET_SECTOR_COUNT:
+			*(LBA_t*)value = (LBA_t)card->csd.capacity;
+			return RES_OK;
+		case GET_SECTOR_SIZE:
+			*(WORD*)value = (WORD)card->csd.sector_size;
+			return RES_OK;
+		default:
+			return RES_PARERR;
+	}
+}
+
+static void image_failed(Image* image) {
+	image->file.err = 0;
+	if ((image->file.flag & FILE_DIRTY) == 0) {
+		image->file.sect = 0;
+	}
+	errno = EIO;
+}
+
 static int image_read(void* cookie, char* data, int size) {
 	Image* image = cookie;
 	UINT done = 0;
-	if (f_read(&image->file, data, (UINT)size, &done) != FR_OK) {
-		errno = EIO;
+	FRESULT result = f_lseek(&image->file, image->position);
+	if (result == FR_OK) {
+		result = f_read(&image->file, data, (UINT)size, &done);
+	}
+	if (result != FR_OK) {
+		image_failed(image);
 		return -1;
 	}
+	image->position += done;
 	return (int)done;
 }
 
 static int image_write(void* cookie, const char* data, int size) {
 	Image* image = cookie;
 	UINT done = 0;
-	if (f_write(&image->file, data, (UINT)size, &done) != FR_OK) {
-		errno = EIO;
+	FRESULT result = f_lseek(&image->file, image->position);
+	if (result == FR_OK) {
+		result = f_write(&image->file, data, (UINT)size, &done);
+	}
+	if (result != FR_OK) {
+		image_failed(image);
 		return -1;
 	}
+	image->position += done;
 	return (int)done;
 }
 
 static fpos_t image_seek(void* cookie, fpos_t offset, int whence) {
 	Image* image = cookie;
-	const int64_t base = whence == SEEK_CUR   ? (int64_t)f_tell(&image->file)
+	const int64_t base = whence == SEEK_CUR   ? (int64_t)image->position
 						 : whence == SEEK_END ? (int64_t)f_size(&image->file)
 											  : 0;
 	const int64_t target = base + offset;
@@ -94,16 +184,17 @@ static fpos_t image_seek(void* cookie, fpos_t offset, int whence) {
 		errno = EINVAL;
 		return -1;
 	}
-	if (f_lseek(&image->file, (FSIZE_t)target) != FR_OK) {
-		errno = EIO;
-		return -1;
-	}
-	return (fpos_t)f_tell(&image->file);
+	image->position = (FSIZE_t)target;
+	return (fpos_t)target;
 }
 
 static int image_close(void* cookie) {
 	Image* image = cookie;
 	const FRESULT result = f_close(&image->file);
+	if (result != FR_OK) {
+		image->file.flag = 0;
+		(void)f_close(&image->file);
+	}
 	free(image->map);
 	free(image);
 	if (result != FR_OK) {
@@ -283,6 +374,7 @@ esp_err_t storage_device_start(void) {
 	sdmmc_host_t host = SDMMC_HOST_DEFAULT();
 	host.slot = SD_SLOT;
 	host.max_freq_khz = SD_FREQUENCY_KHZ;
+	host.do_transaction = transaction;
 	const sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = SD_LDO};
 	result = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &host.pwr_ctrl_handle);
 	if (result == ESP_OK) {
@@ -304,7 +396,6 @@ esp_err_t storage_device_start(void) {
 	}
 	sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
 	slot.width = SD_WIDTH;
-	slot.flags |= SDMMC_SLOT_FLAG_UHS1;
 	slot.clk = SD_CLOCK;
 	slot.cmd = SD_COMMAND;
 	slot.d0 = SD_DATA0;
@@ -317,7 +408,6 @@ esp_err_t storage_device_start(void) {
 		.max_files = SD_OPEN_FILES,
 		.allocation_unit_size = STORAGE_IO_CHUNK,
 	};
-	sdmmc_card_t* card = NULL;
 	result = esp_vfs_fat_sdmmc_mount(mount, &host, &slot, &volume, &card);
 	if (result != ESP_OK) {
 		(void)sd_pwr_ctrl_del_on_chip_ldo(host.pwr_ctrl_handle);
@@ -329,6 +419,12 @@ esp_err_t storage_device_start(void) {
 		return result;
 	}
 	drive = ff_diskio_get_pdrv_card(card);
+	const ff_diskio_impl_t disk = {.init = card_status,
+								   .status = card_status,
+								   .read = card_read,
+								   .write = card_write,
+								   .ioctl = card_control};
+	ff_diskio_register(drive, &disk);
 	mounted = true;
 	result = storage_init(mount);
 	ESP_LOGI("storage", "Slot %d, %d-bit, %d kHz, %s", SD_SLOT, SD_WIDTH,

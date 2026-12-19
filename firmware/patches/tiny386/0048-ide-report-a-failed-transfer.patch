@@ -1,0 +1,311 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 18:00:00 +0100
+Subject: [PATCH] ide: report a failed transfer
+
+The results of fseeko, fread and fwrite on an image file were ignored. After
+a failed read the guest got the old contents of the buffer as good data, and
+a failed write was lost, both with a good status.
+
+A failed or short transfer now ends the command with an ATA error and an
+interrupt. The data phase ends with it: a guest that went on with REP INSW
+would have started the failed read again. A CD-ROM read ends with the sense
+data it already had for a failed read. An image whose header cannot be
+read is not attached. Its geometry was made from whatever the buffer held.
+
+A sector behind the end of the image is refused the same way. It used to
+give old data on a read and to make the image longer on a write.
+
+A host can name a function for a failed transfer of a hard disk. It is
+called before the guest sees the error, so the host can stop the guest. A
+refused sector does not call it, because the image is not at fault.
+
+Gate: check-startup.sh
+---
+--- a/ide.c
++++ b/ide.c
+@@ -391,6 +391,8 @@
+     IDEState *detached[2];
+     /* 0x3f6 command */
+     uint8_t cmd;
++    IDEDiskErrorFunc *disk_error;
++    void *disk_error_opaque;
+ };
+ 
+ static void ide_sector_read_cb(void *opaque, int ret);
+@@ -526,6 +528,21 @@
+     }
+ }
+ 
++enum { BF_IO_ERROR = -2 };
++
++static void ide_transfer_stop(IDEState *s);
++
++static void ide_sector_error(IDEState *s, int ret, int writing)
++{
++    IDEIFState *ide_if = s->ide_if;
++
++    if (ret == BF_IO_ERROR && ide_if->disk_error)
++        ide_if->disk_error(ide_if->disk_error_opaque, writing);
++    ide_transfer_stop(s);
++    ide_abort_command(s);
++    ide_set_irq(s);
++}
++
+ /* prepare data transfer and tell what to do after */
+ static void ide_transfer_start(IDEState *s, int size,
+                                EndTransferFunc *end_transfer_func)
+@@ -615,9 +632,7 @@
+     ret = s->bs->read_async(s->bs, sector_num, s->io_buffer, n, 
+                             ide_sector_read_cb, s);
+     if (ret < 0) {
+-        /* error */
+-        ide_abort_command(s);
+-        ide_set_irq(s);
++        ide_sector_error(s, ret, 0);
+     } else if (ret == 0) {
+         /* synchronous case (needed for performance) */
+         ide_sector_read_cb(s, 0);
+@@ -705,8 +720,7 @@
+             s->nsector = (s->nsector + n - s->io_nb_sectors) & 0xff;
+         }
+ #endif
+-        ide_abort_command(s);
+-        ide_set_irq(s);
++        ide_sector_error(s, ret, 1);
+     } else if (ret == 0) {
+         /* synchronous case (needed for performance) */
+         ide_sector_write_cb2(s, 0);
+@@ -1997,31 +2011,44 @@
+         ((BlockDeviceFile *)bs->opaque)->ahead_count = 0;
+ }
+ 
+-static bool bf_read_ahead(BlockDeviceFile *bf, uint64_t sector, uint8_t *buf, int n)
++static int bf_transfer(BlockDeviceFile *bf, uint64_t sector, void *buf, int n, int writing)
++{
++    if (fseeko(bf->f, bf->start_offset + sector * SECTOR_SIZE, SEEK_SET) != 0)
++        return BF_IO_ERROR;
++    size_t done = writing ? fwrite(buf, SECTOR_SIZE, n, bf->f) : fread(buf, SECTOR_SIZE, n, bf->f);
++    return done == (size_t)n ? 0 : BF_IO_ERROR;
++}
++
++static bool bf_has(BlockDeviceFile *bf, uint64_t sector, int n)
+ {
++    return n >= 0 && sector <= (uint64_t)bf->nb_sectors &&
++        (uint64_t)n <= (uint64_t)bf->nb_sectors - sector;
++}
++
++static int bf_read_ahead(BlockDeviceFile *bf, uint64_t sector, uint8_t *buf, int n)
++{
+     int wanted = bf->request < READ_AHEAD_SECTORS ? bf->request : READ_AHEAD_SECTORS;
+ 
+     bf->request = 0;
+     if (wanted < n || sector + wanted > (uint64_t)bf->nb_sectors)
+-        return false;
++        return bf_transfer(bf, sector, buf, n, 0);
+     if (!bf->ahead_count || sector != bf->ahead_sector || bf->ahead_count < n) {
+         bf->ahead_count = 0;
+         if (wanted == n)
+-            return false;
++            return bf_transfer(bf, sector, buf, n, 0);
+         if (!bf->ahead)
+             bf->ahead = malloc(READ_AHEAD_SECTORS * SECTOR_SIZE);
+         if (!bf->ahead)
+-            return false;
+-        fseeko(bf->f, bf->start_offset + sector * SECTOR_SIZE, SEEK_SET);
+-        if (fread(bf->ahead, SECTOR_SIZE, wanted, bf->f) != (size_t)wanted)
+-            return false;
++            return bf_transfer(bf, sector, buf, n, 0);
++        if (bf_transfer(bf, sector, bf->ahead, wanted, 0) != 0)
++            return BF_IO_ERROR;
+         bf->ahead_sector = sector;
+         bf->ahead_count = bf->ahead_size = wanted;
+     }
+     memcpy(buf, bf->ahead + (bf->ahead_size - bf->ahead_count) * SECTOR_SIZE, n * SECTOR_SIZE);
+     bf->ahead_sector += n;
+     bf->ahead_count -= n;
+-    return true;
++    return 0;
+ }
+ 
+ static int64_t bf_get_sector_count(BlockDevice *bs)
+@@ -2063,23 +2090,22 @@
+         return bf->cd_read(bf->cd_opaque, (uint32_t)(sector_num >> 2),
+                            buf, (uint32_t)n >> 2);
+     }
+-    if (!bf->f)
++    if (!bf->f || !bf_has(bf, sector_num, n))
+         return -1;
+     if (bf->mode == BF_MODE_SNAPSHOT) {
+         int i;
+         for(i = 0; i < n; i++) {
+             if (!bf->sector_table[sector_num]) {
+-                fseeko(bf->f, sector_num * SECTOR_SIZE, SEEK_SET);
+-                fread(buf, 1, SECTOR_SIZE, bf->f);
++                if (bf_transfer(bf, sector_num, buf, 1, 0) != 0)
++                    return BF_IO_ERROR;
+             } else {
+                 memcpy(buf, bf->sector_table[sector_num], SECTOR_SIZE);
+             }
+             sector_num++;
+             buf += SECTOR_SIZE;
+         }
+-    } else if (!bf_read_ahead(bf, sector_num, buf, n)) {
+-        fseeko(bf->f, bf->start_offset + sector_num * SECTOR_SIZE, SEEK_SET);
+-        fread(buf, 1, n * SECTOR_SIZE, bf->f);
++    } else {
++        return bf_read_ahead(bf, sector_num, buf, n);
+     }
+     /* synchronous read */
+     return 0;
+@@ -2098,9 +2124,9 @@
+         ret = -1; /* error */
+         break;
+     case BF_MODE_RW:
+-        fseeko(bf->f, bf->start_offset + sector_num * SECTOR_SIZE, SEEK_SET);
+-        fwrite(buf, 1, n * SECTOR_SIZE, bf->f);
+-        ret = 0;
++        if (!bf->f || !bf_has(bf, sector_num, n))
++            return -1;
++        ret = bf_transfer(bf, sector_num, (void *)buf, n, 1);
+         break;
+     case BF_MODE_SNAPSHOT:
+         {
+@@ -2125,34 +2151,39 @@
+     return ret;
+ }
+ 
+-static void bf_measure(BlockDevice *bs, BlockDeviceFile *bf, FILE *f)
++static int bf_measure(BlockDevice *bs, BlockDeviceFile *bf, FILE *f)
+ {
+     int64_t file_size = 0;
+     int start_offset = 0;
++    unsigned char geometry[7 * 2];
+     if (f) {
+         char buf[8];
+-        if (bf->mode == BF_MODE_RO || bf->mode == BF_MODE_RW) {
+-            fread(buf, 1, 8, f);
++        if (fseeko(f, 0, SEEK_END) != 0 || (file_size = ftello(f)) < 0)
++            return -1;
++        if ((bf->mode == BF_MODE_RO || bf->mode == BF_MODE_RW) &&
++            file_size >= 1024) {
++            if (fseeko(f, 0, SEEK_SET) != 0 || fread(buf, 1, 8, f) != 8)
++                return -1;
+             if (memcmp(buf, ide_magic, 8) == 0)
+                 start_offset = 1024;
+         }
+-        fseeko(f, 0, SEEK_END);
+-        file_size = ftello(f) - start_offset;
++        if (start_offset &&
++            (fseeko(f, 512, SEEK_SET) != 0 ||
++             fread(geometry, 1, sizeof(geometry), f) != sizeof(geometry)))
++            return -1;
++        file_size -= start_offset;
+     }
+     bf->nb_sectors = file_size / 512;
+     bf->f = f;
+     bf->start_offset = start_offset;
+     bs->get_chs = NULL;
+     if (start_offset) {
+-        fseeko(f, 512, SEEK_SET);
+-        unsigned char buf[7 * 2];
+-        fread(buf, 1, 7 * 2, f);
+-        bf->cylinders = buf[2] | (buf[3] << 8);
+-        bf->heads = buf[6] | (buf[7] << 8);
+-        bf->sectors = buf[12] | (buf[13] << 8);
++        bf->cylinders = geometry[2] | (geometry[3] << 8);
++        bf->heads = geometry[6] | (geometry[7] << 8);
++        bf->sectors = geometry[12] | (geometry[13] << 8);
+         bs->get_chs = bf_get_chs;
+-        fseeko(f, 0, SEEK_END);
+     }
++    return 0;
+ }
+ 
+ static BlockDevice *block_device_file(FILE *f, BlockDeviceModeEnum mode)
+@@ -2160,13 +2191,15 @@
+     BlockDevice *bs;
+     BlockDeviceFile *bf;
+ 
++    BlockDevice device = {0};
++    BlockDeviceFile file = {.mode = mode};
++    if (bf_measure(&device, &file, f) != 0)
++        return NULL;
++
+     bs = pcmalloc(sizeof(*bs));
+     bf = pcmalloc(sizeof(*bf));
+-    memset(bs, 0, sizeof(*bs));
+-    memset(bf, 0, sizeof(*bf));
+-
+-    bf->mode = mode;
+-    bf_measure(bs, bf, f);
++    *bs = device;
++    *bf = file;
+ 
+     if (mode == BF_MODE_SNAPSHOT) {
+         bf->sector_table = pcmalloc(sizeof(bf->sector_table[0]) *
+@@ -2203,7 +2236,12 @@
+     } else {
+         assert(mode == BF_MODE_RO);
+     }
+-    return block_device_file(f, mode);
++    BlockDevice *bs = block_device_file(f, mode);
++    if (!bs) {
++        fprintf(stderr, "%s cannot be read\n", filename);
++        exit(1);
++    }
++    return bs;
+ }
+ 
+ #ifdef BUILD_ESP32
+@@ -2472,12 +2510,21 @@
+             return -1;
+     }
+     if (!s && f) {
+-        s = ide_hddrive_init(sif, block_device_file(f, BF_MODE_RW));
++        BlockDevice *bs = block_device_file(f, BF_MODE_RW);
++        if (!bs) {
++            fclose(f);
++            return -1;
++        }
++        s = ide_hddrive_init(sif, bs);
+     } else if (s) {
+         BlockDeviceFile *bf = s->bs->opaque;
+-        if (bf->f)
+-            fclose(bf->f);
+-        bf_measure(s->bs, bf, f);
++        FILE *old = bf->f;
++        if (bf_measure(s->bs, bf, f) != 0) {
++            fclose(f);
++            return -1;
++        }
++        if (old)
++            fclose(old);
+         ide_hddrive_measure(s);
+     }
+     sif->detached[drive] = s;
+@@ -2586,6 +2633,12 @@
+     return 0;
+ }
+ 
++void ide_watch_disk_error(IDEIFState *sif, IDEDiskErrorFunc *failed, void *opaque)
++{
++    sif->disk_error = failed;
++    sif->disk_error_opaque = opaque;
++}
++
+ PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn)
+ {
+     PCIDevice *d;
+--- a/ide.h
++++ b/ide.h
+@@ -48,6 +48,9 @@
+ int ide_watch_cd_read(IDEIFState *sif, int drive, IDECDWatchFunc *watch,
+                       void *opaque);
+ 
++typedef void IDEDiskErrorFunc(void *opaque, int writing);
++void ide_watch_disk_error(IDEIFState *sif, IDEDiskErrorFunc *failed, void *opaque);
++
+ void ide_data_writew(void *opaque, uint32_t val);
+ uint32_t ide_data_readw(void *opaque);
+ 
