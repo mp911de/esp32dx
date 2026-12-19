@@ -12,7 +12,9 @@ enum {
 	CANVAS_WIDTH = 1024,
 	CANVAS_HEIGHT = 768,
 	STAGES = 10,
-	HOLD_STEPS = 300
+	HOLD_STEPS = 300,
+	BLINKS_WHILE_STILL = 4,
+	RESET_STEPS = 40
 };
 
 static Machine* machine;
@@ -59,6 +61,9 @@ static void acknowledge(unsigned int stage, bool held) {
 	FramebufferView view;
 	require(!held || framebuffer_read_begin(framebuffer, &view), stage,
 			"the reader was refused between steps");
+	if (held) {
+		vga_mark(machine_pc(machine)->vga, 0, 1);
+	}
 	const uint64_t before = canvas_hash();
 	const unsigned int drawn_before = drawn();
 	machine_pc(machine)->phys_mem[0x501] = (char)stage;
@@ -66,6 +71,8 @@ static void acknowledge(unsigned int stage, bool held) {
 		require(step() == MACHINE_RUNNING, stage, "the Guest stopped");
 	}
 	if (!held) {
+		require(drawn() - drawn_before <= BLINKS_WHILE_STILL, stage,
+				"a still screen was drawn again");
 		step();
 		return;
 	}
@@ -85,6 +92,18 @@ static void acknowledge(unsigned int stage, bool held) {
 	framebuffer_read_end(framebuffer);
 	require(step() == MACHINE_RUNNING && drawn() == drawn_before + 1, stage,
 			"the due picture was not drawn on the first step after release");
+}
+
+static void reset(void) {
+	const uint64_t before = canvas_hash();
+	machine_reset(machine);
+	for (int i = 0; i < RESET_STEPS; i++) {
+		require(step() == MACHINE_RUNNING, STAGES, "the reset Guest stopped");
+	}
+	const uint64_t after = canvas_hash();
+	vga_refresh(machine_pc(machine)->vga, redraw, NULL, 1);
+	require(after != before && canvas_hash() == after, STAGES,
+			"the picture from before the Guest reset stayed");
 }
 
 int main(int argc, char** argv) {
@@ -135,6 +154,7 @@ int main(int argc, char** argv) {
 		"%u skipped\n",
 		argv[4], (unsigned long long)digest,
 		(unsigned long long)machine_clock_us(), drawn(), skipped);
+	reset();
 	if (held && skipped == 0) {
 		fprintf(stderr, "FAIL the held reader never made the Guest skip\n");
 		return 1;
