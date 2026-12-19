@@ -90,6 +90,37 @@ static int resets(Machine* machine) {
 	return failures || machine_missing_audio_frames(machine);
 }
 
+static int heard(Machine* machine) {
+	int loud = 0;
+	for (int blocks = 0; blocks < 100;) {
+		if (machine_step(machine) != MACHINE_RUNNING) {
+			return -1;
+		}
+		if (machine_claim_guest_audio_block(machine)) {
+			int16_t audio[MACHINE_SOUND_FRAMES * 2];
+			machine_sound(machine, audio, MACHINE_SOUND_FRAMES);
+			for (int i = 0; i < MACHINE_SOUND_FRAMES * 2; i++) {
+				loud += audio[i] != 0;
+			}
+			blocks++;
+		}
+	}
+	return loud;
+}
+
+static int speaker_reset(Machine* machine) {
+	PC* pc = machine_pc(machine);
+	i8254_ioport_write(pc->pit, 3, 0xb6);
+	i8254_ioport_write(pc->pit, 2, 0xff);
+	i8254_ioport_write(pc->pit, 2, 0);
+	pcspk_ioport_write(pc->pcspk, 3);
+	const int before = heard(machine);
+	machine_reset(machine);
+	const int after = heard(machine);
+	printf("speaker reset: %d samples sound before, %d after\n", before, after);
+	return before <= 0 || after != 0;
+}
+
 static int pull_ahead(Machine* machine) {
 	int failures = 0;
 	ramp(machine_pc(machine));
@@ -184,6 +215,9 @@ int main(int argc, char** argv) {
 	}
 	if (!strcmp(argv[8], "resets")) {
 		return resets(machine);
+	}
+	if (!strcmp(argv[8], "speaker-reset")) {
+		return speaker_reset(machine);
 	}
 	if (!strcmp(argv[8], "ahead")) {
 		return pull_ahead(machine);

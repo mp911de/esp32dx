@@ -38,12 +38,18 @@ bool machine_draw(Machine* machine) {
 #endif
 	const uint64_t drawing = machine_clock_us();
 	if (!machine->video.redraw_pending ||
-		drawing - machine->video.drawn_us < FRAME_US ||
-		!framebuffer_draw_begin(machine->video.framebuffer)) {
+		drawing - machine->video.drawn_us < FRAME_US) {
+		return false;
+	}
+	PC* pc = machine->pc;
+	if (!pc->full_update && !vga_changed(pc->vga)) {
+		machine->video.redraw_pending = false;
+		return false;
+	}
+	if (!framebuffer_draw_begin(machine->video.framebuffer)) {
 		return false;
 	}
 	machine->video.drawn_us = drawing;
-	PC* pc = machine->pc;
 	vga_refresh(pc->vga, pc->redraw, pc->redraw_data, pc->full_update != 0);
 	if (pc->full_update == 2) {
 		pc->full_update = 0;

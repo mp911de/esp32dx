@@ -180,10 +180,8 @@ int machine_boot(Machine* machine, MachineBoot boot) {
 	pc->reset_request = pc->shutdown_state = 0;
 	memset(pc->vga_mem, 0, pc->vga_mem_size);
 	cpu_clock_start(machine);
-	if (machine->hold_reset) {
-		pc->full_update = 2;
-		machine->video.redraw_pending = true;
-	}
+	pc->full_update = 2;
+	machine->video.redraw_pending = true;
 	machine->state = MACHINE_RUNNING;
 	trace_send(TRACE_BIOS_START, 0);
 	return 0;
