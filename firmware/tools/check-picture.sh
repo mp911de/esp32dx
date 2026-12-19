@@ -27,6 +27,8 @@ mkdir -p "$OUT/storage"
 "$NATIVE/picture-jpeg-test"
 "$NATIVE/picture-psram-test"
 "$NATIVE/budget-test"
+"$NATIVE/redraw-test" 3 2> /dev/null
+"$NATIVE/redraw-test" 12 2> /dev/null
 install -m 644 "$NATIVE/display-modes.img" "$OUT/display-modes.img"
 for schedule in free held; do
   "$NATIVE/picture-machine" "$NATIVE/bios.bin" "$NATIVE/vgabios.bin" "$OUT/display-modes.img" "$schedule" \

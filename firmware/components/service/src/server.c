@@ -354,16 +354,26 @@ const char* service_reset_reason(void) {
 
 size_t service_status_json(char* json, size_t capacity) {
 	const size_t desktop = service_screen_bytes();
+	const StorageErrors errors = storage_errors();
 	int length =
 		snprintf(json, capacity,
 				 "{\"uptime_ms\":%lld,\"reset\":\"%s\","
 				 "\"storage\":{\"available\":%s,"
-				 "\"message\":\"%s\"},\"remote_desktop\":{\"on\":%s,"
+				 "\"message\":\"%s\",\"retries\":%lu,\"saved_reads\":%lu,"
+				 "\"failures\":%lu,\"last_error\":{\"code\":%lu,"
+				 "\"sector\":%lu,\"uptime_ms\":%lu}},"
+				 "\"remote_desktop\":{\"on\":%s,"
 				 "\"bytes\":%zu},\"radio\":{\"present\":%s},"
 				 "\"upload_part\":%d,",
 				 (long long)pdTICKS_TO_MS(xTaskGetTickCount()),
 				 service_reset_reason(), storage_available() ? "true" : "false",
-				 storage_status(), desktop != 0 ? "true" : "false", desktop,
+				 storage_status(), (unsigned long)errors.retries,
+				 (unsigned long)errors.saved_reads,
+				 (unsigned long)errors.failures,
+				 (unsigned long)errors.last_code,
+				 (unsigned long)errors.last_sector,
+				 (unsigned long)errors.last_uptime_ms,
+				 desktop != 0 ? "true" : "false", desktop,
 				 bluetooth_present() ? "true" : "false", SERVICE_UPLOAD_PART);
 	if (service_config->device_status != NULL) {
 		length +=

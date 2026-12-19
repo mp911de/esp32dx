@@ -14,6 +14,8 @@ import zlib
 from pathlib import Path
 
 FIXED_TIME = 946728000
+BLOCK = 32768
+READS_PER_BLOCK = 4
 Fat = runpy.run_path(str(Path(__file__).with_name("net-fat.py")))["Fat"]
 SANITIZER = ("AddressSanitizer", "runtime error", "LeakSanitizer")
 failures = 0
@@ -259,6 +261,11 @@ def check_writes(tool, build, base_image, work, label):
     report(free_before - free_after == expected * per_cluster,
            f"{label}: free space dropped by {free_before - free_after} bytes, {expected} clusters of {per_cluster}")
     compare_readers(tool, build, image, work, f"{label} after writes", {path: source[name] for path, name in files.items()})
+    blocks = tool.run(image, "blocks", "NEUER_~1/BIG.BIN", BLOCK)
+    reads = int(blocks.stderr.split()[0])
+    least = -(-len(source["BIG.BIN"]) // BLOCK)
+    report(blocks.stdout == source["BIG.BIN"] and reads <= READS_PER_BLOCK * least,
+           f"{label}: BIG.BIN in steps of {BLOCK} bytes is identical and takes {reads} image reads for {least} steps")
     full = work / "full.bin"
     full.write_bytes(b"\xA5" * (free_after + per_cluster))
     expect_refusal_full(tool, image, full, label, free_after)

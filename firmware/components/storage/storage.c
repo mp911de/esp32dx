@@ -9,8 +9,10 @@
 #ifdef STORAGE_FREERTOS
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #else
 #include <pthread.h>
+#include <time.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +20,12 @@
 
 #include "storage-io.h"
 
-enum { HOLD_ALIAS_DEPTH = 64, RECORD_BYTES = 256, RECORD_PATH = 128 };
+enum {
+	HOLD_ALIAS_DEPTH = 64,
+	RECORD_BYTES = 256,
+	RECORD_PATH = 128,
+	CARD_ATTEMPTS = 3
+};
 
 typedef struct File {
 	struct File* next;
@@ -69,6 +76,14 @@ static atomic_bool available = true;
 static const char* sentence = "Storage: Ready";
 static StorageStats statistics;
 static atomic_bool touched;
+static struct {
+	atomic_uint retries;
+	atomic_uint saved_reads;
+	atomic_uint failures;
+	atomic_uint last_code;
+	atomic_uint last_sector;
+	atomic_uint last_uptime_ms;
+} card_errors;
 
 #ifdef STORAGE_DEVICE
 uint32_t storage_device_offset(void* image);
@@ -285,6 +300,57 @@ StorageStats storage_stats(void) {
 	const StorageStats result = statistics;
 	storage_unlock();
 	return result;
+}
+
+StorageErrors storage_errors(void) {
+	return (StorageErrors){
+		.retries = atomic_load(&card_errors.retries),
+		.saved_reads = atomic_load(&card_errors.saved_reads),
+		.failures = atomic_load(&card_errors.failures),
+		.last_code = atomic_load(&card_errors.last_code),
+		.last_sector = atomic_load(&card_errors.last_sector),
+		.last_uptime_ms = atomic_load(&card_errors.last_uptime_ms)};
+}
+
+static uint32_t uptime_ms(void) {
+#ifdef STORAGE_FREERTOS
+	return (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount());
+#else
+	struct timespec now;
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
+#endif
+}
+
+int storage_card_transfer(StorageAttempt* attempt, void* context,
+						  uint32_t sector, bool writing) {
+	for (unsigned tries = 1;; tries++) {
+		const int code = attempt(context);
+		if (code == 0) {
+			if (tries > 1 && !writing) {
+				atomic_fetch_add(&card_errors.saved_reads, 1U);
+			}
+			return 0;
+		}
+#ifdef STORAGE_DEVICE
+		if (!storage_device_present()) {
+			return code;
+		}
+#endif
+		atomic_store(&card_errors.last_code, (unsigned)code);
+		atomic_store(&card_errors.last_sector, sector);
+		atomic_store(&card_errors.last_uptime_ms, uptime_ms());
+		const bool last = tries == CARD_ATTEMPTS;
+		(void)fprintf(stderr,
+					  "SD card: %s at sector %lu failed with 0x%X. %s\n",
+					  writing ? "Write" : "Read", (unsigned long)sector,
+					  (unsigned)code, last ? "No retry is left." : "Retry.");
+		if (last) {
+			atomic_fetch_add(&card_errors.failures, 1U);
+			return code;
+		}
+		atomic_fetch_add(&card_errors.retries, 1U);
+	}
 }
 
 bool storage_accessed(void) {
@@ -713,16 +779,54 @@ bool storage_writing(const char* path) {
 	return writing;
 }
 
+#ifndef STORAGE_DEVICE
+typedef struct {
+	FILE* stream;
+	void* data;
+	size_t size;
+	size_t done;
+	off_t start;
+	bool writing;
+} StreamTransfer;
+
+static int stream_attempt(void* context) {
+	StreamTransfer* part = context;
+	clearerr(part->stream);
+	if (ftello(part->stream) != part->start &&
+		fseeko(part->stream, part->start, SEEK_SET) != 0) {
+		return errno;
+	}
+	errno = 0;
+	part->done = part->writing
+					 ? fwrite(part->data, 1, part->size, part->stream)
+					 : fread(part->data, 1, part->size, part->stream);
+	if (!ferror(part->stream)) {
+		return 0;
+	}
+	return errno != 0 ? errno : EIO;
+}
+#endif
+
 static ssize_t stream_transfer(const File* file, void* data, size_t size,
 							   bool writing) {
 #ifdef STORAGE_DEVICE
 	if (file->image != NULL) {
 		return storage_device_transfer(file->image, data, size, writing);
 	}
-#endif
 	const size_t count = writing ? fwrite(data, 1, size, file->stream)
 								 : fread(data, 1, size, file->stream);
 	return count == 0 && ferror(file->stream) ? -1 : (ssize_t)count;
+#else
+	StreamTransfer part = {.stream = file->stream,
+						   .data = data,
+						   .size = size,
+						   .start = ftello(file->stream),
+						   .writing = writing};
+	return storage_card_transfer(stream_attempt, &part,
+								 (uint32_t)(part.start / 512), writing) != 0
+			   ? -1
+			   : (ssize_t)part.done;
+#endif
 }
 
 static off_t stream_seek(const File* file, off_t offset, int whence) {

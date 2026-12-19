@@ -35,6 +35,7 @@ static void (*sound_sink)(const int16_t* stereo, size_t frames);
 static Bridge* bridge;
 static SemaphoreHandle_t prepared;
 static bool ready;
+static bool disk_failed;
 static const char* stage;
 
 const char* guest_start_error(void) { return stage; }
@@ -124,7 +125,13 @@ static void apply(const Event* event) {
 						  event->mouse.wheel, event->buttons);
 			break;
 		case EVENT_RESET:
-			boot_show(true);
+			if (disk_failed) {
+				service_console_printf(
+					"The Guest stays stopped after a disk failure. Switch the "
+					"Device off and on.");
+			} else {
+				boot_show(true);
+			}
 			break;
 		case EVENT_FLOPPY:
 			guest_change_floppy();
@@ -178,6 +185,7 @@ static void run(void* config) {
 	void (*before_boot)(void) = options->before_boot;
 	void (*cpu_abort)(Framebuffer*, uint32_t, uint32_t) = options->cpu_abort;
 	void (*lost)(Framebuffer*, const char*) = options->storage_lost;
+	void (*failed)(Framebuffer*, const char*) = options->disk_failed;
 	ready = prepare(config);
 	xSemaphoreGive(prepared);
 	if (!ready) {
@@ -211,7 +219,7 @@ static void run(void* config) {
 							 pdMS_TO_TICKS(STOPPED_POLL_MS));
 			continue;
 		}
-		if (!storage_available()) {
+		if (!disk_failed && !storage_available()) {
 			atomic_store(&guest.state, MACHINE_STOPPED);
 			if (!storage_lost) {
 				service_console_printf(
@@ -233,14 +241,20 @@ static void run(void* config) {
 			boot_show(true);
 			continue;
 		}
-		draw(cpu_abort && now == MACHINE_STOPPED);
+		const MachineStop* stop = machine_stop(guest.machine);
+		disk_failed = stop != NULL && stop->disk;
+		draw((cpu_abort || disk_failed) && now == MACHINE_STOPPED);
 		atomic_store(&guest.state, now);
 		if (now == MACHINE_RUNNING) {
 			sound();
 		}
 		light();
-		const MachineStop* stop = machine_stop(guest.machine);
-		if (now != before && stop != NULL) {
+		if (now != before && disk_failed) {
+			if (failed) {
+				failed(guest.settings.framebuffer, stop->reason);
+			}
+			service_console_printf("Guest stopped: %s.", stop->reason);
+		} else if (now != before && stop != NULL) {
 			if (cpu_abort) {
 				cpu_abort(guest.settings.framebuffer, stop->cs, stop->ip);
 			}

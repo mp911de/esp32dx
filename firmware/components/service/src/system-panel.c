@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 #include "internal.h"
 #include "psram.h"
+#include "storage.h"
 
 enum { TASKS = 48, CORES = 2, NAME = configMAX_TASK_NAME_LEN * 6 };
 
@@ -140,17 +141,22 @@ size_t service_system_panel(char* json, size_t capacity) {
 		reset[length++] = *in == ' ' ? '_' : (char)toupper((unsigned char)*in);
 	}
 	reset[length] = '\0';
+	const StorageErrors errors = storage_errors();
 	used = service_json_append(
 		json, capacity, used,
 		"\"facts\":[{\"title\":\"Memory (KB)\",\"rows\":["
 		"[\"PSRAM total\",\"%zu\"],[\"PSRAM free\",\"%zu\"],"
 		"[\"PSRAM largest block\",\"%zu\"],[\"Internal total\",\"%zu\"],"
 		"[\"Internal free\",\"%zu\"],[\"Internal min free\",\"%zu\"]]},"
+		"{\"title\":\"SD card errors\",\"rows\":[[\"Retries\",\"%lu\"],"
+		"[\"Saved reads\",\"%lu\"],[\"Failures\",\"%lu\"]]},"
 		"{\"title\":\"Device\",\"rows\":[[\"Reset\",\"%s\"],"
 		"[\"Tasks\",\"%u\"]]}],\"tables\":[",
 		external_total / 1024, external_free / 1024, psram_largest() / 1024,
 		internal_total / 1024, internal_free / 1024,
-		heap_caps_get_minimum_free_size(internal) / 1024, reset,
+		heap_caps_get_minimum_free_size(internal) / 1024,
+		(unsigned long)errors.retries, (unsigned long)errors.saved_reads,
+		(unsigned long)errors.failures, reset,
 		(unsigned)uxTaskGetNumberOfTasks());
 #if configGENERATE_RUN_TIME_STATS && configUSE_TRACE_FACILITY
 	used = append_tasks(json, capacity, used);

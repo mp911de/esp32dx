@@ -197,6 +197,12 @@
 		"sha256": "50b5d2b7687fd7f6e93fda110aecf00cfe12e2bd34d77b90a01efb6dd904d88d",
 		"license": "Apache-2.0"
 	},
+	"qemu": {
+		"url": "https://download.qemu.org/qemu-8.0.5.tar.xz",
+		"file": "qemu-8.0.5.tar.xz",
+		"sha256": "91d3024d51e441c235dcb1b0c87cb3aab302283166e8d3d5f8282aa06c346be1",
+		"license": "GPL-2.0-only"
+	},
 	"openwatcom": {
 		"url": "https://github.com/open-watcom/open-watcom-v2/releases/download/2026-12-05-Build/ow-snapshot.tar.xz",
 		"file": "ow-snapshot-2026-12-05.tar.xz",

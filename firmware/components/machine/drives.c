@@ -23,6 +23,14 @@ static void change_disk(void* argument) {
 	change->result = ide_change_hd(pc->ide, 0, change->path);
 }
 
+void machine_disk_error(void* context, int writing) {
+	Machine* machine = context;
+	if (storage_available()) {
+		machine->disk_error = writing ? "Disk write failed" : "Disk read failed";
+		machine_core_abort();
+	}
+}
+
 int machine_disk(Machine* machine, const char* path) {
 	DiskChange change = {machine, path, -1};
 	storage_lock();

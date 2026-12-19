@@ -18,6 +18,7 @@
 #include "capture.h"
 #include "debug-console.h"
 #include "diagnostics.h"
+#include "disk-problem.h"
 #include "esp_log.h"
 #include "forward.h"
 #include "freertos/FreeRTOS.h"
@@ -27,6 +28,7 @@
 #include "machine.h"
 #include "memory-budget.h"
 #include "peer.h"
+#include "preboot.h"
 #include "priority.h"
 #include "recovery.h"
 #include "service.h"
@@ -101,6 +103,18 @@ static void address(char* url, size_t capacity) {
 	if (port != 0) {
 		(void)snprintf(url, capacity, "http://localhost:%u/", port);
 	}
+}
+
+static void disk_failed(Framebuffer* framebuffer, const char* reason) {
+	Problem problem;
+	disk_problem(&problem, reason);
+	(void)snprintf(problem.footer[0], sizeof(problem.footer[0]),
+				   "esp386dx (Build Mac)");
+	while (!framebuffer_draw_begin(framebuffer)) {
+		vTaskDelay(1);
+	}
+	problem_draw(&problem, framebuffer->canvas, framebuffer->stride);
+	framebuffer_draw_end(framebuffer, 0, 0, PREBOOT_WIDTH, PREBOOT_HEIGHT);
 }
 
 static void end_process(void* context) {
@@ -237,7 +251,8 @@ void app_main(void) {
 		.cdrom = getenv("ESP386_CDROM"),
 		.version = "Mac",
 		.address = address,
-		.leds = bluetooth_leds};
+		.leds = bluetooth_leds,
+		.disk_failed = disk_failed};
 	const ServiceSystem* system = NULL;
 	if (!settings.safe) {
 		system = guest.bios != NULL ? guest_service_start(&guest)

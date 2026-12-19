@@ -29,6 +29,7 @@ Drives the page in headless Chrome and exits with 1 when a step fails.
   --expect SELECTOR=TEXT     wait until the element's text contains TEXT
   --inside SELECTOR=BOX      wait until every shown SELECTOR match lies between BOX's left and right edges
   --select SELECTOR=VALUE    choose the option with VALUE in a select element
+  --file SELECTOR=FILE       choose FILE in a file field
   --screenshot FILE.png      save the page as it is shown
   --scheme dark|light        set the colour scheme the page prefers
   --pause MILLISECONDS       let the page work
@@ -217,7 +218,7 @@ class Page:
 
     def step(self, name, value):
         target = value
-        if name in ("--select", "--expect", "--inside"):
+        if name in ("--select", "--expect", "--inside", "--file"):
             target, value = value.split("=", 1)
         selector = json.dumps(target)
         if name == "--wait":
@@ -265,6 +266,9 @@ class Page:
                 " return all.every((e) => { const r = e.getBoundingClientRect();"
                 " return r.left >= b.left && r.right <= b.right; }); })()",
                 f"{target} is not inside {value}")
+        elif name == "--file":
+            field = self.call("Runtime.evaluate", expression=f"document.querySelector({selector})")["result"]["objectId"]
+            self.call("DOM.setFileInputFiles", files=[str(Path(value).resolve())], objectId=field)
         elif name == "--screenshot":
             Path(value).write_bytes(base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"]))
             print(f"Screenshot: {Path(value).resolve()}")

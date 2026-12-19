@@ -602,6 +602,131 @@ static void coprocessor(PC* pc) {
 	cpui386_remove_fpu(pc->cpu);
 }
 
+static void rewritten(PC* pc) {
+	const u8 code[] = {
+		0xb8, 0x01,       0x00,           0x00, 0x80,           0xbb,
+		0x00, 0x60,       0x00,           0x00, 0x0f,           0x22,
+		0xdb, 0x0f,       0x22,           0xc0, 0x31,           0xc9,
+		0xba, SHORT_DATA, 0x00,           0x00, 0x00,           0x8e,
+		0xda, 0x8a,       0x0d,           0x00, 0x00,           0x00,
+		0x00, 0x26,       0xc6,           0x05, SHORT_DATA + 3, 0x02,
+		0x00, 0x00,       0x54,           0x8e, 0xda,           0x8a,
+		0x2d, 0x00,       0x00,           0x00, 0x00,           0x26,
+		0xc6, 0x05,       SHORT_DATA + 4, 0x02, 0x00,           0x00,
+		0x01, 0x8e,       0xda,           0xa0, 0x00,           0x00,
+		0x00, 0x00,       0x26,           0xc6, 0x05,           SHORT_DATA + 5,
+		0x02, 0x00,       0x00,           0x12, 0x8e,           0xda,
+		0xf4};
+	char* ram = pc->phys_mem;
+	prepare(pc, 0);
+	for (u32 page = 0; page < 32; page++) {
+		u32 entry = page << 12 | 3;
+		memcpy(ram + 0x7000 + page * 4, &entry, 4);
+	}
+	memcpy(ram + 0x6000, (const u32[]){0x7003}, 4);
+	ram[0x5000] = 0x11;
+	ram[0x5400] = 0x22;
+	ram[0x15400] = 0x33;
+	CPUI386_State state = run(pc, code, sizeof(code), 11);
+	check("a segment loaded again follows its rewritten descriptor",
+		  (state.gpr[1] & 0xffff) == 0x2211 && (state.gpr[0] & 0xff) == 0x33);
+	check(
+		"a segment loaded again after its descriptor lost the present bit "
+		"faults",
+		state.ip == 0x2000 && word(pc, state.gpr[4]) == SHORT_DATA);
+}
+
+static void find_end(PC* pc, const char* name, u32 at, u32 left, u8 end,
+					 u32 found, bool limit) {
+	u8 code[] = {0xba, 0,   0,    0,    0,    0xb8, 0,    0,
+				 0,    0,   0x42, 0x48, 0x74, 0x08, 0x80, 0x7a,
+				 0xff, end, 0x75, 0xf6, 0x9c, 0xf4, 0xf4};
+	memcpy(code + 1, &at, 4);
+	memcpy(code + 6, &left, 4);
+	CPUI386_State state = run(pc, code, sizeof(code), 13);
+	cpui386_step(pc->cpu, 20000);
+	cpui386_get_state(pc->cpu, &state);
+	check(name, state.gpr[2] == found + 1 &&
+					state.gpr[0] == left - (found + 1 - at) &&
+					state.ip == START + (limit ? 22 : 21) &&
+					(limit || (word(pc, 0x3ffc) & 0x8d5) == 0x44));
+}
+
+static void find_ends(PC* pc) {
+	char* ram = pc->phys_mem;
+	prepare(pc, 0);
+	memset(ram + 0x5f80, 'a', 0x180);
+	ram[0x6040] = 0;
+	ram[0x6080] = 1;
+	find_end(pc, "string end on the next page", 0x5f80, 0x400, 0, 0x6040,
+			 false);
+	find_end(pc, "string longer than its limit", 0x5f80, 0xa0, 0, 0x601f, true);
+	find_end(pc, "string ended by another byte", 0x5f80, 0x400, 1, 0x6080,
+			 false);
+}
+
+static void copy_key(PC* pc, const char* name, const char* line, u16 left,
+					 int taken, int key, int exit, u8 comment) {
+	enum { LOOP = 0x1200, FRAME = 0x4800, FROM = 0x4ff8, TO = 0x5100 };
+	const u8 code[] = {0xb8, 0x01,  0x00, 0x00, 0x80,     0xbb,
+					   0x00, 0x60,  0x00, 0x00, 0x0f,     0x22,
+					   0xdb, 0x0f,  0x22, 0xc0, 0x66,     0xb8,
+					   DATA, 0x00,  0x8e, 0xc0, 0xbd,     0x00,
+					   0x48, 0x00,  0x00, 0xbf, (u8)left, (u8)(left >> 8),
+					   0x00, 0x00,  0xea, 0x00, 0x12,     0x00,
+					   0x00, TABLE, 0x00};
+	u8 loop[] = {0x8e, 0x46, 0xf4, 0x8b, 0x5e, 0xf6, 0x26, 0x8a, 0x07, 0x88,
+				 0x46, 0xff, 0xff, 0x46, 0xf6, 0x4f, 0x3c, 0x3b, 0x75, 0x09,
+				 0x83, 0x7e, 0xec, 0x00, 0x75, 0x03, 0xe9, 0x84, 0x00, 0x8a,
+				 0x46, 0xff, 0x8b, 0x5e, 0xf0, 0x26, 0x88, 0x07, 0xff, 0x46,
+				 0xf0, 0x3c, 0x3d, 0x74, 0x1f, 0x0b, 0xff, 0x74, 0x04, 0x3c,
+				 0x0a, 0x75, 0x03, 0xe9, 0x86, 0x00, 0x3c, 0x20, 0x74, 0x0a,
+				 0x3c, 0x09, 0x74, 0x06, 0x8b, 0x46, 0xf0, 0x89, 0x46, 0xfc,
+				 0x0b, 0xff, 0x75, 0xb6, 0xf4};
+	const bool stop = exit == 0xa1;
+	const u16 frame[] = {!stop, 0, TO, 0, DATA, FROM, 0, 0, 0xaaaa, 0};
+	char* ram = pc->phys_mem;
+	loop[17] = comment;
+	prepare(pc, 0);
+	memcpy(ram + 0x200 + TABLE, (const u8[]){0xff, 0xff, 0, 0, 0, 0x9a, 0, 0},
+		   8);
+	for (u32 page = 0; page < 8; page++) {
+		u32 entry = page << 12 | 3;
+		memcpy(ram + 0x7000 + page * 4, &entry, 4);
+	}
+	memcpy(ram + 0x6000, (const u32[]){0x7003}, 4);
+	memset(ram + LOOP, 0xf4, 0x100);
+	memcpy(ram + LOOP, loop, sizeof(loop));
+	memcpy(ram + FRAME - 0x14, frame, sizeof(frame));
+	memset(ram + TO, 0x55, 64);
+	memcpy(ram + FROM, line, strlen(line));
+	CPUI386_State state = run(pc, code, sizeof(code), 13);
+	cpui386_step(pc->cpu, 20000);
+	cpui386_get_state(pc->cpu, &state);
+	u16 after[10];
+	memcpy(after, ram + FRAME - 0x14, sizeof(after));
+	check(name,
+		  state.ip == (u32)LOOP + exit && after[2] == TO + taken &&
+			  after[5] == FROM + taken + stop && after[8] == TO + key &&
+			  (u16)state.gpr[7] == left - taken - stop &&
+			  (u16)state.gpr[3] == (stop ? FROM + taken : TO + taken - 1) &&
+			  !memcmp(ram + TO, line, taken) && ram[TO + taken] == 0x55);
+}
+
+static void copy_keys(PC* pc) {
+	copy_key(pc, "profile key up to its =", "  Key name\t =value", 0x300, 13,
+			 10, 0x4c, ';');
+	copy_key(pc, "profile line without =", "a long line\nnext", 0x300, 12, 11,
+			 0xbe, ';');
+	copy_key(pc, "profile key at the end of its buffer", "abcdefghijklmnop", 10,
+			 10, 9, 0xbe, ';');
+	copy_key(pc, "profile key with ; in it", "ab;cd=e", 0x300, 6, 5, 0x4c, ';');
+	copy_key(pc, "profile line up to its comment", "abcd ;e=f", 0x300, 5, 4,
+			 0xa1, ';');
+	copy_key(pc, "profile key read by other code", "abc=de", 0x300, 4, 3, 0x4c,
+			 '#');
+}
+
 int main(void) {
 	PC pc = {.phys_mem = bigmalloc(0x100000)};
 	CPU_CB* cb;
@@ -641,6 +766,9 @@ int main(void) {
 	evicted(&pc, false);
 	evicted(&pc, true);
 	alias(&pc);
+	rewritten(&pc);
+	find_ends(&pc);
+	copy_keys(&pc);
 	cpui386_delete(pc.cpu);
 	free(pc.phys_mem);
 	return failures != 0;

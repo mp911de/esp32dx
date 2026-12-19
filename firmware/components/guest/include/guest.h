@@ -32,6 +32,7 @@ typedef struct {
 	void (*before_boot)(void);
 	void (*cpu_abort)(Framebuffer*, uint32_t, uint32_t);
 	void (*storage_lost)(Framebuffer*, const char*);
+	void (*disk_failed)(Framebuffer*, const char* reason);
 	const char* storage_root;
 	const char* bios;
 	const char* vga_bios;

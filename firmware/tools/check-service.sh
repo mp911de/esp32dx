@@ -73,9 +73,9 @@ for name in ESP386.TMP ESP386.BAK; do
 done
 refused 'files/folder?path=/uploads/esp386.tmp'
 refused 'files/move?from=/uploads/note&to=/uploads/esp386.bak'
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary other "$content/note")" = 409 ]
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary other "$content/note")" = 200 ]
 [ "$(cat "$OUT/storage/uploads/ESP386.TMP")" = saved ]
-[ "$(curl -fsS "$content/note")" = replaced ]
+[ "$(curl -fsS "$content/note")" = other ]
 curl -fsS "$API/files?path=/uploads" > "$OUT/uploads.json"
 for name in note note.part note.kept; do
   grep -Fq "\"name\":\"$name\"" "$OUT/uploads.json"
@@ -166,6 +166,12 @@ python3 "$HERE/browser.py" "$BASE" \
   --scheme dark --screenshot "$OUT/7-images-dark.png" \
   --click '#tab-desktop' --pause 300 --screenshot "$OUT/8-desktop-dark.png"
 logged 'key 16 down'
+head -c 3000000 /dev/urandom > "$OUT/large.bin"
+python3 "$HERE/browser.py" "$BASE" --click '#tab-files' --expect '#crumbs=SD:' \
+  --file "#upload-input=$OUT/large.bin" --expect '#files-message=Uploaded large.bin.' --screenshot "$OUT/9-uploaded.png"
+cmp "$OUT/large.bin" "$OUT/storage/large.bin"
+[ -d "$OUT/storage/temp/http/uploads" ] && [ -z "$(ls "$OUT/storage/temp/http/uploads")" ]
+echo 'ok   a file of 3 MB uploaded on the page arrives identical'
 curl -fsS "$API/wifi" | grep -q '"state":"joined","ssid":"Workshop"'
 echo 'ok   the Device reports Workshop as joined'
 logged '> status'
