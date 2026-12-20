@@ -1,0 +1,23 @@
+# expect: the test picture in the Raspberry Pi pixel format, at 43.2 Hz
+# rules-out: a picture proves A. Black leaves A and the low refresh open until 5-frame-16-bit-43hz is compared
+# source: RPI10 dsi->format RGB888, INVESTIGATION section 2
+power state=off
+busopen lanes=2 mbps=1440 clocklane=hs
+power state=on
+setup reset=120 colmod=none
+dsiw speed=lp cmd=29
+light level=15
+touchreset
+video mbps=1440 clock=120000000 mode=pulses format=888 pattern=frame
+wait 3000
+status
+photo white border, grid, corners red green yellow blue, in 24 bit
+touchinfo
+touch count=60
+errors
+videostop
+dsir speed=lp cmd=0a len=1
+dsir speed=lp cmd=0d len=1
+dsir speed=lp cmd=09 len=4
+dsir speed=lp cmd=0e len=1
+dsir speed=lp cmd=05 len=1

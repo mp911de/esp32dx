@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -eu
 : "${QEMU:?built QEMU 8.0.5 tree}"
 S=$(cd "$(dirname "$0")/src" && pwd)
@@ -6,15 +6,15 @@ cd "$QEMU/build"
 out=${QGEN_OUT:-$PWD/qgen}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-commands=$(ninja -t commands qemu-system-i386)
-link=$(grep -- '^c++  -o qemu-system-i386-unsigned ' <<<"$commands")
+ninja -t commands qemu-system-i386 > "$tmp/commands"
+link=$(grep -- '^c++  -o qemu-system-i386-unsigned ' "$tmp/commands")
 
 I=$(cd "$S/../../lisa" && pwd)
 C=$(cd "$S/../../cle" && pwd)
 
 replace() {
   local c object mine
-  c=$(grep -- " -c \.\./$1\$" <<<"$commands" | head -1)
+  c=$(grep -m1 -- " -c \.\./$1\$" "$tmp/commands")
   object=${c##* -o }
   object=${object%% -c *}
   mine=$tmp/$(basename "$2").o

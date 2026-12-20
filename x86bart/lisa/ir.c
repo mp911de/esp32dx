@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ir.h"
+#include "../cle/publish.h"
 
 #define LIN(k) (((k) >> 16) * 16 + ((k) & 0xffff))
 
@@ -296,8 +297,9 @@ Ir *ir_read(const char *path, char *error, size_t size)
 
 bool ir_write(const Ir *ir, const char *path, char *error, size_t size)
 {
-    FILE *f = fopen(path, "wb");
-    if (!f) return fail(error, size, "cannot write", strerror(errno));
+    Publish p;
+    if (!publish_open(&p, path)) return fail(error, size, "cannot write", strerror(errno));
+    FILE *f = p.file;
     if (ir->marked) fprintf(f, IR_MARKED_HEADER "\nbase %x\n", ir->base);
     else fputs(IR_HEADER "\n", f);
     fprintf(f, "range %x %x\nreloc_exits %u\n", ir->lo, ir->hi, ir->reloc_exits);
@@ -312,8 +314,7 @@ bool ir_write(const Ir *ir, const char *path, char *error, size_t size)
         fputs("end\n", f);
     }
     fprintf(f, "blocks %d\n", ir->nblock);
-    bool broken = ferror(f);
-    if (fclose(f) || broken) return fail(error, size, "cannot write", path);
+    if (!publish_close(&p, true)) return fail(error, size, "cannot write", path);
     return true;
 }
 

@@ -3,6 +3,10 @@ import re
 import shutil
 import struct
 import subprocess
+import zlib
+from pathlib import Path
+
+SEGMENT = 0x2000
 
 
 def generate(args, directory, image, lo, starts, delta, fixups, continuations=()):
@@ -76,33 +80,24 @@ def tables(directory, lo, length, delta, limit=1024):
     return entries, ranges
 
 
-def relocate_code(code, other, delta, words):
-    pair = re.compile(r"(s->sel\[1\] = (0x[0-9a-f]+)u;\s+cs_base = )(0x[0-9a-f]+)u;")
+def cle(image, origin, entries, fixups):
+    stored = bytearray(image)
+    for off in fixups:
+        word = struct.unpack_from("<H", stored, off)[0]
+        struct.pack_into("<H", stored, off, (word - SEGMENT) & 65535)
+    data = struct.pack("<4I", origin, len(stored), len(fixups), len(entries)) + stored
+    data += b"".join(struct.pack("<I", off) for off in sorted(fixups))
+    data += b"".join(struct.pack("<HH", ip, (cs - SEGMENT) & 65535) for cs, ip in entries)
+    return data + struct.pack("<I", zlib.crc32(data))
 
-    def cs_base(match):
-        if int(match[2], 16) * 16 == int(match[3], 16):
-            return match[1] + "(u32)s->sel[1] * 16u;"
-        return match[0]
 
-    token = re.compile(r"[LX][0-9a-f]{8}(?:_[0-9]+)?|0x[0-9a-f]+u?|[A-Za-z_]\w*|\s+|.")
-    left = token.findall(pair.sub(cs_base, code))
-    right = token.findall(pair.sub(cs_base, other))
-    if len(left) != len(right):
-        raise ValueError("lowered DOS code changes shape at a different load address")
-    for idx, (x, y) in enumerate(zip(left, right, strict=True)):
-        if x == y:
-            continue
-        if re.fullmatch(r"[LX][0-9a-f]{8}(_[0-9]+)?", x):
-            expected = (int(x[1:9], 16) + (delta << 16)) & 0xFFFFFFFF
-            if y == f"{x[0]}{expected:08x}{x[9:]}":
-                continue
-        if re.fullmatch(r"0x[0-9a-f]+u", x):
-            n = int(x[:-1], 16)
-            if n in words and y == f"0x{(n + delta) & 65535:x}u":
-                left[idx] = f"((u16)({x} + RS))"
-                continue
-        raise ValueError(f"unresolved DOS code relocation: {x} to {y}")
-    return "".join(left)
+def translate(args, directory, image, lo, entries, fixups):
+    directory.mkdir()
+    program, ir = directory / "program.cle", directory / "program.ir"
+    program.write_bytes(cle(image, lo - SEGMENT * 16, list(dict.fromkeys(entries)), fixups))
+    subprocess.run([args.qgen, program, "-o", ir], check=True, timeout=600)
+    subprocess.run([Path(args.qgen).with_name("qgen-emit"), ir, directory], check=True, timeout=600)
+    return "\n".join((directory / f"aot_gen{i}.c").read_text() for i in range(16))
 
 
 def shadow_pairs(code):
@@ -124,56 +119,25 @@ def shadow_pairs(code):
     return pairs
 
 
-def lower(args, work, loaded, additional_entries, limit):
+def lower(args, work, loaded, additional_entries, limit, fixed=False):
     image, lo, entry, fixups = loaded
-    first = generate(
-        args, work / "discover", image, lo, [entry, *additional_entries], 0, fixups
-    )
-    config = (work / "discover/aot_cfg.h").read_text()
-    if (
-        "s->sel[1] =" in first
-        and "#define AOT_SEGMENTED_EXITS 1" not in config.splitlines()
-    ):
-        raise ValueError(
-            "far control transfer requires rebuilding qgen with qgen/build.sh"
-        )
+    entries = [entry, *additional_entries]
+    if fixed:
+        code = in_place(args, work, image, lo, entries, fixups)
+    else:
+        code = translate(args, work / "code", image, lo, entries, fixups)
+    config = (work / "code/aot_cfg.h").read_text()
     if fixups:
         exits = re.search(r"^#define AOT_RELOC_EXITS (\d+)$", config, re.MULTILINE)
-        if not exits:
-            raise ValueError(
-                "DOS code relocations require rebuilding qgen with qgen/build.sh"
-            )
         if int(exits[1]):
             print(
                 f"{exits[1]} instruction addresses require interpreted DOS relocation"
             )
-    keys = [int(s, 16) for s in re.findall(r"^L([0-9a-f]{8}):", first, re.MULTILINE)]
+    keys = [int(s, 16) for s in re.findall(r"^L([0-9a-f]{8}):", code, re.MULTILINE)]
     if not keys:
         raise ValueError("no DOS blocks discovered from entry")
-    starts = [(key >> 16, key & 65535) for key in keys]
-    shadows = shadow_pairs(first)
-    continuations = {(target >> 16, target & 65535) for _, target in shadows}
-    if len(starts) > 1024:
-        layout = work / "layout"
-        generate(args, layout, image, lo, starts, 0, fixups, continuations)
-        block_entries, ranges = tables(layout, lo, len(image), 0, limit=65536)
-        previous_cs, previous_end = None, None
-        for key, fn, label in sorted(block_entries):
-            cs, ip = key >> 16, key & 65535
-            start, end = ranges[fn]
-            if cs == previous_cs and start == previous_end:
-                continuations.add((cs, ip))
-            previous_cs, previous_end = cs, end
-    delta = 0x1900
-    code = generate(args, work / "code", image, lo, starts, 0, fixups, continuations)
-    other = generate(
-        args, work / "other", image, lo, starts, delta, fixups, continuations
-    )
-    words = {struct.unpack_from("<H", image, off)[0] for off in fixups}
-    code = relocate_code(code, other, delta, words)
+    shadows = shadow_pairs(code)
     entries, bounds = tables(work / "code", lo, len(image), 0, limit)
-    if (entries, bounds) != tables(work / "other", lo, len(image), delta, limit):
-        raise ValueError("DOS block boundaries depend on the load address")
     functions = {key: fn for key, fn, label in entries}
     if not functions.keys() >= set(keys):
         raise ValueError("discovered DOS blocks missing from dispatch")
@@ -195,9 +159,28 @@ def lower(args, work, loaded, additional_entries, limit):
     return code, entries, bounds, signature
 
 
-def emit(args, work, runtime, loaded, additional_entries=()):
+def in_place(args, work, image, lo, entries, fixups):
+    first = generate(args, work / "discover", image, lo, entries, 0, fixups)
+    keys = [int(s, 16) for s in re.findall(r"^L([0-9a-f]{8}):", first, re.MULTILINE)]
+    starts = [(key >> 16, key & 65535) for key in keys]
+    continuations = {(target >> 16, target & 65535) for _, target in shadow_pairs(first)}
+    if len(starts) > 1024:
+        layout = work / "layout"
+        generate(args, layout, image, lo, starts, 0, fixups, continuations)
+        block_entries, ranges = tables(layout, lo, len(image), 0, limit=65536)
+        previous_cs, previous_end = None, None
+        for key, fn, label in sorted(block_entries):
+            cs, ip = key >> 16, key & 65535
+            start, end = ranges[fn]
+            if cs == previous_cs and start == previous_end:
+                continuations.add((cs, ip))
+            previous_cs, previous_end = cs, end
+    return generate(args, work / "code", image, lo, starts, 0, fixups, continuations)
+
+
+def emit(args, work, runtime, loaded, additional_entries=(), fixed=False):
     code, entries, bounds, signature = lower(
-        args, work, loaded, additional_entries, 1024
+        args, work, loaded, additional_entries, 1024, fixed
     )
     config = (work / "code/aot_cfg.h").read_text()
     return write_unit(work, runtime, loaded, code, entries, bounds, signature, config)

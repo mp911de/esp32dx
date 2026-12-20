@@ -19,4 +19,4 @@ PF=1 G=gpf O=outpf python3 "$T/seeds.py" run/pft/mem.bin run/pft/trace.txt >/dev
 G=gpf "$Q/gen.sh" >/dev/null
 PF=1 G=gpf O=outpf python3 "$T/merge.py" | tail -1
 python3 "$T/glue.py" "$WORK/outpf/"
-AOTDIR=$WORK/outpf "$Q/aot.sh" pfverify -DAOT_VERIFY -DAOT_V86
+AOTDIR=$WORK/outpf "$Q/aot.sh" pfverify -DAOT_VERIFY

@@ -1,0 +1,23 @@
+# expect: something on the glass, even if wrong or torn. This is the two lane mode Raspberry Pi tried, 28.8 Hz against their 30
+# rules-out: anything visible proves two lanes can draw and leaves A and C. Black keeps B
+# source: launch post 22 July 2026 9:25, INVESTIGATION R1 and R3
+power state=off
+busopen lanes=2 mbps=960 clocklane=hs
+power state=on
+setup reset=120 colmod=none
+dsiw speed=lp cmd=29
+light level=15
+touchreset
+video mbps=960 clock=80000000 mode=pulses format=888 pattern=frame
+wait 3000
+status
+photo white border, grid, corners red green yellow blue, in 24 bit
+touchinfo
+touch count=60
+errors
+videostop
+dsir speed=lp cmd=0a len=1
+dsir speed=lp cmd=0d len=1
+dsir speed=lp cmd=09 len=4
+dsir speed=lp cmd=0e len=1
+dsir speed=lp cmd=05 len=1

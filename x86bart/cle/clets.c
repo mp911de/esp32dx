@@ -3,6 +3,7 @@
 #include <strings.h>
 #include "cle.h"
 #include "file.h"
+#include "publish.h"
 
 static uint32_t entry[8], nentry;
 
@@ -29,11 +30,10 @@ static int save(const char *path, uint32_t origin, const uint8_t *image, size_t 
                 const uint32_t *fixup, size_t nfixup)
 {
     bool piped = !strcmp(path, "-");
-    FILE *f = piped ? stdout : fopen(path, "wb");
-    if (!f) return fail(path, "cannot open the output");
-    int bad = cle_file_write(f, origin, image, (uint32_t)size, fixup, (uint32_t)nfixup, entry, nentry);
-    if (!fclose(f) && !bad) return 0;
-    if (!piped) remove(path);
+    Publish p = { .file = stdout };
+    if (!piped && !publish_open(&p, path)) return fail(path, "cannot open the output");
+    int bad = cle_file_write(p.file, origin, image, (uint32_t)size, fixup, (uint32_t)nfixup, entry, nentry);
+    if (piped ? !fclose(stdout) && !bad : publish_close(&p, !bad)) return 0;
     return fail(path, "cannot write the output");
 }
 

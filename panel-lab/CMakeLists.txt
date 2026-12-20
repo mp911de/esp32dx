@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+
+if(NOT DEFINED ENV{IDF_PATH})
+    message(FATAL_ERROR "Activate ESP-IDF first: source ~/.espressif/tools/activate_idf_v6.1.sh")
+endif()
+set(FIRMWARE "${CMAKE_CURRENT_LIST_DIR}/../firmware")
+set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")
+set(SDKCONFIG_DEFAULTS "${FIRMWARE}/sdkconfig.defaults" "${FIRMWARE}/sdkconfig.board.p4pc"
+        "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+set(PROJECT_VER "1")
+file(REMOVE "${SDKCONFIG}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SDKCONFIG_DEFAULTS})
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(IDF_COMPONENT_MANAGER 0)
+idf_build_set_property(MINIMAL_BUILD ON)
+project(panel-lab)

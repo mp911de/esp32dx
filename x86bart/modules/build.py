@@ -43,6 +43,8 @@ def build(options):
     if options.le_reference and not options.mac:
         raise ValueError("LE reference capture requires --mac")
     patch_sources(tiny, runtime, options.mac, options.le_reference)
+    if options.verify_exact:
+        patch_copy(tiny, here / "verify-store.diff")
     sources = ["pc.c", "i8257.c", "vga.c", "fast/fast.c", "aot_rt.c"]
     if options.historical:
         for prefix in ("0027", "0028", "0029"):
@@ -72,7 +74,6 @@ def build(options):
             "-I" + str(runtime),
             "-I" + str(here),
             "-DAOT_KEEP_CHECK",
-            "-DAOT_V86",
             "-DNATIVE_PROGRAMS",
             "-o",
             str(obj),

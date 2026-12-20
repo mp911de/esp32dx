@@ -1,0 +1,26 @@
+# expect: LP 00:3e=00, 06:3e=63. HS page select reaches 06 before the change. LP reads 62 after it. Compare HS selection again, then reset and check for 63.
+# rules-out: 62 rules out a fixed read-only byte. Loss of HS selection with intact LP links this byte to reception, not necessarily lane count.
+# source: panel-ilitek-ili9882t.c 696-697, 949-953. Page selects from ili79600a-10inch.inc 88,152.
+power state=off
+busopen lanes=2 mbps=1280 clocklane=hs
+power state=on
+dsiw speed=lp cmd=ff data=5aa500
+dsir speed=lp cmd=3e len=1
+dsiw speed=hs cmd=ff data=5aa506
+dsir speed=lp cmd=3e len=1
+dsiw speed=lp cmd=ff data=5aa506
+dsir speed=lp cmd=3e len=1
+dsiw speed=lp cmd=3e data=62 src=panel-ilitek-ili9882t.c:696-697 Tianma IL79900A
+dsir speed=lp cmd=3e len=1
+dsiw speed=lp cmd=ff data=5aa500
+dsir speed=lp cmd=3e len=1
+dsiw speed=hs cmd=ff data=5aa506
+dsir speed=lp cmd=3e len=1
+dsiw speed=lp cmd=ff data=5aa506
+dsir speed=lp cmd=3e len=1
+power state=off
+busopen lanes=2 mbps=1280 clocklane=hs
+power state=on
+dsiw speed=lp cmd=ff data=5aa506
+dsir speed=lp cmd=3e len=1
+power state=off

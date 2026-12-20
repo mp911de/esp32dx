@@ -67,7 +67,6 @@ def smc(prepared, timing):
             "-DBPP=16",
             "-DNATIVE_PROGRAMS",
             "-DAOT_KEEP_CHECK",
-            "-DAOT_V86",
             *timing,
             f'-DBART_LE_VERIFIER="{BART / "modules/p4/le_verify.py"}"',
             f"-I{prepared / 'tiny'}",

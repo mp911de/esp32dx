@@ -15,14 +15,17 @@ root = Path(__file__).resolve().parents[2]
 media = root / "software/.bart-corpus-v1"
 parser = argparse.ArgumentParser()
 parser.add_argument("case", choices=["pf", "cat", "top", "wolf-plain", "wolf-emm"])
-case = parser.parse_args().case
-parent = root / "firmware/build/bart-corpus"
+parser.add_argument("--runner", type=Path, default=root / "firmware/build/native/esp386dx-native")
+parser.add_argument("--output", type=Path, default=root / "firmware/build/bart-corpus")
+args = parser.parse_args()
+case = args.case
+parent = args.output.resolve()
 parent.mkdir(exist_ok=True, parents=True)
 out = Path(tempfile.mkdtemp(prefix=case + "-", dir=parent))
 print(out, flush=True)
 disk = out / "disk.img"
 cmd = [
-    str(root / "firmware/build/native/esp386dx-native"),
+    str(args.runner.resolve()),
     "--bios",
     str(media / "bios.bin"),
     "--vga-bios",

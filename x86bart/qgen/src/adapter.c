@@ -39,7 +39,7 @@ static int aot_prefix(uint32_t pc, int *rep, int *seg, int *os32)
         case 0x3e: *seg = R_DS; break;
         case 0x64: *seg = R_FS; break;
         case 0x65: *seg = R_GS; break;
-        case 0x66: *os32 = 1; break;
+        case 0x66: *os32 |= 1; break;
         case 0x67: *os32 |= 2; break;
         case 0xf2: case 0xf3: *rep = aot_mem[pc + n]; break;
         default: return n;
@@ -465,6 +465,22 @@ static uint32_t aot_dynamic_pc(TCGContext *s, Blk *b, uint32_t pc, uint32_t end)
     return aot_dynamic_insn(pc, end) ? pc : 0;
 }
 
+static uint32_t aot_wraps(TCGContext *s, Blk *b, uint32_t pc, uint32_t end)
+{
+    uint32_t top = aot_cs * 16 + 0xffff;
+    if (end <= top) return 0;
+    if (b->kind == B_CODE) {
+        TCGOp *op;
+        QTAILQ_FOREACH(op, &s->ops, link) {
+            if (op->opc != INDEX_op_insn_start) continue;
+            uint32_t next = op->args[0];
+            if (next > top) return pc;
+            pc = next;
+        }
+    }
+    return pc;
+}
+
 static void aot_block(CPUState *cpu, TCGContext *s, uint32_t key)
 {
     if (has(aot_blk, key) || has(aot_hole, LIN(key))) return;
@@ -509,6 +525,16 @@ again:
             max = aot_fail_insn - 1;
             goto again;
         }
+    }
+    uint32_t wrap = aot_wraps(s, b, pc, end);
+    if (wrap) {
+        g_hash_table_add(aot_bad, P(wrap));
+        g_hash_table_add(aot_hole, P(wrap));
+        if (wrap != pc) aot_add(key, false);
+        g_string_free(b->c, true);
+        g_array_free(b->jumps, true);
+        g_free(b);
+        return;
     }
     uint32_t dynamic = aot_dynamic_pc(s, b, pc, end);
     if (!dynamic && b->kind == B_CODE) {

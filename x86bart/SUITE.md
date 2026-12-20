@@ -2,9 +2,91 @@
 
 The suite plan (CLE, QGen, LISA, FRINC with stored files between them) and how far it is on disk. [ADR 0010](../docs/adr/0010-bart-is-three-parts-with-a-stored-ir.md) and [ADR 0011](../docs/adr/0011-lisa-optimizes-in-tiers.md) record the decisions. ADR 0010 replaces parts of [ADR 0009](../docs/adr/0009-x86-translation-through-c.md) and one point of [PLAN.md](PLAN.md).
 
-Claims about code name their command, as `[C1]` to `[C25]` under [Commands](#commands).
+Claims about code name their command under [Commands](#commands).
 
 Labels: **P4** measured on the board, **Mac** measured on the host, **inferred**, **guess**. Speed counts only when it is P4.
+
+## Mac verification
+
+From the repository root run `python3 -B x86bart/tests/verify.py focused` for development or `python3 -B x86bart/tests/verify.py full` for the permanent Mac Gates including private media. Full is the default. The separate `historical` scope adds parity checks on supplied emitter jobs. The logs name the scope and exclusions.
+
+Use the [build prerequisites](README.adoc), CBMC 6.11.0, ESP GCC and objcopy. Export `VENV` pointing to a Python environment containing Meson 1.5.2 and setuptools. Check that the environment's Python can import Meson during Ninja builds. Pinned QEMU 8.0.5 comes from the writable download cache or the manifest URL. No installation runs inside verification.
+
+For a clean run pass `--build "$(mktemp -d)/mac"`. Repeat with the same reported build path to measure incremental cost. The default is `firmware/build/bart-verify/mac`. One process owns the build lock. Each invocation writes summary.txt and command logs under a new run directory. To reproduce a failure, rerun the Gate command in its log from the root with FRINC set to the build's frinc/frinc. A new run replaces generated fixtures. Preserve the failing inputs before rerunning.
+
+| Gate | Diagnostic budget | Required observations |
+|---|---:|---|
+| Build | 65 s | Current Release binaries, QGen, standalone emitter and corruption checker. |
+| Corpus | 3 s | Loader contracts including malformed driver rejection, uppercase COM, prior output preserved on failed publication, EXEPACK and PKLITE. Only full and historical check the private manifest. |
+| Formal | 10 s | CBMC rejects a planted stale successor and checks seven properties on one marked one-byte interpreter block with no operations. Source and target bases, relative segment, IP and successor vary. No proof covers operand text or multi-block execution. |
+| Reader | 2 s | Independent CLE record construction, decoded fields and offsets, signed malformed records, legal limits, odd fixups, every bit of a 40-byte file and damage on a large image. |
+| Semantics | 5 s | Six translation comparisons, fallback, disconnected roots, CALL and INT continuations, lower base 1000, driver roots and dispatch, loop reentry, SUB flags, MOVSB restart, SAR, ES device event and RAM, wrapped PUSH at f000. |
+| Host | 2 s | All ADD byte pairs under both incoming carry values and three exits. Check six defined flags, registers, selectors, memory window, fault and guard effects. Also check one dirty EFLAGS input and a wrong restart IP. |
+| RV32I | 5 s | Original and varied register assignments, host and target state, spill into adjacent memory, missing EAX store control. Report five fresh COM builds and actual text and retirement counts. |
+| Translation, full | 145 s | Every named program at 2000, 3900 and 6b70, both start lists, tier 0 identity, C parity at 3900, removed marks and eight invalid inputs per program. |
+| Damage, full | 25 s | Keep the seeded sweep over every accepted file. The focused set alone does not establish length and position coverage. |
+| Emitter, historical | 45 s | Read jobs.txt beside the build directory. Require three fields, ordered IDs j1 through j2130, distinct resolved path pairs and a common capture directory within each pair. Compare available jobs and list missing IDs. |
+
+Exit 0 requires passing checks inside 30 seconds focused or 300 seconds otherwise. Exit 1 means failure, 2 incomplete historical replay, 3 complete but over time. Compilation counts. A cold QEMU build alone exceeds 30 seconds. No checks are dropped to reach a target.
+
+### Corpus and claim boundaries
+
+The driver fixture requires strategy and interrupt offsets 000a and 010f in FRINC and CLE. It supplies explicit starts, calls generated C through the emitted key, function and label, then resumes a loop at 0116 after its instruction budget expires. This bypasses the firmware lookup cache and hash table. The CALL and INT examples require native IR blocks at specific sites. They do not execute the callees or the interrupt handler.
+
+Six 16-bit SUB cases check the result, destination upper half, exit, IP, defined arithmetic flags and carry-only query. REP MOVSB faults after zero through three completed bytes in both directions. A simulated helper checks the transfer request and supplies partial progress. The test checks the generated code's fault state and resumption. It leaves actual copying, memory protection, fault delivery and wider transfers open.
+
+Historical replay checks tier 0 identity and C parity only. Repeating one input pair under 2,130 IDs used to pass. The Gate now rejects that manifest and cross-directory swaps. It cannot detect copied or substituted files under plausible names. Report original replay as unverified without independent capture evidence.
+
+Focused needs no private media. Full uses the visible software directories and [private revision 1](tests/corpus.md#translation-media). Keep these outside build and temporary folders. Exclude the blind software holdout. The [accepted program inventory](tests/accepted.txt) records source names and embedded offsets observed on the reviewed media. It is a regression baseline. Shared agreement between CLE and FRINC cannot establish that the original decision was correct. A missing or newly accepted program fails review even if counts match. Directory minima also cover negative inputs. An equal-sized substitution of unpinned negative inputs can still escape.
+
+In the reconstruction experiment, original media, assembly sources and pinned FreeDOS archives supplied 184 of 185 different CLEs. The additional 28,715-byte CATALOG.EXE comes from plain.img. The Wolf3D namesake differs. Preserve all raw variants. No temporary decoder or generated binary is needed by these Gates. Of the 2,130 historical jobs, only four had both original files during this audit. They matched, covering 63,498 IR instructions. Full does not claim their missing start lists or memory snapshots. The original C28 and C29 counts remain historical observations.
+
+Tier 0 has no optimization passes. Emission parity detects a split between two paths but both share an emitter. Executed fixtures supply independent observations for a small subset. Counts include incidental decoding and do not show execution. Require [pass-specific equivalence](#pass-acceptance-for-every-tier-after-tier-0) before enabling any optimization. Use [PLAN.md](PLAN.md#verification-rules-for-every-unit) for paired Device speed and hardware behavior.
+
+### Defect evidence, 2026-12-20
+
+| Scratch injection | Permanent check that failed |
+|---|---|
+| C0 lost real-mode wrap, C1 rejected high origins, C2 rejected odd fixups, C3 restricted entry count | Reader wrap, ffff origin, odd word, multiple entries |
+| L4 wrong paragraph scale, L5 wrong radix, L6 doubled linear shift | Lowered far image rejected or differed from direct translation |
+| F7 case-sensitive COM, F8 discarded relative CS | Uppercase COM and wrapped MZ entry |
+| H9 consumed raw carry, H10 used AH, H11 cleared DI bit zero | Dirty EFLAGS, ADD formula and varied store address. Legal incoming carry was also tested separately. |
+| R12 shifted CX early, R13 erased AL, R14 doubled displacement | Linked RV32I execution disagreed with the expected state at input 0 or 1 |
+| Q0 lost second successor, Q1 lost nonprocedure roots, Q2 emitted logical SAR | Plain far target missing, offset 102 missing, 40000000 instead of c0000000 |
+| Historical site loss and stale RAM decision, simulated on fresh output | Offset 2 missing despite successful translation. ES store changed backing RAM at b8010 without a callback. |
+| Shared SUB changed to ADD, 16-bit PUSH narrowed | 7 minus 2 returned 9. Stack word was zero instead of 2000. |
+
+All 18 earlier mutations failed again. The earlier six-case blind challenge produced five observed mismatches and one link failure. After adding the missing word-store callback, the widened store changed memory at 30101 from 55 to ab. The six submissions included repeats of the odd-fixup and low-byte loss mechanisms. The historical failures above reproduce mechanisms, not original revisions.
+
+| Additional regression | Failure observed in the affected Gate |
+|---|---|
+| Duplicate, reverse, narrow or reject legal driver offsets | Expected 000a then 010f. The duplicate gave one CLE entry. Narrowing changed 010f to 000f. |
+| Zero or swap labels, linearize keys, omit the backward edge | IP 010f returned SI 81 instead of 82, the swapped route returned 82 instead of 81, or a required route was absent. All three loop blocks can survive without a route at 0116. |
+| Force MOV SI fallback, drop a CALL or INT continuation | Interpreter exit at 000a or missing native block at 0103 or 0102. |
+| Reverse, clear or widen the borrow condition, use ADD overflow | SUB flags or carry differed, including 005 instead of 004 for 7 minus 2. |
+| Preserve or overdecrement CX, ignore direction, advance SI by requested length | MOVSB restart diverged. After one completed byte CX must be 3. |
+| Duplicate job pair, swap memories across directories, add a fourth column | Manifest rejected before translation. Four available original pairs still matched. Missing 2,126, exit 2. |
+
+After freezing the tests, four of five independently supplied defects failed. Dropping nonprocedure seeds removed route 010f. A short REP length resumed at 0101 instead of 0102. SUB 0 minus 0 reported flags 54 instead of 44. A fault resumed at 0102 instead of 0100. These are hexadecimal values.
+
+**Regression added after disclosure.** Both tools use the [same parser](cle/mz.c#L155). Checking only two terminator bytes survived the frozen suite including full translation and damage. The [new case](tests/check-corpus.py#L218) supplies 32 bytes beginning `ff ff 00 00 00 00 12 00 18 00` padded with zeros. Each tool must independently exit 1 with empty stdout. Both unchanged tools passed. Mutated FRINC printed `12 18` and mutated clets emitted a CLE, both with exit 0. The blind result remains four of five.
+
+### Mac measurements, 2026-12-20
+
+After adding driver rejection, incremental [focused and full](#mac-verification) runs passed in 9.03 s and 112.82 s. Full spent 97.19 s translating and 8.50 s checking damage. The counts below held. The table records the earlier frozen suite. Cold runs were not repeated.
+
+| Scope | Elapsed | Build | Translation | Damage |
+|---|---:|---:|---:|---:|
+| Focused from empty build, cached downloads | 101.19 s, exit 3 | 92.33 s | Synthetic only | Reader cases only |
+| Focused with built tools | 7.73 s | 0.31 s | Synthetic only | Reader cases only |
+| Full from empty build, cached downloads | 227.33 s | 34.31 s | 174.89 s | 9.05 s |
+| Full incremental | 111.68 s | 0.38 s | 94.69 s | 7.96 s |
+
+Individual observations with concurrent builds and mutation runs. Cold focused passed all checks and missed the time limit. Its build overlapped two media translations. Focused semantics with built tools took 1.97 s. Both full passes covered 1,609 inputs, 389 accepted programs, 185 distinct CLE files, 1,167 loop comparisons, 2,334 supplied starts, 389 emitted C comparisons and 212 removed marks. Neither accepted any of 1,311,299 damaged records. Both counted 1,768,794 IR instructions. This total can stay constant when translated code falls back to the interpreter. Named site checks address that failure on constructed examples only.
+
+Incremental NCSF.EXE translation took 5.11 s for 20,399 blocks, 3,994 blocks/s. The seven-byte COM to linked text took a median 54.3 ms across five builds, range 54.1 to 55.7 ms. RV32I text was 104 bytes and 26 static instructions. The two sets of 65,536 states retired 3,407,872 instructions. These figures do not predict module size or hardware speed.
+
+The verification scripts, C fixtures, proof and damage checker grew from 1,761 to 1,909 physical lines (+148 including 10 for driver rejection). The 389-line input inventory is separate. This counts verify*.py, verify*.c, check-corpus.py, check-pklite.py, check-qgen.py, formal.c, formal.sh and cle-damage.c. No maintenance hours inferred. The removed-mark control requires an actual IR difference after successful loading.
 
 ## Result in short
 
@@ -91,6 +173,7 @@ Owner decisions from this session. They are settled.
 | IR | A stored text file. It carries no QEMU types. It may carry QEMU's `cc_op` numbers and register names (ADR 0010). |
 | QEMU | Pinned at 8.0.5. An upgrade is not planned (ADR 0010). |
 | Order | Foundation, cleanup and commit first. Instruction counting later. |
+| V86 | With EMM386 loaded, no native code runs. No build sets `AOT_V86`. Measured on the Mac, interpreter only, Wolf3D level one over 12 guest seconds, in `firmware/build/bart-suite/emm386`: at 16 MHz 307 frames without EMM386 and 299 (NOEMS) or 298 (RAM) with it, a 3% cost. At 58 MHz 840 and 840 or 841. EMM386 gives no speedup. Checked by [check-v86.py](tests/check-v86.py). |
 
 ## What the evidence changes
 
@@ -98,9 +181,9 @@ The measurements do not change the decisions. They change how the work is done.
 
 | Evidence | Consequence |
 |---|---|
-| A pass passed every Wolf3D check and still wrote to raw memory on other inputs. | Every pass is checked on all 2,130 inputs with the exact verifier. |
-| A producer lost 95 sites and exited 0. | Every step compares site counts and fails on a drop. |
-| 10 Python files still read generated C as text [C12]. | No tool reads generated C. They read the IR. |
+| A pass passed every Wolf3D check and still wrote to raw memory on other inputs. | Require pass-specific semantic evidence. Historical emitter parity cannot establish it. |
+| A producer lost 95 sites and exited 0. | Require named native sites. The current Gate enforces selected synthetic sites and reports aggregate counts. |
+| 10 Python files still read generated C as text [C12]. | Move discovery consumers to IR. The reference loop still reads generated C. |
 | TopBench has 133,714 bytes left in the 3 MiB slot. | Each tier reports module size, and a tier that overflows the slot fails. |
 | Identical launches scored 833 and 709. | Speed is reported only from paired P4 runs in alternating order. |
 | The address-check merge needed two new IR primitives. | A tier may need IR additions. Those are versioned changes to the contract, made in QGen. |
@@ -143,15 +226,16 @@ Each step ends in a state that can be committed. Git is blocked for agents in th
 
 The CLE file format is settled. `clets` is built and `qgen` reads its file, see [Command line](#command-line). `qgen` finds further starts itself. Next inside step 6, in this order: the NE and LE readers, discovery, relocation, the producers, and the Bartfile.
 
-Relocation moves in step 6 from a text diff of two C trees to an IR annotation. The IR has the annotation. These still load a program at two addresses and compare the C text: `tools/dosblocks.py`, used by `tools/translate-mov.py`, `tools/dosbanks.py`, `tools/dosboot.py` and `tools/doskernel.py`, `tools/merge.py`, used by `modules/wolf_irq.py` and `qgen/pfbuild.sh`, and `tools/topbench/merge.py`, used by `qgen/topbench-gen.sh` [C31].
+Relocation moves in step 6 from a text diff of two C trees to an IR annotation. The IR has the annotation, `qgen-emit` writes C from it for any load address, and `tools/dosblocks.py`, used by `tools/translate-mov.py` and `tools/dosbanks.py`, runs `qgen` once [C33]. `tools/dosboot.py` translates for one fixed address. These still load a program at two addresses and compare the C text: `tools/doskernel.py`, `tools/merge.py`, used by `modules/wolf_irq.py` and `qgen/pfbuild.sh`, and `tools/topbench/merge.py`, used by `qgen/topbench-gen.sh` [C31].
 
 Of the 16 of 88 DOS modules that failed, all translate today. `WINDOWS/SETUP.EXE` and `DOS/DRVSPACE.EXE` then overflow the 3 MiB module slot, which is for the Bank work [C32].
 
 ### Pass acceptance, for every tier after tier 0
 
-- Exact verifier clean on all inputs. The sampled verifier does not count.
-- One deliberately broken variant of the pass is caught.
-- Site count not lower, module inside the 3 MiB slot.
+- Run each acceptance input with the pass off, with it on and against original x86 under [PLAN B](PLAN.md#b-establish-an-oracle). Start from identical CPU, memory and external reads. Compare without sampling at matching guest boundaries, including affected exits and faults.
+- Require equal registers, segments, IP, defined flags, changed bytes, ordered external effects, faults and restart progress. Mask only architecturally undefined bits. Resolve disputed results with hand-derived vectors. Stop at the first unexplained difference.
+- Show the rewrite fired and the changed path executed natively. Record sites, translated retirements and fallback reasons separately. Reject unexercised rewrites, lost required sites, lower site count or unexplained fallback growth.
+- Demonstrate a deliberately broken variant fails on the expected observable. Keep the module inside the 3 MiB slot.
 - A change outside `lisa` is allowed only as a versioned IR addition.
 - Speed stated only from paired P4 runs. Otherwise marked unmeasured.
 
@@ -202,7 +286,7 @@ Proposed by the owner and checked against the code. Only `clets` and `qgen` are 
 - The driver has no verbs. It starts at the stage the input suffix names. Its options: `-o FILE`, `-d DIR` for a Disk image, `-O N` for the Tier, `--emit=cle,ir,c,obj,bart`, `-x KIND`, `-v`, `-n`, `--save-temps`, `-j N`, and `--backend=c` kept free for a second back end.
 - Switches for single Passes exist only in `lisa`, for development. This waits for the owner's word. A Pass is accepted per Tier, so the driver takes only the Tier.
 - `qgen` builds its fixed QEMU arguments itself. The environment form still takes them from the caller.
-- The IR from a CLE file is `bart-ir 2`. It names the load segment it was built at, `0x2000`, and marks the values that move with it: `!` for a segment, `^` for a linear address. `range`, block keys and `next` always move. A literal segment is not marked. `lisa` and `qgen-emit` fill the marks for `--base`, and the result is `bart-ir 1`. `qgen-emit` uses `0x2000` without `--base`. The environment form still writes `bart-ir 1` [C29].
+- The IR from a CLE file is `bart-ir 2`. It names the load segment it was built at, `0x2000`, and marks the values that move with it: `!` for a segment, `^` for a linear address. `range`, block keys and `next` always move. A literal segment is not marked. `lisa` and `qgen-emit` fill the marks for `--base`, and the result is `bart-ir 1`. Without `--base`, `qgen-emit` writes C with `RS` in the marked values and links no unmarked jump in marked IR to a block. `--base` is for tests. The environment form still writes `bart-ir 1` [C29].
 - Every fixup word in a translated instruction ends in a mark, or the instruction goes to the interpreter, or `qgen` fails. The case seen: `xor eax,eax` then `mov ax,SEG`, where QEMU folds the value into a plain number [C30].
 - `lisa --base` refuses a segment at which the code itself would wrap.
 - Without `--starts`, `qgen` starts at the entries of the CLE file and feeds the starts it finds back, with one more run for the layout above 1,024 blocks [C28].
@@ -247,6 +331,8 @@ Lines checked with [C9].
 
 Run from the repository root. `B` is `firmware/build/bart-suite`.
 
+`B` was cleaned on 2026-12-20 and only `B/emm386` is left. Every `B/` path in this document names a file that no longer exists, so those rows are records of past runs and cannot be repeated as written.
+
 | Id | Command | Result |
 |---|---|---|
 | C1 | `python3 -B` script: every row of `B/step1-inventory.md` against `os.path.exists` in `x86bart` | keep 132 of 134 present, port 31 of 33, delete 3 of 61 present. The 4 absent keep and port files are `aot.c.inc`, `unlz.py` and the 2 QEMU patches. |
@@ -281,3 +367,6 @@ Run from the repository root. `B` is `firmware/build/bart-suite`.
 | C30 | the same run, then with the fallback removed from a copy of `adapter.c` | 4 constructed programs pass, no program of the run uses the fallback. Without it `qgen` fails on `xor eax,eax / mov ax,SEG`. |
 | C31 | `grep -rn 'dosblocks\.\|merge\.py' x86bart --include='*.py' --include='*.sh'` | the files named under Ledger |
 | C32 | `translate-mov.py --full-blocks` on the 16 files, `B/reloc-proto/sixteen.py` | 14 are built, packed and signed. 2 fail with `ld: slot overflow`. None was run. |
+| C33 | `B/reloc-c/lower.py` with the tools before and after, `compare.py` | 464 DOS jobs. 95 succeed on both paths with 190,873 sites on both, the same tables and images, and the same C except 44 `cs_base` lines of equal value. 369 fail on both. |
+| C34 | `B/reloc-c/verify.py` on Mac, verifier exact on everything x86 defines, at two load addresses | `ATTRIB`, `CHKDSK`, `MEM`, `FC`, `XCOPY`, `SUBST` and `LABEL` are clean. `WOLF3D` does not end by itself: no mismatch in 1,261,000 and 1,266,000 calls when stopped after 25 minutes. The scripts are deleted. |
+| C35 | `B/reloc-c/plant.py`, `verify.py wrong label` | Caught: wrong carry, wrong AF after add, wrong OF after a shift by 1, one memory bit, wrong AF in the final flags, a wrong load-address mark. A flipped undefined AF passes. The scripts are deleted. |

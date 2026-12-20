@@ -2,15 +2,18 @@ import argparse
 import collections
 import os
 import re
+import resource
 import runpy
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
 import time
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -28,7 +31,10 @@ FLAGS = ([], ["--short-final-page"], ["--dos-primary"], ["--short-final-page", "
 
 
 def run(command, **options):
-    return subprocess.run([str(c) for c in command], capture_output=True, timeout=600, **options)
+    done = subprocess.run([str(c) for c in command], capture_output=True, timeout=600, **options)
+    if done.returncode not in (0, 1):
+        raise RuntimeError(f"{command}: exit {done.returncode}, {done.stderr[-300:]!r}")
+    return done
 
 
 def layout(args, data, suffix, work):
@@ -183,6 +189,100 @@ def fallback(args, work):
     return count, failures
 
 
+def plain_far(args, work):
+    folder = work / "far"
+    folder.mkdir()
+    (folder / "program.exe").write_bytes(program(bytes.fromhex("7405ea07000020f40000"), 8))
+    cle, marked = folder / "program.cle", folder / "marked.ir"
+    run([args.clets, folder / "program.exe", "-o", cle])
+    count, failures = collections.Counter({"plain far target programs": 1}), []
+    done = run([args.qgen, cle, "-o", marked])
+    (folder / "code").mkdir()
+    if done.returncode or run([args.emit, marked, folder / "code"]).returncode:
+        return count, ["plain far target: not translated"]
+    code = "".join((folder / "code" / f"aot_gen{i}.c").read_text() for i in range(16))
+    if "L20000007:" not in code:
+        failures.append("plain far target: no block at the offset the case needs")
+    if not re.search(r"cs_base = 0x20000u;\s+eip = 0x7u;\s+JUMP_OUT\(0x7\);", code):
+        failures.append("plain far target: the C links to the block at the build address")
+    return count, failures
+
+
+def com(*parts):
+    image = bytearray(0xFF00)
+    for offset, code in parts:
+        image[offset - 0x100 : offset - 0x100 + len(code)] = code
+    return bytes(image)
+
+
+def translated(args, folder, data, suffix):
+    folder.mkdir()
+    source, cle, marked = folder / f"program{suffix}", folder / "program.cle", folder / "marked.ir"
+    source.write_bytes(data)
+    run([args.clets, source, "-o", cle], check=True)
+    run([args.qgen, cle, "-o", marked], check=True)
+    return cle, marked
+
+
+def limited():
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+
+
+def guards(args, work):
+    count, failures = collections.Counter(), []
+    for index, code in enumerate(("6766f3a5f4", "6667f3a5f4", "66f367a5f4")):
+        _, marked = translated(args, work / f"prefix{index}", program(bytes.fromhex(code) + bytes(8), 8), ".exe")
+        count["prefix orders"] += 1
+        text = marked.read_text()
+        if not re.search(r"^block 20000000 interp ", text, re.M) or "\n  rep " in text:
+            failures.append(f"prefixes {code}: not sent to the interpreter")
+    wraps = (("NOP at FFFF", 0xFFFF, "90"), ("POPF at FFFF", 0xFFFF, "9d"), ("XOR across FFFF", 0xFFFE, "31c0"))
+    for index, (name, at, code) in enumerate(wraps):
+        data = com((0x100, b"\xe9" + struct.pack("<H", at - 0x103)), (at, bytes.fromhex(code)))
+        _, marked = translated(args, work / f"wrap{index}", data, ".com")
+        count["instructions at offset FFFF"] += 1
+        for key, kind, following in re.findall(r"^block ([0-9a-f]{8}) (\S+) ([0-9a-f]{8})", marked.read_text(), re.M):
+            if int(following, 16) & 0xFFFF <= int(key, 16) & 0xFFFF:
+                failures.append(f"{name}: {kind} block {key} ends at {following}")
+
+    folder = work / "functions"
+    folder.mkdir()
+    for functions in (65535, 65536):
+        blocks = "".join(f"block {n << 16:08x} interp {(n << 16) + 1:08x} 1 1 1\n  interp 0\nend\n" for n in range(functions))
+        (folder / "many.ir").write_text(f"bart-ir 1\nrange 0 100000\nreloc_exits 0\n{blocks}blocks {functions}\n")
+        out = folder / str(functions)
+        out.mkdir()
+        done = run([args.emit, folder / "many.ir", out])
+        count["function limit cases"] += 1
+        if (done.returncode == 0) != (functions == 65535):
+            failures.append(f"{functions} functions: qgen-emit exit {done.returncode}")
+
+    cle, marked = translated(args, work / "publish", program(bytes.fromhex("31c0" * 40 + "f4") + bytes(16), 90), ".exe")
+    folder = work / "publish"
+    out = folder / "junk.ir"
+    for value in ("123junk", "0x10000", ""):
+        done = subprocess.run([str(args.lisa), str(marked), str(out), "--tier", "0", "--base", value], capture_output=True, timeout=600)
+        count["bad segments"] += 1
+        if not done.returncode or out.exists():
+            failures.append(f"lisa --base {value!r}: accepted")
+        out.unlink(missing_ok=True)
+    for name, source, command in (
+        ("lisa", marked, lambda p: [args.lisa, p, p, "--tier", "0"]),
+        ("qgen", cle, lambda p: [args.qgen, p, "-o", p]),
+        ("clets", folder / "program.exe", lambda p: [args.clets, p, "-o", p]),
+    ):
+        same = folder / f"same-{name}{source.suffix}"
+        original = source.read_bytes()
+        same.write_bytes(original)
+        done = run(command(same), preexec_fn=limited)
+        count["failed writes over the input"] += 1
+        left = sorted(p.name for p in folder.glob(f"same-{name}*"))
+        if not done.returncode or not same.exists() or same.read_bytes() != original or left != [same.name]:
+            failures.append(f"{name}: a failed write over its input changed it or left files, exit {done.returncode}")
+    return count, failures
+
+
 def check(args, item):
     number, name, suffix, data = item
     count, failures, large = collections.Counter(), [], []
@@ -194,7 +294,10 @@ def check(args, item):
         written = run([args.clets, source, "-o", cle])
         loaded = layout(args, data, suffix, work)
         if written.returncode or loaded is None:
-            if bool(written.returncode) != (loaded is None):
+            if written.returncode and cle.exists():
+                failures.append(f"{name}: clets left output after rejecting input")
+            elif bool(written.returncode) != (loaded is None):
+                failures.append(f"{name}: clets and frinc disagree on acceptance")
                 count["programs only one of clets and frinc reads"] += 1
             else:
                 count["files rejected by both"] += 1
@@ -207,6 +310,11 @@ def check(args, item):
         marked = work / "marked.ir"
         done = run([args.qgen, cle, "-o", marked])
         text = marked.read_text() if not done.returncode else ""
+        identity = work / "identity.ir"
+        if not text or run([args.lisa, marked, identity, "--tier", "0"]).returncode or identity.read_bytes() != marked.read_bytes():
+            return count, [f"{name}: QGen or tier 0 identity failed, {done.stderr[-200:]!r}"], large
+        count["tier 0 identities"] += 1
+        count["IR instructions"] += sum(int(line.split()[4]) for line in text.splitlines() if line.startswith("block "))
         for line in done.stderr.decode(errors="replace").splitlines():
             if line.startswith("unmarked"):
                 count["instructions the fallback sends to the interpreter"] += 1
@@ -218,15 +326,17 @@ def check(args, item):
             reference = driver_loop(args, here, loaded, segment)
             if reference is None:
                 count["loads the driver loop cannot finish"] += 1
-                if text:
-                    failures.append(f"{name} {segment:x}: qgen finished where the driver loop did not")
+                failures.append(f"{name} {segment:x}: driver loop did not finish")
                 continue
             count["loop IR compared"] += 1
             if not text or filled(args, marked, segment, work / "filled.ir") != reference["final"][1]:
                 failures.append(f"{name} {segment:x}: filled IR differs from the loop IR")
             if segment != SEGMENT and re.search(r"\$[0-9a-f]+!", text):
                 count["wrong marks tried"] += 1
-                if filled(args, wrong, segment, work / "wrongly.ir") == reference["final"][1]:
+                changed = filled(args, wrong, segment, work / "wrongly.ir")
+                if changed is None:
+                    failures.append(f"{name} {segment:x}: removed-mark control failed to load")
+                elif changed == reference["final"][1]:
                     failures.append(f"{name} {segment:x}: a removed mark was not noticed")
                 else:
                     count["wrong marks caught"] += 1
@@ -269,6 +379,7 @@ def main():
     parser.add_argument("--bios", required=True, type=Path)
     parser.add_argument("--lisa", required=True, type=Path)
     parser.add_argument("--emit", required=True, type=Path, help="qgen-emit program")
+    parser.add_argument("--accepted", type=Path, help="required program names relative to software/")
     parser.add_argument("--damage", type=Path, help="cle-damage program to run on every CLE file")
     parser.add_argument("--out", type=Path, default=ROOT / "firmware/build/check-qgen")
     parser.add_argument("inputs", nargs="+", type=Path)
@@ -285,24 +396,47 @@ def main():
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "container"
             path.write_bytes(data)
-            for line in run([args.frinc, "members", path]).stdout.splitlines():
+            for line in run([args.frinc, "members", path], check=True).stdout.splitlines():
                 offset, size = map(int, line.split()[:2])
                 items.append((len(items), f"{name}@{offset}", ".exe", data[offset : offset + size]))
 
     count, failures, large = collections.Counter(), [], []
-    with ThreadPoolExecutor(os.cpu_count()) as pool:
-        for more, bad, big in pool.map(lambda item: check(args, item), items):
+    with ProcessPoolExecutor(os.cpu_count()) as pool:
+        for more, bad, big in pool.map(partial(check, args), items):
             count += more
             failures += bad
             large += big
     with tempfile.TemporaryDirectory(dir=args.out) as folder:
         more, bad = fallback(args, Path(folder))
+        count += more
+        failures += bad
+        more, bad = plain_far(args, Path(folder))
+        count += more
+        failures += bad
+        more, bad = guards(args, Path(folder))
     count += more
     failures += bad
     print(f"{len(items):8} inputs")
     print(f"{len({data for _, _, _, data in items}):8} distinct inputs")
     readable = {int(p.stem) for p in (args.out / "cle").glob("*.cle")}
     print(f"{len({items[n][3] for n in readable}):8} distinct programs")
+    print(f"{len({p.read_bytes() for p in (args.out / 'cle').glob('*.cle')}):8} distinct CLE files")
+    if args.accepted:
+        names = [name.removeprefix(str(ROOT / "software") + "/") for _, name, _, _ in items]
+        inventory = collections.Counter(name.split("/")[0] for name in names if not name.endswith("/.DS_Store"))
+        media = runpy.run_path(str(HERE / "check-corpus.py"))["table"]("Translation media")
+        for directory, (minimum, _) in media.items():
+            if inventory[directory] < int(minimum):
+                failures.append(f"{directory}: only {inventory[directory]} of {minimum} required inputs")
+        expected = set(args.accepted.read_text().splitlines())
+        actual = {names[n] for n in readable}
+        failures.extend(f"missing accepted program {name}" for name in sorted(expected - actual))
+        failures.extend(f"unreviewed accepted program {name}" for name in sorted(actual - expected))
+        for label, per_program in (("tier 0 identities", 1), ("loop IR compared", len(SEGMENTS)),
+                                   ("given start IR compared", 2 * len(SEGMENTS)), ("emitted C trees compared", 1),
+                                   ("damaged or non-CLE inputs", 8)):
+            if count[label] != len(expected) * per_program:
+                failures.append(f"incomplete {label}: {count[label]} of {len(expected) * per_program}")
     for key, value in sorted(count.items()):
         print(f"{value:8} {key}")
     for _, line, _ in [x for x in large if not x[0]]:
@@ -319,12 +453,14 @@ def main():
             work = Path(folder)
             loaded = layout(args, data, suffix, work)
             start = time.monotonic()
-            driver_loop(args, work / "loop", loaded, SEGMENT)
+            reference = driver_loop(args, work / "loop", loaded, SEGMENT)
             old = time.monotonic() - start
             start = time.monotonic()
-            run([args.qgen, args.out / "cle" / f"{number}.cle", "-o", work / "one.ir"])
+            run([args.qgen, args.out / "cle" / f"{number}.cle", "-o", work / "one.ir"], check=True)
             new = time.monotonic() - start
-        print(f"largest program, {blocks} blocks: driver loop {old:.2f} s, one qgen run {new:.2f} s")
+            if not reference or filled(args, work / "one.ir", SEGMENT, work / "filled.ir") != reference["final"][1]:
+                failures.append(f"{name}: timed translation differs")
+        print(f"largest program {name}, {blocks} blocks: driver loop {old:.2f} s, one qgen run {new:.2f} s, {blocks/new:.0f} blocks/s")
 
     if args.damage:
         done = run([args.damage, *sorted((args.out / "cle").glob("*.cle"))])

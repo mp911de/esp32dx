@@ -74,7 +74,7 @@ python3 "$M/build.py" "$P4" "$LAB/mac" --mac "$NATIVE" --verify
 python3 "$M/host.py" "$N/src/rot" "$LAB/top/module.bin" "$LAB/run/modules/btop.bin"
 python3 "$M/host.py" "$N/src/wolfaot" "$LAB/wolf/module.bin" "$LAB/run/modules/bwolf.bin"
 cc -std=gnu17 -O1 -Wno-everything -DUSE_FAST -DBPP=16 -DNATIVE_PROGRAMS \
-  -DAOT_KEEP_CHECK -DAOT_V86 -I"$LAB/mac/tiny" -I"$LAB/mac/runtime" -I"$M" \
+  -DAOT_KEEP_CHECK -I"$LAB/mac/tiny" -I"$LAB/mac/runtime" -I"$M" \
   -Wl,-export_dynamic "$M/check.c" "$LAB/mac/runtime/aot_rt.c" -o "$LAB/check"
 "$LAB/check" "$LAB/run/modules/bwolf.bin"
 ```
@@ -106,7 +106,7 @@ python3 "$M/build.py" "$P4" "$LAB/linked-wolf" --mac "$NATIVE" \
   --linked "$N/src/wolfaot" "$LAB/run/modules/bwolf.objects"
 python3 "$M/build.py" "$P4" "$LAB/dynamic" --mac "$NATIVE"
 cc -std=gnu17 -O1 -Wno-everything -DUSE_FAST -DBPP=16 -DNATIVE_PROGRAMS \
-  -DBART_LINKED -DAOT_KEEP_CHECK -DAOT_V86 -I"$LAB/linked-wolf/tiny" \
+  -DBART_LINKED -DAOT_KEEP_CHECK -I"$LAB/linked-wolf/tiny" \
   -I"$LAB/linked-wolf/runtime" -I"$M" -Wl,-export_dynamic "$M/check.c" \
   "$LAB/linked-wolf/runtime/aot_rt.c" "$LAB/run/modules/bwolf.objects"/aot_{cold*,hot*,tab}.o \
   -o "$LAB/check-linked"
@@ -150,7 +150,7 @@ Local evidence is under `firmware/build/bart-mod`. All results in this section a
 
 * `firmware/build/bart-mod/layout/results.txt` records 76,764 text bytes and 800 call relocations for both PIC and ordinary Wolf hot unit 2. A partial link stripped of debug data occupied 31,132,440 bytes. A stripped shared ELF occupied 2,543,216 bytes with 557 relative and 13 jump-slot relocations. It required importing `__divdi3` because the available libgcc referenced `__clz_tab` through a non-PIC relocation. Both fixed ELF files have zero remaining relocations.
 * `verify-safe-top.log` records 372,443 accepted comparisons over 415 functions. `verify-safe-wolf.log` records 492,838 over 352, including 541,821 map checks with zero refusals. The existing oracle reported zero failed comparisons. It samples after 3,000 calls per function and tolerates some flag-related memory differences. AF and SF differed for TopBench, AF and OF for Wolf. Strict architectural equality remains open.
-* `build.py --mac "$NATIVE" --verify-exact` disables sampling in the DOS block checker and compares source instruction counts, GPRs, segment selectors and bases, IP, the exact flags word and all guest RAM at a block exit. Both verification modes fail the outer run on a detected state mismatch. Exact comparison also reports differences in architecturally undefined flags. Ordered I/O and hidden descriptor fields need separate checks. In the [relocatable far-jump trial](../../firmware/build/bart-os-coverage-PGi7Nb/verify-fidelity/status-exact.log), the stale module returned outer status 3 and the corrected module returned 0.
+* `build.py --mac "$NATIVE" --verify-exact` disables sampling in the DOS block checker and compares source instruction counts, GPRs, segment selectors and bases, IP, the flags word and all guest RAM at a block exit, exact on everything x86 defines. [aot_undef.h](../runtime/aot_undef.h) holds the flag bits each instruction leaves undefined. Both verification modes fail the outer run on a detected state mismatch. Differences in flag bits that x86 leaves undefined at that point are not reported. A copy of such a bit in a register or in other memory is. Ordered I/O and hidden descriptor fields need separate checks. In the [relocatable far-jump trial](../../firmware/build/bart-os-coverage-PGi7Nb/verify-fidelity/status-exact.log), the stale module returned outer status 3 and the corrected module returned 0.
 * `repro-check.log` covers five lengths of a generated MOV sequence against tiny386, including ordered VGA writes, IP, registers and flags, a patched RETF, page-table bounds and fast and slow interpreter write notification. `negative.log` shows TopBench generation 2 at simulated score 1936. ABI 99, a stale signature with a matching hint, and no module ran interpreted at 327. These scores reflect virtual clocks.
 * `stats/real.log` and `irq/coverage.log` show 3,157,407 and 40,006 interpreted dispatch misses respectively over 84 seconds of guest time. Generation 3 logs `irq/verify-real.log` and `irq/verify-emm.log` show 384,494 and 496,689 accepted comparisons, zero rejected, with AF and OF differences. The new IRQ function ran 107,983 and 216,065 times.
 * `lane/log2` and `lane/emm.log` show identical verifier counts and flag differences for the generation 4 Mac library. Those runs reused the generation 3 discovery header, which reports generation 3. The regenerated P4 payload in `segments/order` matched `lane/order/module.bin` byte for byte.

@@ -53,6 +53,24 @@ The private directory `software/.bart-corpus-v1/` holds read-only copies of thes
 | bios.bin | Historical interp/bios.bin | `f37ce7cf88a735574e881024f089c6fb9f6453705af4009959f33167c89f0616` |
 | vgabios.bin | Historical interp/vgabios.bin | `c8a4585d93451e15675494d470efd51b26b0bb66937ab0c3ac9f390c853bd1c2` |
 
+## Translation media
+
+These are local directory names under `software/`. The minimum inventories include rejected inputs and embedded executables after deduplication by suffix and bytes. Visit visible directories in lexical order, then the private archive. Finder metadata is still tested when present but contributes nothing to the minimum. The [accepted program list](accepted.txt) names individual files and member offsets required through translation. A shared loader rejection must not make an accepted program disappear.
+
+| Directory | Minimum inputs | Contents |
+|---|---:|---|
+| TCP-IP-32 | 32 | Windows networking archive |
+| alleycat | 1 | CAT.EXE |
+| maniac | 55 | Maniac Mansion |
+| monkey | 13 | Monkey Island |
+| msdos-6.22-de | 202 | German DOS and supplemental disk |
+| mswfw-3.11-de | 622 | German Windows distribution |
+| norton-commander-5.51 | 144 | Three installer disks |
+| sokoban | 58 | Sokoban |
+| wolf3d | 17 | Wolfenstein distribution |
+| xwing | 24 | X-Wing archives |
+| .bart-corpus-v1 | 438 | Local input media and MARK.COM |
+
 ## Coverage limits
 
 The copy case exercises a file larger than one segment. Its internal copy strategy requires observation. Revision 1 has no independently identified Pascal far-procedure fixture, C far-data fixture, indirect-branch COM with known targets, or replaceable overlay pair. Keep these cases open when reporting compatibility. A change to development membership gets a new revision.
