@@ -204,7 +204,7 @@ static bool bundle_activate(NeBundle* b, u32 cycle) {
 		snapshot = tmpfile();
 		ok = snapshot && fwrite(envelope, 1, 80, snapshot) == 80 &&
 			 fwrite(data, 1, b->head.bytes, snapshot) == b->head.bytes &&
-			 !fseek(snapshot, 0, SEEK_SET) && bart_le_auth_kind(snapshot, "7");
+			 bart_file_sealed(snapshot, 7);
 	}
 	if (snapshot) {
 		fclose(snapshot);

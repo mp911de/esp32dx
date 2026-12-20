@@ -11,9 +11,9 @@ Use the existing ESP RISC-V GCC toolchain and a key trusted by the experimental 
 
 ```sh
 python3 x86bart/tools/translate-mov.py MSDOS.SYS bhma.bin --msdos622 \
-  --flags "$P4_CFLAGS" --key-dir "$SIGNING_DIR"
+  --flags "$P4_CFLAGS"
 python3 x86bart/tools/translate-mov.py USER.EXE buser.bin --ne-segment 1 \
-  --generation 57002 --flags "$P4_CFLAGS" --key-dir "$SIGNING_DIR"
+  --generation 57002 --flags "$P4_CFLAGS"
 ```
 
 Install the files in the SD root and issue `bart` on the USB console. Each report gives boot-cumulative committed instructions by mode before refreshing the catalog. Compare two reports for a workload. Guest resets and module eviction preserve the counters. A firmware reboot clears them.

@@ -6,8 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+import seal
 from ne_roots import Disassembly, discover, entry_table, near_successors
 from win16 import code_segment, loader_mov_ax, witnesses
 
@@ -742,16 +741,7 @@ def build(args):
         )
         struct.pack_into("<2I", payload, 56, 0x4A000000 + end, len(payload))
         payload[128:256] = identity
-        header = struct.pack("<4sHHII", b"BART", 1, 3, len(payload), 0x4A000000)
-        key = serialization.load_pem_private_key(args.key.read_bytes(), None)
-        if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(
-            key.curve, ec.SECP256R1
-        ):
-            raise TypeError("expected P-256 signing key")
-        signature = key.sign(header + payload, ec.ECDSA(hashes.SHA256()))
-        key.public_key().verify(signature, header + payload, ec.ECDSA(hashes.SHA256()))
-        a, b = utils.decode_dss_signature(signature)
-        file = header + a.to_bytes(32, "big") + b.to_bytes(32, "big") + payload
+        file = seal.envelope(payload, 3)
         if args.elf:
             args.elf.write_bytes(elf.read_bytes())
         if args.host_library:
@@ -784,7 +774,6 @@ if __name__ == "__main__":
     parser.add_argument("input", type=Path)
     parser.add_argument("-o", "--output", required=True, type=Path)
     parser.add_argument("--generation", required=True, type=int)
-    parser.add_argument("--key", required=True, type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--ordinal", type=int)
     group.add_argument("--segment", type=int)

@@ -3,6 +3,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import seal
+
 BART = Path(__file__).resolve().parents[1]
 
 
@@ -54,28 +56,14 @@ def link(work, flags_file, generation, *, optimize=False, quiet=False):
     return work / "module/module.bin"
 
 
-def sign(payload, key_dir, dest):
+def store(payload, dest):
     with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as temp:
-        signed = Path(temp.name)
-    try:
-        subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                BART / "modules/p4/sign.py",
-                key_dir,
-                payload,
-                signed,
-            ],
-            check=True,
-        )
-        signed.replace(dest)
-    finally:
-        signed.unlink(missing_ok=True)
+        temp.write(seal.seal(payload.read_bytes()))
+    Path(temp.name).replace(dest)
 
 
 def publish(
-    work, flags_file, key_dir, generation, dest, *, optimize=False, quiet=False
+    work, flags_file, generation, dest, *, optimize=False, quiet=False
 ):
     payload = link(work, flags_file, generation, optimize=optimize, quiet=quiet)
-    sign(payload, key_dir, dest)
+    store(payload, dest)

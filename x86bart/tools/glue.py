@@ -1,6 +1,6 @@
 import glob,os,re,shutil,sys
 R=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','runtime');O=os.path.join(sys.argv[1],'')
-for f in 'aot_gen.h','aot_run.h','aot_verify.h','aot_rt.c':shutil.copy(os.path.join(R,f),O+f)
+for f in 'aot_gen.h','aot_run.h','aot_verify.h','aot_undef.h','aot_io.h','aot_rt.c':shutil.copy(os.path.join(R,f),O+f)
 n=0
 for f in glob.glob(O+"aot_hot*.c")+glob.glob(O+"aot_cold*.c"):
   t=open(f).read()

@@ -1,16 +1,15 @@
 import argparse
-import hashlib
 import os
 import re
 import shutil
 import struct
 import subprocess
 import tempfile
+import zlib
 from pathlib import Path
 
+import seal
 import win16
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, utils
 from ne_roots import entry_table
 
 SLOT = 0x4A000000
@@ -33,7 +32,7 @@ def short_witnesses(image, mutable):
     raise ValueError("insufficient immutable bytes for owner-checked segment")
 
 
-def produce(source, generation, key, work, *, legacy=False):
+def produce(source, generation, work, *, legacy=False):
     ne = struct.unpack_from("<I", source, 60)[0]
     if source[:2] != b"MZ" or source[ne : ne + 2] != b"NE":
         raise ValueError("expected an NE application or library")
@@ -181,28 +180,22 @@ def produce(source, generation, key, work, *, legacy=False):
             generation,
             len(rows),
             size,
-            hashlib.sha256(source).digest(),
+            struct.pack("<I28x", zlib.crc32(source)),
             owner if owned else bytes(16),
         )
         + directory
         + native
     )
-    envelope = struct.pack("<4sHHII", b"BART", 1, 7, len(payload), SLOT)
-    r, s = utils.decode_dss_signature(
-        key.sign(envelope + payload, ec.ECDSA(hashes.SHA256()))
-    )
     print(
         f"{len(rows)}/{count} segments, {total} sites, {len(native)} native code bytes"
     )
-    return envelope + r.to_bytes(32, "big") + s.to_bytes(32, "big") + payload
-
+    return seal.envelope(payload, 7)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--generation", type=int, required=True)
-    parser.add_argument("--key", type=Path, required=True)
     parser.add_argument(
         "--bne2",
         action="store_true",
@@ -213,7 +206,6 @@ if __name__ == "__main__":
         result = produce(
             args.input.read_bytes(),
             args.generation,
-            serialization.load_pem_private_key(args.key.read_bytes(), None),
             Path(work),
             legacy=args.bne2,
         )

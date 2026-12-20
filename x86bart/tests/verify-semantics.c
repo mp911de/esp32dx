@@ -17,13 +17,19 @@ u32 aot_ld16(AotState *s, u32 addr) { s->fault = 1; return 0; }
 void aot_st16(AotState *s, u32 addr, u32 v) { s->fault = 1; }
 int aot_code_store(AotState *s, u32 addr, u32 size) { return 1; }
 
-#if defined(CASE_REP)
+#if defined(CASE_REP) || defined(CASE_MOVSW) || defined(CASE_MOVSD)
 static unsigned completed, fault_after;
+static bool expect_copy;
 
 int aot_code_range(AotState *s, u32 addr, u32 size) { return 1; }
 
 u32 aot_movs(AotState *s, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 size)
 {
+    if (!expect_copy) {
+        fprintf(stderr, "REP attempted copy across protected byte %x DI=%x count=%u size=%u\n",
+                s->code_lo, di, n, size);
+        exit(1);
+    }
     int step = s->df * (int)completed;
     if (size != 1 || n != 4 - completed || sb + si != 0x10000u + (u16)(0xfffc + step) ||
         eb + di != 0x30000u + (u16)step) {
@@ -91,11 +97,36 @@ int main(void)
         }
     }
     return 0;
-#elif defined(CASE_REP)
+#elif defined(CASE_REP) || defined(CASE_MOVSW) || defined(CASE_MOVSD)
+    s.base[0] = 0x30000;
+    s.code_n = 1;
+#if defined(CASE_REP)
+    s.r[1] = 4;
+    s.r[7] = 0xfffe;
+    s.code_lo = 0x30001;
+#elif defined(CASE_MOVSW)
+    s.r[1] = 2;
+    s.r[7] = 1;
+    s.df = -1;
+    s.code_lo = 0x40000;
+#else
+    s.r[1] = 0x4000;
+    s.code_lo = 0x30004;
+#endif
+    AotState guarded = s;
+    unsigned status = aot_f0(&guarded, 0);
+    if (status != AOT_INTERP || guarded.eip != s.eip || guarded.r[1] != s.r[1] ||
+        guarded.r[6] != s.r[6] || guarded.r[7] != s.r[7]) {
+        fprintf(stderr, "REP guard at %x exit=%u IP=%x CX=%x SI=%x DI=%x\n",
+                s.code_lo, status, guarded.eip, guarded.r[1], guarded.r[6], guarded.r[7]);
+        return 1;
+    }
+#if defined(CASE_REP)
+    expect_copy = true;
+    s.code_lo = 0x30004;
     s.r[1] = 0x12340004;
     s.r[6] = 0x4321fffc;
     s.r[7] = 0x67890000;
-    s.base[0] = 0x30000;
     s.base[3] = 0x10000;
     s.cc_op = OP_EFLAGS;
     s.cc_src = 0x45;
@@ -121,6 +152,7 @@ int main(void)
             }
         }
     }
+#endif
     return 0;
 #endif
     return 1;

@@ -85,7 +85,7 @@ def build(options):
             flags.append("-I" + str(tiny))
         flags.extend(["-std=gnu17", "-w", "-UI386_TIMING"] if options.mac else ["-g0"])
         if options.mac:
-            flags.append(f'-DBART_LE_VERIFIER="{here / "p4/le_verify.py"}"')
+            flags.append(f'-DBART_FIRMWARE="{(here.parents[1] / "firmware/version.txt").read_text().strip()}"')
         if options.le_reference:
             start, size = options.le_reference
             if not (

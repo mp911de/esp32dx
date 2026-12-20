@@ -1,7 +1,6 @@
 import argparse
 import concurrent.futures
 import csv
-import hashlib
 import os
 import re
 import runpy
@@ -10,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 import win16
@@ -85,17 +85,16 @@ def module(item, options, folder):
         publish(
             work,
             options.flags,
-            options.key_dir,
             options.generation,
-            work / "signed.bin",
+            work / "sealed.bin",
             optimize=True,
             quiet=True,
         )
         source = work / "module/module.bin"
         payload = source.read_bytes()
-        id1, id2 = identifier(options.publisher, payload)
+        id1, id2 = identifier(payload)
         dest = folder / f"b{id1:08x}{id2:08x}.bin"
-        os.replace(work / "signed.bin", dest)
+        os.replace(work / "sealed.bin", dest)
         if options.host:
             subprocess.run(
                 [
@@ -127,7 +126,6 @@ def main():
         "output", type=Path, help="new output directory to install as ne in the SD root"
     )
     parser.add_argument("--flags", type=Path, required=True)
-    parser.add_argument("--key-dir", type=Path, required=True)
     parser.add_argument("--generation", type=int, default=1)
     parser.add_argument(
         "--only",
@@ -142,14 +140,12 @@ def main():
     )
     args = parser.parse_args()
     args.flags = args.flags.resolve()
-    args.key_dir = args.key_dir.resolve()
     if (
-        not (args.key_dir / "lab.pem").is_file()
-        or not 1 <= args.generation <= 0xFFFFFFFF
+        not 1 <= args.generation <= 0xFFFFFFFF
         or not 1 <= args.jobs <= 32
     ):
         parser.error(
-            "expected a signing key, target machine flags, positive generation and 1..32 workers"
+            "expected positive generation and 1..32 workers"
         )
     dest = args.output.resolve()
     if dest.exists():
@@ -157,12 +153,6 @@ def main():
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         folder = Path(tmp) / "ne"
         folder.mkdir()
-        args.publisher = bytes(
-            int(x) for x in (args.key_dir / "public.h").read_text().strip().split(",")
-        )
-        if len(args.publisher) != 65 or args.publisher[0] != 4:
-            raise ValueError("invalid publisher key")
-        (folder / "publisher.key").write_bytes(args.publisher)
         owners = {}
         manifest = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -179,7 +169,7 @@ def main():
                 if row:
                     name = info[0]
                     stem = re.sub(r"[^a-z0-9._-]", "_", Path(name).name.lower())[:24]
-                    tag = hashlib.sha256(name.casefold().encode()).hexdigest()[:16]
+                    tag = f"{zlib.crc32(name.casefold().encode()):08x}"
                     owner = f"{stem}-{tag}.idx"
                     owners.setdefault(owner, []).append(row)
                 manifest.append((*info, owner))

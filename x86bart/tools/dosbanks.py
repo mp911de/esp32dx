@@ -1,8 +1,8 @@
-import hashlib
 import os
 import re
 import struct
 import tempfile
+import zlib
 from pathlib import Path
 
 import dosblocks
@@ -37,8 +37,9 @@ def publish(args, work, runtime, loaded, additional, original):
         groups[-1].append(fn)
         size += len(functions[fn])
     start = bounds[signature][0]
-    source_id = hashlib.sha256(original).digest()
-    release = hashlib.sha256(b"BART-DOS-BANK-1\0" + source_id)
+    source_crc = zlib.crc32(original)
+    source_id = struct.pack("<I28x", source_crc)
+    release = zlib.crc32(b"BART-DOS-BANK-1\0" + source_id)
     payloads = []
     previous = -1
     for number, group in enumerate(groups):
@@ -78,7 +79,7 @@ def publish(args, work, runtime, loaded, additional, original):
         struct.pack_into("<II4H", blob, 184, low, high, number, len(groups), *entry)
         blob[200:232] = source_id
         struct.pack_into("<H", blob, 254, 7)
-        release.update(hashlib.sha256(blob).digest())
+        release = zlib.crc32(blob, release)
         payload.write_bytes(blob)
         payloads.append(payload)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
@@ -87,10 +88,10 @@ def publish(args, work, runtime, loaded, additional, original):
         for number, payload in enumerate(payloads):
             with payload.open("r+b") as f:
                 f.seek(152)
-                f.write(release.digest())
-            dest = staged / f"b{release.hexdigest()[:16]}-{number:04x}.bin"
-            rvmodule.sign(payload, args.key_dir, dest)
+                f.write(struct.pack("<I28x", release))
+            dest = staged / f"b{release:08x}{source_crc:08x}-{number:04x}.bin"
+            rvmodule.store(payload, dest)
         os.rename(staged, args.output)
     print(
-        f"{args.output}: {len(entries)} DOS block entries, {len(payloads)} signed banks"
+        f"{args.output}: {len(entries)} DOS block entries, {len(payloads)} banks"
     )

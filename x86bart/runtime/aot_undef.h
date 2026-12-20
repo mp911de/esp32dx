@@ -18,7 +18,7 @@ static unsigned long long aot_undef_saved, aot_undef_masked, aot_undef_final;
 
 static void aot_lost(const char *why)
 {
-	fprintf(stderr, "Undefined-flag tracking lost: %s\n", why);
+	fprintf(stderr, "Exact replay failed: %s\n", why);
 	exit(EXIT_FAILURE);
 }
 

@@ -65,7 +65,7 @@ with open(X+'out/aot_tab.c','w') as f:
   f.write('const u16 aot_segs[AOT_FUNCS] = {'+w([hex(sg[i]) for i in range(len(F))],12)+'};\n')
   f.write('const u32 aot_reloc[] = {'+w([hex(r) for r in rel]+['0x7fffffff'],12)+'};\n')
   f.write('const u8 aot_image[] = {'+w(a,32)+'};\n')
-open(X+'out/aot_cfg.h','a').write(f'#define AOT_HASH_SHIFT {32-N.bit_length()+1}\n#define AOT_HASH_N {N}\n')
+open(X+'out/aot_cfg.h','a').write(f'#define AOT_SHARED_MEMORY 1\n#define AOT_HASH_SHIFT {32-N.bit_length()+1}\n#define AOT_HASH_N {N}\n')
 sig=[v[0] for v in F if v[1]<=0x2ac6c<v[2]]
 open(X+'out/aot_cfg.h','a').write(f'#define AOT_SIGNATURE {sig[0]}\n');print('signature',[F[i] for i in sig])
 print('entries',len(E),'hash',N,'longest probe',mx)

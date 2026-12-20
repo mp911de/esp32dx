@@ -53,6 +53,27 @@ typedef u16 __attribute__((may_alias)) aot_u16; typedef u32 __attribute__((may_a
 #define ST8(a, v) do { u32 a_ = (a); AOT_SMC(a_, 1); aot_st8(s, a_, v); } while (0)
 #define ST16(a, v) do { u32 a_ = (a); AOT_SMC(a_, 2); aot_st16(s, a_, v); } while (0)
 #define ST32(a, v) do { u32 a_ = (a); AOT_SMC(a_, 4); aot_st32(s, a_, v); } while (0)
+#elif defined(AOT_SHARED_MEMORY)
+#define AOT_ACCESS(bits) \
+u64 aot_read##bits(AotState *, u32); \
+u64 aot_readw##bits(AotState *, u32); \
+u32 aot_write##bits(AotState *, u32, u32)
+AOT_ACCESS(8);
+AOT_ACCESS(16);
+AOT_ACCESS(32);
+#undef AOT_ACCESS
+#define AOT_READ(fn, a) ({ u64 pair_ = fn(s, (a)); if (unlikely(pair_ >> 32)) goto fault; (u32)pair_; })
+#define AOT_WRITE(fn, a, v) do { u32 addr_ = (a), val_ = (v); u32 status_ = fn(s, addr_, val_); \
+	if (unlikely(status_)) { ret = status_; goto access_exit; } } while (0)
+#define LD8(a) AOT_READ(aot_read8, a)
+#define LD16(a) AOT_READ(aot_read16, a)
+#define LD32(a) AOT_READ(aot_read32, a)
+#define LDW8(a) AOT_READ(aot_readw8, a)
+#define LDW16(a) AOT_READ(aot_readw16, a)
+#define LDW32(a) AOT_READ(aot_readw32, a)
+#define ST8(a, v) AOT_WRITE(aot_write8, a, v)
+#define ST16(a, v) AOT_WRITE(aot_write16, a, v)
+#define ST32(a, v) AOT_WRITE(aot_write32, a, v)
 #else
 #define AOT_SLOW(f, ...) ({ u32 r_ = f(__VA_ARGS__); if (unlikely(s->fault)) goto fault; r_; })
 #define AOT_SLOWV(f, ...) do { f(__VA_ARGS__); if (unlikely(s->fault)) goto fault; } while (0)
@@ -81,8 +102,8 @@ typedef u16 __attribute__((may_alias)) aot_u16; typedef u32 __attribute__((may_a
 	u8 *const mem = s->mem; \
 	(void)mem
 #define STORE() \
-	if (0) { fault: eip = fip_; if (fcc_) cc_op = fcc_; ret = AOT_FAULT; } \
-	if (0) { smc: eip = fip_; if (fcc_) cc_op = fcc_; ret = AOT_INTERP; } \
+	if (0) { fault: ret = AOT_FAULT; access_exit: AOT_REFUND(); eip = fip_; if (fcc_) cc_op = fcc_; } \
+	if (0) { smc: ret = AOT_INTERP; goto access_exit; } \
 	out: \
 	s->r[0] = eax; s->r[1] = ecx; s->r[2] = edx; s->r[3] = ebx; s->r[4] = esp; s->r[5] = ebp; s->r[6] = esi; s->r[7] = edi; \
 	s->eip = eip; s->cc_dst = cc_dst; s->cc_src = cc_src; s->cc_src2 = cc_src2; s->cc_op = cc_op; \
@@ -99,8 +120,8 @@ typedef u16 __attribute__((may_alias)) aot_u16; typedef u32 __attribute__((may_a
 	u8 *const mem = s->mem; \
 	(void)mem
 #define STORE16() \
-	if (0) { fault: eip = fip_; if (fcc_) cc_op = fcc_; ret = AOT_FAULT; } \
-	if (0) { smc: eip = fip_; if (fcc_) cc_op = fcc_; ret = AOT_INTERP; } \
+	if (0) { fault: ret = AOT_FAULT; access_exit: AOT_REFUND(); eip = fip_; if (fcc_) cc_op = fcc_; } \
+	if (0) { smc: ret = AOT_INTERP; goto access_exit; } \
 	out: \
 	AOT_M16(&s->r[0]) = eax; AOT_M16(&s->r[1]) = ecx; AOT_M16(&s->r[2]) = edx; AOT_M16(&s->r[3]) = ebx; AOT_M16(&s->r[4]) = esp; AOT_M16(&s->r[5]) = ebp; AOT_M16(&s->r[6]) = esi; AOT_M16(&s->r[7]) = edi; \
 	s->eip = eip; s->cc_dst = cc_dst; s->cc_src = cc_src; s->cc_src2 = cc_src2; s->cc_op = cc_op; \
@@ -113,7 +134,15 @@ extern unsigned long long aot_ni;
 #else
 #define AOT_NI(n) ((void)0)
 #endif
+#ifdef AOT_VERIFY_EXACT
+#define COUNT(n) ((void)0)
+#define FIP(ip, cc) (steps--, AOT_NI(1), fip_ = (ip), fcc_ = (cc))
+#define AOT_REFUND() (steps += ret == AOT_INTERP)
+#else
 #define COUNT(n) (steps -= (n), AOT_NI(n))
+#define FIP(ip, cc) (fip_ = (ip), fcc_ = (cc))
+#define AOT_REFUND() ((void)0)
+#endif
 static inline bool aot_store_overlaps(u32 addr, u32 bytes, u32 lo, u32 size)
 {
 	return size && (addr < lo ? lo - addr < bytes : addr - lo < size);
@@ -133,7 +162,6 @@ static inline bool aot_rep_overlaps(const AotState *s, u32 base, u32 di, u32 byt
 #else
 #define AOT_SMC(a, n) do { if (unlikely(aot_store_overlaps(a, n, s->code_lo, s->code_n)) && aot_code_store(s, a, n)) goto smc; } while (0)
 #endif
-#define FIP(ip, cc) (fip_ = (ip), fcc_ = (cc))
 #define FAULT_AT(ip) do { fip_ = (ip); fcc_ = 0; goto fault; } while (0)
 #define LEAVE() do { ret = AOT_LEAVE; goto out; } while (0)
 #define INTERP(ip) do { eip = (ip); ret = AOT_INTERP; goto out; } while (0)

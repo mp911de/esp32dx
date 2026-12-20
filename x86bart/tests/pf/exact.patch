@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 20 Dec 2026 15:10:00 +0100
+Subject: [PATCH] i386: observe PFTEST at the final interrupt and count replay steps
+
+Gate: verify-pf.py
+---
+--- a/i386.c
++++ b/i386.c
+@@ -249,8 +249,15 @@
+ 	return cpu->phys_mem[addr];
+ }
+ 
++#ifdef AOT_VERIFY_EXACT
++static void (*aot_wrote)(uword, unsigned);
++#define AOT_WROTE(addr, n) do { if (aot_wrote) aot_wrote(addr, n); } while (0)
++#else
++#define AOT_WROTE(addr, n) ((void)0)
++#endif
+ static inline void pstore8(CPUI386 *cpu, uword addr, u8 val)
+ {
++	AOT_WROTE(addr, 1);
+ 	cpu->phys_mem[addr] = val;
+ }
+ 
+@@ -275,6 +282,7 @@
+ 
+ static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
+ {
++	AOT_WROTE(addr, 2);
+ 	struct { u16 v; } __attribute__((packed))
+ 		*q = (void *) &(cpu->phys_mem[addr]);
+ 	q->v = val;
+@@ -282,6 +290,7 @@
+ 
+ static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
+ {
++	AOT_WROTE(addr, 4);
+ 	struct { u32 v; } __attribute__((packed))
+ 		*q = (void *) &(cpu->phys_mem[addr]);
+ 	q->v = val;
+@@ -299,11 +308,13 @@
+ 
+ static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
+ {
++	AOT_WROTE(addr, 2);
+ 	*(u16 *)&(cpu->phys_mem[addr]) = val;
+ }
+ 
+ static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
+ {
++	AOT_WROTE(addr, 4);
+ 	*(u32 *)&(cpu->phys_mem[addr]) = val;
+ }
+ #endif
+@@ -323,12 +334,14 @@
+ 
+ static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
+ {
++	AOT_WROTE(addr, 2);
+ 	cpu->phys_mem[addr] = val;
+ 	cpu->phys_mem[addr + 1] = val >> 8;
+ }
+ 
+ static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
+ {
++	AOT_WROTE(addr, 4);
+ 	cpu->phys_mem[addr] = val;
+ 	cpu->phys_mem[addr + 1] = val >> 8;
+ 	cpu->phys_mem[addr + 2] = val >> 16;
+@@ -2226,6 +2239,9 @@
+ 
+ noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
+ {
++#ifdef AOT_VERIFY_EXACT
++	return;
++#endif
+ 	if (likely(cpu->ifetch.paddr)) {
+ 		u8 op = pload8(cpu, cpu->ifetch.paddr);
+ 		// catches ~60%
+@@ -4608,6 +4624,8 @@
+ 	return true;
+ }
+ 
++uint32_t insns_native, insns_interp;
++#define AOT_COUNT
+ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount, unsigned long deadline)
+ {
+ #ifndef I386_OPT2
+@@ -4638,6 +4656,18 @@
+ 
+ 	cpu->ip = cpu->next_ip;
+ 	TRY(fetch8pf(cpu, &b1));
++#ifdef PF_END
++	if (b1 == 0xcd && (cpu->flags & VM) && cpu->ip == PF_END &&
++	    cpu->seg[SEG_CS].base + PF_END + 1 < cpu->phys_mem_size &&
++	    cpu->phys_mem[cpu->seg[SEG_CS].base + PF_END + 1] == 0x61) {
++		FILE *out = (fopen)("pf-end.bin", "wb");
++		uword base = cpu->seg[SEG_CS].base;
++		if (!out || base + 65536 > cpu->phys_mem_size ||
++		    fwrite(&base, sizeof base, 1, out) != 1 ||
++		    fwrite(cpu->phys_mem + base, 65536, 1, out) != 1 || fclose(out)) exit(1);
++	}
++#endif
++	insns_interp++;
+ 	CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0));
+ 
+ #ifndef I386_OPT1

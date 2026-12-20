@@ -4,19 +4,19 @@ The original TopBench and Wolf3D packages use captured guest images. The DOS ful
 
 ## What runs
 
-For DOS full-block translations larger than the fixed 3 MiB slot or its 1,024 verification ranges, publish a directory of signed banks. The generator reads the original executable with the `frinc` program named in `FRINC`, built as in [the main README](../README.adoc). The output directory must be new.
+For DOS full-block translations larger than the fixed 3 MiB slot or its 1,024 verification ranges, publish a directory of banks. The generator reads the original executable with the `frinc` program named in `FRINC`, built as in [the main README](../README.adoc). The output directory must be new.
 
 ```sh
 python3 x86bart/tools/translate-mov.py PROGRAM.EXE banks --dos-banks \
-  --qgen "$QGEN" --bios "$BIOS" --flags "$FLAGS" --key-dir "$KEYS" --work work
-python3 x86bart/tests/check-dos-banks.py PROGRAM.EXE work banks "$KEYS/public.h"
+  --qgen "$QGEN" --bios "$BIOS" --flags "$FLAGS" --work work
+python3 x86bart/tests/check-dos-banks.py PROGRAM.EXE work banks
 ```
 
-Install the files from the directory in the SD catalog, then refresh it. For an update, replace the previous release before refreshing. Each signature covers its bank and a release ID derived from the input and every native payload. Cold activation requires a unique bank owning the observed guest CS:IP and matching guest code. The loader pins that bank while the program runs. A cross-bank exit returns to guest dispatch, where the interpreter handles nonresident code. Removing all banks restores interpreted execution. The Mac verification loader reads the existing owner key from `BART_LE_PUBLIC_KEY`. DOS bank execution has host verification only.
+Install the files from the directory in the SD catalog, then refresh it. For an update, replace the previous release before refreshing. Each bank carries a CRC over itself and a release ID derived from the input and every native payload. Cold activation requires a unique bank owning the observed guest CS:IP and matching guest code. The loader pins that bank while the program runs. A cross-bank exit returns to guest dispatch, where the interpreter handles nonresident code. Removing all banks restores interpreted execution. DOS bank execution has host verification only.
 
-Keep the DOS image and executable intact. A guest reboot or the console command `bart` schedules a rescan on the guest task. The first six candidate headers from `/sdcard/b*.bin` supply untrusted discovery hints. A 16-byte match at the current guest segment triggers a full load and signature verification. The adapter then checks the relocated guest signature function, followed by each translated range on first entry. The interpreter handles other code.
+Keep the DOS image and executable intact. A guest reboot or the console command `bart` schedules a rescan on the guest task. The first six candidate headers from `/sdcard/b*.bin` supply untrusted discovery hints. A 16-byte match at the current guest segment triggers a full load and envelope check. The adapter then checks the relocated guest signature function, followed by each translated range on first entry. The interpreter handles other code.
 
-One module occupies the slot at a time. No SD reads occur on ordinary translated dispatch. Discovery, signature verification and activation are synchronous and can stall the guest. The experiment retains a module until its signature disappears during inactivity, refresh or reset. DOS can leave old code in memory after exit. Refresh before switching programs when immediate retirement matters. A failed authentication disables the candidate until refresh. A stale guest signature gets three attempts per scan. A forged hint can cause work or occupy one of the six slots.
+One module occupies the slot at a time. No SD reads occur on ordinary translated dispatch. Discovery, the envelope check and activation are synchronous and can stall the guest. The experiment retains a module until its signature disappears during inactivity, refresh or reset. DOS can leave old code in memory after exit. Refresh before switching programs when immediate retirement matters. A failed envelope check disables the candidate until refresh. A stale guest signature gets three attempts per scan. A forged hint can cause work or occupy one of the six slots.
 
 ## Reproduce from archived objects
 
@@ -32,17 +32,16 @@ python3 "$M/pack.py" "$T" "$N/src/rot" "$LAB/top" --flags "$F"
 python3 "$M/pack.py" "$T" "$N/src/rot" "$LAB/top2" --flags "$F" --generation 2 --reverse
 python3 "$M/pack.py" "$W" "$N/src/wolfaot" "$LAB/wolf" --flags "$F"
 python3 "$M/build.py" "$P4" "$LAB/rv"
-python3 "$M/p4/sign.py" "$LAB/key"
-python3 "$M/p4/sign.py" "$LAB/key" "$LAB/top/module.bin" "$LAB/btop.bin"
-python3 "$M/p4/sign.py" "$LAB/key" "$LAB/wolf/module.bin" "$LAB/bwolf.bin"
-(cd "$P4" && python3 "$M/p4/link.py" "$LAB/key" "$LAB/rv/libmachine.a")
+python3 "$M/../tools/seal.py" "$LAB/top/module.bin" "$LAB/btop.bin"
+python3 "$M/../tools/seal.py" "$LAB/wolf/module.bin" "$LAB/bwolf.bin"
+(cd "$P4" && python3 "$M/p4/link.py" "$LAB/link" "$LAB/rv/libmachine.a")
 ```
 
-Keep `lab.pem` private. Only the public key belongs in firmware. Sign the new generation with the same key. Install complete signed files at the SD root, refresh, then run the ordinary DOS command. Replace `btop.bin` with the newly signed TopBench generation and refresh. Delete it and refresh to restore interpretation. The console commands `bartoff` and `barton` switch the optimization experiment while keeping the module installed. To measure interpreter-only execution remove or rename the module and refresh.
+`link.py` needs an existing empty directory as its first argument. Install complete files at the SD root, refresh, then run the ordinary DOS command. Replace `btop.bin` with the new TopBench generation and refresh. Delete it and refresh to restore interpretation. The console commands `bartoff` and `barton` switch the optimization experiment while keeping the module installed. To measure interpreter-only execution remove or rename the module and refresh.
 
 ## Layout and trust
 
-The 80-byte outer header contains magic, envelope ABI, kind, payload length, link address and a 64-byte P-256 signature over the first 16 bytes and payload using SHA-256. A native signer has firmware privileges. The DOS executable hash or a matching guest instruction sequence cannot confer trust. The trusted producer owns the generated code and internal indices. The adapter bounds the main arrays but does not validate arbitrary native semantics, every relocation entry or every branch target. Generation numbers identify experiments and provide no rollback protection.
+The 80-byte outer header contains magic, envelope ABI 2, kind, payload length, link address, a CRC-32 over the rest of the header and the payload, and the firmware version from `firmware/version.txt`. The loader refuses a module whose CRC differs or whose firmware version is not its own. There is no signature and no key. Anyone who can write the SD card can install native code with firmware privileges. Modules built before this format are refused and must be rebuilt. Measurement records under `p4` predate it and speak of signed modules. The adapter bounds the main arrays but does not validate arbitrary native semantics, every relocation entry or every branch target. Generation numbers identify experiments and provide no rollback protection.
 
 | Payload offset | Contents |
 |---|---|
@@ -67,7 +66,7 @@ These are packed file lengths and calculated page rounding. The fixed slot limit
 
 ## Host checks
 
-The Mac adapter uses trusted local dynamic libraries and an unsigned 80-byte placeholder. It exercises detection and dispatch. It does not execute RV32, authenticate an SD file or reproduce P4 timing.
+The Mac adapter uses trusted local dynamic libraries and a zeroed 80-byte placeholder. It exercises detection and dispatch. It does not execute RV32, check an SD file or reproduce P4 timing.
 
 ```sh
 python3 "$M/build.py" "$P4" "$LAB/mac" --mac "$NATIVE" --verify

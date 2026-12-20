@@ -20,6 +20,9 @@ static void aot_summary(void)
 }
 #ifdef AOT_VERIFY_EXACT
 #include "aot_undef.h"
+#ifdef NATIVE_PROGRAMS
+#include "aot_io.h"
+#endif
 #endif
 static bool aot_mem_ok(u8 *mem)
 {
@@ -39,9 +42,16 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 	AotState *s = &aot_s;
 #ifdef AOT_VERIFY_EXACT
 	static u32 limit;
+	static long first_cycle = -1;
 	if (!aot_m0) {
 		const char *calls = getenv("AOT_VERIFY_CALLS");
 		limit = calls ? strtoul(calls, NULL, 10) : 0;
+		const char *start = getenv("AOT_VERIFY_FROM_CYCLE");
+		if (start) {
+			char *end;
+			first_cycle = strtol(start, &end, 10);
+			if (!limit || first_cycle < 0 || end == start || *end) aot_lost("invalid replay window");
+		}
 		aot_vn = cpu->phys_mem_size;
 		aot_m0 = (malloc)(aot_vn);
 		aot_m1 = (malloc)(aot_vn);
@@ -49,6 +59,10 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 		atexit(aot_summary);
 	}
 	if (aot_vn != cpu->phys_mem_size) exit(EXIT_FAILURE);
+	if (first_cycle >= 0) {
+		if (aot_good_runs == limit || (!aot_good_runs && cpu->cycle < first_cycle)) return aot_fn[f](s, l);
+		if (!aot_good_runs) fprintf(stderr, "VERIFY-BEGIN cycle %ld function %u\n", (long)cpu->cycle, f);
+	}
 #else
 	if (!aot_m0) { aot_m0 = (malloc)(0x140000); aot_m1 = (malloc)(0x140000); atexit(aot_summary); }
 	aot_vn = cpu->cr0 & 0x80000000u ? 0x140000 : 0xa0000;
@@ -63,8 +77,17 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 	AotState s0 = *s;
 	aot_export(cpu);
 	memcpy(aot_m0, cpu->phys_mem, AOT_VMEM);
+#if defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS)
+	aot_record_io(cpu);
+	static CPUI386 start;
+	start = *cpu;
+#endif
 	u32 ret = aot_fn[f](s, l);
 	int nex = cpu->excno, nerr = cpu->excerr; u32 ncr2 = cpu->cr2;
+#if defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS)
+	*cpu = start;
+	aot_replay = true;
+#endif
 	AotState s1 = *s;
 	memcpy(aot_m1, cpu->phys_mem, AOT_VMEM);
 	memcpy(cpu->phys_mem, aot_m0, AOT_VMEM);
@@ -131,6 +154,11 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 		if (!same) ok = false;
 		cpu->excno = nex; cpu->excerr = nerr; cpu->cr2 = ncr2;
 	}
+#if defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS)
+	if (aot_pos != aot_count) aot_lost("extra translated I/O");
+	cpu->cb = aot_callbacks;
+	aot_wrote = NULL;
+#endif
 	cpu->cycle = cyc; if (!ok) cpu->stop = CPU_RUNNING;
 	refresh_flags(cpu); cpu->cc.mask = 0;
 	if (ok) {
@@ -151,10 +179,12 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 		if ((d & 0xfffff & ~(16 | 2048)) && shown++ < 12)
 			fprintf(stderr, "FLAGS %04x:%04x f%u.%u ends %04x:%04x native %08x tiny386 %08x op %u\n", s0.sel[1], s0.eip, f, l, s1.sel[1], s1.eip, want, cpu->flags, s1.cc_op);
 		aot_good_runs++;
+#ifdef AOT_VERIFY_EXACT
 		if (limit && aot_good_runs >= limit) {
 			fprintf(stderr, "VERIFY-LIMIT %u calls reached\n", limit);
-			exit(EXIT_SUCCESS);
+			if (first_cycle < 0) exit(EXIT_SUCCESS);
 		}
+#endif
 		u32 fl = cpu->flags;
 		s->cc_op = OP_EFLAGS; s->cc_src = fl & FLAGS_; s->cc_dst = s->cc_src2 = 0;
 	} else {

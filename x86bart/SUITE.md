@@ -10,7 +10,7 @@ Labels: **P4** measured on the board, **Mac** measured on the host, **inferred**
 
 From the repository root run `python3 -B x86bart/tests/verify.py focused` for development or `python3 -B x86bart/tests/verify.py full` for the permanent Mac Gates including private media. Full is the default. The separate `historical` scope adds parity checks on supplied emitter jobs. The logs name the scope and exclusions.
 
-Use the [build prerequisites](README.adoc), CBMC 6.11.0, ESP GCC and objcopy. Export `VENV` pointing to a Python environment containing Meson 1.5.2 and setuptools. Check that the environment's Python can import Meson during Ninja builds. Pinned QEMU 8.0.5 comes from the writable download cache or the manifest URL. No installation runs inside verification.
+Use the [build prerequisites](README.adoc), CBMC 6.11.0 and the ESP RISC-V toolchain including GCC, ar, nm and objcopy. Export `VENV` pointing to a Python environment containing Meson 1.5.2 and setuptools. Check that the environment's Python can import Meson during Ninja builds. Pinned QEMU 8.0.5 comes from the writable download cache or the manifest URL. No installation runs inside verification. Focused needs no private media. Full also needs the visible program directories under `software` and the [pinned private inputs](tests/corpus.md) in `software/.bart-corpus-v1`.
 
 For a clean run pass `--build "$(mktemp -d)/mac"`. Repeat with the same reported build path to measure incremental cost. The default is `firmware/build/bart-verify/mac`. One process owns the build lock. Each invocation writes summary.txt and command logs under a new run directory. To reproduce a failure, rerun the Gate command in its log from the root with FRINC set to the build's frinc/frinc. A new run replaces generated fixtures. Preserve the failing inputs before rerunning.
 
@@ -18,11 +18,13 @@ For a clean run pass `--build "$(mktemp -d)/mac"`. Repeat with the same reported
 |---|---:|---|
 | Build | 65 s | Current Release binaries, QGen, standalone emitter and corruption checker. |
 | Corpus | 3 s | Loader contracts including malformed driver rejection, uppercase COM, prior output preserved on failed publication, EXEPACK and PKLITE. Only full and historical check the private manifest. |
+| Runtime | 2 s | Partial overlap, adjacent store, second LES read fault, RAM boundary and stub verifier rejection cases. |
 | Formal | 10 s | CBMC rejects a planted stale successor and checks seven properties on one marked one-byte interpreter block with no operations. Source and target bases, relative segment, IP and successor vary. No proof covers operand text or multi-block execution. |
 | Reader | 2 s | Independent CLE record construction, decoded fields and offsets, signed malformed records, legal limits, odd fixups, every bit of a 40-byte file and damage on a large image. |
-| Semantics | 5 s | Six translation comparisons, fallback, disconnected roots, CALL and INT continuations, lower base 1000, driver roots and dispatch, loop reentry, SUB flags, MOVSB restart, SAR, ES device event and RAM, wrapped PUSH at f000. |
+| Semantics | 5 s | Six translation comparisons, fallback, disconnected roots, CALL and INT continuations, lower base 1000, driver roots and dispatch, loop reentry, SUB flags, MOVSB restart, three REP guards, SAR, ES device event and RAM, wrapped PUSH at f000. |
 | Host | 2 s | All ADD byte pairs under both incoming carry values and three exits. Check six defined flags, registers, selectors, memory window, fault and guard effects. Also check one dirty EFLAGS input and a wrong restart IP. |
 | RV32I | 5 s | Original and varied register assignments, host and target state, spill into adjacent memory, missing EAX store control. Report five fresh COM builds and actual text and retirement counts. |
+| Linked | 3 s | A packed RV32I module executes a RAM update and chained successor, a code write veto, a read-for-write fault and a store fault through the module ABI. |
 | Translation, full | 145 s | Every named program at 2000, 3900 and 6b70, both start lists, tier 0 identity, C parity at 3900, removed marks and eight invalid inputs per program. |
 | Damage, full | 25 s | Keep the seeded sweep over every accepted file. The focused set alone does not establish length and position coverage. |
 | Emitter, historical | 45 s | Read jobs.txt beside the build directory. Require three fields, ordered IDs j1 through j2130, distinct resolved path pairs and a common capture directory within each pair. Compare available jobs and list missing IDs. |
@@ -33,7 +35,7 @@ Exit 0 requires passing checks inside 30 seconds focused or 300 seconds otherwis
 
 The driver fixture requires strategy and interrupt offsets 000a and 010f in FRINC and CLE. It supplies explicit starts, calls generated C through the emitted key, function and label, then resumes a loop at 0116 after its instruction budget expires. This bypasses the firmware lookup cache and hash table. The CALL and INT examples require native IR blocks at specific sites. They do not execute the callees or the interrupt handler.
 
-Six 16-bit SUB cases check the result, destination upper half, exit, IP, defined arithmetic flags and carry-only query. REP MOVSB faults after zero through three completed bytes in both directions. A simulated helper checks the transfer request and supplies partial progress. The test checks the generated code's fault state and resumption. It leaves actual copying, memory protection, fault delivery and wider transfers open.
+Six 16-bit SUB cases check the result, destination upper half, exit, IP, defined arithmetic flags and carry-only query. REP MOVSB faults after zero through three completed bytes in both directions. A simulated helper checks the transfer request and supplies partial progress. The test checks the generated code's fault state and resumption. Actual copying, memory protection, fault delivery and wider transfer progress remain open.
 
 Historical replay checks tier 0 identity and C parity only. Repeating one input pair under 2,130 IDs used to pass. The Gate now rejects that manifest and cross-directory swaps. It cannot detect copied or substituted files under plausible names. Report original replay as unverified without independent capture evidence.
 
@@ -43,10 +45,26 @@ In the reconstruction experiment, original media, assembly sources and pinned Fr
 
 Tier 0 has no optimization passes. Emission parity detects a split between two paths but both share an emitter. Executed fixtures supply independent observations for a small subset. Counts include incidental decoding and do not show execution. Require [pass-specific equivalence](#pass-acceptance-for-every-tier-after-tier-0) before enabling any optimization. Use [PLAN.md](PLAN.md#verification-rules-for-every-unit) for paired Device speed and hardware behavior.
 
+### Memory exit checks
+
+Both scopes build the [linked fixture](tests/verify-linked.py) from embedded x86 bytes using QGen, the shared memory runtime, 16-bit register accessors, ESP GCC and the module packer. The [runner](tests/verify-linked.c) executes the RV32I payload on the Mac. It fills ABI slots 0, 3, 6 and 9 with test endpoints independently of the packer's service list. Calls pass through the linked stubs. The fixture selects LOAD16 and STORE16 explicitly. It does not test the producer's decision to use them, the firmware loader, real paging or P4 timing.
+
+The initial MOV sets AX to 1234 without changing the high half. INC of ffff produces zero, preserves carry and sets parity, auxiliary carry and zero, giving 0055. The jump skips MOV DI,7777. Executing the selected successor must leave EAX abcd1235 and DI unchanged and exit at 4466. A failed INC restarts at 0103 with the preceding MOV committed. A second-byte code overlap must veto the write. A denied read-for-write must prevent a store attempt. A denied store must follow one successful read-for-write. The initial six-instruction block consumes six of ten steps even on early exit. This is the runtime's charging policy, not a count of retired instructions.
+
+The [REP cases](tests/verify-semantics.c) require interpretation before any copy or index update. Four bytes starting at fffe wrap to include offset 1. Two backward words starting at 1 place the second word at ffff, touching the byte at base plus 10000 hex. A count of 4000 hex dwords spans 65536 bytes. The adjacent byte at offset 4 leaves the four-byte forward restart case executable.
+
+When the overlap predicates or REP address rules change, run `bash x86bart/tests/formal.sh rep` separately. For any byte of any iteration the [CBMC check](tests/formal-rep.c) places a single protected byte at the independently calculated address. It checks for missed overlaps across both directions, 16-bit segment, DI and nonzero count, and widths 1, 2 and 4. It does not bound false positives or prove copying, remapping, alias invalidation or fault delivery.
+
 ### Defect evidence, 2026-12-20
 
 | Scratch injection | Permanent check that failed |
 |---|---|
+| Overcharge a veto or remove block charging | Linked step balance after the first block |
+| Widen the AX store, omit register export, omit flag export or omit both | Linked EAX or defined flags after INC |
+| Clear the successor label | Linked successor changed DI or consumed the wrong budget |
+| Route LDW16 through LD16 in the macro, shared helper or module binding | Linked service sequence on the denied read-for-write |
+| Ignore the read status, the write status or both | Linked unexpected store attempt or continuation past the veto |
+| Drop the wrapped tail, omit the last byte of a straddling word or narrow the REP byte count to 16 bits | Emitted code called the copy helper on protected bytes 30001, 40000 or 30004 hex. The separate REP proof also failed on each change. |
 | C0 lost real-mode wrap, C1 rejected high origins, C2 rejected odd fixups, C3 restricted entry count | Reader wrap, ffff origin, odd word, multiple entries |
 | L4 wrong paragraph scale, L5 wrong radix, L6 doubled linear shift | Lowered far image rejected or differed from direct translation |
 | F7 case-sensitive COM, F8 discarded relative CS | Uppercase COM and wrapped MZ entry |
@@ -88,6 +106,32 @@ Incremental NCSF.EXE translation took 5.11 s for 20,399 blocks, 3,994 blocks/s. 
 
 The verification scripts, C fixtures, proof and damage checker grew from 1,761 to 1,909 physical lines (+148 including 10 for driver rejection). The 389-line input inventory is separate. This counts verify*.py, verify*.c, check-corpus.py, check-pklite.py, check-qgen.py, formal.c, formal.sh and cle-damage.c. No maintenance hours inferred. The removed-mark control requires an actual IR difference after successful loading.
 
+## Exact Mac replay
+
+The separate PFTEST check needs the [native and QGen builds](BASELINE-SOURCES.md#topbench-capture-on-the-current-mac-build), NASM, the pinned private plain DOS image, Wolf floppy and ROMs. Export NATIVE and QEMU as in the build recipe. WORK must be a new directory. Neither focused nor full executes this DOS replay.
+
+```sh
+WORK="$(mktemp -d)/pf" python3 -B x86bart/tests/verify-pf.py
+```
+
+The check prepares a trace and separate tiny386 and generated C runs. It derives the end instruction and data offsets from the NASM listing, captures the actual CS base and segment before the last INT 61h, and compares 17 words and all eight fields of every ordered record. It rejects a saturated log, missing translated faults, corruption of word 17 and a swap of two distinct records. On the Mac both runs loaded at 0xf890. All 444 comparisons across five functions agreed, including eight page faults. The separate clean check took 59.0 s with other work running.
+
+For other workloads compile the generated sources and core together with `-DAOT_VERIFY -DAOT_VERIFY_EXACT` using [aot.sh](qgen/aot.sh) and the prepared exact-core. Use [glue.py](tools/glue.py) to stage the runtime first. Unset AOT_VERIFY_CALLS and AOT_VERIFY_FROM_CYCLE for unbounded verification. To verify a bounded window set both. Require VERIFY-BEGIN, VERIFY-LIMIT, the requested good count, zero bad and the workload's completion evidence. Calls outside the window execute without comparison. A call may cover several blocks or exit immediately.
+
+| Mac window | First eligible CPU cycle | Matched calls | Distinct functions |
+|---|---:|---:|---:|
+| TopBench menu | 2610000000 | 256 | 6 |
+| TopBench loop | 1000000000 | 256 | 5 |
+| Wolf3D plain turn | 4118000000 | 256 | 38 |
+| Wolf3D EMM386 turn | 8758000000 | 256 | 28 |
+| Wolf3D EMM386 mouse route | 9048000000 | 256 | 9 |
+
+The loop included 136 entries into function 74. The route ended at (34.543, 39.344), facing 90 degrees. The two EMM386 windows are records from before the V86 rule (Decisions). No build sets `AOT_V86` now, so they cannot be repeated. These windows were chosen to reach distinct paths. They cannot establish unobserved execution or all dispatch coverage.
+
+Exact replay starts both paths from the same CPU and physical memory. It checks instruction count, GPRs, segment selectors and bases, IP, defined flags, final RAM, exception number, error code and CR2. Saved undefined flags are tracked at their stack addresses. Port and MMIO reads replay the translated input, writes compare in order without a second external effect. Bulk device shortcuts are disabled in exact mode. A linked scratch run rejected a changed carry, EAX high bit, one RAM bit, extra OUTs and a one-byte REP restart error. An isolated callback test replayed one read and one write with one external effect each and rejected duplication and reordering.
+
+Limits include shared emulator services, hidden descriptor state, intermediate RAM writes, unexecuted paths, physical device timing and production RV32 execution. Exact builds charge individual instructions. Normal builds retain block accounting. The signed payloads were checked separately for dispatch, relocation and integrity. Mac simulation of linked RV32 covered selected paths only.
+
 ## Result in short
 
 - Four components, all in C: CLE, QGen, LISA, FRINC. The CLE file and the stored text IR are the contracts between them.
@@ -101,7 +145,7 @@ The verification scripts, C fixtures, proof and damage checker grew from 1,761 t
 |---|---|---|
 | 1. Sort | Done | `firmware/build/bart-suite/step1-inventory.md`, 228 files [C1] |
 | 2. Delete | Done. 58 of 61 listed files are gone. The other 3 are `.pyc` files that exist again. | [C1] |
-| 3. Baseline | **Not done.** The kept fast set of 23 jobs is out of date for 16 jobs since the REP check. The full set has never been run to completion. | [C3], [C22] |
+| 3. Baseline | Fast set rebuilt as `tests/baseline.py`: 22 of the old 23 jobs, two fresh runs agree on 564 files. Emitter job `j2130` is lost with its inputs. The full set is not rebuilt. | [C33] |
 | 4. QGen | Done, except that there is no QGen library target. | [C4], [C5] |
 | 5. LISA | Done. Tier 0 only. | [C5], [C6] |
 | 6. FRINC | Started. Flat and MZ reading, with all four unpackers, is in C. `translate-mov.py` and the tests read through `frinc`, and the Python readers it replaces are deleted. | [C7], [C20] |
@@ -309,6 +353,7 @@ Owner decisions. The prototype in `firmware/build/bart-suite/bartfile` predates 
 | Integrity | One CRC in the header over everything after the header. A Bartfile is valid as a whole or not at all. No checksum per Bank, no partial exchange, no incremental translation. |
 | Place on SD | `bart/cache` mirrors the Guest directory of the program: `bart/cache/win/win.exe.bart` for `C:\WIN\WIN.EXE`. The same place whichever Disk image is active. A program with the same path and another CRC is interpreted. Revisit when this runs into a limit. |
 | No signature | No keys, no signing, no cryptography. The Device checks two things: the firmware version the Bartfile was built for, and the CRC of the Guest program. Revisit when this runs into a limit. |
+| Today's modules | Already follow the no-signature rule: an 80-byte envelope with one CRC-32 and the firmware version (`tools/seal.py`, `modules/envelope.h`). Identifiers that were SHA-256 are CRC-32. |
 | Entry map in memory | Kept resident while in use, as small as possible, and dropped least recently used first. |
 
 The 3 MiB slot is a firmware choice from the loader experiment, with no recorded reason. The number is written out on 20 code lines in `modules`, `tools` and `tests`, among them `modules/p4/loader.c:27` and `modules/catalog.h:23` [C16]. It is information for tuning, not a format limit.
@@ -370,3 +415,4 @@ Run from the repository root. `B` is `firmware/build/bart-suite`.
 | C33 | `B/reloc-c/lower.py` with the tools before and after, `compare.py` | 464 DOS jobs. 95 succeed on both paths with 190,873 sites on both, the same tables and images, and the same C except 44 `cs_base` lines of equal value. 369 fail on both. |
 | C34 | `B/reloc-c/verify.py` on Mac, verifier exact on everything x86 defines, at two load addresses | `ATTRIB`, `CHKDSK`, `MEM`, `FC`, `XCOPY`, `SUBST` and `LABEL` are clean. `WOLF3D` does not end by itself: no mismatch in 1,261,000 and 1,266,000 calls when stopped after 25 minutes. The scripts are deleted. |
 | C35 | `B/reloc-c/plant.py`, `verify.py wrong label` | Caught: wrong carry, wrong AF after add, wrong OF after a shift by 1, one memory bit, wrong AF in the final flags, a wrong load-address mark. A flipped undefined AF passes. The scripts are deleted. |
+| C33 | `tests/baseline.py record --tools T --inputs I --keys K --out A`, the same with `--out B`, then `tests/baseline.py diff A B`. `T` is a build of `x86bart/qgen`, `I` is `firmware/build/baseline/inputs` | 22 jobs, 564 files, 0 differ |

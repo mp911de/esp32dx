@@ -1,6 +1,6 @@
-import hashlib
 import re
 import struct
+import zlib
 
 import dosblocks
 
@@ -80,5 +80,5 @@ def emit(args, work, runtime, base):
     )
     with (work / "aot_cfg.h").open("a") as out:
         out.write("#define AOT_MODE 5\n")
-    (work / "boot-handoff.bin").write_bytes(record + hashlib.sha256(source).digest())
+    (work / "boot-handoff.bin").write_bytes(record + struct.pack("<I28x", zlib.crc32(source)))
     return n

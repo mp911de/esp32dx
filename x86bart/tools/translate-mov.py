@@ -278,7 +278,6 @@ def translate(args, work):
     publish(
         work,
         args.flags,
-        args.key_dir,
         args.generation,
         args.output,
         optimize=args.ne_segment is not None
@@ -296,7 +295,7 @@ def translate(args, work):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build a signed SD module from a DOS executable, MS-DOS 6.22 kernel or Win16 NE segment."
+        description="Build an SD module from a DOS executable, MS-DOS 6.22 kernel or Win16 NE segment."
     )
     parser.add_argument("input", type=Path)
     parser.add_argument(
@@ -311,7 +310,7 @@ def main():
         "--bios", type=Path, help="qgen PC BIOS directory for DOS COM/MZ"
     )
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--dos-banks", action="store_true", help="publish DOS full blocks as signed files in a new output directory")
+    mode.add_argument("--dos-banks", action="store_true", help="publish DOS full blocks as module files in a new output directory")
     mode.add_argument(
         "--full-blocks",
         action="store_true",
@@ -356,9 +355,6 @@ def main():
     parser.add_argument(
         "--flags", required=True, type=Path, help="firmware toolchain/cflags"
     )
-    parser.add_argument(
-        "--key-dir", required=True, type=Path, help="existing sign.py key directory"
-    )
     parser.add_argument("--generation", type=int, default=1)
     parser.add_argument(
         "--work",
@@ -399,7 +395,7 @@ def main():
         and (not args.qgen or not args.bios)
     ):
         parser.error("DOS COM/MZ requires --qgen and --bios")
-    for name in ("input", "output", "qgen", "bios", "flags", "key_dir", "dos_boot"):
+    for name in ("input", "output", "qgen", "bios", "flags", "dos_boot"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve())
     if (
@@ -409,13 +405,8 @@ def main():
         parser.error(
             "output must be a distinct b*.bin file with a name shorter than 54 bytes"
         )
-    if (
-        not 0 < args.generation <= 0xFFFFFFFF
-        or not (args.key_dir / "lab.pem").is_file()
-    ):
-        parser.error(
-            "expected a positive 32-bit generation and an existing signing key"
-        )
+    if not 0 < args.generation <= 0xFFFFFFFF:
+        parser.error("expected a positive 32-bit generation")
     if args.work:
         work = args.work.resolve()
         work.mkdir()

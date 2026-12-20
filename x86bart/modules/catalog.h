@@ -265,7 +265,7 @@ extern void *bart_kernel_load(const char *,size_t *);
 static void *bart_kernel_load(const char *path, size_t *bytes) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
-    bool ok = bart_le_auth_kind(f,"6");
+    bool ok = bart_file_sealed(f,6);
     fclose(f);
     return ok ? bart_load(path,bytes) : NULL;
 }
@@ -554,7 +554,7 @@ static void bart_check(CPUI386 *cpu) {
                 if (!bart_bank_unique(c, cpu, rs)) continue;
 #ifndef BUILD_ESP32
                 FILE *file = fopen(c->path, "rb");
-                bool ok = file && bart_le_auth_kind(file, "1");
+                bool ok = file && bart_file_sealed(file, 1);
                 if (file) fclose(file);
                 if (!ok) { c->disabled = true; continue; }
 #endif

@@ -1,7 +1,6 @@
 import argparse
 import csv
 import hashlib
-import os
 import re
 import runpy
 import struct
@@ -75,7 +74,6 @@ def run_guest(args, directory, image, command, package, graphics):
                 "end.ppm",
             ],
             cwd=directory,
-            env=dict(os.environ, BART_LE_PUBLIC_KEY=str(args.key / "public.h")),
             stdout=stream,
             stderr=subprocess.STDOUT,
             timeout=360,
@@ -84,7 +82,7 @@ def run_guest(args, directory, image, command, package, graphics):
     if not package:
         return 0
     log = (directory / "log").read_text()
-    steps = re.findall(r"^SIGNED RV32 completed=(\d+) fallback=(\d+)$", log, re.MULTILINE)
+    steps = re.findall(r"^MODULE RV32 completed=(\d+) fallback=(\d+)$", log, re.MULTILINE)
     comparisons = re.findall(
         r"^VERIFY .*? good (\d+) bad (\d+) .*? faults different (\d+).*?; flag differences(.*)$",
         log,
@@ -99,7 +97,7 @@ def run_guest(args, directory, image, command, package, graphics):
     good, refused = map(int, steps[0])
     if not good or sum(int(n) for n, *_ in comparisons) != good + refused:
         raise ValueError(
-            f"{directory}: signed RV32 execution count differs from x86 comparisons"
+            f"{directory}: RV32 execution count differs from x86 comparisons"
         )
     return good
 
@@ -161,8 +159,6 @@ def check(args):
                     args.bios,
                     "--flags",
                     flags,
-                    "--key-dir",
-                    args.key,
                 ],
                 check=True,
             )
@@ -237,7 +233,7 @@ def check(args):
                         ]
                     )
             print(
-                name, len(members), "paths,", count, "signed RV32 commits", flush=True
+                name, len(members), "paths,", count, "RV32 commits", flush=True
             )
 
 
@@ -252,7 +248,6 @@ if __name__ == "__main__":
         "host",
         "qgen",
         "bios",
-        "key",
         "output",
     ):
         cli.add_argument("--" + option, required=True, type=lambda s: Path(s).resolve())

@@ -62,8 +62,9 @@ if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all
     sys.exit(1)
 gate("corpus", 3, [*python, tests / "check-corpus.py", *(["--focused"] if focused else [])],
      [*python, tests / "check-pklite.py"])
+gate("runtime", 2, [*python, tests / "check-runtime.py"])
 gate("formal", 10, ["bash", tests / "formal.sh"])
-for name, budget in (("reader", 2), ("semantics", 5), ("host", 2), ("rv32", 5)):
+for name, budget in (("reader", 2), ("semantics", 5), ("host", 2), ("rv32", 5), ("linked", 3)):
     gate(name, budget, [*python, tests / f"verify-{name}.py", build])
 
 if focused:

@@ -63,7 +63,7 @@ with open(O+'aot_tab.c','w') as f:
   f.write('const u16 aot_segs[AOT_FUNCS] = {'+w([hex(sg[i]) for i in range(len(F))],12)+'};\n')
   f.write('const u32 aot_reloc[] = {'+w([hex(r) for r in rel]+['0x7fffffff'],12)+'};\n')
   f.write('const u8 aot_image[] = {'+w(img,32)+'};\n')
-cfg=open(G+'gen/aot_cfg.h').read()
+cfg=open(G+'gen/aot_cfg.h').read()+'\n#define AOT_SHARED_MEMORY 1\n'
 T=[(int(a,16),int(c,16),int(n)) for a,c,k,n in (l.split() for l in open(TRACE))]
 hot=max((t for t in T if t[1]==HOTSEG),key=lambda t:t[2])[0]
 sig=[v[0] for v in F if v[1]<=hot<v[2]] or [max(F,key=lambda v:sum(t[2] for t in T if v[1]<=t[0]<v[2]))[0]]
