@@ -21,11 +21,16 @@ add_custom_command(OUTPUT qemu.built
 add_custom_command(OUTPUT "${build}/qgen"
     COMMAND "${CMAKE_COMMAND}" -E env "QEMU=${qemu_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/build.sh"
     DEPENDS qemu.built build.sh src/adapter.c src/glue.c src/emit.c src/qgen.h ../lisa/ir.c ../lisa/ir.h
-            ../cle/cle-file.c ../cle/file.c ../cle/cle.h ../cle/file.h
+            ../cle/cle-file.c ../cle/file.c ../cle/cle.h ../cle/file.h ../cle/publish.h
     VERBATIM)
-add_custom_target(emitter ALL DEPENDS "${build}/qgen")
+add_custom_target(qgen-program DEPENDS "${build}/qgen")
+add_custom_target(emitter ALL)
+add_dependencies(emitter qgen-program)
 
 add_subdirectory(../lisa lisa)
 add_subdirectory(../frinc frinc)
 add_executable(qgen-emit src/emit-main.c src/emit.c)
+set_property(TARGET qgen-emit APPEND PROPERTY LINK_DEPENDS "${CMAKE_BINARY_DIR}/qemu.built")
 target_link_libraries(qgen-emit PRIVATE lisa)
+add_dependencies(emitter qgen-emit)
+set_target_properties(qgen-emit PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${build}")

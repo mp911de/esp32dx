@@ -10,7 +10,10 @@ int main(int argc, char **argv)
     if (fill) {
         char *end;
         base = strtoul(argv[6], &end, 0);
-        if (!*argv[6] || *end || base > 0xffff) argc = 0;
+        if (!*argv[6] || *end || base > 0xffff) {
+            fprintf(stderr, "lisa: bad segment %s\n", argv[6]);
+            return 2;
+        }
     }
     if (!(argc == 5 || fill) || strcmp(argv[3], "--tier")) {
         fprintf(stderr, "usage: lisa IN OUT --tier N [--base SEGMENT]\n");

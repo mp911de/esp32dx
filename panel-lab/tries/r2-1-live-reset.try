@@ -1,0 +1,21 @@
+# expect: Moving touch reset into live video alone restores white, above 6.9 lux if sufficient
+# rules-out: black with clean video rejects sufficiency of this change for RGB565
+# source: panel-ilitek-ili79600a.c 491-501, ilitek_v3_ts_i2c.c 540-545, bench1.jsonl 672-681
+power state=off
+busopen lanes=2 mbps=1280 clocklane=hs
+power state=on
+setup reset=120 colmod=55
+dsir speed=lp cmd=0a len=1
+dsiw speed=lp cmd=29
+dsir speed=lp cmd=0a len=1
+light level=15
+video mbps=1280 clock=160000000 vfp=151 mode=pulses format=565 pattern=white
+touchreset
+touchinfo
+wait 2000
+photo white far above 6.9 lux if scan starts
+touch count=1
+touch count=1
+errors
+videostop
+dsir speed=lp cmd=0a len=1

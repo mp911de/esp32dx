@@ -58,7 +58,7 @@ Release verification takes the original executable and its signed package. Authe
 |---|---|
 | DOS COM | Explicit COM format or .com suffix. Load at PSP offset 0100h. The host supplies the PSP and initial registers. |
 | DOS MZ | Validate header, declared file size, entry, relocation words, and segment arithmetic. Map the load module relative to its load segment. Accept conventional unpacked real-mode images. |
-| Existing workloads | Retain Wolf3D's tested unpacking path, TopBench's captured image import, and PFTEST.COM. Require a matching original image for profiles. Preserve guarded virtual 8086 execution under EMM386. |
+| Existing workloads | Retain Wolf3D's tested unpacking path, TopBench's captured image import, and PFTEST.COM. Require a matching original image for profiles. Under EMM386 no native code runs ([SUITE.md](SUITE.md), Decisions). |
 | Outside scope | Unknown packers, overlays without a loader, NE, PE, ELF, 32-bit protected-mode translation, and x86-64. Reject detected incompatible containers. Interpret unsupported execution modes in the PC host. No stand-alone DOS replacement. |
 
 The target is an object linked into a host. Guest relocation changes x86 segment values. The RISC-V linker resolves native symbols. Keep those operations separate. A second target needs its own ABI and execution checks.
@@ -156,7 +156,23 @@ After clearance, inspect generated assembly and measure dispatch, guards, helper
 
 ## Verification rules for every unit
 
-Sequence Work into Verifiable Units puts the reference run first. Subtract Before You Add removes the duplicate script paths before adding the public CLI. Keep old and candidate builds separate until each comparison passes.
+Use the [Mac Gates](SUITE.md#mac-verification) from the repository root. Run `python3 -B x86bart/tests/verify.py focused` during development and `python3 -B x86bart/tests/verify.py full` before accepting a change. The targets are 30 seconds with built tools and 300 seconds including a fresh build with cached dependencies. Full adds translation and damage checks on private media. Both scopes execute selected fixtures. Require a separate witness for any changed behavior outside those fixtures.
+
+Keep historical replay separate. The `historical` scope compares the supplied seed and memory pairs. Baseline A also needs evidence of how the original pairs were captured. Job IDs and matching output alone cannot establish their origin.
+
+Keep the named positive programs, rejected inputs and explicit execution witnesses. Review any change to [accepted.txt](tests/accepted.txt) against source media and loader behavior before editing the list. A newly accepted program needs review too. Preserve private media outside the build tree. Do not equate identical CLE bytes with identical loader paths, discovery roots or executed sites.
+
+Before removing a check, run the failure it detects through the proposed alternative and retain its counterexample. Compare the same work in clean and incremental runs. Report skipped claims, the first divergent state, binary size, translation throughput, pipeline time and retired instructions separately. The one-block proof and the tier 0 round trip leave optimization equivalence open.
+
+Keep the reference and candidate builds separate. Remove duplicate script paths before adding the public CLI.
+
+| Evidence | Acceptance |
+|---|---|
+| Permanent Mac Gates | Both scopes pass within their stated budgets without dropping inputs or checks. Keep a minimal regression for each distinct failure. For a fix, show it fails on the original and passes on the fix. Derive the expected result independently of shared code. |
+| Each changed path | Name the wrong outcome and demonstrate the path was exercised. For discovery, compare expected roots and sites. For execution, record input, load base, guest CS:IP, translated retirement, exit state and fallbacks by reason. An emitted site or interpreter-only result earns no native execution credit. Block unexplained coverage losses. |
+| Each optimization | Meet [pass acceptance](SUITE.md#pass-acceptance-for-every-tier-after-tier-0) on the affected paths. Keep workload traces and paired measurements with the change. Add a permanent case only for a distinct failure mode. |
+
+For workload and performance claims, use these controls.
 
 1. Record trunk first. Use the same media, toolchain, load addresses, input events, build flags, and device configuration for the candidate. Keep the original A baseline throughout. Compare with the predecessor too. A missing baseline blocks the claim.
 2. Run TopBench through its menu and benchmark loop, Wolf3D level one turning and route separately under EMM386, a plain DOS run, and PFTEST. Record native entries, fallbacks by reason, and instructions executed in each engine. Require translated work in each intended region. Compare guest results and device actions, never stored binary hashes. Retain Gate proof sheets.
@@ -187,6 +203,8 @@ During host replay, group fallback episodes by initial guest CS:IP and reason. C
 - [x] Propagate emulator and timeout failures through cleanup in [run.sh](qgen/run.sh) and each calling gate. Host probes through pf.sh, real.sh and emm.sh returned 0 for success, 1 for emulator failure and 142 for SIGALRM. The pfbuild.sh probe with stubbed build steps preserved all three statuses and reached the downstream build step only on success.
 - [x] Preserve generator failures through both legacy producers and the PF build. Host probes returned 0, 37 and 142 for success, generator failure and timeout. A failed object compilation skipped the link and returned 41 in the compiler probe.
 - [ ] Starting with the original TopBench and Wolf3D media, regenerate the legacy inputs in an empty build directory. List each capture that requires executing DOS. Record separately whether regenerating the input, translating it, and packing it succeeded. Packaging the archived objects covers only the last step.
+  - [x] [TopBench capture and generation](BASELINE-SOURCES.md#topbench-capture-on-the-current-mac-build). Two clean Mac runs recovered the 13-paragraph shift, returned to the menu after seven scores and matched archived starts, dispatch entries and block labels at both loads. Two explicit exclusions remain necessary for the legacy merge. Historical hot placement, packing and translated execution remain open.
+  - [x] [Wolf3D capture and generation](BASELINE-SOURCES.md#wolf3d-capture-on-the-current-mac-build). Two clean plain DOS captures matched archived starts, dispatch entries, block labels and hot function selection. The second load is synthetic. Trace counts differed from history. Packing and translated execution remain open.
 - [x] Recover trace flags and the firmware changes required by [fwbuild.sh](qgen/fwbuild.sh#L2). The three optional [source profiles](BASELINE-SOURCES.md) reproduce their archived source trees from the pinned archive and exact patches. Fresh module builds and execution have separate checks.
 - [ ] Unit check. Build twice from clean inputs. Assert generation failures stop the build and no stale module gets linked.
 - [ ] Live check. Run the workload matrix with translation off and on. Record which paths actually execute. Run the ordinary native Gates with translation disabled.
@@ -194,7 +212,7 @@ During host replay, group fallback episodes by initial guest CS:IP and reason. C
 
 ## B. Establish an oracle
 
-- [ ] After A, edit row B only. Add strict replay beside sampled diagnostics. [The verifier](runtime/aot_verify.h#L18) tolerates some RAM differences, samples busy functions, searches forward for a matching state, and counts flag differences as good runs at lines 88 to 98.
+- [ ] After A, edit row B only. Qualify the [existing AOT_VERIFY_EXACT mode](runtime/aot_verify.h) against the checks below. Extend it only for demonstrated gaps. The [stub CPU checks](tests/check-runtime.py) and sampled diagnostics cannot establish end-to-end replay.
 - [ ] Unit check. Clone the same initial CPU and memory. Run original x86 in tiny386 and generated code to the same instruction boundary. Compare full registers, segments, IP, defined flags, changed bytes, ordered I/O, faults, and REP progress. Mask only architecturally undefined bits for that operation. Never mask arbitrary RAM. Replay external reads and capture writes without repeating real device effects.
 - [ ] Demonstrate failure on an incorrect carry, a high-half clobber, one changed RAM bit, a duplicate OUT, and an off-by-one REP restart. Check hand-derived x86 vectors independently of tiny386 for disputed cases. Unresolved differences block acceptance.
 - [ ] Live check. Run the matrix without sampling on bounded replay windows. In both runs capture PFTEST guest memory immediately before its final INT 61h. Resolve `results`, `nlog` and `log` from the fixture's assembler listing and actual load base. Compare all 17 words, the record count and every ordered fault record. Require a translated faulting instruction. Changing word 17 alone or swapping two distinct fault records must fail the check. [PFTEST](tests/pf/pftest.asm#L408)

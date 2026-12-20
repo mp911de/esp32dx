@@ -221,7 +221,7 @@ python3 tools/seeds.py "$WORK/run/t1/mem.bin" "$WORK/run/t1/trace.txt"
 qgen/gen.sh
 python3 tools/merge.py
 python3 tools/glue.py "$WORK/out"
-qgen/aot.sh verify -DAOT_VERIFY -DAOT_V86
+qgen/aot.sh verify -DAOT_VERIFY
 qgen/emm.sh verify v1
 qgen/fwbuild.sh wolf
 ----

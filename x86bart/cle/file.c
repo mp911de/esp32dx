@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "file.h"
+#include "publish.h"
 
 #define FILE_LIMIT 0x10000000u
 
@@ -35,8 +36,7 @@ uint8_t *read_file(const char *path, size_t *size)
 
 bool write_file(const char *path, const void *data, size_t size)
 {
-    FILE *f = fopen(path, "wb");
-    bool written = f && fwrite(data, 1, size, f) == size;
-    if (f && fclose(f)) written = false;
-    return written;
+    Publish p;
+    if (!publish_open(&p, path)) return false;
+    return publish_close(&p, fwrite(data, 1, size, p.file) == size);
 }

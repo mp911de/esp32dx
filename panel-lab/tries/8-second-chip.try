@@ -1,0 +1,27 @@
+# expect: 0x41 and 0x4f both acknowledge and return the same kind of chip number
+# rules-out: both answering rules out E, a second chip without power or reset. It does not show that the second chip decodes video
+# source: ilitek_v3_ts_i2c.c ili_v3_init 408-441, probe 599
+power state=off
+power state=on
+status
+i2cw addr=41 data=1010
+i2cw addr=41 data=25621018
+i2cw addr=4f data=2500100401
+i2cw addr=4f data=2503100400
+i2cw addr=41 data=25621018
+i2cw addr=41 data=2500100401
+i2cw addr=41 data=2503100400
+i2cw addr=41 data=25241005a5a5a5a5
+i2cw addr=41 data=25241005
+i2cr addr=41 len=4
+i2cw addr=4f data=259c0004
+i2cr addr=4f len=4
+i2cw addr=4f data=25980004
+i2cr addr=4f len=4
+i2cw addr=41 data=259c0004
+i2cr addr=41 len=4
+i2cw addr=41 data=25980004
+i2cr addr=41 len=4
+touchreset
+touchinfo
+status

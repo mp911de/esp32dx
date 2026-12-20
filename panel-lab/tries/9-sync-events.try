@@ -1,0 +1,22 @@
+# expect: eight colour bars with sync events instead of sync pulses
+# rules-out: bars prove F, the sync mode. Black rules F out, pulses and burst failed in run 3
+# source: P4 manual p. 2637, RP1 479-489
+power state=off
+busopen lanes=2 mbps=1280 clocklane=hs
+power state=on
+setup reset=120 colmod=55
+dsiw speed=lp cmd=29
+light level=15
+touchreset
+video mbps=1280 clock=160000000 vfp=151 mode=events format=565 pattern=bars
+wait 3000
+photo eight bars, white yellow cyan green magenta red blue black
+touchinfo
+touch count=60
+errors
+videostop
+dsir speed=lp cmd=0a len=1
+dsir speed=lp cmd=0d len=1
+dsir speed=lp cmd=09 len=4
+dsir speed=lp cmd=0e len=1
+dsir speed=lp cmd=05 len=1

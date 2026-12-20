@@ -18,12 +18,15 @@ static void aot_summary(void)
 	memset(aot_flagdiff, 0, sizeof(aot_flagdiff));
 	aot_good_runs = aot_bad_runs = aot_fault_ok = aot_fault_bad = aot_af_bytes = 0;
 }
-static bool aot_mem_ok(const u8 *mem)
-{
-	if (!memcmp(mem, aot_m1, AOT_VMEM)) return true;
 #ifdef AOT_VERIFY_EXACT
-	return false;
+#include "aot_undef.h"
+#endif
+static bool aot_mem_ok(u8 *mem)
+{
+#ifdef AOT_VERIFY_EXACT
+	return aot_mem_equal(mem, aot_m1);
 #else
+	if (!memcmp(mem, aot_m1, AOT_VMEM)) return true;
 	int c = 0;
 	for (u32 a = 0; a < AOT_VMEM; a++)
 		if (mem[a] != aot_m1[a]) { if ((mem[a] ^ aot_m1[a]) & 0x6f || ++c > 2) return false; }
@@ -35,7 +38,10 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 {
 	AotState *s = &aot_s;
 #ifdef AOT_VERIFY_EXACT
+	static u32 limit;
 	if (!aot_m0) {
+		const char *calls = getenv("AOT_VERIFY_CALLS");
+		limit = calls ? strtoul(calls, NULL, 10) : 0;
 		aot_vn = cpu->phys_mem_size;
 		aot_m0 = (malloc)(aot_vn);
 		aot_m1 = (malloc)(aot_vn);
@@ -66,6 +72,9 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 #ifdef AOT_VERIFY_EXACT
 	max = given - s1.steps - (s1.extra - s0.extra);
 	u32 reference_start = insns_interp;
+	aot_undef = 0;
+	aot_nsaved = 0;
+	if (aot_good_runs && !(aot_good_runs % 1000)) fprintf(stderr, "VERIFY-PROGRESS good %u\n", aot_good_runs);
 #endif
 	u32 want = s1.eflags | aot_cc_all(s1.cc_dst, s1.cc_src, s1.cc_src2, s1.cc_op) | (s1.df & 0x400);
 	bool ok = false, rep_fault = false;
@@ -93,13 +102,18 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 #endif
 		cpu->ifetch.paddr = 0;
 		if (ret == AOT_FAULT) { cpu->excno = -1; cpu->excerr = -1; cpu->cr2 = 0; }
+#ifdef AOT_VERIFY_EXACT
+		if (!aot_step(cpu)) {
+#else
 		if (!cpu_exec1(cpu, 1, cpu->cycle + 1000000)) {
+#endif
 			if (ret == AOT_FAULT && cpu->seg[1].sel == s1.sel[1] && cpu->ip == s1.eip) {
 				bool eq = true;
 #ifdef AOT_VERIFY_EXACT
 				eq = insns_interp - reference_start == (u32)max;
 #endif
 				for (int k = 0; k < 8; k++) eq &= cpu->gprx[k].r32 == s1.r[k];
+				for (int k = 0; k < 6; k++) eq &= cpu->seg[k].sel == s1.sel[k] && cpu->seg[k].base == s1.base[k];
 				if (eq && aot_mem_ok(cpu->phys_mem)) { ok = true; rep_fault = true; }
 				else if (aot_bad_runs < 12) fprintf(stderr, "REPFAULT eq %d ecx %08x edi %08x\n", eq, cpu->gprx[1].r32, cpu->gprx[7].r32);
 			}
@@ -121,6 +135,10 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 	refresh_flags(cpu); cpu->cc.mask = 0;
 	if (ok) {
 		u32 d = cpu->flags ^ want;
+#ifdef AOT_VERIFY_EXACT
+		aot_undef_final += (d & aot_undef) != 0;
+		d &= ~aot_undef;
+#endif
 		for (int b = 0; b < 32; b++) aot_flagdiff[b] += d >> b & 1;
 #ifdef AOT_VERIFY_EXACT
 		if (d) {
@@ -133,6 +151,10 @@ static u32 aot_verified(CPUI386 *cpu, u32 f, u32 l)
 		if ((d & 0xfffff & ~(16 | 2048)) && shown++ < 12)
 			fprintf(stderr, "FLAGS %04x:%04x f%u.%u ends %04x:%04x native %08x tiny386 %08x op %u\n", s0.sel[1], s0.eip, f, l, s1.sel[1], s1.eip, want, cpu->flags, s1.cc_op);
 		aot_good_runs++;
+		if (limit && aot_good_runs >= limit) {
+			fprintf(stderr, "VERIFY-LIMIT %u calls reached\n", limit);
+			exit(EXIT_SUCCESS);
+		}
 		u32 fl = cpu->flags;
 		s->cc_op = OP_EFLAGS; s->cc_src = fl & FLAGS_; s->cc_dst = s->cc_src2 = 0;
 	} else {

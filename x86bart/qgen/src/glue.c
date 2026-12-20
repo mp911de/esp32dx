@@ -112,7 +112,9 @@ static int translate(int argc, char **argv)
                      "-display", "none", "-S", "-nodefaults", NULL };
     qemu_init(G_N_ELEMENTS(qemu) - 1, (char **)qemu);
     int status = aot_program(first_cpu, &program, strcmp(output, "-") ? output : "/dev/stdout");
-    if (status && strcmp(output, "-")) unlink(output);
+    struct stat from, to;
+    bool same = !stat(input, &from) && !stat(output, &to) && from.st_dev == to.st_dev && from.st_ino == to.st_ino;
+    if (status && strcmp(output, "-") && !same) unlink(output);
     return status;
 }
 

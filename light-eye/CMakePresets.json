@@ -1,0 +1,37 @@
+{
+ "version": 6,
+ "configurePresets": [
+  {
+   "name": "light-eye",
+   "displayName": "Light reader for the XIAO ESP32S3",
+   "generator": "Ninja",
+   "binaryDir": "${sourceDir}/../firmware/build/light-eye",
+   "cacheVariables": {
+    "IDF_TARGET": "esp32s3",
+    "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
+    "SDKCONFIG": "${sourceDir}/../firmware/build/light-eye/sdkconfig"
+   }
+  }
+ ],
+ "buildPresets": [
+  {
+   "name": "light-eye",
+   "configurePreset": "light-eye"
+  }
+ ],
+ "workflowPresets": [
+  {
+   "name": "light-eye",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "light-eye"
+    },
+    {
+     "type": "build",
+     "name": "light-eye"
+    }
+   ]
+  }
+ ]
+}

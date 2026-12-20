@@ -76,7 +76,7 @@ def emit(args, work, runtime, base):
             if pair.start() in lowered and pair.start() + 6 in lowered:
                 additional.append((base, target))
     n = dosblocks.emit(
-        args, work, runtime, (code, base * 16, (base, ip), []), additional
+        args, work, runtime, (code, base * 16, (base, ip), []), additional, fixed=True
     )
     with (work / "aot_cfg.h").open("a") as out:
         out.write("#define AOT_MODE 5\n")

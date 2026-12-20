@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include "cle.h"
@@ -27,6 +28,13 @@ static void attempt(int kind, const uint8_t *data, size_t size, const char *path
 
 int main(int argc, char **argv)
 {
+    bool seeds = argc > 1 && !strcmp(argv[1], "--seeds");
+    if (seeds) { argc--; argv++; }
+    if (argc > 2 && !strcmp(argv[1], "--seed")) {
+        state = strtoul(argv[2], NULL, 10);
+        argc -= 2;
+        argv += 2;
+    }
     for (int a = 1; a < argc; a++) {
         size_t n;
         uint8_t *d = read_file(argv[a], &n);
@@ -34,6 +42,13 @@ int main(int argc, char **argv)
         struct cle_file c;
         if (cle_file_read(d, n, &c)) return printf("%s: good file rejected\n", argv[a]), 1;
         size_t table = CLE_HEADER + c.size;
+        if (seeds) {
+            printf("%u\n", state);
+            size_t draws = 200 + (n > 4096 ? 8 * (n - CLE_HEADER - 4) : 0);
+            for (size_t i = 0; i < draws; i++) rnd();
+            free(d);
+            continue;
+        }
         for (size_t i = 0; i <= CLE_HEADER; i += 4) attempt(CUT_RECORD, d, i, argv[a], i);
         for (size_t i = table; i < n; i += 4) attempt(CUT_RECORD, d, i, argv[a], i);
         for (int i = 0; i < 200; i++) {
@@ -60,6 +75,7 @@ int main(int argc, char **argv)
         attempt(APPEND_SIGNED, d, n + 4, argv[a], 4);
         free(d);
     }
+    if (seeds) return argc < 2;
     unsigned long all = 0;
     for (int k = 0; k < KINDS; k++) {
         printf("%-26s accepted %lu of %lu\n", name[k], taken[k], tried[k]);

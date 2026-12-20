@@ -16,6 +16,7 @@ typedef struct {
 
 static Blk *blk; static int nblk;
 static char tmark[IR_MAX_TEMPS]; static char ttype[IR_MAX_TEMPS];
+static bool relocatable;
 
 static Blk *find(uint32_t k)
 {
@@ -26,12 +27,19 @@ static Blk *find(uint32_t k)
 
 static const char *arg(const char *s)
 {
-    static char b[16][48]; static int k;
+    static char b[16][64]; static int k;
     char *r = b[k++ & 15];
     if (s[0] == '%') return s + 1;
     if (s[0] == 't' || s[0] == 'q') { int i = atoi(s + 1); tmark[i] = 1; ttype[i] = s[0]; sprintf(r, "t%d", i); return r; }
     if (s[0] == '$' && s[1] == '$') { sprintf(r, "0x%sull", s + 2); return r; }
-    if (s[0] == '$') { sprintf(r, "0x%su", s + 1); return r; }
+    if (s[0] == '$') {
+        size_t n = strlen(s) - 1;
+        unsigned v = (unsigned)strtoul(s + 1, NULL, 16);
+        if (s[n] == '!') sprintf(r, "((u16)(0x%xu + RS))", v);
+        else if (s[n] == '^') sprintf(r, "((u32)(u16)(0x%xu + RS) * 16u)", v >> 4);
+        else sprintf(r, "0x%su", s + 1);
+        return r;
+    }
     abort();
 }
 
@@ -56,9 +64,9 @@ static const char *env(const char *n)
     sprintf(r, "s->%s", n); return r;
 }
 
-static void jumpto(FILE *o, Blk *b, uint32_t k)
+static void jumpto(FILE *o, Blk *b, uint32_t k, bool moves)
 {
-    Blk *t = find(k);
+    Blk *t = relocatable && !moves ? NULL : find(k);
     if (!t) fprintf(o, "JUMP_OUT(0x%x);", k & 0xffff);
     else if (t->fn != b->fn) fprintf(o, "CHAIN(0x%x, %d, %d);", k & 0xffff, t->fn, t->label);
     else if (k <= b->key) fprintf(o, "BACK(0x%x, L%08x);", k & 0xffff, k);
@@ -135,7 +143,7 @@ static void op(FILE *o, Blk *b, char *const *v, int n)
         O("  esp = (esp & ~0xffffu) | (sp & 0xffff); eip = no; s->sel[1] = ns & 0xffff; cs_base = (ns & 0xffff) << 4; }\n");
     }
     else if (!strcmp(m, "leave")) O("LEAVE();\n");
-    else if (!strcmp(m, "jump")) { fprintf(o, "    "); jumpto(o, b, strtoul(v[1], NULL, 16)); fprintf(o, "\n"); }
+    else if (!strcmp(m, "jump")) { fprintf(o, "    "); jumpto(o, b, strtoul(v[1], NULL, 16), v[1][strlen(v[1]) - 1] == '!'); fprintf(o, "\n"); }
     else if (!strcmp(m, "rep")) O("REP_%02X(%s, %s_base, %s, 0x%s);\n", (unsigned)strtoul(v[1], NULL, 16), v[2], v[3], v[4], v[5]);
     else if (!strcmp(m, "native_iret")) O("NATIVE_IRET();\n");
     else if (!strcmp(m, "native_int")) O("NATIVE_INT(0x%s, 0x%s, 0x%s);\n", v[1], v[2], v[3]);
@@ -209,17 +217,27 @@ int qgen_emit(const char *path, const char *outdir, long base)
 {
     char error[512];
     Ir *ir = ir_read(path, error, sizeof error);
-    if (!ir || ((ir->marked || base >= 0) && !ir_fill(ir, base < 0 ? ir->base : (unsigned)base, error, sizeof error))) {
+    if (!ir || (base >= 0 && !ir_fill(ir, (unsigned)base, error, sizeof error))) {
         fprintf(stderr, "%s: %s\n", path, error);
         ir_free(ir);
         return 1;
     }
     nblk = ir->nblock;
+    relocatable = ir->marked;
     blk = calloc(nblk + 1, sizeof *blk);
     for (int i = 0; i < nblk; i++) { blk[i].ir = &ir->block[i]; blk[i].key = ir->block[i].key; }
     int *first = malloc((nblk + 1) * sizeof *first), *fn = malloc((nblk + 1) * sizeof *fn);
     uint8_t *entry = malloc(nblk + 1);
     int nf = qgen_layout(ir, fn, entry, first);
+    if (nf > 65535) {
+        fprintf(stderr, "qgen-emit: %d functions, the limit is 65535\n", nf);
+        free(fn);
+        free(entry);
+        free(first);
+        free(blk);
+        ir_free(ir);
+        return 1;
+    }
     for (int i = 0; i < nblk; i++) { blk[i].fn = fn[i]; blk[i].entry = entry[i]; }
     free(fn);
     free(entry);

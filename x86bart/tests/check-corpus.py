@@ -1,7 +1,9 @@
 import hashlib
 import io
 import os
+import resource
 import runpy
+import signal
 import struct
 import subprocess
 import sys
@@ -213,6 +215,16 @@ int main(void) {
         self.assertEqual(image, expected)
         self.assertEqual((lo, entry, relocations), (0x20000, (0x2000, 0), [7]))
 
+    def test_driver_requires_full_chain_terminator(self):
+        frinc = Path(os.environ["FRINC"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.sys"
+            path.write_bytes(bytes.fromhex("ffff0000 0000 1200 1800") + bytes(22))
+            for command in ([frinc, "driver", path], [frinc.parent / "cle/clets", path, "-o", "-"]):
+                with self.subTest(tool=command[0].name):
+                    result = subprocess.run(command, capture_output=True)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+
     def test_clets_format_overrides_name_and_content(self):
         clets = Path(os.environ["FRINC"]).parent / "cle/clets"
         com = b"\xb4\x4c\xcd\x21"
@@ -248,6 +260,25 @@ int main(void) {
             self.assertEqual(run("-", "--format", "com", stdin=bytes(0xFF01)), (1, b""))
             self.assertEqual(run(t / "a.com", "--format", "bin"), (2, b""))
 
+    def test_failed_clets_publish(self):
+        clets = Path(os.environ["FRINC"]).parent / "cle/clets"
+
+        def limit_output():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (8, 8))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "program.cle"
+            command = [clets, "-", "--format", "com", "-o", output]
+            invalid = subprocess.run(command, input=b"", capture_output=True)
+            self.assertEqual(invalid.returncode, 1)
+            self.assertFalse(output.exists())
+            output.write_bytes(b"previous")
+            failed = subprocess.run(command, input=b"\xc3", capture_output=True, preexec_fn=limit_output)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertIn(b"cannot write", failed.stderr)
+            self.assertEqual(output.read_bytes(), b"previous")
+
     def test_rejected_mz_keeps_notes(self):
         load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
         note = "MZ final page short by 432 bytes, translating through EOF\n"
@@ -265,6 +296,13 @@ int main(void) {
                     with self.assertRaisesRegex(ValueError, message):
                         load(path, path.parent, short_final_page=True, **options)
             self.assertEqual(notes.getvalue(), note)
+
+    def test_uppercase_com(self):
+        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "DEMO.COM"
+            path.write_bytes(b"\xc3")
+            self.assertEqual(load(path, path.parent), (b"\xc3", 0x20100, (0x2000, 0x100), []))
 
     def test_wrapped_mz_entry(self):
         load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
@@ -313,6 +351,7 @@ int main(void) {
             with self.assertRaisesRegex(ValueError, "entry or image"):
                 load(path, path.parent, short_final_page=True)
 
+    @unittest.skipIf("--focused" in sys.argv, "private media checked in the full suite")
     def test_manifest(self):
         programs = table("Development executables")
         self.assertEqual(programs.keys(), table("Runs and observable results").keys())
@@ -397,4 +436,4 @@ class Scenarios(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main(argv=[arg for arg in sys.argv if arg != "--focused"], verbosity=2)
