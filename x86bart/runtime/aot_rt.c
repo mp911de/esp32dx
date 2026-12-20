@@ -2,6 +2,32 @@
 u32 aot_cc_all(u32 d, u32 a, u32 b, u32 op) { return aot_cc_inline(d, a, b, op, 1); }
 u32 aot_cc_c(u32 d, u32 a, u32 b, u32 op) { return aot_cc_inline(d, a, b, op, 0); }
 #define PACK(fl) ((u64)(fl) << 32)
+#if defined(AOT_SHARED_MEMORY) && !defined(AOT_LOG)
+#define READ(fn, slow, bound, cell) \
+u64 fn(AotState *s, u32 a) { \
+	if (a < (bound)) return cell; \
+	u32 v = slow(s, a); \
+	return v | PACK(!!s->fault); \
+}
+#define ACCESS(bits, bound, cell) \
+READ(aot_read##bits, aot_ld##bits, bound, cell) \
+READ(aot_readw##bits, aot_ldw##bits, bound, cell) \
+u32 aot_write##bits(AotState *s, u32 a, u32 v) { \
+	if (a < (bound)) { \
+		AOT_SMC(a, bits / 8); \
+		cell = (u##bits)v; \
+		return 0; \
+	} \
+	aot_st##bits(s, a, v); \
+	return s->fault ? AOT_FAULT : 0; \
+	smc: return AOT_INTERP; \
+}
+ACCESS(8, AOT_RAM, s->mem[a])
+ACCESS(16, AOT_RAM - 3, AOT_M16(s->mem + a))
+ACCESS(32, AOT_RAM - 3, AOT_M32(s->mem + a))
+#undef ACCESS
+#undef READ
+#endif
 static u32 pf(u32 p) { p &= 0xff; p ^= p >> 4; return ((0x9669u >> (p & 15)) & 1) << 2; }
 u64 rt_aaa(u32 eax, u32 f) { u32 al = eax & 0xff, ah = eax >> 8 & 0xff, c = al > 0xf9;
 	if ((al & 15) > 9 || (f & AF_)) { al = (al + 6) & 15; ah = (ah + 1 + c) & 0xff; f |= CF_ | AF_; } else { f &= ~(CF_ | AF_); al &= 15; }

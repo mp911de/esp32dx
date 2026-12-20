@@ -107,22 +107,53 @@ const u16 aot_segs[] = {CODE >> 4};
 #define AOT_VERIFY_EXACT
 #include "aot_verify.h"
 
-u32 aot_ld16(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
+u32 aot_ld8(AotState *s, u32 a) { slow++; return 0; }
+u32 aot_ldw8(AotState *s, u32 a) { slow++; return 0; }
+void aot_st8(AotState *s, u32 a, u32 v) { slow++; }
+u32 aot_ld16(AotState *s, u32 a) { slow++; s->fault = slow == 2; return 0x1234; }
 u32 aot_ld32(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
 u32 aot_ldw16(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
 u32 aot_ldw32(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
 void aot_st16(AotState *s, u32 a, u32 v) { (void)s, (void)a, (void)v; slow++; }
 void aot_st32(AotState *s, u32 a, u32 v) { (void)s, (void)a, (void)v; slow++; }
-int aot_code_store(AotState *s, u32 addr, u32 bytes) { (void)s, (void)addr, (void)bytes; return 0; }
+int aot_code_store(AotState *s, u32 addr, u32 bytes) { return addr == 0x4ff && bytes == 2; }
+
+static u32 accesses(AotState *s, u32 a)
+{
+    LOAD();
+    COUNT(2);
+    FIP(0x20, 0);
+    ST16(a, 0xbeef);
+    FIP(0x22, 0);
+    u32 offset = LD16(AOT_RAM);
+    u32 segment = LD16(AOT_RAM + 2);
+    edi = offset;
+    es_base = segment << 4;
+    LEAVE();
+    STORE();
+}
+
+static int shared(void)
+{
+    static u8 ram[AOT_RAM];
+    AotState s = {.mem = ram, .code_lo = 0x500, .code_n = 1, .steps = 3};
+    if (accesses(&s, 0x4ff) != AOT_INTERP || s.eip != 0x20 || s.steps != 3 ||
+        ram[0x4ff] || ram[0x500] || slow) return 1;
+    if (accesses(&s, 0x4fd) != AOT_FAULT || s.eip != 0x22 || s.steps != 1 ||
+        s.r[7] || s.base[0] || ram[0x4fd] != 0xef || ram[0x4fe] != 0xbe || slow != 2) return 1;
+    s.fault = 0;
+    return aot_readw16(&s, AOT_RAM) != 0 || slow != 3;
+}
 
 #define ACCESS(name, statement) \
     static void name(AotState *s, u32 a) \
     { \
-        u8 *const mem = s->mem; \
+        u32 ret; u8 *const mem = s->mem; \
         statement; \
         return; \
         goto fault; \
     fault: \
+    access_exit: \
     smc: \
         exit(4); \
     }
@@ -159,6 +190,7 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
     scenario = argv[1];
+    if (!strcmp(scenario, "shared")) return shared();
     if (!strcmp(scenario, "boundary")) return boundary();
     CPUI386 *cpu = &machine;
     static u8 ram[RAM];

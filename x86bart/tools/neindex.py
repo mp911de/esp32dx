@@ -1,9 +1,9 @@
-import hashlib
 import struct
+import zlib
 
 RECORD = struct.Struct("<5I4H48s")
 LIMIT = 16384
 
 
-def identifier(publisher, payload):
-    return struct.unpack_from("<II", hashlib.sha256(publisher + payload).digest())
+def identifier(payload):
+    return zlib.crc32(payload), len(payload)

@@ -1,25 +1,6 @@
 #include "le-rv32.h"
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-extern char **environ;
+#include "envelope.h"
 static u8 *bart_le_buffer;
-static bool bart_le_auth_kind(FILE *f, const char *kind) {
-  posix_spawn_file_actions_t actions;
-  if (posix_spawn_file_actions_init(&actions))
-    return false;
-  int err = posix_spawn_file_actions_adddup2(&actions, fileno(f), STDIN_FILENO);
-  char *args[] = {"python3", BART_LE_VERIFIER, (char *)kind, NULL};
-  pid_t pid;
-  if (!err)
-    err = posix_spawnp(&pid, args[0], &actions, NULL, args, environ);
-  posix_spawn_file_actions_destroy(&actions);
-  if (err)
-    return false;
-  int status;
-  return waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
-         !WEXITSTATUS(status);
-}
 static void *bart_le_load(const char *path, size_t *bytes) {
   static Bart m;
   FILE *f = fopen(path, "rb");
@@ -39,7 +20,7 @@ static void *bart_le_load(const char *path, size_t *bytes) {
   if (ok) {
     FILE *input = tmpfile();
     ok = input && fwrite(blob, 1, n, input) == (size_t)n &&
-         !fseek(input, 0, SEEK_SET) && bart_le_auth_kind(input, "4");
+         bart_file_sealed(input, 4);
     if (input)
       fclose(input);
   }

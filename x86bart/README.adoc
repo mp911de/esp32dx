@@ -2,7 +2,7 @@
 
 BART is the BART tiered adaptive recompiler.
 x86bart is its x86 part.
-It translates guest instructions ahead of time into C and compiles them with GCC for the ESP32-P4. The runtime can execute translations linked into firmware or installed as signed modules on SD.
+It translates guest instructions ahead of time into C and compiles them with GCC for the ESP32-P4. The runtime can execute translations linked into firmware or installed as modules on SD.
 tiny386 stays the machine.
 Translated code replaces parts of its instruction execution.
 The decision and the rejected options are in link:../docs/adr/0009-x86-translation-through-c.md[ADR 0009].
@@ -23,16 +23,15 @@ export FRINC="$FRINC_BUILD/frinc"
 [source,sh]
 ----
 python3 x86bart/tools/translate-mov.py GAME.EXE bgame.bin \
-  --qgen "$QGEN" --bios "$QEMU_PC_BIOS" --flags "$P4_CFLAGS" \
-  --key-dir "$SIGN_DIR"
+  --qgen "$QGEN" --bios "$QEMU_PC_BIOS" --flags "$P4_CFLAGS"
 edx storage upload bgame.bin /bgame.bin
 ----
 
 For an executable embedded in another DOS file, run `x86bart/tests/workload-inventory.py --image DISK.img` and look for `embedded_mz_candidates`. Pass the original containing file to the producer with `--mz-member OFFSET`, using the reported byte offset. Each candidate gets its own SD module.
 
-Use the x86bart QEMU generator `qgen`, ESP RISC-V GCC tools on PATH and a signing directory provisioned for the experimental loader. The flags file is the P4 build's `toolchain/cflags`. The output is a signed module for the SD root. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution. See the link:modules/p4/REGENERATED.md[device measurements and verified workloads].
+Use the x86bart QEMU generator `qgen`, ESP RISC-V GCC tools on PATH. The flags file is the P4 build's `toolchain/cflags`. The output is a module for the SD root, built for the version in `firmware/version.txt`. Modules built earlier with a signature are refused and must be rebuilt. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution. See the link:modules/p4/REGENERATED.md[device measurements and verified workloads].
 
-The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622` and a Win16 NE code segment with `--ne-segment N`. Both modes generate signed RV32 modules from guest files. The link:modules/p4/DOS-WIN16.md[DOS high memory and Windows protected-mode tests] cover resident file services and a Windows Calculator interaction on the P4.
+The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622` and a Win16 NE code segment with `--ne-segment N`. Both modes generate RV32 modules from guest files. The link:modules/p4/DOS-WIN16.md[DOS high memory and Windows protected-mode tests] cover resident file services and a Windows Calculator interaction on the P4.
 
 The link:modules/p4/OS-COVERAGE.md[installed-file coverage report] records which DOS and Windows paths ran on the P4, which were compared on the host and which still require interpretation.
 

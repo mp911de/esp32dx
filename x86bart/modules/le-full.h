@@ -258,7 +258,7 @@ static void lef_scan(void)
         snprintf(m->c.path, sizeof(m->c.path), BART_DIR "/%s", e->d_name);
         u32 h[16];
         FILE *file = fopen(m->c.path, "rb");
-        bool ok = file && bart_le_auth_kind(file, "4") && !fseek(file, 80, SEEK_SET) && fread(h, 1, 64, file) == 64 &&
+        bool ok = file && bart_file_sealed(file, 4) && !fseek(file, 80, SEEK_SET) && fread(h, 1, 64, file) == 64 &&
                   h[0] == 0x54524142 && h[1] == 0x20004 && h[4] <= 0xa0000 && !fseek(file, 208, SEEK_SET) &&
                   fread(&m->c.hint, 1, 128, file) == 128;
         if (file)

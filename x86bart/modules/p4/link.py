@@ -8,8 +8,9 @@ from pathlib import Path
 
 L = Path(sys.argv[1]).resolve()
 machine = Path(sys.argv[2]).resolve()
-assert (L / "public.h").exists()
+FIRMWARE = (Path(__file__).resolve().parents[3] / "firmware/version.txt").read_text().strip()
 shutil.copyfile(Path(__file__).with_name("loader.c"), L / "loader.c")
+shutil.copyfile(Path(__file__).parents[1] / "envelope.h", L / "envelope.h")
 cmd = (
     sp.check_output(["ninja", "-t", "commands", "esp386dx.elf"], text=True)
     .splitlines()[-1]
@@ -33,18 +34,8 @@ for lib, source in [
     f = Path(c["file"])
     b = shlex.split(c["command"])
     if lib == "main":
-        crypto = next(
-            x for x in commands if "mbedtls/tf-psa-crypto/include" in x["command"]
-        )
-        b.extend(
-            a
-            for a in shlex.split(crypto["command"])
-            if a.startswith(
-                ("-I", "-DMBEDTLS_CONFIG_FILE", "-DTF_PSA_CRYPTO_USER_CONFIG_FILE")
-            )
-            and a not in b
-        )
         b.append("-I" + str(idf / "esp_mm/include"))
+        b.append(f'-DBART_FIRMWARE="{FIRMWARE}"')
     s = f.read_text()
     if lib == "esp_hw_support":
         pos = s.rindex(

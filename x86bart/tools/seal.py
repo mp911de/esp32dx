@@ -1,45 +1,38 @@
-import os
+#!/usr/bin/env python3
 import struct
 import sys
-import tempfile
+import zlib
 from pathlib import Path
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives import serialization as se
-from cryptography.hazmat.primitives.asymmetric import ec, utils
-
-root = Path(sys.argv[1]).resolve()
-root.mkdir(parents=True, exist_ok=True)
-key = root / "lab.pem"
-if not key.exists() and len(sys.argv) == 2:
-    with os.fdopen(
-        os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-    ) as f:
-        f.write(
-            ec.generate_private_key(ec.SECP256R1()).private_bytes(
-                se.Encoding.PEM, se.PrivateFormat.PKCS8, se.NoEncryption()
-            )
-        )
-k = se.load_pem_private_key(key.read_bytes(), None)
-public_text = (
-    ",".join(
-        map(
-            str,
-            k.public_key().public_bytes(
-                se.Encoding.X962, se.PublicFormat.UncompressedPoint
-            ),
-        )
-    )
-    + "\n"
-)
-public = root / "public.h"
-if not public.exists() or public.read_text() != public_text:
-    with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
-        out.write(public_text)
-    Path(out.name).replace(public)
+FIRMWARE = (Path(__file__).resolve().parents[2] / "firmware/version.txt").read_text().strip()
+ABI = 2
+HEADER = 80
+SLOT = 0x4A000000
 
 
-def sign(payload, kind=1, version=1):
+def envelope(payload, kind, firmware=FIRMWARE):
+    version = firmware.encode("ascii")
+    if not 0 < len(version) < 32:
+        raise ValueError("invalid firmware version")
+    head = struct.pack("<4sHHII", b"BART", ABI, kind, len(payload), SLOT)
+    rest = version.ljust(HEADER - 20, b"\0")
+    crc = zlib.crc32(payload, zlib.crc32(head + rest))
+    return head + struct.pack("<I", crc) + rest + payload
+
+
+def check(module, kind, firmware=FIRMWARE):
+    if not HEADER < len(module) <= HEADER + (3 << 20):
+        raise ValueError("invalid module length")
+    payload = module[HEADER:]
+    if struct.unpack_from("<4sHHII", module) != (b"BART", ABI, kind, len(payload), SLOT):
+        raise ValueError("invalid module envelope")
+    if module[20:52] != firmware.encode("ascii").ljust(32, b"\0"):
+        raise ValueError("module built for another firmware version")
+    if struct.unpack_from("<I", module, 16)[0] != zlib.crc32(payload, zlib.crc32(module[:16] + module[20:HEADER])):
+        raise ValueError("module checksum differs")
+
+
+def seal(payload, kind=1, firmware=FIRMWARE):
     if not 0 < len(payload) <= 0x300000:
         raise ValueError("Invalid payload size")
     if kind == 1 and payload[4:8] in (struct.pack("<I", 4), struct.pack("<I", 0x10004), struct.pack("<I", 0x20004)):
@@ -157,29 +150,27 @@ def sign(payload, kind=1, version=1):
                 and lo <= start < end <= hi
             ):
                 raise ValueError(f"Invalid translation {i}")
-    header = struct.pack("<4sHHII", b"BART", version, kind, len(payload), 0x4A000000)
-    r, s = utils.decode_dss_signature(
-        k.sign(header + payload, ec.ECDSA(hashes.SHA256()))
-    )
-    sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
-    k.public_key().verify(
-        utils.encode_dss_signature(r, s), header + payload, ec.ECDSA(hashes.SHA256())
-    )
-    return header + sig + payload
+    return envelope(payload, kind, firmware)
 
 
-if len(sys.argv) == 4:
-    Path(sys.argv[3]).write_bytes(sign(Path(sys.argv[2]).read_bytes()))
-elif len(sys.argv) == 2:
+def probes(folder):
+    folder.mkdir(parents=True, exist_ok=True)
     tiny = lambda n: struct.pack("<II", 0x513 | (n << 20), 0x8067)
-    a = sign(tiny(42), 0)
+    good = seal(tiny(42), 0)
     for name, data in [
-        ("xta", a),
-        ("xtb", sign(tiny(43), 0)),
-        ("xtbad", a[:-1] + bytes([a[-1] ^ 1])),
-        ("xtabi", sign(tiny(42), 0, 2)),
-        ("xtcut", a[:-2]),
+        ("xta", good),
+        ("xtb", seal(tiny(43), 0)),
+        ("xtbad", good[:-1] + bytes([good[-1] ^ 1])),
+        ("xtabi", seal(tiny(42), 0, "other")),
+        ("xtcut", good[:-2]),
     ]:
-        (root / (name + ".bin")).write_bytes(data)
-else:
-    raise SystemExit("sign.py LAB [PAYLOAD OUTPUT]")
+        (folder / (name + ".bin")).write_bytes(data)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3:
+        Path(sys.argv[2]).write_bytes(seal(Path(sys.argv[1]).read_bytes()))
+    elif len(sys.argv) == 2:
+        probes(Path(sys.argv[1]))
+    else:
+        raise SystemExit("seal.py PAYLOAD OUTPUT | seal.py PROBE-DIRECTORY")

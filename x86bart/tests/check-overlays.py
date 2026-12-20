@@ -68,7 +68,7 @@ def smc(prepared, timing):
             "-DNATIVE_PROGRAMS",
             "-DAOT_KEEP_CHECK",
             *timing,
-            f'-DBART_LE_VERIFIER="{BART / "modules/p4/le_verify.py"}"',
+            f'-DBART_FIRMWARE="{(BART.parent / "firmware/version.txt").read_text().strip()}"',
             f"-I{prepared / 'tiny'}",
             f"-I{prepared / 'runtime'}",
             f"-I{BART / 'modules'}",

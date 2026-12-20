@@ -72,7 +72,7 @@ static void* bart_boot_load(const char* path, size_t* bytes) {
 	if (!f) {
 		return NULL;
 	}
-	bool ok = bart_le_auth_kind(f, "5");
+	bool ok = bart_file_sealed(f, 5);
 	fclose(f);
 	return ok ? bart_load(path, bytes) : NULL;
 }

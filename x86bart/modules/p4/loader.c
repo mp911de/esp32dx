@@ -7,16 +7,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/mmu_hal.h"
-#include "psa/crypto.h"
+#include "envelope.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SLOT 0x4a000000u
 #define PAGE 65536u
-static const unsigned char public_key[] = {
-#include "public.h"
-};
 static bool ready;
 static uint8_t *buffer;
 static uint8_t *arena;
@@ -28,7 +25,6 @@ void *bart_arena_tail(size_t size) {
              ? arena + span
              : NULL;
 }
-static mbedtls_svc_key_id_t bart_key;
 extern int bart_bind(void *, size_t);
 extern int bart_bundle_bind(void *, size_t);
 extern int bart_full_bind(void *, size_t);
@@ -86,30 +82,6 @@ static void unload(void) {
   move_pages(SLOT, (unsigned)buffer);
   buffer = NULL;
 }
-typedef struct {
-  char magic[4];
-  uint16_t abi, kind;
-  uint32_t length, base;
-  uint8_t signature[64];
-} Header;
-_Static_assert(sizeof(Header) == 80, "header");
-static int verify(Header *h) {
-  psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
-  uint8_t hash[32];
-  size_t n;
-  int err = psa_hash_setup(&op, PSA_ALG_SHA_256);
-  if (!err)
-    err = psa_hash_update(&op, (uint8_t *)h, 16);
-  if (!err)
-    err = psa_hash_update(&op, buffer, h->length);
-  if (!err)
-    err = psa_hash_finish(&op, hash, sizeof(hash), &n);
-  psa_hash_abort(&op);
-  if (!err)
-    err = psa_verify_hash(bart_key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), hash, n,
-                          h->signature, 64);
-  return err;
-}
 static void *load_file(const char *path, unsigned kind, size_t *bytes) {
   int64_t start = esp_timer_get_time();
   unload();
@@ -119,10 +91,10 @@ static void *load_file(const char *path, unsigned kind, size_t *bytes) {
   FILE *f = fopen(path, "rb");
   if (!f)
     return NULL;
-  Header h;
+  BartEnvelope h;
   int reason = 1;
   if (fread(&h, 1, sizeof(h), f) != sizeof(h) || memcmp(h.magic, "BART", 4) ||
-      h.abi != 1 || h.kind != kind || h.base != SLOT || h.length > (3u << 20) ||
+      h.abi != BART_ABI || h.kind != kind || h.base != SLOT || h.length > (3u << 20) ||
       h.length < (kind ? 256 : 8))
     goto reject;
   span = (h.length + PAGE - 1) & ~(PAGE - 1);
@@ -153,10 +125,13 @@ static void *load_file(const char *path, unsigned kind, size_t *bytes) {
   if (fgetc(f) != EOF || ferror(f))
     goto reject;
   int64_t read_end = esp_timer_get_time();
-  reason = verify(&h);
-  if (reason)
+  reason = 7;
+  if (bart_firmware_differs(&h))
     goto reject;
-  int64_t signed_end = esp_timer_get_time();
+  reason = 8;
+  if (bart_crc_differs(&h, buffer))
+    goto reject;
+  int64_t checked_end = esp_timer_get_time();
   reason = 4;
   if (kind == 1 || kind == 5 || kind == 6) {
     unsigned mode = buffer[254] | ((unsigned)buffer[255] << 8);
@@ -181,7 +156,7 @@ static void *load_file(const char *path, unsigned kind, size_t *bytes) {
   if (kind)
     printf(
         "BART %s bytes=%u ram=%u read=%lld verify=%lld total=%lld us free=%u\n",
-        path, *bytes, span, read_end - start, signed_end - read_end,
+        path, *bytes, span, read_end - start, checked_end - read_end,
         esp_timer_get_time() - start,
         heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   return (void *)SLOT;
@@ -255,17 +230,6 @@ void bart_start(void) {
   printf("BART pmp=%d/%d window=%p err=%d\n", here, there, window, err);
   if (err || window != (void *)SLOT || !here || !there)
     return;
-  psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
-  psa_set_key_usage_flags(&a, PSA_KEY_USAGE_VERIFY_HASH);
-  psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
-  psa_set_key_type(&a, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
-  psa_set_key_bits(&a, 256);
-  err = psa_import_key(&a, public_key, sizeof(public_key), &bart_key);
-  psa_reset_key_attributes(&a);
-  if (err) {
-    printf("BART bart_key=%d\n", err);
-    return;
-  }
   ready = true;
 #ifdef BART_STRESS
   if (xTaskCreatePinnedToCore(probe, "probe", 16384,

@@ -14,7 +14,7 @@ BART = HERE.parent
 ROOT = BART.parent
 
 
-def run_guest(host, disk, native, key, work, module, replacement=None, *, dump=False):
+def run_guest(host, disk, native, work, module, replacement=None, *, dump=False):
     work.mkdir()
     folder = work / "modules"
     folder.mkdir()
@@ -44,7 +44,7 @@ def run_guest(host, disk, native, key, work, module, replacement=None, *, dump=F
     ]
     if dump:
         args.extend(["--dump-memory", "memory.bin"])
-    env = dict(os.environ, BART_LE_PUBLIC_KEY=str(key / "public.h"))
+    env = dict(os.environ)
     if replacement:
         (work / "next.bin").write_bytes(replacement)
         env["BART_LE_HOT_UPDATE"] = "1"
@@ -89,10 +89,8 @@ def check(args):
     source = fat(disk.read_bytes()).read(args.guest_file)
     exe = work / Path(args.guest_file).name
     exe.write_bytes(source)
-    key = work / "key"
-    signed = work / "bvmm.bin"
-    signer = BART / "modules/p4/sign.py"
-    subprocess.run([sys.executable, signer, key], check=True)
+    sealed = work / "bvmm.bin"
+    sealer = BART / "tools/seal.py"
 
     def build(executable, generation, dest):
         raw = dest.with_suffix(".payload")
@@ -113,14 +111,14 @@ def check(args):
             ],
             check=True,
         )
-        subprocess.run([sys.executable, signer, key, raw, dest], check=True)
+        subprocess.run([sys.executable, sealer, raw, dest], check=True)
         return dest.read_bytes()
 
-    packet = build(exe, 1, signed)
+    packet = build(exe, 1, sealed)
     original = run_guest(
-        host, disk, native, key, work / "original", None, dump=args.check_binding or args.check_memory
+        host, disk, native, work / "original", None, dump=args.check_binding or args.check_memory
     )
-    installed = run_guest(host, disk, native, key, work / "installed", packet, dump=args.check_memory)
+    installed = run_guest(host, disk, native, work / "installed", packet, dump=args.check_memory)
     if original[0] != installed[0] or original[1] or not installed[1]:
         raise ValueError("original and installed object retirement comparison failed")
     if args.check_memory:
@@ -131,7 +129,7 @@ def check(args):
         print("matched guest RAM bytes", size)
     replay = work / "replay"
     subprocess.run(["cc", "-O2", HERE / "le-replay.c", "-o", replay], check=True)
-    subprocess.run([replay, signed, work / "original/le-original.bin"], check=True)
+    subprocess.run([replay, sealed, work / "original/le-original.bin"], check=True)
     if args.branch_fault:
         if not re.search(
             r"native-branches fallthrough=[1-9]\d* taken=[1-9]\d*",
@@ -144,7 +142,7 @@ def check(args):
              HERE / "le-branch-fault.c", "-o", fault],
             check=True,
         )
-        subprocess.run([fault, signed], check=True)
+        subprocess.run([fault, sealed], check=True)
     if args.check_binding:
         observed = runpy.run_path(str(HERE / "le-binding.py"))["bindings"](
             packet,
@@ -161,9 +159,9 @@ def check(args):
             invalid = work / f"{name}.payload"
             invalid.write_bytes(bad)
             module = work / f"b{name}.bin"
-            subprocess.run([sys.executable, signer, key, invalid, module], check=True)
+            subprocess.run([sys.executable, sealer, invalid, module], check=True)
             lane = work / f"{name}-changed"
-            total, n = run_guest(host, disk, native, key, lane, module.read_bytes())
+            total, n = run_guest(host, disk, native, lane, module.read_bytes())
             stats = re.findall(
                 r"BART LE32 carry=(\d+) cross=(\d+)", (lane / "log").read_text()
             )
@@ -234,7 +232,7 @@ def check(args):
     raw = work / "stale.payload"
     raw.write_bytes(stale)
     stale_file = work / "stale.bin"
-    subprocess.run([sys.executable, signer, key, raw, stale_file], check=True)
+    subprocess.run([sys.executable, sealer, raw, stale_file], check=True)
     lanes = {
         "damaged": packet[:-1] + bytes([packet[-1] ^ 1]),
         "stale": stale_file.read_bytes(),
@@ -247,7 +245,6 @@ def check(args):
             host,
             disk,
             native,
-            key,
             work / name,
             blob,
             replacement if name == "lifecycle" else None,

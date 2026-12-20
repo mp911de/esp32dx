@@ -1,4 +1,4 @@
-static bool bart_le_auth_kind(FILE *, const char *);
+static bool bart_file_sealed(FILE *, unsigned);
 static bool bart_rv_call(const u8 *, u32, u32, u32 *, u8 *, u32);
 
 static u8 *primary_packet;
@@ -35,7 +35,7 @@ static u32 primary_step(AotState *s, u32 label) {
 }
 
 static void primary_summary(void) {
-    fprintf(stderr, "SIGNED RV32 completed=%u fallback=%u\n",
+    fprintf(stderr, "MODULE RV32 completed=%u fallback=%u\n",
             primary_completed, primary_refused);
 }
 
@@ -115,7 +115,7 @@ static void *bart_load(const char *path, size_t *bytes) {
         return NULL;
     FILE *signed_data = tmpfile();
     ok = signed_data && fwrite(primary_packet, 1, (size_t)size, signed_data) == (size_t)size &&
-         !fseek(signed_data, 0, SEEK_SET) && bart_le_auth_kind(signed_data, "1");
+         bart_file_sealed(signed_data, 1);
     if (signed_data)
         fclose(signed_data);
     primary_size = (u32)size - 80;

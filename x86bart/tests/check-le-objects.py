@@ -15,7 +15,7 @@ from le import carry_sites, modules, mov32_cases, register_loads, zero_branches
 from le_module import cross_bindings, payload
 
 
-def compare(image, ordinal, signed, folder):
+def compare(image, ordinal, sealed, folder):
     cross = cross_bindings(image, ordinal)
     entries = list(mov32_cases(image, ordinal, cross))
     flags = carry_sites(image.objects[ordinal - 1])
@@ -48,7 +48,7 @@ def compare(image, ordinal, signed, folder):
     vector_file = folder / "vectors.bin"
     with vector_file.open("wb") as stream:
         subprocess.run([folder / "oracle"], input=sites, stdout=stream, check=True)
-    subprocess.run([folder / "replay", signed, vector_file, "--all"], check=True)
+    subprocess.run([folder / "replay", sealed, vector_file, "--all"], check=True)
     return len(entries), len(cross), len(flags), len(branches), len(loads)
 
 
@@ -58,9 +58,7 @@ def main(args):
     fat = runpy.run_path(str(HERE.parents[1] / "firmware/native/net-fat.py"))["Fat"](
         args.disk.read_bytes()
     )
-    signer = HERE.parent / "modules/p4/sign.py"
-    public = bytes(map(int, (args.key_dir / "public.h").read_text().strip().split(",")))
-    verify = runpy.run_path(str(HERE.parent / "modules/p4/le_verify.py"))["verify"]
+    seal = runpy.run_path(str(HERE.parent / "tools/seal.py"))
     totals = Counter()
     sites = 0
     vectors = 0
@@ -135,10 +133,8 @@ def main(args):
                     dest = out / f"b{sum(totals.values()) + 1:07x}.bin"
                     raw = folder / "raw.bin"
                     raw.write_bytes(packet)
-                    subprocess.run(
-                        [sys.executable, signer, args.key_dir, raw, dest], check=True
-                    )
-                    verify(dest.read_bytes(), public)
+                    dest.write_bytes(seal["seal"](raw.read_bytes()))
+                    seal["check"](dest.read_bytes(), 4)
                     mov, cross, carry, branches, loads = compare(img, ordinal, dest, folder)
                     n = mov + carry + branches + loads
                     sites += n
@@ -164,7 +160,7 @@ def main(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
-    for name in ("disk", "tiny386", "key_dir", "output"):
+    for name in ("disk", "tiny386", "output"):
         cli.add_argument(name, type=Path)
     cli.add_argument("--prefix", default="riscv32-esp-elf-")
     main(cli.parse_args())

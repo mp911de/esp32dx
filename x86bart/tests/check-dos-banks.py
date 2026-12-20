@@ -1,29 +1,28 @@
 import argparse
-import hashlib
-import runpy
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "tools"))
 from dosblocks import tables
 
-verify = runpy.run_path(str(root / "modules/p4/le_verify.py"))["verify"]
+import seal
 
 
-def check(source, work, directory, public):
-    source_id = hashlib.sha256(source.read_bytes()).digest()
-    release = hashlib.sha256(b"BART-DOS-BANK-1\0" + source_id)
+def check(source, work, directory):
+    source_id = struct.pack("<I28x", zlib.crc32(source.read_bytes()))
+    release = zlib.crc32(b"BART-DOS-BANK-1\0" + source_id)
     owner = set()
     keys = {}
-    image = (work / "code/aot_image.bin").read_bytes()
+    image = (work / "loaded.image").read_bytes()
     banks = sorted(directory.glob("b*.bin"))
     assert banks
     for ordinal, path in enumerate(banks):
-        signed = path.read_bytes()
-        verify(signed, public, 1)
-        p = signed[80:]
+        module = path.read_bytes()
+        seal.check(module, 1)
+        p = module[80:]
         h = struct.unpack_from("<16I", p)
         base = 0x4A000000
         assert h[5] <= 1024 and len(p) == h[15] <= 0x300000
@@ -31,7 +30,7 @@ def check(source, work, directory, public):
         assert struct.unpack_from("<HH", p, 192) == (ordinal, len(banks))
         assert p[h[14] - base : h[14] - base + len(image)] == image
         owner.add(p[152:184])
-        release.update(hashlib.sha256(p[:152] + bytes(32) + p[184:]).digest())
+        release = zlib.crc32(p[:152] + bytes(32) + p[184:], release)
         local = []
         for i in range(h[6]):
             key, fn, label = struct.unpack_from("<IHH", p, h[9] - base + i * 8)
@@ -46,18 +45,13 @@ def check(source, work, directory, public):
         assert struct.unpack_from("<II", p, 184) == (min(local), max(local))
     expected, bounds = tables(work / "code", h[3], len(image), 0, 65536)
     assert keys == {key: (label, bounds[fn]) for key, fn, label in expected}
-    assert owner == {release.digest()}
-    print(f"{len(banks)} signed banks, {len(keys)} original dispatch keys and extents")
+    assert owner == {struct.pack("<I28x", release)}
+    print(f"{len(banks)} banks, {len(keys)} original dispatch keys and extents")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    for name in ("source", "work", "directory", "public"):
+    for name in ("source", "work", "directory"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
-    check(
-        args.source,
-        args.work,
-        args.directory,
-        bytes(map(int, args.public.read_text().strip().split(","))),
-    )
+    check(args.source, args.work, args.directory)

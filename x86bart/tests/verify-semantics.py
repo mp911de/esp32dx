@@ -125,7 +125,10 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     execute("driver.sys", driver, starts="proc 0 a\nentry 0 10f\nproc 0 114\n")
     execute("sub.com", fixtures["sub.com"])
     execute("rep.com", bytes.fromhex("f3a4 ffe2"))
+    execute("movsw.com", bytes.fromhex("f3a5 ffe2"))
+    execute("movsd.com", bytes.fromhex("f366a5 ffe2"))
     execute("sar.com", bytes.fromhex("66d1f8 ffe2"))
     execute("es.com", fixtures["es.com"])
     execute("wrap.exe", fixtures["wrap.exe"], "0xf000")
-    print("QGen, fallback, relocation, starts, CALL/INT continuations, driver dispatch, loop reentry, SUB, MOVSB, SAR, ES and PUSH passed")
+    print("QGen, fallback, relocation, starts, CALL/INT continuations, driver dispatch, loop reentry, SUB, "
+          "MOVSB restart, REP byte/word/dword guards, SAR, ES and PUSH passed")

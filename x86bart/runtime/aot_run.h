@@ -220,6 +220,7 @@ static u32 aot_movs_(AotState *s, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 sz)
 	CPUI386 *cpu = s->cpu;
 	u32 len = n * sz, a = sb + si, d = eb + di;
 	STATN(2, len); if (d >= 0xa0000) STATN(6, len); if (d > a && d < a + len) STATN(7, len);
+#ifndef AOT_VERIFY_EXACT
 	if (s->df > 0 && si + len <= 0x10000 && di + len <= 0x10000 && a + len <= 0xa0000) {
 		if (d + len <= 0xa0000) {
 			if (d <= a || d >= a + len) { memmove(s->mem + d, s->mem + a, len); return n; }
@@ -242,6 +243,7 @@ static u32 aot_movs_(AotState *s, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 sz)
 			return n;
 		}
 	}
+#endif
 	u32 k = 0;
 	for (u32 st = s->df * sz; k < n; k++, si = (si + st) & 0xffff, di = (di + st) & 0xffff) {
 		u32 v = aot_get(s, sb + si, sz);
