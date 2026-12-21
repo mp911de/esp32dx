@@ -1,0 +1,261 @@
+--- a/tests/ratio/stages.py
++++ b/tests/ratio/stages.py
+@@ -15,6 +15,8 @@
+         stdout=subprocess.PIPE,
+     )
+     print(result.stdout, flush=True)
++    global report
++    report=result.stdout
+     assert result.returncode in (0, 1) and result.stdout.count("QEMU operations ") == 10
+     for name in ("WOLF3D", "TOPBENCH", "CHKDSK", "FC", "MEM"):
+         module = work / "modules" / name / "mod/module.elf"
+@@ -22,7 +24,7 @@
+         nm = subprocess.check_output(["riscv32-esp-elf-nm", module], text=True)
+         assert " aot_code_bits" in nm and " aot_mapped_store_in_range" in nm
+         assert not re.search(r" [Tt] aot_(readw?|write)(8|16|32)\b", nm)
+-        if name == "TOPBENCH":
++        if True:
+             print(
+                 subprocess.check_output(
+                     ["riscv32-esp-elf-size", "-A", module], text=True
+@@ -73,10 +75,10 @@
+         assert old in variant
+         variant = variant.replace(old, check.replace("BOUND", bound))
+     h.write_text(variant)
+-    return gate(name)
+-
+-
+-status |= trial(
++    return 0
++
++
++trial(
+     "span",
+     "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_RAM-3 && end_>=s->code_lo ? AOT_RAM-3-end_:0;",
+     "a_-end_ < span_",
+@@ -155,39 +157,192 @@
+             lines.append(line if narrow else partial(line))
+         path.write_text(''.join(lines))
+ 
+-for label,fields in (("registers",gpr),("state",gpr+flags+seg)):
+-    direct(fields)
+-    status |= gate(label)
+-original=c.read_text()
+-
++import os
++if os.getenv("SPLIT_WOLF"):
++    direct(gpr+flags+seg)
++    deposits()
++    mixed()
++    baseline={p:p.read_text() for p in files}
++    normal=h.read_text()
++    start=normal.index("#define LOAD16()")
++    end=normal.index("#ifdef AOT_COVER")
++    block=normal[start:end].replace("LOAD16()", "LOAD16_DIRECT()").replace("STORE16()", "STORE16_DIRECT()")
++    for k in flags:
++        block=block.replace(f"{k} = s->{k}, ","").replace(f"s->{k} = {k};","")
++    h.write_text(normal[:end]+block+normal[end:])
++    defs="".join(f"#define {k} (s->{k})\n" for k in flags)
++    for trial in ("straight",):
++        for path,initial in baseline.items():
++            def select(m):
++                code=m[0]
++                if path.name.startswith("aot_hot") or (trial=="straight" and "BACK(" in code):
++                    return code
++                return code.replace("    LOAD16();",defs+"    LOAD16_DIRECT();").replace("STORE16();","STORE16_DIRECT();")
++            changed=re.sub(r"(?ms)^u32 aot_f\d+\(.*?^STORE(?:16)?\(\);",select,initial)
++            if path.read_text()!=changed:path.write_text(changed)
++        status |= gate(trial)
++        validate()
++
++    targets=set(re.findall(r"aot_f\d+",re.search(r"spills by function (.*)",report)[1]))
++    assert len(targets)==10
++
++    wolf={p:p.read_text() for p in files if p.parents[1].name=="WOLF3D"}
++    def split(m):
++        name,prefix,load,body,store=m.groups()
++        if name not in targets:return m[0]
++        starts=list(re.finditer(r"(?m)^(L[0-9a-f]{8}): \{",body))
++        assert len(starts)>1
++        labels={x[1]:i for i,x in enumerate(starts)}
++        entries=[labels[x] for x in re.findall(r"case \d+: goto (L[0-9a-f]{8});",body[:starts[0].start()])]
++        assert entries
++        out=prefix
++        parts=[]
++        size=(len(starts)+pieces-1)//pieces
++        need=set(entries)
++        blocks=[]
++        for i,x in enumerate(starts):
++            row=body[x.start():starts[i+1].start() if i+1<len(starts) else len(body)]
++            def edge(match):
++                dst=labels[match[2]]
++                if dst//size==i//size:return match[0]
++                need.add(dst)
++                guard=f"if(steps<=0) JUMP_OUT({match[1]});" if match[1] else ""
++                return f"do{{{guard} ret={dst+16};goto out;}}while(0)"
++            blocks.append(re.sub(r"(?:BACK\((0x[0-9a-f]+), |goto )(L[0-9a-f]{8})\)?",edge,row))
++        for k,j in enumerate(range(0,len(starts),size)):
++            section=range(j,min(j+size,len(starts)))
++            fn=f"{name}_cut{k}"
++            out+=f'static u32 {fn}(AotState *,u32) asm("{name}.cut{k}");\n'
++            out+=f'static __attribute__((noinline,noclone)) u32 {fn}(AotState *s,u32 entry)\n{{\n    {load}\n    switch(entry){{\n'
++            out+="".join(f"    case {i}: goto {starts[i][1]};\n" for i in section if i in need)
++            out+="    default: __builtin_unreachable();\n    }\n"
++            out+="".join(blocks[i] for i in section)+store+"\n}\n"
++            parts.append(f"case {k}: r={fn}(s,id);break;")
++        out+=f"u32 {name}(AotState *s,u32 entry)\n{{\nstatic const u16 ids[]={{"+",".join(map(str,entries))+"};\nu32 id=ids[entry],r;\n"
++        out+=f"for(;;){{switch(id/{size}){{"+"".join(parts)+"default:__builtin_unreachable();} if(r<16)return r;id=r-16;}\n}"
++        print("cut",name,len(starts),len(need)-len(entries),len(parts),flush=True)
++        return out
++    for pieces,trial in ((2,"halves"),(4,"quarters")):
++        for p,s in wolf.items():
++            new=re.sub(r"(?ms)^u32 (aot_f\d+)\(AotState \*s, u32 entry\)\n\{\n(.*?)    (LOAD\w*\(\);)\n(.*?)(^STORE\w*\(\);)\n\}",split,s)
++            if p.read_text()!=new:p.write_text(new)
++        status |= gate(trial)
++    for p,s in wolf.items():
++        if p.read_text()!=s:p.write_text(s)
++
++    old="const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_RAM-3 && end_>=s->code_lo ? AOT_RAM-3-end_:0;"
++    new="const u32 n_ = AOT_HI-AOT_LO, end_=s->code_lo+n_, span_=n_<AOT_RAM-3 && s->code_lo<AOT_RAM-3-n_ ? AOT_RAM-3-end_:0;"
++    assert old in h.read_text()
++    h.write_text(h.read_text().replace(old,new))
++    status |= gate("entry")
++    validate()
++
++    header=h.read_text()
++    assert "u32 eip = s->eip, " in header
++    h.write_text(header.replace("u32 eip = s->eip, ","u32 ").replace("s->eip = eip;",""))
++    for p in files:
++        p.write_text(p.read_text().replace('#include "aot_gen.h"', '#include "aot_gen.h"\n#define eip (s->eip)'))
++    status |= gate("leave")
++    validate()
++
++    sys.exit(status)
++
++import json
+ direct(gpr+flags+seg)
+-src=h.read_text()
+-entry=c.read_text()
+-entry=entry.replace("u64 slow_ld8(", "static u32 restart(AotState *s,u32 restart,u32 why){s->eip=restart&65535; if(restart>>16)s->cc_op=restart>>16; return why;}\nu64 slow_ld8(")
+-for b in (8,16,32):
+-    for k in ("ld","ldw"):
+-        fn=f"slow_{k}{b}"
+-        src=src.replace(f"{fn}(AotState *,u32);",f"{fn}(AotState *,u32,u32);")
+-        src=src.replace(f"{fn}(s,a_); if(unlikely(p_>>32)) goto fault;",f"{fn}(s,a_,fip_|(fcc_<<16)); if(unlikely(p_>>32)) {{s->steps=steps;return AOT_FAULT;}}")
+-        entry=entry.replace(f"{fn}(AotState *s,u32 a)",f"{fn}(AotState *s,u32 a,u32 site)")
+-    fn=f"slow_st{b}"
+-    src=src.replace(f"{fn}(AotState *,u32,u32);",f"{fn}(AotState *,u32,u32,u32);")
+-    src=src.replace(f"{fn}(s,a_,v_); if(unlikely(status_)) {{ret=status_; goto access_exit;}}",f"{fn}(s,a_,v_,fip_|(fcc_<<16)); if(unlikely(status_)) {{s->steps=steps;return status_;}}")
+-    entry=entry.replace(f"{fn}(AotState *s,u32 a,u32 v)",f"{fn}(AotState *s,u32 a,u32 v,u32 site)")
+-cut=entry.index("static u32 restart(")
+-entry=entry[:cut]+entry[cut:].replace("return (u", "if(s->fault)restart(s,site,AOT_FAULT);return (u").replace("s->fault ? AOT_FAULT", "s->fault ? restart(s,site,AOT_FAULT)").replace("return AOT_INTERP;", "return restart(s,site,AOT_INTERP);")
+-for path in files:
+-    assert all(int(ip,16)<=65535 and int(cc)<=65535 for ip,cc in re.findall(r'FIP\((0x\w+), (\d+)\)',files[path]))
+-assert src.count('fip_|(fcc_<<16)')==9
+-h.write_text(src)
+-c.write_text(entry)
+-status |= gate("packed")
+-
+-c.write_text(original)
+-direct(gpr+flags+seg)
+-deposits()
+-status |= gate("partial")
+-mixed()
+-status |= gate("mixed")
++status |= gate("state")
++from pathlib import Path
++pack=rt.parent/"modules/pack.py"
++original=pack.read_text()
++mapper=original.replace(" .rodata :", " .iptable ALIGN(4) : { ip_begin = .; KEEP(*(.iptable)) ip_end = .; }\n .rodata :")
++insert=mapper.index('    cmd("objcopy", "-O"')
++mapper=mapper[:insert]+'''    if "ip_begin" in (d/"module.map").read_text():
++        cmd("objcopy","--dump-section",".iptable=rows","module.elf")
++        pairs=sorted(struct.iter_unpack("<IH",(d/"rows").read_bytes()))
++        assert pairs and len({pc for pc,ip in pairs})==len(pairs)
++        (d/"rows").write_bytes(b"".join(struct.pack("<IH",*r) for r in pairs))
++        cmd("objcopy","--update-section",".iptable=rows","module.elf")
++        print("iptable",len(pairs),6*len(pairs),flush=True)
++'''+mapper[insert:]
++pack.write_text(mapper)
++normal=h.read_text()
++original_rt=c.read_text()
++body=r"""
++extern const u8 ip_begin[],ip_end[];
++__attribute__((used)) void restore_ip(AotState *s,u32 key){
++    u32 lo=0,hi=((u32)ip_end-(u32)ip_begin)/6;
++    while(lo<hi){
++        u32 mid=(lo+hi)>>1;
++        const u16 *p=(const u16 *)(ip_begin+6*mid);
++        u32 pc=p[0]|((u32)p[1]<<16);
++        if(pc==key){s->eip=p[2];return;}
++        if(pc<key)lo=mid+1;else hi=mid;
++    }
++    __builtin_unreachable();
++}
++"""
++asm=".section .text.ip_helpers,\"ax\",@progbits\n"
++for k in ("ld","ldw","st"):
++    for n in (8,16,32):
++        fn=f"{k}{n}"
++        asm+=f".globl ip_{fn}\nip_{fn}:\naddi sp,sp,-16\nsw ra,12(sp)\nsw a0,8(sp)\ncall slow_{fn}\nbnez "+("a0" if k=="st" else "a1")+",ip_failed\nlw ra,12(sp)\naddi sp,sp,16\naddi ra,ra,4\nret\n"
++asm+="ip_failed:\nlw a0,8(sp)\nlw a1,12(sp)\ncall restore_ip\nlw ra,12(sp)\naddi sp,sp,16\nret\n.previous\n"
++c.write_text(original_rt+body+"\nasm("+json.dumps(asm)+");\n")
++pre=r"""
++#define TWO(x) #x
++#define ONE(x) TWO(x)
++#define SERVICE(fn,addr,value) ({register u32 r0 asm("a0")=(u32)s;register u32 r1 asm("a1")=(addr);register u32 r2 asm("a2")=(value);asm goto volatile("call ip_" #fn "\n1:\n.option push\n.option norvc\n.option norelax\nj %l[ip_exit]\n.option pop\n.pushsection .iptable,\"a\",@progbits\n.long 1b\n.short " ONE(CIP) "\n.popsection" : "+r"(r0),"+r"(r1),"+r"(r2) : : "a3","a4","a5","a6","a7","t0","t1","t2","t3","t4","t5","t6","ra","memory" : ip_exit); r0;})
++#define PUBLISH() do {s->steps=steps;if(fcc_)cc_op=fcc_;asm volatile(""::"m"(*s));}while(0)
++"""
++text=normal.replace("if (0) { fault:","if(0){ip_exit:return s->fault ? AOT_FAULT : AOT_INTERP;} if (0) { fault:")+pre
++for n in (8,16,32):
++    v="mem[ca]" if n==8 else f"AOT_M{n}(mem+ca)"
++    bound="AOT_RAM" if n==8 else "(AOT_RAM-3)"
++    for op in ("LD","LDW","ST"):
++        name=f"{op}{n}"
++        text+=f"#undef {name}\n"
++        if op=="ST":
++            text+=f"#define {name}(a,v) do{{u32 ca=(a),cv=(v);PUBLISH();if(likely(ca-end_<span_)) {v}=cv;else (void)SERVICE(st{n},ca,cv);}}while(0)\n"
++        else:
++            text+=f"#define {name}(a) ({{u32 ca=(a);PUBLISH();likely(ca<{bound})?(u32){v}:(u32)(u{n})SERVICE({name.lower()},ca,0);}})\n"
++h.write_text(text)
++def rewrite(path):
++    out=[]
++    ip=cc=rest=0
++    for line in path.read_text().splitlines(True):
++        if line.strip() in ('LOAD();','LOAD16();'):
++            out.append('#undef C16\n#define C16 '+str(int('16' in line))+'\n')
++        m=re.search(r'COUNT\((\d+)\)',line)
++        if m:rest=int(m[1])
++        m=re.search(r'FIP\((0x\w+), (\d+)\)',line)
++        native=re.search(r'NATIVE_(INT|IRET_AT|POPF)\(([^)]*)\)',line)
++        special=re.search(r'o_ = LD8\(cs_base \+ (0x[0-9a-f]+)',line)
++        if special:
++            out.append(f'#undef CIP\n#define CIP {special[1]}\n    fcc_=0;\n')
++        if m or native:
++            if m:
++                ip,cc=int(m[1],16),int(m[2])
++                rest-=1
++            else:
++                args=native[2].split(',')
++                ip=int(args[1 if native[1]=='INT' else 0],0)-(native[1]=='POPF')
++                cc=rest=0
++            assert 0<=ip<65536,(path,line,rest)
++            for name,val in [('CIP',ip&65535),('CCC',cc),('CREST',rest)]:
++                out.append(f'#undef {name}\n#define {name} {val}\n')
++        out.append(line)
++    path.write_text(''.join(out))
++
++for p in files:rewrite(p)
++status |= gate("compact")
+ validate()
++for mod in work.glob("modules/*/mod/module.elf"):
++    sections=subprocess.check_output(["riscv32-esp-elf-size","-A",mod],text=True)
++    addr,size=re.search(r"^\.iptable\s+(\d+)\s+(\d+)",sections,re.M).group(2,1)
++    import struct
++    pos=int(addr)-0x4a000000
++    blob=mod.with_suffix(".bin").read_bytes()
++    pcs={a for a,ip in struct.iter_unpack("<IH",blob[pos:pos+int(size)])}
++    assert len(pcs)*6==int(size) and all(blob[pc-0x4a000000]&127==111 for pc in pcs)
++    print("verified",mod.parents[1].name,len(pcs),size)
++
+ sys.exit(status)

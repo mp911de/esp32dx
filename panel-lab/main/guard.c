@@ -13,7 +13,27 @@ enum {
 	LIGHT_ON = 0x80,
 	LIGHT_MAX = 31,
 	TOUCH_MASTER = 0x41,
-	TOUCH_SLAVE = 0x4f
+	TOUCH_SLAVE = 0x4f,
+	TOUCH_MEMORY_WRITE = 0x25,
+	TOUCH_FLASH_UPDATE = 0x32,
+	TOUCH_PANEL_WRITE = 0xd1,
+	FLASH_CONTROL_FIRST = 0x41000,
+	FLASH_CONTROL_LAST = 0x410ff,
+	HOST_CLOCK_DIVIDERS = 0x08,
+	HOST_PACKET_HANDLER = 0x2c,
+	HOST_CLOCK_LANE = 0x94,
+	HOST_CLOCK_SWITCH_TIME = 0x98,
+	HOST_DATA_SWITCH_TIME = 0x9c,
+	HOST_PHY_RESET = 0xa0,
+	HOST_PHY_INTERFACE = 0xa4,
+	HOST_SKEW_CALIBRATION = 0xcc,
+	ESCAPE_DIVIDER_MIN = 2,
+	PHY_SWAP_CLOCK = 0x35,
+	PHY_RATE_RANGE = 0x44,
+	PHY_SWAP_LANE_1 = 0x55,
+	HDMI_LOGIC_RESET = 0x03,
+	HDMI_CLOCKS = 0x08,
+	HDMI_RECEIVER_POWER = 0x41
 };
 
 typedef struct {
@@ -28,6 +48,17 @@ static const Standard standards[] = {
 	{0x29, 0, 0}, {0x34, 0, 0}, {0x35, 1, 1}, {0x36, 1, 1}, {0x38, 0, 0},
 	{0x39, 0, 0}, {0x3a, 1, 1}, {0x44, 2, 2}, {0x51, 1, 2}, {0x53, 1, 1},
 	{0x55, 1, 1}};
+
+typedef struct {
+	uint8_t page;
+	uint8_t first;
+	uint8_t last;
+} Permanent;
+
+static const Permanent permanent[] = {{0x01, 0xe0, 0xe5},
+									  {0x04, 0x6e, 0x6f},
+									  {0x04, 0x8b, 0x8b},
+									  {0x04, 0xd7, 0xd7}};
 
 typedef struct {
 	uint8_t size;
@@ -103,6 +134,30 @@ static bool standard(uint8_t reg, size_t size) {
 	return false;
 }
 
+static bool programs_panel(int page, uint8_t reg) {
+	for (size_t i = 0; i < sizeof(permanent) / sizeof(permanent[0]); i++) {
+		if (permanent[i].page == page && reg >= permanent[i].first &&
+			reg <= permanent[i].last) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool programs_flash(const uint8_t* data, size_t size) {
+	if (size > 0 &&
+		(data[0] == TOUCH_FLASH_UPDATE || data[0] == TOUCH_PANEL_WRITE)) {
+		return true;
+	}
+	if (size <= 4 || data[0] != TOUCH_MEMORY_WRITE) {
+		return false;
+	}
+	const uint32_t first =
+		data[1] | (uint32_t)data[2] << 8 | (uint32_t)data[3] << 16;
+	const uint32_t last = first + (uint32_t)size - 5U;
+	return first <= FLASH_CONTROL_LAST && last >= FLASH_CONTROL_FIRST;
+}
+
 static Basis by_source(bool sourced, char* why, size_t room, const char* text) {
 	if (!sourced) {
 		(void)snprintf(why, room, "%s", text);
@@ -121,6 +176,10 @@ Basis guard_dsi(const PanelMemory* memory, SetupTable table, uint8_t reg,
 	}
 	if (memory->page == PAGE_UNKNOWN) {
 		(void)snprintf(why, room, "panel page unknown, select one first");
+		return BASIS_REFUSED;
+	}
+	if (programs_panel(memory->page, reg)) {
+		(void)snprintf(why, room, "can program permanent memory, never allowed");
 		return BASIS_REFUSED;
 	}
 	if (memory->page == 0 && standard(reg, size)) {
@@ -170,9 +229,55 @@ Basis guard_i2c(uint8_t address, const uint8_t* data, size_t size, bool sourced,
 			return BASIS_TOUCH;
 		}
 	}
+	if (programs_flash(data, size)) {
+		(void)snprintf(why, room, "can program permanent memory, never allowed");
+		return BASIS_REFUSED;
+	}
 	return by_source(sourced, why, room,
 					 "not a message of the Raspberry Pi touch driver, needs "
 					 "src=");
+}
+
+static bool only_changes(uint32_t mask, uint32_t now, uint32_t wanted) {
+	return ((now ^ wanted) & ~mask) == 0;
+}
+
+bool guard_host(uint32_t offset, uint32_t now, uint32_t wanted) {
+	switch (offset) {
+		case HOST_CLOCK_DIVIDERS:
+			return (wanted & 0xffU) >= ESCAPE_DIVIDER_MIN &&
+				   only_changes(0xffff, now, wanted);
+		case HOST_PACKET_HANDLER:
+		case HOST_SKEW_CALIBRATION:
+			return only_changes(0x1, now, wanted);
+		case HOST_CLOCK_LANE:
+			return only_changes(0x3, now, wanted);
+		case HOST_CLOCK_SWITCH_TIME:
+		case HOST_DATA_SWITCH_TIME:
+			return only_changes(0x03ff03ff, now, wanted);
+		case HOST_PHY_RESET:
+			return only_changes(0xf, now, wanted);
+		case HOST_PHY_INTERFACE:
+			return only_changes(0xff00, now, wanted);
+		default:
+			return false;
+	}
+}
+
+bool guard_phy(uint8_t reg, const uint8_t* value) {
+	if ((reg >= 0x60 && reg <= 0x65) || (reg >= 0x70 && reg <= 0x74)) {
+		return true;
+	}
+	if (reg == PHY_SWAP_CLOCK || reg == PHY_SWAP_LANE_1) {
+		return value == NULL || *value <= 1;
+	}
+	return reg == PHY_RATE_RANGE && value == NULL;
+}
+
+bool guard_hdmi_chip(uint8_t reg, uint8_t now, uint8_t wanted) {
+	return (reg == HDMI_RECEIVER_POWER && only_changes(0x01, now, wanted)) ||
+		   (reg == HDMI_LOGIC_RESET && only_changes(0x80, now, wanted)) ||
+		   (reg == HDMI_CLOCKS && (wanted == 0x00 || wanted == 0xff));
 }
 
 const char* basis_name(Basis basis) {

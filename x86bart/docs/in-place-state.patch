@@ -1,0 +1,155 @@
+--- a/tests/ratio/stages.py
++++ b/tests/ratio/stages.py
+@@ -29,23 +29,9 @@
+                 ).split(".riscv")[0],
+                 flush=True,
+             )
+-            for fn in ("aot_f0", "slow_st16", "slow_ld16"):
+-                out = subprocess.check_output(
+-                    [
+-                        "riscv32-esp-elf-objdump",
+-                        "-d",
+-                        "--no-show-raw-insn",
+-                        "--disassemble=" + fn,
+-                        module,
+-                    ],
+-                    text=True,
+-                )
+-                if "<" + fn + ">:" in out:
+-                    print(label, fn, out[:4800], flush=True)
+     return result.returncode
+ 
+-
+-status = gate("inline")
++status = 0
+ h = rt / "aot_gen.h"
+ c = rt / "aot_rt.c"
+ src = h.read_text()
+@@ -74,7 +60,7 @@
+ h.write_text(src + "\n" + decl)
+ c.write_text(c.read_text() + "\n" + defs)
+ 
+-status |= gate("outlined")
++
+ base = src + "\n" + decl
+ 
+ 
+@@ -95,11 +81,113 @@
+     "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_RAM-3 && end_>=s->code_lo ? AOT_RAM-3-end_:0;",
+     "a_-end_ < span_",
+ )
+-status |= trial(
+-    "cached",
+-    "const u32 lo_=s->code_lo-3u, n_=s->code_n+3u;",
+-    "a_ < BOUND && a_-lo_ >= n_",
+-)
+ 
++def validate():
++    for path in sorted(work.glob("modules/*/mod/module.elf")):
++        listing=subprocess.check_output(["riscv32-esp-elf-objdump","-d",path],text=True)
++        for opcode in ("lbu","lhu","lw","sb","sh","sw"):
++            assert re.search(r"\t"+opcode+r"\s+\w+,0\((?!sp)\w+\)",listing),(path,opcode)
++        print(path.parents[1].name,"all load/store widths present")
+ 
++span=h.read_text()
++gpr="eax ecx edx ebx esp ebp esi edi".split()
++seg="es_base cs_base ss_base ds_base fs_base gs_base".split()
++flags="cc_dst cc_src cc_src2 cc_op".split()
++def direct(fields):
++    result=[]
++    for narrow in (False,True):
++        block=span[span.index("#define LOAD"+("16" if narrow else "")+"()"):]
++        block=block[:block.index("return ret")+10]
++        mapping={k:(f"AOT_M16(&s->r[{i}])" if narrow else f"s->r[{i}]") for i,k in enumerate(gpr)}
++        mapping.update({k:f"s->base[{i}]" for i,k in enumerate(seg)})
++        mapping.update({k:f"s->{k}" for k in flags})
++        for name in fields:
++            target=mapping[name]
++            block=block.replace(f"{name} = {target}, ","").replace(f", {name} = {target};",";")
++            block=block.replace(f"{target} = {name};","")
++        block=block.replace("u32 edi = "+mapping["edi"]+";","").replace("u32 "+("ds" if narrow else "gs")+"_base = "+mapping[("ds" if narrow else "gs")+"_base"]+";","")
++        result.append(block)
++    out=span[:span.index("#define LOAD()")]+"\n".join(result)+"\n"+span[span.index("#ifdef AOT_COVER"):]
++    h.write_text(out)
++    for path,initial in files.items():
++        lines=[]
++        for line in initial.splitlines(True):
++            if line.strip() in ("LOAD16();","LOAD();"):
++                narrow="16" in line
++                for name in fields:
++                    target=(f"AOT_M16(&s->r[{gpr.index(name)}])" if narrow else f"s->r[{gpr.index(name)}]") if name in gpr else f"s->base[{seg.index(name)}]" if name in seg else f"s->{name}"
++                    lines.append(f"#undef {name}\n#define {name} ({target})\n")
++            lines.append(line)
++        path.write_text(''.join(lines))
++files={p:p.read_text() for p in (work/"modules").glob("*/src/aot_*[0-9].c")}
++
++def partial(code):
++    def sub(m):
++        reg,mask,v,shift=m.groups()
++        if reg not in gpr or (mask,shift) not in [('ffff','0'),('ff','0'),('ff00','8')]:return m[0]
++        dest=f"&s->r[{gpr.index(reg)}]"
++        lvalue=f"AOT_M16({dest})" if mask=='ffff' else f"((u8 *){dest})[{int(shift)//8}]"
++        return f"{lvalue} = {v};"
++    return re.sub(r'\b(\w+) = \(\1 & ~\(u32\)0x(\w+)ull\) \| \(\(\(u32\)(\w+) << (\d+)\) & \(u32\)0x\2ull\);',sub,code)
++
++def deposits():
++    for path in files:
++        initial=path.read_text()
++        changed=partial(initial)
++        if changed!=initial:path.write_text(changed)
++
++def mixed():
++    text=h.read_text()
++    i,j="#define LOAD16()","#ifdef AOT_COVER"
++    text=text[:text.index(i)]+span[span.index(i):span.index(j)]+text[text.index(j):]
++    h.write_text(text)
++    for path,initial in files.items():
++        lines=[]
++        narrow=True
++        for line in initial.splitlines(True):
++            if line.strip() in ("LOAD16();","LOAD();"):
++                narrow="16" in line
++                for name in gpr+flags+seg:
++                    lines.append(f"#undef {name}\n")
++                    if not narrow:
++                        target=f"s->r[{gpr.index(name)}]" if name in gpr else f"s->base[{seg.index(name)}]" if name in seg else f"s->{name}"
++                        lines.append(f"#define {name} ({target})\n")
++            lines.append(line if narrow else partial(line))
++        path.write_text(''.join(lines))
++
++for label,fields in (("registers",gpr),("state",gpr+flags+seg)):
++    direct(fields)
++    status |= gate(label)
++original=c.read_text()
++
++direct(gpr+flags+seg)
++src=h.read_text()
++entry=c.read_text()
++entry=entry.replace("u64 slow_ld8(", "static u32 restart(AotState *s,u32 restart,u32 why){s->eip=restart&65535; if(restart>>16)s->cc_op=restart>>16; return why;}\nu64 slow_ld8(")
++for b in (8,16,32):
++    for k in ("ld","ldw"):
++        fn=f"slow_{k}{b}"
++        src=src.replace(f"{fn}(AotState *,u32);",f"{fn}(AotState *,u32,u32);")
++        src=src.replace(f"{fn}(s,a_); if(unlikely(p_>>32)) goto fault;",f"{fn}(s,a_,fip_|(fcc_<<16)); if(unlikely(p_>>32)) {{s->steps=steps;return AOT_FAULT;}}")
++        entry=entry.replace(f"{fn}(AotState *s,u32 a)",f"{fn}(AotState *s,u32 a,u32 site)")
++    fn=f"slow_st{b}"
++    src=src.replace(f"{fn}(AotState *,u32,u32);",f"{fn}(AotState *,u32,u32,u32);")
++    src=src.replace(f"{fn}(s,a_,v_); if(unlikely(status_)) {{ret=status_; goto access_exit;}}",f"{fn}(s,a_,v_,fip_|(fcc_<<16)); if(unlikely(status_)) {{s->steps=steps;return status_;}}")
++    entry=entry.replace(f"{fn}(AotState *s,u32 a,u32 v)",f"{fn}(AotState *s,u32 a,u32 v,u32 site)")
++cut=entry.index("static u32 restart(")
++entry=entry[:cut]+entry[cut:].replace("return (u", "if(s->fault)restart(s,site,AOT_FAULT);return (u").replace("s->fault ? AOT_FAULT", "s->fault ? restart(s,site,AOT_FAULT)").replace("return AOT_INTERP;", "return restart(s,site,AOT_INTERP);")
++for path in files:
++    assert all(int(ip,16)<=65535 and int(cc)<=65535 for ip,cc in re.findall(r'FIP\((0x\w+), (\d+)\)',files[path]))
++assert src.count('fip_|(fcc_<<16)')==9
++h.write_text(src)
++c.write_text(entry)
++status |= gate("packed")
++
++c.write_text(original)
++direct(gpr+flags+seg)
++deposits()
++status |= gate("partial")
++mixed()
++status |= gate("mixed")
++validate()
+ sys.exit(status)

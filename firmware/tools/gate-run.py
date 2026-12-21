@@ -7,6 +7,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from process_group import process_group, send
+
 RESULTS = Path(__file__).resolve().parent.parent / "build" / "gates"
 SKIPPED = 77
 GRACE_SECONDS = 20
@@ -31,8 +34,7 @@ def run(name, deadline, command):
     RESULTS.mkdir(parents=True, exist_ok=True)
     log = RESULTS / f"{name}.log"
     started = time.monotonic()
-    with log.open("wb") as output:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    with log.open("wb") as output, process_group(command, subprocess.PIPE) as process:
         os.set_blocking(process.stdout.fileno(), False)
         timed_out = False
         stop = 0.0
@@ -50,15 +52,11 @@ def run(name, deadline, command):
                 message += sample(name, process.pid)
                 output.write(message)
                 sys.stdout.buffer.write(message)
-                os.killpg(process.pid, signal.SIGTERM)
+                send(process.pid, signal.SIGTERM)
                 stop = time.monotonic()
             if timed_out and process.poll() is None and time.monotonic() - stop > GRACE_SECONDS:
-                os.killpg(process.pid, signal.SIGKILL)
+                send(process.pid, signal.SIGKILL)
             time.sleep(0.05)
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
     status = 1 if timed_out else process.returncode
     proofs = re.findall(r"^Proof: (/\S+)", log.read_text(errors="replace"), re.MULTILINE)
     record(name, status=status, log=str(log), proof=proofs[-1] if proofs else None, timed_out=timed_out,

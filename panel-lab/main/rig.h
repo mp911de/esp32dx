@@ -13,6 +13,8 @@ enum {
 	RIG_MCU = 0x45,
 	RIG_TOUCH = 0x41,
 	RIG_SLAVE = 0x4f,
+	RIG_HDMI = 0x48,
+	RIG_HDMI_INPUT = 0x49,
 	RIG_TOUCH_RELEASED = 0x03,
 	RIG_TOUCH_VERSION = 4,
 	RIG_TOUCH_INFO = 97
@@ -52,4 +54,8 @@ esp_err_t rig_touch_info(uint8_t version[RIG_TOUCH_VERSION],
 bool rig_probe(uint8_t address);
 esp_err_t rig_i2c_write(uint8_t address, const uint8_t* bytes, size_t size);
 esp_err_t rig_i2c_read(uint8_t address, uint8_t* bytes, size_t size);
+esp_err_t rig_touch_burst(const uint8_t* bytes, size_t size, unsigned int seconds,
+						  uint32_t* sent);
+esp_err_t rig_hdmi_read(uint8_t address, uint8_t reg, uint8_t* value);
+esp_err_t rig_hdmi_write(uint8_t reg, uint8_t value);
 RigFrames rig_frames(void);

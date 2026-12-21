@@ -2,7 +2,7 @@ set(display "${CMAKE_CURRENT_LIST_DIR}/../../firmware/components/display")
 set(i2c "${CMAKE_CURRENT_LIST_DIR}/../../firmware/components/i2c")
 set(framebuffer "${CMAKE_CURRENT_LIST_DIR}/../../firmware/components/framebuffer")
 idf_component_register(SRCS panel-lab.c run.c rig.c link.c verdict.c steps.c packet.c specs.c
-        request.c guard.c
+        request.c guard.c label.c
         "${display}/board-panel.c" "${display}/panel-modes.c" "${i2c}/board-i2c.c"
         INCLUDE_DIRS . PRIV_INCLUDE_DIRS "${display}" "${i2c}" "${framebuffer}"
         PRIV_REQUIRES esp_lcd esp_hal_lcd esp_driver_i2c esp_driver_usb_serial_jtag esp_hw_support esp_mm esp_timer vfs)

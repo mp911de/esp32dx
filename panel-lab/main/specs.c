@@ -11,7 +11,31 @@ enum {
 };
 
 bool spec_from_memory(const VideoSpec* video) {
-	return video->pattern == PATTERN_FRAME || video->pattern == PATTERN_WHITE;
+	return video->pattern == PATTERN_FRAME || video->pattern == PATTERN_WHITE ||
+		   video->pattern == PATTERN_RAMP;
+}
+
+void spec_pack(PixelFormat format, uint8_t* pixels, size_t at, uint32_t rgb) {
+	if (format == FORMAT_565) {
+		const uint32_t value = (rgb >> 8 & 0xf800U) | (rgb >> 5 & 0x07e0U) |
+							   (rgb >> 3 & 0x001fU);
+		pixels[2 * at] = (uint8_t)value;
+		pixels[2 * at + 1] = (uint8_t)(value >> 8);
+	} else if (format == FORMAT_666) {
+		const unsigned int shift = at % 4 * 2;
+		const uint32_t mask = 0x3ffffU << shift;
+		const uint32_t value = ((rgb >> 6 & 0x3f000U) | (rgb >> 4 & 0x00fc0U) |
+								(rgb >> 2 & 0x0003fU))
+							   << shift;
+		uint8_t* const bytes = pixels + at * 18 / 8;
+		for (unsigned int i = 0; i < 3; i++) {
+			bytes[i] = (uint8_t)((bytes[i] & ~(mask >> 8 * i)) | value >> 8 * i);
+		}
+	} else {
+		pixels[3 * at] = (uint8_t)rgb;
+		pixels[3 * at + 1] = (uint8_t)(rgb >> 8);
+		pixels[3 * at + 2] = (uint8_t)(rgb >> 16);
+	}
 }
 
 unsigned int spec_bits(PixelFormat format) {
@@ -54,19 +78,20 @@ bool spec_allowed(const VideoSpec* video, const BusSpec* bus, char* why,
 		return false;
 	}
 	const uint32_t need = spec_need_mbps(video, bus->lanes);
-	if (need > bus->mbps) {
+	const uint32_t line = video->width + video->hfp + video->hsync + video->hbp;
+	const uint32_t carried =
+		video->mode == MODE_BURST
+			? (uint32_t)(((uint64_t)need * video->width + line - 1) / line)
+			: need;
+	if (carried > bus->mbps) {
 		(void)snprintf(why, size, "needs %lu Mbps per lane, bus runs %u",
-					   (unsigned long)need, bus->mbps);
+					   (unsigned long)carried, bus->mbps);
 		return false;
 	}
 	if (video->mode != MODE_BURST && need != bus->mbps) {
 		(void)snprintf(why, size,
 					   "non-burst needs a matched lane rate, %lu not %u",
 					   (unsigned long)need, bus->mbps);
-		return false;
-	}
-	if (video->format == FORMAT_666 && spec_from_memory(video)) {
-		(void)snprintf(why, size, "format 666 works with host patterns only");
 		return false;
 	}
 	return true;

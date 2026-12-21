@@ -90,6 +90,13 @@ def pack(d, src, generation, archive, flags, reverse, profile, insert):
     for i, name in enumerate(services):
         asm += f".globl {name}\n{name}:\n lui t0,0x4a000\n lw t0,{64 + 4 * i}(t0)\n jr t0\n"
     (d / "bind.S").write_text(asm)
+    order = sorted(objects)
+    if cfg.get("SHARED_MEMORY") and not profile:
+        units = [o for o in order if o.startswith(("aot_cold", "aot_hot"))]
+        order.remove("aot_rt.c.obj")
+        order.insert(order.index(units[len(units) // 2]), "aot_rt.c.obj")
+    if reverse:
+        order.reverse()
     cmd(
         "gcc",
         *[v for v in flags.read_text().splitlines() if v.startswith("-m")],
@@ -98,7 +105,7 @@ def pack(d, src, generation, archive, flags, reverse, profile, insert):
         "-o",
         "module.elf",
         "bind.S",
-        *sorted(d.glob("aot_*.c.obj"), reverse=reverse),
+        *order,
         "-lgcc",
     )
     cmd("objcopy", "-O", "binary", "module.elf", "module.bin")

@@ -1,0 +1,594 @@
+--- a/tests/ratio/modules.py
++++ b/tests/ratio/modules.py
+@@ -146,6 +146,8 @@
+         game = obj.parent.name in GAMES
+         hot = source.name.startswith("aot_hot") or (game and source.name == "aot_rt.c")
+         temp = obj.with_suffix(".tmp")
++        assembly = obj.with_name(obj.name + ".s")
++        cold = (RUNTIME / "aot_gen.h").read_text().find("call cold_entry") >= 0 and source.name.startswith(("aot_cold","aot_hot"))
+         subprocess.run(
+             [
+                 gcc,
+@@ -160,13 +162,14 @@
+                 src,
+                 "-I",
+                 RUNTIME,
+-                "-c",
++                "-S" if cold else "-c",
+                 source,
+                 "-o",
+-                temp,
++                assembly if cold else temp,
+             ],
+             check=True,
+         )
++        if cold: subprocess.run([gcc,*machine,"-c",assembly,"-o",temp],check=True)
+         temp.replace(obj)
+ 
+     with ThreadPoolExecutor(12) as pool:
+--- a/tests/ratio/stages.py
++++ b/tests/ratio/stages.py
+@@ -1,105 +1,447 @@
+-import sys, subprocess, re
+ from pathlib import Path
+-
+-here = Path(__file__).parent
+-rt = here.parents[1] / "runtime"
+-inputs, mac = map(Path, sys.argv[1:])
+-work = inputs.with_name("ratio-gate")
+-
+-
+-def gate(label):
+-    print(label, flush=True)
++import sys, subprocess, re, struct, os
++
++root = Path(__file__).resolve().parents[2]
++rt = root / "runtime"
++hdr = rt / "aot_gen.h"
++abi = "zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6".split()
++equ = "\n".join(f".set rv_{reg},{i * 4}" for i, reg in enumerate(abi))
++state = "s steps eax ecx edx ebx esp ebp esi edi cc_dst cc_src cc_src2 cc_op es_base cs_base ss_base ds_base fs_base gs_base".split()
++
++
++def emit(bits, kind):
++    width = bits // 8
++    suffix = {8: "b", 16: "h", 32: "w"}[bits]
++    writing = kind == "ST"
++    op = ("s" if writing else "l") + suffix + ("u" if bits < 32 and not writing else "")
++    mode = {"LD": 0, "LDW": 1, "ST": 2}[kind] * 4 + {8: 0, 16: 1, 32: 2}[bits]
++    name = kind + str(bits)
++    args = "addr,val" if writing else "addr"
++    params = [("address", "caddr"), ("mem", "mem")]
++    if writing:
++        params += [("value", "cval"), ("test", "caddr-cend"), ("limit", "cspan")]
++    else:
++        params += [("limit", "AOT_RAM" if bits == 8 else "AOT_RAM-3u")]
++    params += [("st" + str(i), item) for i, item in enumerate(state)]
++    ops = ", ".join(f'[{key}] "r"({value})' for key, value in params)
++    regs = ",".join(f"rv_%[st{i}]" for i in range(len(state)))
++    val = "%[value]" if writing else "%[tmp]"
++    address = "%[test]" if writing else "%[address]"
++    template = (
++        f'bltu {address},%[limit],1f\\n call cold_entry\\n1: add %[tmp],%[address],%[mem]\\n {op} {val},0(%[tmp])\\n2:\\n.pushsection .coldmap,\\"a\\",@progbits\\n.balign 4\\n.word 1b,2b+{int(writing)},%l[cold_fail]\\n.short '
++        + '" STR(CIP) "'
++        + '\\n.byte " STR(CCC) ",(" STR(CREST) "&255)'
++        + f'\\n.byte {mode}," STR(C16) "+((" STR(CREST) ">>8)*2),rv_%[address],rv_{val},{regs}\\n.popsection'
++    )
++    extra = "u32 cval=(val);" if writing else ""
++    result = "(void)0;" if writing else "ctmp;"
++    return f'#undef {name}\n#define {name}({args}) ({{ u32 caddr=(addr),ctmp; {extra} asm goto volatile("{template}" : [tmp]"=&r"(ctmp) : {ops} : "ra","memory" : cold_fail); {result} }})\n'
++
++
++def config():
++    h = hdr.read_text()
++    h = h.replace(
++        "u8 *const mem = s->mem;",
++        "u8 *const mem = s->mem; const u32 cend=s->code_lo+s->code_n,cspan=cend<AOT_RAM-3 && cend>=s->code_lo ? AOT_RAM-3-cend : 0;",
++    )
++    h = h.replace(
++        "if (0) { fault:",
++        "if (0) { cold_fail: return s->fault ? AOT_FAULT : AOT_INTERP; } if (0) { fault:",
++    )
++    h = h.replace(
++        "enum { R16 = 1 };",
++        "enum { R16 = 1 }; u32 fs_base=s->base[4],gs_base=s->base[5];",
++    )
++    h += (
++        '\n#define SSTR(x) #x\n#define STR(x) SSTR(x)\nasm("'
++        + equ.replace("\n", "\\n")
++        + '");\n'
++    )
++    for k in ("LD", "LDW", "ST"):
++        for b in (8, 16, 32):
++            h += emit(b, k)
++    hdr.write_text(h)
++    rtfile = rt / "aot_rt.c"
++    regs = [i for i in range(5, 32)]
++    asm = '.section .text.cold_entry,"ax",@progbits\n.globl cold_entry\ncold_entry:\naddi sp,sp,-128\nsw ra,4(sp)\n'
++    asm += "".join(f"sw x{i},{i * 4}(sp)\n" for i in regs)
++    asm += "mv a0,sp\ncall recover\nmv ra,a0\n"
++    saved = [8, 9, *range(18, 28)]
++    asm += "andi a0,ra,1\nbnez a0,1f\n"
++    asm += "".join(f"lw x{i},{i * 4}(sp)\n" for i in saved)
++    asm += "1:\n"
++    asm += "".join(f"lw x{i},{i * 4}(sp)\n" for i in regs if i not in saved)
++    asm += "addi sp,sp,128\nret\n.previous\n"
++    rtfile.write_text(
++        rtfile.read_text()
++        + '\nasm("'
++        + asm.replace('"', '\\"').replace("\n", "\\n")
++        + '");\n'
++        + BODY
++    )
++
++
++def rewrite(path):
++    out = []
++    ip = cc = rest = 0
++    for line in path.read_text().splitlines(True):
++        if line.strip() in ("LOAD();", "LOAD16();"):
++            out.append("#undef C16\n#define C16 " + str(int("16" in line)) + "\n")
++        m = re.search(r"COUNT\((\d+)\)", line)
++        if m:
++            rest = int(m[1])
++        m = re.search(r"FIP\((0x\w+), (\d+)\)", line)
++        native = re.search(r"NATIVE_(INT|IRET_AT|POPF)\(([^)]*)\)", line)
++        if m or native:
++            if m:
++                ip, cc = int(m[1], 16), int(m[2])
++                rest -= 1
++            else:
++                args = native[2].split(",")
++                ip = int(args[1 if native[1] == "INT" else 0], 0) - (
++                    native[1] == "POPF"
++                )
++                cc = rest = 0
++            assert 0 <= rest < 65536, (path, line, rest)
++            for name, val in [("CIP", ip & 65535), ("CCC", cc), ("CREST", rest)]:
++                out.append(f"#undef {name}\n#define {name} {val}\n")
++        out.append(line)
++    path.write_text("".join(out))
++
++
++BODY = r"""#define REG(off) (*(u32 *)((u8 *)x+(off)))
++typedef struct {
++ u32 key, next, exit;
++ u16 ip;
++ u8 cc,rest,op,r16,addr,val,reg[20];
++} Recovery;
++_Static_assert(sizeof(Recovery)==40,"map");
++extern const Recovery cold_start[],cold_end[];
++__attribute__((used)) u32 recover(u32 *x){
++ extern const u16 cold_index[];
++ u32 key=x[1],idx=cold_index[(key-0x4a000000u)>>6];
++ const Recovery *r=cold_start+idx;
++ while(r->key<key)r++;
++ if(r->key!=key)return 0;
++ const u8 *g=r->reg;
++ AotState *s=(AotState *)REG(g[0]);
++ u32 a=REG(r->addr),v=0;
++ int veto=0;
++ if(r->op==0){
++   v=aot_ld8(s,a);
++   if(!s->fault){REG(r->val)=v;return r->next;}
++ } else if(r->op==8 && a>=AOT_RAM){
++   aot_st8(s,a,REG(r->val));
++ } else if(r->op<8){
++   switch(r->op){
++    case 1:v=aot_ld16(s,a);break; case 2:v=aot_ld32(s,a);break;
++    case 4:v=aot_ldw8(s,a);break; case 5:v=aot_ldw16(s,a);break; case 6:v=aot_ldw32(s,a);break;
++    default:return 0;
++   }
++   if(!s->fault)REG(r->val)=v;
++ } else {
++   u32 w=1u<<(r->op-8);
++   v=REG(r->val);
++   if(a<(w==1?AOT_RAM:AOT_RAM-3)){
++     veto=aot_mapped_store(s,a,w);
++     if(!veto){ if(w==1)s->mem[a]=v;else if(w==2) AOT_M16(s->mem+a)=v;else AOT_M32(s->mem+a)=v; }
++   } else if(w==1)aot_st8(s,a,v);else if(w==2)aot_st16(s,a,v);else aot_st32(s,a,v);
++ }
++ if(!s->fault&&!veto)return r->next;
++ s->steps=REG(g[1]);
++ s->eip=r->ip;
++ for(int i=0;i<8;i++){
++   u32 val=REG(g[2+i]);
++   if(r->r16&1) AOT_M16(s->r+i)=val; else s->r[i]=val;
++ }
++ s->cc_dst=REG(g[10]);s->cc_src=REG(g[11]);s->cc_src2=REG(g[12]);s->cc_op=r->cc?r->cc:REG(g[13]);
++ for(int i=0;i<6;i++)s->base[i]=REG(g[14+i]);
++ return r->exit;
++}"""
++
++
++def proof(work, addr, entry, rows):
++    orig = Path(os.environ["TOPBENCH_CARRIER"]).resolve().parents[6] / "x86bart"
++    print("original", orig, flush=True)
++    src = orig / "tests/ratio"
++    gen = work / "modules/FC/src"
++    target = work / "planted.c"
++    text = (
++        (src / "replay.c").read_text().split("static void service(")[0]
++        + r"""static u32 again,mode,ncall,tag,addr0,writeval;
++static void service(u32 id,u32 *x){
++ if(x[10]!=ST)abort();
++ if(!ncall){tag=id;addr0=x[11];writeval=x[12]&65535;}
++ ncall++;
++ if(again&&id==2&&mode==0){x[10]=0;return;}
++ if(again&&id==9&&mode==1){memcpy(ram+x[11],x+12,2);return;}
++ if(id==0 && mode==2){x[10]=1;return;}
++ if(id==2 && mode==0){st[37]=1;x[10]=0;return;}
++ if(id==9 && mode==1){st[37]=1;return;}
++ if(id==9 && mode==4&&!again){st[37]=1;return;}
++ if(id==9 && mode>=3){memcpy(ram+x[11],x+12,2);return;}
++ fprintf(stderr,"unexpected service %u addr %x mode %u\n",id,x[11],mode);abort();
++}
++#include "rv32.h"
++#include "aot_gen.h"
++static u8 gold[RAMN];
++static u32 nref;
++static void deny(AotState *s){s->fault=1;nref++;}
++int aot_code_store(AotState *s,u32 a,u32 n){if(a!=0x20010||n!=2)abort();nref++;return 1;}
++int aot_code_range(AotState*s,u32 a,u32 n){abort();}
++u32 aot_ld8(AotState *s,u32 a){if(a!=0xc0b66)abort();if(again)nref++;else deny(s);return 0;}
++void aot_st16(AotState *s,u32 a,u32 v){
++ if(again&&mode==1){nref++;memcpy(gold+a,&v,2);return;}
++ if(mode==1){if(a!=0xc0000)abort();deny(s);return;}
++ if(mode==4&&!again){if(a!=0xa0000)abort();deny(s);return;}
++ if(mode<3)abort();nref++;memcpy(gold+a,&v,2);
++}
++#define BADLOAD(f) u32 f(AotState*s,u32 a){abort();}
++BADLOAD(aot_ld16) BADLOAD(aot_ld32) BADLOAD(aot_ldw8) BADLOAD(aot_ldw16) BADLOAD(aot_ldw32)
++void aot_st8(AotState*s,u32 a,u32 v){abort();}
++void aot_st32(AotState*s,u32 a,u32 v){abort();}
++u32 aot_lods(AotState*s,u32 a,u32 b,u32 c,u32 d){abort();}
++u32 aot_stos(AotState*s,u32 a,u32 b,u32 c,u32 d,u32 e){abort();}
++u32 aot_movs(AotState*s,u32 a,u32 b,u32 c,u32 d,u32 e,u32 f){abort();}
++u32 aot_scan(AotState*s,u32 a,u32 b,u32 c,u32 d,u32 e,u32 f,int g,int h,u32 *i,u32 *j){abort();}
++int main(int argc,char**argv){
++ FILE *f=fopen(argv[1],"rb"); size=fread(img,1,sizeof module,f); fclose(f);
++ for(int i=0;i<15;i++)module[16+i]=SVC+i*4;
++ for(int i=0;i<65536;i++)if(i%4!=3)cv[i]=expand(i);
++ for(mode=0;mode<5;mode++){
++   AotState s={0};
++   again=ncall=nref=0;memset(seen,1,sizeof seen);
++   for(u32 j=0;j<8;j++)s.r[j]=0xcabc0000+0x100*j+5;
++   s.r[4]=0xcabc0000+(mode==2?0x12:mode>=3?0x1002:2);
++   s.steps=55;s.cc_op=1;s.cc_src=0x41;s.cc_dst=0x543;s.df=1;s.mem=gold;
++   s.base[2]=mode==0?0x50000:mode==2?0x20000:mode>=3?0x9f000:0xc0000;
++   s.base[3]=0xc0000;s.base[1]=0x20000;s.sel[1]=0x2000;
++   s.code_lo=AOT_LO;s.code_n=AOT_HI-AOT_LO;s.eip=mode==0?0x22:0x10;
++   memset(gold,0x33,sizeof gold);memcpy(ram,gold,sizeof gold);
++   memcpy(st,&s,124);st[31]=ST+400;st[34]=RAM;st[35]=1;
++   memcpy(st+36,&s.vm,24);
++   int label=mode==0?2:0;
++   if(mode==0&&argc>3){
++     u32 *r=(u32*)(img+strtoul(argv[2],0,0));
++     int changed=0;
++     for(u32 j=0;j<strtoul(argv[3],0,0);j++,r+=10)if((r[3]&65535)==0x22){r[3]^=1;changed++;}
++     if(!changed)abort();
++   }
++   u32 ref=aot_f0(&s,label);
++   u32 got=run(module[(module[10]-SLOT)/4],label,10000);
++   u32 *record=(u32*)(img+strtoul(argv[2],0,0));
++   u32 key=lastkey,refund=0;
++   if(got==4||got==2){
++     while(record[0]!=key){record+=10;if((u8*)record>=img+size)abort();}
++     refund=(((u8*)record)[15]+((((u8*)record)[17]>>1)<<8))+(got==2);
++   }
++   printf("mode %d exit %u/%u ip %x/%x steps %d+%u/%d service %d calls %d/%d\n",mode,got,ref,st[8],s.eip,st[28],refund,s.steps,tag,ncall,nref);
++   if(ref!=got || ncall!=nref || memcmp(ram,gold,sizeof gold) || st[37]!=s.fault ||
++      (mode==0 && (tag!=2||addr0!=0xc0b66)) || (mode==1&&(tag!=9||addr0!=0xc0000)) ||
++      (mode==2&&(tag!=0||addr0!=0x20010)) || (mode>=3&&(tag!=9||addr0!=0xa0000||writeval!=0x505)))return 2;
++   st[28]+=refund;
++   if(memcmp(st,&s,124)||memcmp(st+36,&s.vm,24))return 3;
++   if(mode<2||mode==4){
++    again=1;st[37]=s.fault=0;ncall=nref=0;
++    ref=aot_f0(&s,label);
++    got=run(module[(module[10]-SLOT)/4],label,10000);
++    printf("retry mode %d exit %u/%u ip %x/%x steps %d/%d calls %d/%d\n",mode,got,ref,st[8],s.eip,st[28],s.steps,ncall,nref);
++    if(ref!=got || got!=AOT_CHAIN || memcmp(st,&s,124)||memcmp(st+36,&s.vm,24)||memcmp(ram,gold,sizeof gold)||ncall!=nref)return 4;
++   }
++ }
++}
++"""
++    )
++    target.write_text(
++        text.replace("static u32 again", "static u32 lastkey; static u32 again")
++    )
++    (work / "rv32.h").write_text(
++        (src / "rv32.h")
++        .read_text()
++        .replace("    u32 v;", f"    if (pc=={entry}u) lastkey=x[1];\n    u32 v;")
++    )
++    exe = work / "planted"
++    subprocess.run(
++        [
++            "cc",
++            "-O1",
++            "-DAOT_VERIFY_EXACT",
++            "-I",
++            gen,
++            "-I",
++            src,
++            "-I",
++            orig / "runtime",
++            target,
++            gen / "aot_cold0.c",
++            orig / "runtime/aot_rt.c",
++            "-o",
++            exe,
++        ],
++        check=True,
++    )
++    subprocess.run(
++        [exe, gen.parent / "mod/module.bin", str(addr - 0x4A000000)], check=True
++    )
++    bad = subprocess.run(
++        [exe, gen.parent / "mod/module.bin", str(addr - 0x4A000000), str(rows)]
++    )
++    assert bad.returncode == 3, bad.returncode
++    print("wrong restart IP rejected", flush=True)
++
++
++def link():
++    pack = root / "modules/pack.py"
++    s = pack.read_text().replace(
++        " .rodata :",
++        " .coldmap : { cold_start = .; KEEP(*(.coldmap)) cold_end = .; }\n .rodata :",
++    )
++    at = s.index('    cmd("objcopy", "-O"')
++    s = (
++        s[:at]
++        + r"""    if "cold_entry" in (d/"module.map").read_text():
++        machine=[v for v in flags.read_text().splitlines() if v.startswith("-m")]
++        listing=s.check_output([tool+"nm",d/"module.elf"],text=True)
++        target=int(re.search(r"^(\w+) T cold_entry$",listing,re.M)[1],16)
++        for turn in range(8):
++            cmd("objcopy","--dump-section",".coldmap=rows","module.elf")
++            raw=(d/"rows").read_bytes()
++            keys=[v[0] for v in struct.iter_unpack("<I36x",raw)]
++            cmd("objcopy","-O","binary","module.elf","probe.bin")
++            data=(d/"probe.bin").read_bytes()
++            todo=set()
++            for i,key in enumerate(keys):
++                pos=key-0x4a000000
++                word=struct.unpack_from("<I",data,pos-4)[0]
++                if word&4095==0xef and -2048<=target-key+4<=2046:
++                    todo.add(i)
++            if not todo:break
++            print("force compressed",turn,len(todo),flush=True)
++            index=0
++            for obj in order:
++                path=Path(src).resolve().parent/(obj+".s")
++                if not path.exists():continue
++                lines=path.read_text().splitlines(True)
++                changed=False
++                for idx,line in enumerate(lines):
++                    if line.strip()=="call cold_entry" or "R_RISCV_RVC_JUMP, cold_entry" in line:
++                        if index in todo:
++                            assert line.strip()=="call cold_entry"
++                            lines[idx]=" .reloc ., R_RISCV_RVC_JUMP, cold_entry\n .insn 2,0x2001\n"
++                            changed=True
++                        index+=1
++                if changed:
++                    path.write_text("".join(lines))
++                    cmd("gcc",*machine,"-c",path,"-o",obj)
++            assert index==len(keys),(index,len(keys))
++            cmd("gcc",*machine,"-nostdlib","-Wl,-T,slot.ld,-Map,module.map,--gc-sections","-o","module.elf","bind.S",*order,"-lgcc")
++            listing=s.check_output([tool+"nm",d/"module.elf"],text=True)
++            target=int(re.search(r"^(\w+) T cold_entry$",listing,re.M)[1],16)
++        else: raise ValueError("relaxation did not converge")
++"""
++        + """    if any("cold_entry" in l for l in (d/"module.map").read_text().splitlines()):
++        cmd("objcopy","--dump-section",".coldmap=rows","module.elf")
++        rows=(d/"rows").read_bytes()
++        assert rows and len(rows)%40==0
++        recs=sorted([rows[i:i+40] for i in range(0,len(rows),40)],key=lambda r:int.from_bytes(r[:4],"little"))
++        assert len(set(r[:4] for r in recs))==len(recs)
++        (d/"rows").write_bytes(b"".join(recs))
++        cmd("objcopy","--update-section",".coldmap=rows","module.elf")
++"""
++        + s[at:]
++    )
++    s = s.replace(
++        " .data :",
++        " .coldidx ALIGN(2) : { cold_index = .; SHORT(0); . += 2 * ((SIZEOF(.text) + 256) / 64); }\n .data :",
++    )
++    s = s.replace(
++        '        cmd("objcopy","--update-section",".coldmap=rows","module.elf")',
++        """        cmd("objcopy","--dump-section",".coldidx=idx","module.elf")
++        length=(d/"idx").stat().st_size//2
++        keys=[int.from_bytes(r[:4],"little") for r in recs]
++        from bisect import bisect_left
++        indexes=[bisect_left(keys,0x4a000000+64*i) for i in range(length)]
++        (d/"idx").write_bytes(struct.pack(f"<{length}H",*indexes))
++        cmd("objcopy","--update-section",".coldmap=rows","--update-section",".coldidx=idx","module.elf")""",
++    )
++    pack.write_text(s)
++
++
++def gate(names):
++    here = root / "tests/ratio"
++    inputs, mac = map(Path, sys.argv[1:3])
++    work = inputs.with_name("ratio-gate")
++    config()
++    link()
++    for name in names:
++        for path in (work / "modules" / name / "src").glob("aot_*[0-9].c"):
++            rewrite(path)
+     result = subprocess.run(
+-        [sys.executable, "-B", here / "check.py", "limit", inputs, mac],
+-        text=True,
+-        stdout=subprocess.PIPE,
+-    )
+-    print(result.stdout, flush=True)
+-    assert result.returncode in (0, 1) and result.stdout.count("QEMU operations ") == 10
+-    for name in ("WOLF3D", "TOPBENCH", "CHKDSK", "FC", "MEM"):
+-        module = work / "modules" / name / "mod/module.elf"
+-        print(label, name, module.with_suffix(".bin").stat().st_size, flush=True)
+-        nm = subprocess.check_output(["riscv32-esp-elf-nm", module], text=True)
+-        assert " aot_code_bits" in nm and " aot_mapped_store_in_range" in nm
+-        assert not re.search(r" [Tt] aot_(readw?|write)(8|16|32)\b", nm)
+-        if name == "TOPBENCH":
+-            print(
+-                subprocess.check_output(
+-                    ["riscv32-esp-elf-size", "-A", module], text=True
+-                ).split(".riscv")[0],
+-                flush=True,
++        [sys.executable, "-B", here / "check.py", "limit", inputs, mac]
++    )
++    for name in names:
++        folder = work / "modules" / name / "mod"
++        elf = folder / "module.elf"
++        sections = subprocess.check_output(
++            ["riscv32-esp-elf-size", "-A", elf], text=True
++        )
++        print(name, sections.split(".riscv")[0], flush=True)
++        if ".coldmap" not in sections:
++            continue
++        blob = (folder / "module.bin").read_bytes()
++        n, addr = map(int, re.search(r"\.coldmap\s+(\d+)\s+(\d+)", sections).groups())
++        counts = {2: 0, 4: 0, 8: 0}
++        nm = subprocess.check_output(["riscv32-esp-elf-nm", elf], text=True)
++        dest = int(re.search(r"^(\w+) T cold_entry$", nm, re.M)[1], 16)
++        listing = subprocess.check_output(
++            ["riscv32-esp-elf-objdump", "-d", elf], text=True
++        )
++        jumps = {}
++        for m in re.finditer(
++            r"^\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(jal|jalr)\s+.*<cold_entry>$",
++            listing,
++            re.M,
++        ):
++            pc = int(m[1], 16)
++            jumps[pc + len(m[2]) // 2] = 8 if m[3] == "jalr" else len(m[2]) // 2
++        print(name, "cold target", hex(dest), "jump count", len(jumps), flush=True)
++
++        assert len(jumps) == n // 40
++        sites = 0
++        for off in range(addr - 0x4A000000, addr - 0x4A000000 + n, 40):
++            key, cont, fail, ip, cc, rest, op, r16, a, val = struct.unpack_from(
++                "<IIIH6B", blob, off
+             )
+-            for fn in ("aot_f0", "slow_st16", "slow_ld16"):
+-                out = subprocess.check_output(
+-                    [
+-                        "riscv32-esp-elf-objdump",
+-                        "-d",
+-                        "--no-show-raw-insn",
+-                        "--disassemble=" + fn,
+-                        module,
+-                    ],
+-                    text=True,
+-                )
+-                if "<" + fn + ">:" in out:
+-                    print(label, fn, out[:4800], flush=True)
+-    return result.returncode
+-
+-
+-status = gate("inline")
+-h = rt / "aot_gen.h"
+-c = rt / "aot_rt.c"
+-src = h.read_text()
+-decl = ""
+-defs = ""
+-for b in (8, 16, 32):
+-    bound = "AOT_RAM" if b == 8 else "(AOT_RAM - 3)"
+-    cell = "mem[a_]" if b == 8 else f"AOT_M{b}(mem + a_)"
+-    for mode in ("ld", "ldw"):
+-        fn = mode + str(b)
+-        decl += f"u64 slow_{fn}(AotState *,u32);\n"
+-        defs += f"u64 slow_{fn}(AotState *s,u32 a) {{ u32 v=aot_{fn}(s,a); return (u{b})v | ((u64)s->fault<<32); }}\n"
+-        src = src.replace(
+-            f"AOT_SLOW(aot_{fn}, s, a_)",
+-            f"({{u64 p_=slow_{fn}(s,a_); if(unlikely(p_>>32)) goto fault; (u32)p_;}})",
++            pos = key - 0x4A000000
++
++            def half(o):
++                return int.from_bytes(blob[o : o + 2], "little")
++
++            sz = jumps[key]
++            assert half(pos - sz - 4) & 0x7F == 0x63
++            counts[sz] += 1
++            if -2048 <= dest - (key - sz) <= 2046 and sz != 2:
++                print("missed compression", name, hex(key), dest - (key - sz))
++            if -2048 <= dest - (key - sz) <= 2046:
++                sites += 1
++        print(
++            name,
++            "calls",
++            counts,
++            "in compressed reach",
++            sites,
++            "table",
++            n,
++            "total",
++            len(blob),
++            flush=True,
+         )
+-    decl += f"u32 slow_st{b}(AotState *,u32,u32);\n"
+-    defs += (
+-        f"u32 slow_st{b}(AotState *s,u32 a,u32 v) {{ if(a>={bound}) {{aot_st{b}(s,a,v);return s->fault ? AOT_FAULT : 0;}} if(aot_mapped_store(s,a,{b // 8})) return AOT_INTERP; "
+-        + cell.replace("mem", "s->mem").replace("a_", "a")
+-        + f"=(u{b})v; return 0;}}\n"
+-    )
+-    new = f"#define ST{b}(a,v) do {{ u32 a_=(a),v_=(v); if(likely(a_ < {bound} && a_-s->code_lo+3u >= s->code_n+3u)) {cell}=(u{b})v_; else {{ u32 status_=slow_st{b}(s,a_,v_); if(unlikely(status_)) {{ret=status_; goto access_exit;}} }} }} while(0)"
+-    src, count = re.subn(f"^#define ST{b}.*likely.*$", new, src, flags=re.M)
+-    assert count == 1
+-h.write_text(src + "\n" + decl)
+-c.write_text(c.read_text() + "\n" + defs)
+-
+-status |= gate("outlined")
+-base = src + "\n" + decl
+-
+-
+-def trial(name, local, check):
+-    variant = base.replace(
+-        "u8 *const mem = s->mem;", "u8 *const mem = s->mem; " + local
+-    )
+-    for bound in ["(AOT_RAM - 3)", "AOT_RAM"]:
+-        old = f"a_ < {bound} && a_-s->code_lo+3u >= s->code_n+3u"
+-        assert old in variant
+-        variant = variant.replace(old, check.replace("BOUND", bound))
+-    h.write_text(variant)
+-    return gate(name)
+-
+-
+-status |= trial(
+-    "span",
+-    "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_RAM-3 && end_>=s->code_lo ? AOT_RAM-3-end_:0;",
+-    "a_-end_ < span_",
+-)
+-status |= trial(
+-    "cached",
+-    "const u32 lo_=s->code_lo-3u, n_=s->code_n+3u;",
+-    "a_ < BOUND && a_-lo_ >= n_",
+-)
+-
+-
+-sys.exit(status)
++        if name == "FC":
++            fc = (work, addr, dest, n // 40)
++    proof(*fc)
++    sys.exit(result.returncode)
++
++
++from population import PROGRAMS
++
++gate(PROGRAMS)
+--- a/tests/ratio/population.py
++++ b/tests/ratio/population.py
+@@ -1,10 +1,11 @@
++import os
+ import re
+ import struct
+ import subprocess
+ 
+ DATA = {"MEM": (0x25A98, 0x25C20), "TOPBENCH": (0x27DD5, 0x282AE)}
+ GAMES = ("WOLF3D", "TOPBENCH")
+-PROGRAMS = (*GAMES, "CHKDSK", "FC", "MEM")
++PROGRAMS = ("FC", "WOLF3D") if os.getenv("COLD_PAIR") else ("FC","WOLF3D","CHKDSK","MEM","TOPBENCH")
+ 
+ 
+ def guest(folder):

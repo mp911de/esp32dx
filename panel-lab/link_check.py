@@ -40,3 +40,16 @@ def check_link(ask):
 
 def allowed_claim(verdict, claim):
     return claim if verdict == RECEIVES else NOTHING
+
+
+def hdmi_cause(untouched, off, restored, read_back):
+    every = untouched + off + restored
+    if INVALID in every or not every:
+        return "nothing, a control failed"
+    if not read_back:
+        return "nothing, the read-back does not show the receiver off"
+    if RECEIVES not in every:
+        return "switching the receiver off did not fix it at these rates"
+    if RECEIVES in off and RECEIVES not in untouched + restored:
+        return "the HDMI chip blocks fast packets in its untouched state"
+    return "fast packets also arrive with the HDMI receiver on"

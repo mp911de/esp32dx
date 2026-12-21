@@ -43,6 +43,8 @@ typedef struct __attribute__((packed)) { u16 v; } AotU16;
 typedef struct __attribute__((packed)) { u32 v; } AotU32;
 typedef u16 __attribute__((may_alias)) aot_u16; typedef u32 __attribute__((may_alias)) aot_u32;
 #define AOT_RAM 0xa0000u
+#define AOT_NARROW_READ(expr, bits) ({ u32 value_ = (expr); \
+	if (value_ >> bits) { __builtin_unreachable(); } value_; })
 #ifdef AOT_LOG
 #define LD8(a) aot_ld8(s, a)
 #define LDW8(a) aot_ldw8(s, a)
@@ -65,11 +67,11 @@ AOT_ACCESS(32);
 #define AOT_READ(fn, a) ({ u64 pair_ = fn(s, (a)); if (unlikely(pair_ >> 32)) goto fault; (u32)pair_; })
 #define AOT_WRITE(fn, a, v) do { u32 addr_ = (a), val_ = (v); u32 status_ = fn(s, addr_, val_); \
 	if (unlikely(status_)) { ret = status_; goto access_exit; } } while (0)
-#define LD8(a) AOT_READ(aot_read8, a)
-#define LD16(a) AOT_READ(aot_read16, a)
+#define LD8(a) AOT_NARROW_READ(AOT_READ(aot_read8, a), 8)
+#define LD16(a) AOT_NARROW_READ(AOT_READ(aot_read16, a), 16)
 #define LD32(a) AOT_READ(aot_read32, a)
-#define LDW8(a) AOT_READ(aot_readw8, a)
-#define LDW16(a) AOT_READ(aot_readw16, a)
+#define LDW8(a) AOT_NARROW_READ(AOT_READ(aot_readw8, a), 8)
+#define LDW16(a) AOT_NARROW_READ(AOT_READ(aot_readw16, a), 16)
 #define LDW32(a) AOT_READ(aot_readw32, a)
 #define ST8(a, v) AOT_WRITE(aot_write8, a, v)
 #define ST16(a, v) AOT_WRITE(aot_write16, a, v)
@@ -77,11 +79,11 @@ AOT_ACCESS(32);
 #else
 #define AOT_SLOW(f, ...) ({ u32 r_ = f(__VA_ARGS__); if (unlikely(s->fault)) goto fault; r_; })
 #define AOT_SLOWV(f, ...) do { f(__VA_ARGS__); if (unlikely(s->fault)) goto fault; } while (0)
-#define LD8(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM) ? (u32)mem[a_] : AOT_SLOW(aot_ld8, s, a_); })
-#define LDW8(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM) ? (u32)mem[a_] : AOT_SLOW(aot_ldw8, s, a_); })
-#define LDW16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? (u32)AOT_M16(mem + a_) : AOT_SLOW(aot_ldw16, s, a_); })
+#define LD8(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM) ? (u32)mem[a_] : AOT_NARROW_READ(AOT_SLOW(aot_ld8, s, a_), 8); })
+#define LDW8(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM) ? (u32)mem[a_] : AOT_NARROW_READ(AOT_SLOW(aot_ldw8, s, a_), 8); })
+#define LDW16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? (u32)AOT_M16(mem + a_) : AOT_NARROW_READ(AOT_SLOW(aot_ldw16, s, a_), 16); })
 #define LDW32(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? AOT_M32(mem + a_) : AOT_SLOW(aot_ldw32, s, a_); })
-#define LD16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? (u32)AOT_M16(mem + a_) : AOT_SLOW(aot_ld16, s, a_); })
+#define LD16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? (u32)AOT_M16(mem + a_) : AOT_NARROW_READ(AOT_SLOW(aot_ld16, s, a_), 16); })
 #define LD32(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? AOT_M32(mem + a_) : AOT_SLOW(aot_ld32, s, a_); })
 #define ST8(a, v) do { u32 a_ = (a), v_ = (v); if (likely(a_ < AOT_RAM)) { AOT_SMC(a_, 1); mem[a_] = (u8)v_; } else AOT_SLOWV(aot_st8, s, a_, v_); } while (0)
 #define ST16(a, v) do { u32 a_ = (a), v_ = (v); if (likely(a_ < AOT_RAM - 3)) { AOT_SMC(a_, 2); AOT_M16(mem + a_) = (u16)v_; } else AOT_SLOWV(aot_st16, s, a_, v_); } while (0)

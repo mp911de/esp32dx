@@ -3,15 +3,15 @@ u32 aot_cc_all(u32 d, u32 a, u32 b, u32 op) { return aot_cc_inline(d, a, b, op, 
 u32 aot_cc_c(u32 d, u32 a, u32 b, u32 op) { return aot_cc_inline(d, a, b, op, 0); }
 #define PACK(fl) ((u64)(fl) << 32)
 #if defined(AOT_SHARED_MEMORY) && !defined(AOT_LOG)
-#define READ(fn, slow, bound, cell) \
+#define READ(fn, slow, bound, cell, type) \
 u64 fn(AotState *s, u32 a) { \
 	if (a < (bound)) return cell; \
-	u32 v = slow(s, a); \
-	return v | PACK(!!s->fault); \
+	u32 v = (type)slow(s, a); \
+	return v | PACK(s->fault); \
 }
 #define ACCESS(bits, bound, cell) \
-READ(aot_read##bits, aot_ld##bits, bound, cell) \
-READ(aot_readw##bits, aot_ldw##bits, bound, cell) \
+READ(aot_read##bits, aot_ld##bits, bound, cell, u##bits) \
+READ(aot_readw##bits, aot_ldw##bits, bound, cell, u##bits) \
 u32 aot_write##bits(AotState *s, u32 a, u32 v) { \
 	if (a < (bound)) { \
 		AOT_SMC(a, bits / 8); \

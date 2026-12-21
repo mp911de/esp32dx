@@ -31,6 +31,82 @@ For a clean run pass `--build "$(mktemp -d)/mac"`. Repeat with the same reported
 
 Exit 0 requires passing checks inside 30 seconds focused or 300 seconds otherwise. Exit 1 means failure, 2 incomplete historical replay, 3 complete but over time. Compilation counts. A cold QEMU build alone exceeds 30 seconds. No checks are dropped to reach a target.
 
+### Baseline ratio Gates
+
+For baseline changes run these commands from the root with ESP GCC 15.2.0 on PATH and the Mac environment above. The first includes the ratio Gate in the focused limit. Without `--ratios` the public checks exclude these workloads. The second checks the same packed modules separately. It must stay red while they contain program bytes. The third checks the owner's hard limit on the same modules. It stays red until every program is within the limit.
+
+```sh
+python3 -B x86bart/tests/verify.py focused --build firmware/build/ratio/mac --ratios firmware/build/ratio
+python3 -B x86bart/tests/ratio/check.py image firmware/build/ratio firmware/build/ratio/mac
+python3 -B x86bart/tests/ratio/check.py limit firmware/build/ratio firmware/build/ratio/mac
+```
+
+**Mac, 2026-12-20.** Propose today's three measured ratios as ceilings. The [provisional limits](tests/ratio/proposed.txt) use exact fractions. Mark sets the final numbers. The first two columns are references only. The QEMU column counts retained operations weighted by execution. The lean column prices an unchecked operation-by-operation RV32 mapping. Neither bounds an optimizing compiler or measures Device speed.
+
+| Program | QEMU ops/x86 | Lean RV/x86, modeled | RV/x86 today and proposed | .text/x86 byte today and proposed | Veto share today and proposed | Observed / candidate x86 bytes | Module bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Wolf3D | 4.45 | 7.22 | 15.84386 | 14.69207 | 0.048488% | 19,026 / 79,790 | 1,402,936 |
+| TopBench | 4.64 | 7.87 | 16.73661 | 17.51862 | 3.647438% | 17,610 / 146,948 | 2,925,440 |
+| CHKDSK | 5.01 | 7.45 | 24.40719 | 29.60067 | 95.960868% | 3,528 / 10,813 | 383,220 |
+| FC | 4.89 | 7.14 | 20.18879 | 27.77995 | 74.654628% | 2,775 / 10,970 | 363,472 |
+| MEM | 5.36 | 7.03 | 19.98606 | 29.88927 | 74.917788% | 10,875 / 22,071 | 770,672 |
+
+- **Execution.** Per program divide total RV instructions across five recordings by completed translated x86 instructions. Count compressed instructions once, REP once, vetoed attempts only in RV work. Keep production steps and REP charges. Linked replay checks returns, state, recorded memory and guard and REP requests. Reject missing calls and replay discrepancies. Service bodies, outer dispatch and interpreter work are excluded. The private calls came from host translations. They cannot establish x86 equivalence or price a new path that changes service decisions.
+- **Size.** Divide all linked `.text`, including waste, by the union of decoded x86 instruction bytes. Check emitted sites against the private Capstone map. Exclude 1,063 TopBench help bytes and 365 MEM table and buffer bytes. Reject execution in excluded ranges. Unknown data can still inflate the denominator. The observed column shows the smaller union reached by replay. A site change requires reviewing the map and workload. Module sizes include the image and tables and exclude the 80-byte envelope.
+- **Entries.** Count new native runtime entries separately from chained calls. Sum every activation. Run utilities twice to ALL-RETURNED and games to the first entry boundary after 12 million calls in one activation. This census differs from the RV samples. TopBench's first activation contributed 19,690 of 19,702 vetoes. Truncating it hid almost all of them. Classify each veto using the scalar destination or the REP destination, width, count, direction and wrap before the range service loses the address. CHKDSK had 534 REP vetoes, FC and MEM two each. MEM had 2,244 known-data vetoes and 262 unclassified by content. Never infer data from a missing code match.
+- **Image.** Reconstruct the relocated utility image from CLE and read the game range from the first memory input. Search the payload for the complete image and check the 16-byte recognition field. All five fail both checks. A moved image and an isolated anchor failed separately. Removing both from scratch copies passed the scan. This cannot exclude arbitrary fragments or encoded copies. Inspect the producer before accepting a new format.
+
+**Hard limit, Mac, 2026-12-20.** The [requirement](../docs/requirements.adoc) allows 8 RISC-V instructions per x86 instruction for the baseline and 4 with Tiers, for instructions run and for instructions in the module. The limit Gate checks the baseline limit and prints the distance to both. It also prints QEMU's operations from the IR that its own QGen run writes, for reference. The earlier limit of 1.1 per QEMU operation is withdrawn: the operations alone need 7.0 to 7.9 instructions with no checks. All five programs fail both checks. Take these figures from the Gate. Do not measure them another way.
+
+| Program | Run RV/x86 | Over baseline limit 8 | Over Tier limit 4 | Module RV/x86 | Over baseline limit 8 | Over Tier limit 4 |
+|---|---:|---:|---:|---:|---:|---:|
+| Wolf3D | 15.84386 | 7.84386 | 11.84386 | 13.44470 | 5.44470 | 9.44470 |
+| TopBench | 16.73661 | 8.73661 | 12.73661 | 14.61609 | 6.61609 | 10.61609 |
+| CHKDSK | 24.40719 | 16.40719 | 20.40719 | 24.43008 | 16.43008 | 20.43008 |
+| FC | 20.18879 | 12.18879 | 16.18879 | 22.84024 | 14.84024 | 18.84024 |
+| MEM | 19.98606 | 11.98606 | 15.98606 | 25.28637 | 17.28637 | 21.28637 |
+
+- **Operations.** Count every IR line of an instruction except the `insn` marker and labels. `rep`, `native_` and `jump` lines count one each. Count only instructions in the decoded map outside the excluded data ranges. Blocks QGen left to the interpreter are outside the map. The Gate rejects any other IR instruction outside the map.
+- **Run.** Replay counts how often each x86 instruction completed. For the QEMU reference, charge each run the operations on the shortest path through the instruction. One executed site in TopBench and one in MEM have exits of different length. This gives 3.87 to 4.66 operations per x86 instruction run. The `qemu-proof` report gives 4.45 to 5.36 because it charges both exits and the label. Wolf3D ran two hand-patched jump sites 35,816 times. They contribute zero IR operations. Their RV work and completed x86 instructions still count toward the baseline ratio.
+- **Module.** Count every instruction in the linked `.text`, with runtime, checks and code translated from the excluded data ranges. Count the operations of every block once, both exits included. This gives 4.60 to 4.83 operations per x86 instruction. The x86 count is the instructions of the decoded map outside the data ranges.
+- **Attribution.** `limit` also prints [twelve counts](tests/ratio/causes.py) over the same x86 denominator. Add the integer numerators before dividing. The linked listing must have contiguous addresses, line information and the same instruction count and byte length as the module measurement. A compressed instruction counts once. The second listing uses GCC line tables and disassembly, following the original ratio study. Run `python3 -B x86bart/tests/ratio/test_causes.py` for the worked examples.
+- **Interpretation.** Work includes arithmetic, flags, memory transfers and residual compiler operations. Address includes T31 and segment lines. In access macros, the Gate separates range operations, helper calls and result tests, restart preparation and exit jumps by opcode and control flow. Steps use COUNT lines. Frame includes state load, writeback, dispatch, prologue and epilogue. Blocks include explicit transfers. Spills count stack transfers outside frame setup and teardown and can include stack arguments. Data takes precedence within the known exclusions. Runtime includes veneers and linked helpers. GCC can merge or move instructions across lines. The partition is exact in total. Individual labels are estimates. Only a paired Gate result measures what a change removes.
+- **Control.** Run `python3 -B firmware/build/ratio-gate/limit-plant.py` with ESP GCC on PATH. The planted module passed at 16 linked RV instructions for two x86 instructions and 240 executed for 30. One extra NOP failed both checks at 17/2 and 255/30. The same five handwritten IR operations and 15 replay calls were used in both cases. This tests the baseline boundary, counting and verdict. It establishes no x86 equivalence. The Tier distance is informational.
+
+Private inputs under `firmware/build/ratio` are the machine flags, each program's `decoded` address and length map, five `take0` through `take4` trace and log pairs, and the [generation inputs](tests/ratio/modules.py) under `fresh`. These include utility CLE files and game RAM, seeds, traces and placement inputs. The sibling `baseline` supplies `bsf-host/esp386dx` and `inputs/dos.img`. The census ROMs, plain DOS and performance disks come from `software/.bart-corpus-v1`. Preserve these inputs outside disposable builds. The Gate rebuilds affected translation units and the native census under `ratio-gate` beside the inputs. Each check executes the linked RV code again.
+
+To recover recordings, set `ROM` to the historical no-menu SeaBIOS directory containing `bios.bin` and `vgabios.bin`. The original log reports init at 0x000ea5e0, size 36064. The census ROM changed Wolf3D's load shift from -14 to 0. Keep the five trusted private `boot.py` scripts with the inputs. The recorder executes their existing game sequences and uses the same five sampling seeds per activation. Original media alone cannot recreate this workload.
+
+```sh
+python3 -B x86bart/tests/ratio/record.py firmware/build/ratio firmware/build/ratio/mac "$ROM" firmware/build/recovered
+python3 -B x86bart/tests/ratio/check.py limit firmware/build/recovered firmware/build/ratio/mac
+```
+
+The output must be new. It links back to the private inputs. On unchanged code, all 25 session and sample counts, all five site frequency maps and both instruction totals per program reproduced. Recording took 19.6 s with warm RV modules. A change to veto decisions can move the sampled calls. Review lost sites and compare Guest results with the original workload before adopting new recordings. Replaying a translation against its own recording cannot establish x86 equivalence.
+
+The build uses `-mabi=ilp32f -march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_xesploop_xespv2p1 -mtune=esp-base`, GNU C17, function and data sections, and `-g1` for attribution. All five production payloads matched the `-g0` builds byte for byte. Cold functions and utilities use `-Os`. Games add `-fno-strict-aliasing`, shared memory helpers and `-O2` for hot functions and runtime. Utility translation uses raw emitted C without the function walk. The references come from `firmware/build/qemu-proof/report.md`. Its static retained count is 4.72 to 4.89 operations per x86 instruction. Its lean model omits checks, step counting and helper bodies.
+
+Five incremental focused runs took 10.80 to 14.66 s, median 13.15 s. The ratio Gate took 2.47 to 2.87 s, median 2.54 s. Refreshing the census gave 18.49 s focused. With built QEMU and empty module and census caches, all numbers reproduced but focused missed 30 s at 63.74 s. Rebuilding all five after a build-script change took 58.32 s focused, exit 3. Generation and RV compilation alone took 38.49 s in a separate run. Touching FC's table rebuilt only its object and module. Regenerating unchanged C left the object and module untouched.
+
+Each proposed limit rejected one extra RV instruction, two extra text bytes or one extra veto injected into the measured counts. These 15 controls test limit enforcement. Local evidence under `firmware/build/ratio-gate` includes `warm.log`, `plant.log`, `image.log`, `controls.log` and per-program `census` sessions. The session columns are calls, entries, then scalar vetoes on unknown, candidate code and known data, then REP vetoes in the same order.
+
+### Disposable ratio experiments
+
+Use the existing Mac build and private inputs above. Reserve the recovery command for a new permanent workload. For a trial, run the first command with frozen samples. Use the second instead when vetoes or entry decisions can change. Prefix background runs with `tools/guard.py start`.
+
+```sh
+python3 -B x86bart/tests/ratio/experiment.py firmware/build/ratio firmware/build/ratio/mac
+python3 -B x86bart/tests/ratio/experiment.py firmware/build/ratio firmware/build/ratio/mac --rom "$ROM"
+```
+
+The agent enforces 2 GiB across all trial scratch. Run one trial at a time. Include any external logs and scratch in the allowance. The runner samples allocated bytes under `firmware/build/ratio-experiment/run` about every 200 ms and stops the process group at 1.75 GiB. Sampling can miss bursts. Check peak and retained bytes even on failure. Cleanup removes only the owned run. After an abrupt kill the next invocation reclaims it once the lock is free. Keep the change, commands, Gate figures and decision, then discard trial output.
+
+On 2026-12-20 with warm modules, frozen replay peaked at 339,382,272 sampled bytes and fresh recording at 1,627,787,264. Both retained zero trial bytes. All 25 session counts and sample counts and five site frequency maps matched. Both runs passed `ratios` and returned failure from `limit` on all five programs. Run `python3 -B x86bart/tests/ratio/test_experiment.py` to check cleanup, exclusion and budget enforcement. With a 1 MiB test budget the runner stopped a live writer at 966,656 bytes and retained zero.
+
+[Variant 3 measurements and reproduction](docs/variant3.md) cover direct RAM access and the translated-byte map on all five programs. Measure oversized modules in Mac scratch. Report slot compliance separately. The single-range build cut TopBench from 5,811,652 to 3,844,240 bytes. Wolf3D passed the run limit at 5.11112. The other four run ratios and all five module ratios exceeded 8. The older lookup trials below do not test in-place access on both games.
+
+Rejected the byte-only prefilter on 2026-12-20. Starting from the two `.guard-inline` runtime files and Variant 3 map generators, require `n != 1 || (u32)a - s->code_lo < s->code_n` before calling `aot_mapped_store`. Wider stores keep the shared check. The games retain their shared memory path. With fresh recordings, CHKDSK moved from 23.49534 to 23.49648, FC from 18.29657 to 17.91362 and MEM from 20.49983 to 20.34324. MEM still exceeded 19.98606. The games matched `guard-inline.log` and exceeded production ceilings. The scalar map check passed for all five. Compared with production, replay missed 789 previously sampled sites in Wolf3D, 150 in CHKDSK and 231 in FC. No linked execution equivalence claim. Scratch peaked at 1,618,444,288 sampled bytes and retained zero.
+
 ### Corpus and claim boundaries
 
 The driver fixture requires strategy and interrupt offsets 000a and 010f in FRINC and CLE. It supplies explicit starts, calls generated C through the emitted key, function and label, then resumes a loop at 0116 after its instruction budget expires. This bypasses the firmware lookup cache and hash table. The CALL and INT examples require native IR blocks at specific sites. They do not execute the callees or the interrupt handler.
@@ -216,8 +292,11 @@ Owner decisions from this session. They are settled.
 | FRINC | x86 binary in, LISA applied, compiled Bartfile out. Not `translate-mov.py`. |
 | IR | A stored text file. It carries no QEMU types. It may carry QEMU's `cc_op` numbers and register names (ADR 0010). |
 | QEMU | Pinned at 8.0.5. An upgrade is not planned (ADR 0010). |
-| Order | Foundation, cleanup and commit first. Instruction counting later. |
-| V86 | With EMM386 loaded, no native code runs. No build sets `AOT_V86`. Measured on the Mac, interpreter only, Wolf3D level one over 12 guest seconds, in `firmware/build/bart-suite/emm386`: at 16 MHz 307 frames without EMM386 and 299 (NOEMS) or 298 (RAM) with it, a 3% cost. At 58 MHz 840 and 840 or 841. EMM386 gives no speedup. Checked by [check-v86.py](tests/check-v86.py). |
+| Order | Establish baseline costs before optimization. Fusion comes later in LISA Tiers. |
+| Scope | Everything: plain DOS programs, drivers, the DOS kernel, boot code, Windows NE and LE. All through QGen ([ADR 0012](../docs/adr/0012-one-translator-for-all-guest-code.md)). The Python translators `win16full.py`, `le32full.py` and the MOV-only emitters are not ported. Each goes when QGen covers its programs. |
+| Build order | [Ratio and image Gates](#baseline-ratio-gates), Variant 3 within today's size, remove the image, improve QGen discovery, then remeasure utility entry and exit. Continue with plain DOS end to end in C, kernel and boot code, 16-bit protected mode and 32-bit protected mode. |
+| Two contracts | The Bartfile CRC says the Translation matches the program file. It says nothing about memory while the program runs. That the code in memory is still the translated code is a second contract, kept by the runtime. A stale Translation is never run. |
+| V86 | With EMM386 loaded, no native code runs. Measured on the Mac, interpreter only, Wolf3D level one over 12 guest seconds, in `firmware/build/bart-suite/emm386`: at 16 MHz 307 frames without EMM386 and 299 (NOEMS) or 298 (RAM) with it, a 3% cost. At 58 MHz 840 and 840 or 841. EMM386 gives no speedup. Checked by [check-v86.py](tests/check-v86.py). check-v86.py asserts that no native code runs with EMM386 and that the screen matches. It checks none of these numbers. With EMM386, 98.6% of Guest instructions run in V86 mode. Memory below 640 KiB was 1:1 at each of 87 checks in the EMM386 RAM run. Those checks run only after a TLB clear. The NOEMS run had none, so nothing is known there. Two verifier scripts do pass `-DAOT_V86`: `tests/verify-pf.py` line 105 and `qgen/pfbuild.sh` line 26. The Device numbers 3.26 and 14.42 FPS are both with EMM386, before and after the VGA and interpreter work ([README.adoc](README.adoc) lines 266 to 268). Look at this rule again for protected mode: Windows runs DOS programs in V86 mode too. |
 
 ## What the evidence changes
 
@@ -228,9 +307,19 @@ The measurements do not change the decisions. They change how the work is done.
 | A pass passed every Wolf3D check and still wrote to raw memory on other inputs. | Require pass-specific semantic evidence. Historical emitter parity cannot establish it. |
 | A producer lost 95 sites and exited 0. | Require named native sites. The current Gate enforces selected synthetic sites and reports aggregate counts. |
 | 10 Python files still read generated C as text [C12]. | Move discovery consumers to IR. The reference loop still reads generated C. |
-| TopBench has 133,714 bytes left in the 3 MiB slot. | Each tier reports module size, and a tier that overflows the slot fails. |
+| TopBench leaves 109,116 bytes before the seal in the 3 MiB slot. | Report total bytes as well as code expansion. Reject overflow without cutting extra Banks. |
 | Identical launches scored 833 and 709. | Speed is reported only from paired P4 runs in alternating order. |
 | The address-check merge needed two new IR primitives. | A tier may need IR additions. Those are versioned changes to the contract, made in QGen. |
+| The current shared TopBench Gate module is 2,925,440 bytes. The [in-place reconstruction](docs/variant3.md) differs from the missing historical access study. | Reduce the remaining per-access calls, fault branches and spills. Require linked equivalence, a correct paging path and a fitting release module. |
+| QGen emits code in MEM's option table and buffer. The corrected census found 2,244 vetoes there. Wolf3D actually patches a jump at 0x2f750. | Fix discovery after removing the image. Keep the patch protected. A function range cannot distinguish these writes. |
+| A stale Translation was not run in six small test programs that overwrite a translated function from interpreted code, from translated code and from a disk read. The Mac host does not use the 64-cycle rule of `runtime/aot_run.h` for this. `modules/runtime.diff` replaces it, and the interpreter reports its writes (`modules/probes.diff`). | The plain `runtime/aot_run.h` rule is untested. Which runner the Bartfile runtime uses decides whether the requirement holds there. |
+| `tools/dosblocks.py` lines 211 to 217 inject their own write guard. For each write inside the program image it walks all functions. In a Wolf3D module built through `dosblocks.py` that walk is most of the work: 11,469,598,188 against 188,675,217 instructions with the walk cut short for writes above the last function. The Wolf3D and TopBench producers do not contain it. | No speed number from a `dosblocks.py` module says anything about the translator. |
+| Memory access variants, Mac, RV32 with `-march=rv32im`, translated code only, Wolf3D sampled at 1%. Shared functions: about 4.9 million more instructions per Wolf3D frame, rejected. Compare and one branch at the access with the rest out of line (E): 42% fewer instructions than the study's baseline on Wolf3D, but 59% more than a baseline with the function walk truly removed on CHKDSK (60.0 M against 37.8 M). E still walks all functions on its out-of-line path. TopBench with E links at 3.94 MB and was never executed. Protected pages are out: P4 pages are 64 KiB, and 77% of TopBench's writes and all of FC's land in a page that also holds code. | No variant is accepted. The walk over functions has to become a lookup of constant cost, and every variant needs a baseline without the walk. |
+| Line coverage over all checks, 2026-12-20: 29 of 31 Python tools run. `modules/rvcheck.py` is dead, it imports a `sim` module that is gone. Eight files run only under `tests/baseline.py`, which asserts repeatability and nothing about behaviour. | The Python is not dead code. It is three more translators and several one-file special cases. See Scope. |
+| `clets` gives byte-identical CLE files to `frinc.load` plus `dosblocks.cle()` on 319 loads. It decides the DOS stub and the short final page itself. | `translate-mov.py --dos-primary` and `--dos-short-read` are not needed. `dosblocks.py` line 83 is a second CLE writer and goes with it. |
+| Full translation fails on 12 of 16 small DOS stubs. For 10, QGen decodes past the exit call into the message text, the block runs past the image end, and `dosblocks.py` line 73 rejects the whole program. | Fix in QGen before the MOV-only mode can go. A block past the image end must not fail the whole program. |
+| A block that ends in STI or a load of SS must stay in one function with the next block (`dosblocks.py` line 103). `seeds.py` line 23 and `merge.py` line 5 hold fixed Wolf3D addresses. Kernel and boot support are byte patterns for one file each (`dos622.py` line 7, `dosboot.py` line 19). | The first is a rule for the C packer. The others are replaced by a general rule or dropped. |
+| An outside audit of 133 candidates left about 8 real defects, fixed the same day: prefix order 67 66, the verifier's fault path, a kept exemption for a saved flags word, `lisa --base`, output written in place, three guards. The stored IR and the four parts were not hit. | The IR checker accepts forms QGen never writes. That is harmless today. Before the first Pass it must reject a block without an exit, non-canonical numbers, a wrong instruction count and temporaries outside code blocks. |
 
 The address-check merge prototype is not carried over. It was unsafe, and the per-function segment guard covers the same ground with a P4 result.
 
@@ -263,7 +352,7 @@ Each step ends in a state that can be committed. Git is blocked for agents in th
 | 3. Baseline | Record today's output for all 2,130 inputs and all producers: C, site counts, module sizes. Outputs stay in `firmware/build`, compared by fresh runs, not stored hashes. | Two fresh runs agree. |
 | 4. QGen | Split the adapter from the emitter. Store the IR. Replace both QEMU patches with glue. Blocks over 4,096 bytes are reported. | C identical to the baseline. Clean QEMU 8.0.5 build. |
 | 5. LISA | Library with IR reader, writer and validator, a tier table, and tier 0 that changes nothing. CLI `lisa IN OUT --tier N`. | Tier 0 output equals its input. A corrupted IR is rejected. |
-| 6. FRINC | C program that drives QGen, LISA and GCC and writes the Bartfile. Port image readers and unpackers first, then discovery, relocation, and the module producers. Fold the TopBench variants of `seeds.py` and `merge.py` into one path. One producer at a time, and its Python file is deleted in the same step. | Module equal to the Python producer's module for every input of that producer. Same site count. |
+| 6. FRINC | C program that drives QGen, LISA and GCC and writes the Bartfile. Port image readers and unpackers first, then discovery, relocation, and the pack half: tables, link and envelope. Fold the TopBench variants of `seeds.py` and `merge.py` into one path. The Python translators for NE, LE and MOV-only are not ported. QGen is extended, and each Python file is deleted when QGen covers its programs ([ADR 0012](../docs/adr/0012-one-translator-for-all-guest-code.md)). | Module equal to the Python producer's module for every input of that producer, where the producer goes through QGen. Same site count. For a replaced translator: at least the same named sites, and the exact verifier clean. |
 | 7. Gates | Point the Gates and `qgen/*.sh` at the three programs. Remove the shell wrappers that scrape Ninja commands. | Gates pass. Host lint passes. |
 | 8. Documents | Update PLAN.md line 106, ADR 0009 and README.adoc to the new structure. | Review. |
 | Later | Instruction counting on the Mac, then tier 1 and up. | See pass acceptance. |
@@ -347,7 +436,8 @@ Owner decisions. The prototype in `firmware/build/bart-suite/bartfile` predates 
 | Decision | Detail |
 |---|---|
 | One file | One Bartfile per Guest program, `win.exe.bart` for `win.exe`, however large. |
-| Banks | The parts of a Bartfile. Their boundaries are decided later. |
+| Banks | Keep size proportional. Never split Banks to evade a limit. |
+| Guest bytes | No copied program bytes, including recognition samples. Current modules violate this rule. |
 | Sizes | Every size is one unsigned 32-bit integer. Limits are tuning parameters, not format. |
 | Program identity | A CRC of the original program in the header. No cryptographic hash. |
 | Integrity | One CRC in the header over everything after the header. A Bartfile is valid as a whole or not at all. No checksum per Bank, no partial exchange, no incremental translation. |
@@ -362,6 +452,11 @@ The 3 MiB slot is a firmware choice from the loader experiment, with no recorded
 
 - Which assembly files count as cruft. x86bart holds only three, all test inputs: `tests/far-jump.asm`, `tests/dos-exec.asm`, `tests/pf/pftest.asm` [C13].
 - Where translated time goes on the P4. Deferred by decision until the foundation is committed.
+- Variant 3 still needs the size breakdown, paging evidence and paired Device measurements. Mark decides Device work and changes to tiny386's CPU structure.
+- Mark sets the [numerical limits](#baseline-ratio-gates). Aim for about as many instructions as the original and size proportional to the program. A 100 KB program must not give a 1 MB Bank.
+- The complete data map is unknown. Unobserved instructions can be genuine code.
+- `check-le-installed.py` fails on an untouched tree with `BART installed=0`. Cause not established.
+- `tests/baseline.py` is the only caller of eight Python files and asserts nothing about behaviour. Decide what it guards before those files go.
 - [Issue 0003](docs/issues/0003-find-code-starts-without-a-recording.md): discovery against "translate the whole program, no profiling". `tools/seeds.py` and `tools/topbench/seeds.py` take code starts for Wolf3D and TopBench from a memory dump and an execution trace of a real run. How much executed code static discovery from entry and fixups misses is not measured. Measure before discovery is ported, and before translation on the Device is planned.
 
 ## Contradictions with current documents

@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
+#include "guard.h"
 #include "hal/mipi_dsi_brg_ll.h"
 #include "hal/mipi_dsi_host_ll.h"
 #include "hal/mipi_dsi_phy_ll.h"
@@ -16,7 +17,8 @@ enum {
 	WAIT_US = 100000,
 	FIFO_WORDS = 64,
 	SAMPLE_GAP_US = 50,
-	LINK_ERROR_MASK = 0x800bf
+	LINK_ERROR_MASK = 0x800bf,
+	RAW_RGB666 = 1
 };
 
 static const char* const tag = "lab";
@@ -77,8 +79,24 @@ void link_speed(bool hs) {
 
 bool link_settle(void) { return wait_for(bus_idle); }
 
+bool link_host_register(uint8_t offset, const uint32_t* value, uint32_t* out) {
+	volatile uint32_t* const at =
+		(volatile uint32_t*)host + offset / sizeof(uint32_t);
+	if (offset % sizeof(uint32_t) != 0 || !guard_host(offset, *at, *at)) {
+		return false;
+	}
+	if (value != NULL) {
+		if (!guard_host(offset, *at, *value)) {
+			return false;
+		}
+		*at = *value;
+	}
+	*out = *at;
+	return true;
+}
+
 bool link_phy_time(uint8_t reg, const uint8_t* value, uint8_t* out) {
-	if (!((reg >= 0x60 && reg <= 0x65) || (reg >= 0x70 && reg <= 0x74))) {
+	if (!guard_phy(reg, value)) {
 		return false;
 	}
 	mipi_dsi_phy_ll_write_clock(host, 1, false);
@@ -97,6 +115,16 @@ void link_packed_18_bit(void) {
 	host->dpi_color_coding.dpi_color_coding =
 		MIPI_DSI_LL_COLOR_CODE_18BIT_CONFIG1;
 	mipi_dsi_host_ll_dpi_enable_loosely18_packet(host, false);
+}
+
+void link_packed_18_bit_memory(unsigned int vsync, unsigned int vbp,
+							   unsigned int height, unsigned int vfp) {
+	bridge->pixel_type.raw_type = RAW_RGB666;
+	mipi_dsi_host_ll_dpi_set_vertical_timing(host, vsync, vbp, height, vfp);
+	mipi_dsi_brg_ll_set_vertical_timing(bridge, vsync, vbp, height, vfp);
+	mipi_dsi_brg_ll_set_underrun_discard_count(bridge,
+											   vsync + vbp + height + vfp);
+	mipi_dsi_brg_ll_update_dpi_config(bridge);
 }
 
 size_t link_words(bool bridge_block, uint32_t* words, size_t room) {

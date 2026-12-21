@@ -10,11 +10,13 @@
 #include "esp_cache.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_ops.h"
+#include "esp_timer.h"
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "label.h"
 #include "link.h"
 
 enum {
@@ -32,7 +34,11 @@ enum {
 	POWER_ON_TOUCH_RESET = 0x01,
 	BORDER = 8,
 	GRID = 100,
-	MARKER = 120
+	MARKER = 120,
+	LABEL_SCALE = 10,
+	LABEL_LEFT = 360,
+	LABEL_TOP = 420,
+	LABEL_MARGIN = 20
 };
 
 static const char* const tag = "lab";
@@ -41,7 +47,10 @@ static const DisplayPanel* ten = &display_panels[2];
 static i2c_master_bus_handle_t i2c;
 static i2c_master_dev_handle_t mcu;
 static i2c_master_dev_handle_t touch;
+static i2c_master_dev_handle_t touch_fast;
 static i2c_master_dev_handle_t slave;
+static i2c_master_dev_handle_t hdmi;
+static i2c_master_dev_handle_t hdmi_input;
 static esp_ldo_channel_handle_t phy_power;
 static esp_lcd_dsi_bus_handle_t dsi;
 static esp_lcd_panel_io_handle_t io;
@@ -62,6 +71,15 @@ RigFrames rig_frames(void) {
 					   .underruns = atomic_load(&underruns)};
 }
 
+enum { TOUCH_FAST_HZ = 1000000 };
+
+static esp_err_t add_device_at(uint8_t address, uint32_t hz,
+							   i2c_master_dev_handle_t* device) {
+	const i2c_device_config_t config = {.device_address = address,
+										.scl_speed_hz = hz};
+	return i2c_master_bus_add_device(i2c, &config, device);
+}
+
 static esp_err_t add_device(uint8_t address, i2c_master_dev_handle_t* device) {
 	const i2c_device_config_t config = {.device_address = address,
 										.scl_speed_hz = DISPLAY_I2C_HZ};
@@ -79,7 +97,16 @@ esp_err_t rig_start(void) {
 		result = add_device(RIG_TOUCH, &touch);
 	}
 	if (result == ESP_OK) {
+		result = add_device_at(RIG_TOUCH, TOUCH_FAST_HZ, &touch_fast);
+	}
+	if (result == ESP_OK) {
 		result = add_device(RIG_SLAVE, &slave);
+	}
+	if (result == ESP_OK) {
+		result = add_device(RIG_HDMI, &hdmi);
+	}
+	if (result == ESP_OK) {
+		result = add_device(RIG_HDMI_INPUT, &hdmi_input);
 	}
 	if (result == ESP_OK) {
 		result = esp_ldo_acquire_channel(&power, &phy_power);
@@ -96,6 +123,18 @@ static i2c_master_dev_handle_t device(uint8_t address) {
 		   : address == RIG_TOUCH ? touch
 		   : address == RIG_SLAVE ? slave
 								  : NULL;
+}
+
+esp_err_t rig_touch_burst(const uint8_t* bytes, size_t size, unsigned int seconds,
+						  uint32_t* sent) {
+	const int64_t end = esp_timer_get_time() + (int64_t)seconds * 1000000;
+	esp_err_t result = ESP_OK;
+	*sent = 0;
+	while (result == ESP_OK && esp_timer_get_time() < end) {
+		result = i2c_master_transmit(touch_fast, bytes, size, 50);
+		*sent += result == ESP_OK;
+	}
+	return result;
 }
 
 esp_err_t rig_i2c_write(uint8_t address, const uint8_t* bytes, size_t size) {
@@ -121,6 +160,16 @@ esp_err_t rig_i2c_read(uint8_t address, uint8_t* bytes, size_t size) {
 	const esp_err_t result = i2c_master_receive(target, bytes, size, 50);
 	rig_sleep_ms(I2C_GAP_MS);
 	return result;
+}
+
+esp_err_t rig_hdmi_read(uint8_t address, uint8_t reg, uint8_t* value) {
+	return i2c_master_transmit_receive(
+		address == RIG_HDMI ? hdmi : hdmi_input, &reg, 1, value, 1, 50);
+}
+
+esp_err_t rig_hdmi_write(uint8_t reg, uint8_t value) {
+	const uint8_t bytes[] = {reg, value};
+	return i2c_master_transmit(hdmi, bytes, sizeof(bytes), 50);
 }
 
 esp_err_t rig_light(uint8_t level) {
@@ -336,16 +385,42 @@ static void draw_frame(uint8_t* bytes, const VideoSpec* video) {
 								   : right && bottom  ? 0xffff00
 								   : grid			  ? 0x808080
 													  : 0x181818;
-			const size_t at = (size_t)y * width + x;
-			if (video->format == FORMAT_565) {
-				((uint16_t*)bytes)[at] =
-					(uint16_t)((color >> 8 & 0xf800U) | (color >> 5 & 0x07e0U) |
-							   (color >> 3 & 0x001fU));
-			} else {
-				bytes[3 * at] = (uint8_t)color;
-				bytes[3 * at + 1] = (uint8_t)(color >> 8);
-				bytes[3 * at + 2] = (uint8_t)(color >> 16);
-			}
+			spec_pack(video->format, bytes, (size_t)y * width + x, color);
+		}
+	}
+}
+
+static void draw_ramp(uint8_t* bytes, const VideoSpec* video) {
+	static const uint32_t bands[] = {0x010101, 0x010000, 0x000100, 0x000001};
+	const unsigned int band_width = video->width / 4;
+	for (unsigned int y = 0; y < video->height; y++) {
+		const uint32_t level = y * 256U / video->height;
+		for (unsigned int x = 0; x < video->width; x++) {
+			spec_pack(video->format, bytes, (size_t)y * video->width + x,
+					  level * bands[x / band_width % 4]);
+		}
+	}
+}
+
+static void draw_label(uint8_t* bytes, const VideoSpec* video) {
+	LabelText text;
+	label_text(text, video, state.bus.mbps);
+	const unsigned int wide =
+		LABEL_COLUMNS * LABEL_CELL_X * LABEL_SCALE + 2 * LABEL_MARGIN;
+	const unsigned int high =
+		LABEL_LINES * LABEL_CELL_Y * LABEL_SCALE + 2 * LABEL_MARGIN;
+	if (LABEL_TOP + high > video->width || LABEL_LEFT + wide > video->height) {
+		return;
+	}
+	for (unsigned int v = 0; v < high; v++) {
+		for (unsigned int u = 0; u < wide; u++) {
+			const bool ink =
+				u >= LABEL_MARGIN && v >= LABEL_MARGIN &&
+				label_ink(text, (u - LABEL_MARGIN) / LABEL_SCALE,
+						  (v - LABEL_MARGIN) / LABEL_SCALE);
+			const size_t y = video->height - 1U - LABEL_LEFT - u;
+			spec_pack(video->format, bytes, y * video->width + LABEL_TOP + v,
+					  ink ? 0xffffff : 0);
 		}
 	}
 }
@@ -371,8 +446,13 @@ static esp_err_t start_memory_picture(const VideoSpec* video) {
 	}
 	if (video->pattern == PATTERN_WHITE) {
 		memset(pixels, 0xff, bytes);
+	} else if (video->pattern == PATTERN_RAMP) {
+		draw_ramp(pixels, video);
 	} else {
 		draw_frame(pixels, video);
+	}
+	if (video->pattern != PATTERN_WHITE) {
+		draw_label(pixels, video);
 	}
 	made = esp_cache_msync(
 		pixels, bytes,
@@ -386,7 +466,10 @@ static esp_err_t start_memory_picture(const VideoSpec* video) {
 }
 
 esp_err_t rig_video_start(VideoSpec video) {
-	const lcd_color_format_t color = video.format == FORMAT_565
+	const bool packed = video.format == FORMAT_666 && spec_from_memory(&video);
+	const unsigned int memory_lines =
+		packed ? video.height * 18U / 16U : video.height;
+	const lcd_color_format_t color = video.format == FORMAT_565 || packed
 										 ? LCD_COLOR_FMT_RGB565
 										 : LCD_COLOR_FMT_RGB888;
 	const esp_lcd_dpi_panel_config_t config = {
@@ -402,7 +485,7 @@ esp_err_t rig_video_start(VideoSpec video) {
 			: video.mode == MODE_PULSES ? MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES
 										: MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_EVENTS,
 		.video_timing = {.h_size = video.width,
-						 .v_size = video.height,
+						 .v_size = memory_lines,
 						 .hsync_back_porch = video.hbp,
 						 .hsync_pulse_width = video.hsync,
 						 .hsync_front_porch = video.hfp,
@@ -421,6 +504,10 @@ esp_err_t rig_video_start(VideoSpec video) {
 	}
 	if (made == ESP_OK && video.format == FORMAT_666) {
 		link_packed_18_bit();
+	}
+	if (made == ESP_OK && packed) {
+		link_packed_18_bit_memory(video.vsync, video.vbp, video.height,
+								  video.vfp);
 	}
 	if (made == ESP_OK) {
 		made = spec_from_memory(&video) ? start_memory_picture(&video)

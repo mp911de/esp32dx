@@ -213,10 +213,81 @@ static void do_phy_time(const Request* request) {
 	if (request->size > 1 ||
 		!link_phy_time((uint8_t)request->value[KEY_REG],
 					   request->size == 1 ? request->bytes : NULL, &out)) {
-		(void)fail("refused", "phytime takes reg 60..65 or 70..74, one byte");
+		(void)fail("refused", 
+					   "phytime takes 60..65, 70..74, 35 and 55 with 0 or 1, reads 44");
 		return;
 	}
 	say(" ok out=%02x", out);
+}
+
+static void do_host_register(const Request* request) {
+	uint32_t wanted = 0;
+	uint32_t out = 0;
+	if (!ready(false, true)) {
+		return;
+	}
+	for (size_t i = 0; i < request->size; i++) {
+		wanted = wanted << 8 | request->bytes[i];
+	}
+	if ((request->size != 0 && request->size != sizeof(wanted)) ||
+		!link_host_register((uint8_t)request->value[KEY_REG],
+							request->size == 0 ? NULL : &wanted, &out)) {
+		(void)fail("refused", "register or bits not on the list, or not 4 bytes");
+		return;
+	}
+	say(" ok out=%08" PRIx32, out);
+}
+
+static bool say_hdmi_chip(const char* name) {
+	static const uint8_t main_registers[] = {
+		0x03, 0x08, 0x31, 0x32, 0x33, 0x3e, 0x3f, 0x41,
+		0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f, 0xc1};
+	static const uint8_t input_registers[] = {0x10, 0x11, 0x13};
+	uint8_t value = 0;
+	say(" %s=", name);
+	for (size_t i = 0; i < sizeof(main_registers); i++) {
+		if (rig_hdmi_read(RIG_HDMI, main_registers[i], &value) != ESP_OK) {
+			return false;
+		}
+		say("%02x:%02x,", main_registers[i], value);
+	}
+	for (size_t i = 0; i < sizeof(input_registers); i++) {
+		if (rig_hdmi_read(RIG_HDMI_INPUT, input_registers[i], &value) !=
+			ESP_OK) {
+			return false;
+		}
+		say("i%02x:%02x%s", input_registers[i], value,
+			i + 1 < sizeof(input_registers) ? "," : "");
+	}
+	return true;
+}
+
+static void do_hdmi_chip(const Request* request) {
+	const int64_t reg = request->value[KEY_REG];
+	const bool writes = reg >= 0;
+	uint8_t now = 0;
+	if (!ready(false, false)) {
+		return;
+	}
+	if (request->size != (writes ? 1 : 0)) {
+		(void)fail("refused", "hdmichip takes nothing, or reg and one byte");
+		return;
+	}
+	if (writes && rig_hdmi_read(RIG_HDMI, (uint8_t)reg, &now) != ESP_OK) {
+		(void)fail("silent", "no answer at 0x48");
+		return;
+	}
+	if (writes && !guard_hdmi_chip((uint8_t)reg, now, request->bytes[0])) {
+		(void)fail("refused", "only 08 as 00 or ff, 41 bit 0, 03 bit 7");
+		return;
+	}
+	say(" ok");
+	bool done = say_hdmi_chip("before");
+	if (done && writes) {
+		const esp_err_t wrote = rig_hdmi_write((uint8_t)reg, request->bytes[0]);
+		done = say_hdmi_chip("after") && wrote == ESP_OK;
+	}
+	say(" complete=%d", done);
 }
 
 static void do_dsi_read(const Request* request) {
@@ -249,6 +320,30 @@ static void do_i2c_write(const Request* request) {
 	if (allowed(basis, why) &&
 		finish(rig_i2c_write(address, request->bytes, request->size))) {
 		say(" basis=%s", basis_name(basis));
+	}
+}
+
+static void do_i2c_burst(const Request* request) {
+	char why[WHY] = "";
+	uint32_t sent = 0;
+	if (!ready(false, false)) {
+		return;
+	}
+	if (request->value[KEY_ADDR] != RIG_TOUCH) {
+		(void)fail("refused", "only 0x41 takes bursts");
+		return;
+	}
+	const Basis basis = guard_i2c(RIG_TOUCH, request->bytes, request->size,
+								  request->source[0] != '\0', why, sizeof(why));
+	if (allowed(basis, why)) {
+		const esp_err_t result =
+			rig_touch_burst(request->bytes, request->size,
+							(unsigned int)request->value[KEY_REPEATS], &sent);
+		if (finish(result)) {
+			say(" basis=%s sent=%lu", basis_name(basis), (unsigned long)sent);
+		} else {
+			say(" sent=%lu", (unsigned long)sent);
+		}
 	}
 }
 
@@ -442,8 +537,17 @@ static void answer(const Request* request) {
 		case VERB_I2CR:
 			do_i2c_read(request);
 			break;
+		case VERB_I2CBURST:
+			do_i2c_burst(request);
+			break;
 		case VERB_PHYTIME:
 			do_phy_time(request);
+			break;
+		case VERB_HOSTREG:
+			do_host_register(request);
+			break;
+		case VERB_HDMICHIP:
+			do_hdmi_chip(request);
 			break;
 		case VERB_VIDEO:
 			do_video(request);

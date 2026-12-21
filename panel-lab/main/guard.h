@@ -37,4 +37,7 @@ Basis guard_dsi(const PanelMemory* memory, SetupTable table, uint8_t reg,
 				size_t room);
 Basis guard_i2c(uint8_t address, const uint8_t* data, size_t size, bool sourced,
 				char* why, size_t room);
+bool guard_host(uint32_t offset, uint32_t now, uint32_t wanted);
+bool guard_phy(uint8_t reg, const uint8_t* value);
+bool guard_hdmi_chip(uint8_t reg, uint8_t now, uint8_t wanted);
 const char* basis_name(Basis basis);

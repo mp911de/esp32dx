@@ -1,6 +1,18 @@
 # Make x86bart a static translator for DOS binaries
 
-The [SD module experiment](modules/README.md) uses existing translated TopBench and Wolf3D objects. The general translator remains proposed. A user supplies a binary and gets a relocatable RISC-V object, a runtime header, and a coverage report. For ESP386DX, the host links and signs a separate module for installation on SD. The first release targets 16-bit DOS programs on a 386. The host still supplies the PC. The test of generality is translating a previously unseen program without editing x86bart, collecting a trace, or rebuilding ESP386DX.
+The [SD module experiment](modules/README.md) used existing translated TopBench and Wolf3D objects. The Mac Gates now rebuild both. The general translator remains proposed. A user supplies a binary and gets a relocatable RISC-V object, a runtime header, and a coverage report. For ESP386DX, the host packs a Bartfile for installation on SD. The first release targets 16-bit DOS programs on a 386. The host still supplies the PC. The test of generality is translating a previously unseen program without editing x86bart, collecting a trace, or rebuilding ESP386DX.
+
+## Baseline work first
+
+1. Run the [ratio Gates](SUITE.md#baseline-ratio-gates) with focused verification. Keep the image Gate separate until step 3. Mark sets the limits.
+2. Continue from the [in-place measurements](docs/variant3.md). Measure oversized candidates on the Mac. Use both distances from `check.py limit` and count improvements of at least 0.1 RV instructions per x86 instruction. Investigate the remaining per-site fault exits and register spills. Preserve step counting, restart state, memory effects, self-modifying code checks and execution coverage. Require linked equivalence on changed paths, constant-cost lookup and a release module within 3 MiB. No Bank splitting to meet a limit.
+3. Remove the image and header samples. Replace their use in recognition and relocated code validation. Reject stale Guest code after a load, remap or write. Require the image Gate and review the format for smaller fragments.
+4. Fix QGen discovery. Separate MEM's option table and buffer from startup code. Keep real patches in Wolf3D protected. Recheck named sites, data overlaps and veto counts with the same workloads.
+5. Reprice entry and exit for CHKDSK, FC and MEM after the veto changes. Compare dispatch and state transfer separately. Mark decides changes to tiny386's CPU structure and all Device work. Fusion comes later in LISA Tiers.
+
+## Wider release plan
+
+The [Bartfile decisions](SUITE.md#bartfile) supersede earlier references below to signing, keys and recognition samples. Historical experiment results describe their original formats.
 
 Start the corpus and reference runs (P) alongside baseline recovery (A). Run B through F in order. G tests the frozen F release against executables selected independently in P. Existing SD measurements cover part of E. Keep the static build for paired measurements. A missing historical input blocks the corresponding baseline claim. Record the gap and continue independent corpus and interpreter checks.
 
@@ -16,7 +28,7 @@ Start the corpus and reference runs (P) alongside baseline recovery (A). Run B t
 | G. Blind installation | P, F | tests, run reports | Compatibility claim and exceptions |
 | H. Translate the installed workloads | P inventory, B oracle, E runtime, F packaging | image loaders, translated modules and workload gates | Per-component native execution and remaining interpreted code |
 
-Release scope is conventional unpacked 16-bit COM and MZ. Arbitrary input means the producer accepts an unknown file for inspection and reports its disposition. Count successful acceleration, correct partial execution, total fallback, rejection and divergence separately. A DOS process reaching its exit entirely in the interpreter earns zero translation credit.
+The scope is every kind of Guest program ([ADR 0012](../docs/adr/0012-one-translator-for-all-guest-code.md)). The first step is conventional unpacked 16-bit COM and MZ. Arbitrary input means the producer accepts an unknown file for inspection and reports its disposition. Count successful acceleration, correct partial execution, total fallback, rejection and divergence separately. A DOS process reaching its exit entirely in the interpreter earns zero translation credit.
 
 ## What the SD results establish
 
@@ -59,7 +71,7 @@ Release verification takes the original executable and its signed package. Authe
 | DOS COM | Explicit COM format or .com suffix. Load at PSP offset 0100h. The host supplies the PSP and initial registers. |
 | DOS MZ | Validate header, declared file size, entry, relocation words, and segment arithmetic. Map the load module relative to its load segment. Accept conventional unpacked real-mode images. |
 | Existing workloads | Retain Wolf3D's tested unpacking path, TopBench's captured image import, and PFTEST.COM. Require a matching original image for profiles. Under EMM386 no native code runs ([SUITE.md](SUITE.md), Decisions). |
-| Outside scope | Unknown packers, overlays without a loader, NE, PE, ELF, 32-bit protected-mode translation, and x86-64. Reject detected incompatible containers. Interpret unsupported execution modes in the PC host. No stand-alone DOS replacement. |
+| Outside scope | Unknown packers, overlays without a loader, PE, ELF, and x86-64. NE, LE and protected-mode translation are in scope since 2026-12-20 ([ADR 0012](../docs/adr/0012-one-translator-for-all-guest-code.md)) and not built yet. Reject detected incompatible containers. Interpret unsupported execution modes in the PC host. No stand-alone DOS replacement. |
 
 The target is an object linked into a host. Guest relocation changes x86 segment values. The RISC-V linker resolves native symbols. Keep those operations separate. A second target needs its own ABI and execution checks.
 

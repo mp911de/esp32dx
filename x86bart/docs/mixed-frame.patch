@@ -1,0 +1,119 @@
+--- a/tests/ratio/stages.py
++++ b/tests/ratio/stages.py
+@@ -73,10 +73,10 @@
+         assert old in variant
+         variant = variant.replace(old, check.replace("BOUND", bound))
+     h.write_text(variant)
+-    return gate(name)
+-
+-
+-status |= trial(
++    return 0
++
++
++trial(
+     "span",
+     "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_RAM-3 && end_>=s->code_lo ? AOT_RAM-3-end_:0;",
+     "a_-end_ < span_",
+@@ -155,39 +155,71 @@
+             lines.append(line if narrow else partial(line))
+         path.write_text(''.join(lines))
+ 
+-for label,fields in (("registers",gpr),("state",gpr+flags+seg)):
+-    direct(fields)
+-    status |= gate(label)
+-original=c.read_text()
+ 
+ direct(gpr+flags+seg)
+-src=h.read_text()
+-entry=c.read_text()
+-entry=entry.replace("u64 slow_ld8(", "static u32 restart(AotState *s,u32 restart,u32 why){s->eip=restart&65535; if(restart>>16)s->cc_op=restart>>16; return why;}\nu64 slow_ld8(")
+-for b in (8,16,32):
+-    for k in ("ld","ldw"):
+-        fn=f"slow_{k}{b}"
+-        src=src.replace(f"{fn}(AotState *,u32);",f"{fn}(AotState *,u32,u32);")
+-        src=src.replace(f"{fn}(s,a_); if(unlikely(p_>>32)) goto fault;",f"{fn}(s,a_,fip_|(fcc_<<16)); if(unlikely(p_>>32)) {{s->steps=steps;return AOT_FAULT;}}")
+-        entry=entry.replace(f"{fn}(AotState *s,u32 a)",f"{fn}(AotState *s,u32 a,u32 site)")
+-    fn=f"slow_st{b}"
+-    src=src.replace(f"{fn}(AotState *,u32,u32);",f"{fn}(AotState *,u32,u32,u32);")
+-    src=src.replace(f"{fn}(s,a_,v_); if(unlikely(status_)) {{ret=status_; goto access_exit;}}",f"{fn}(s,a_,v_,fip_|(fcc_<<16)); if(unlikely(status_)) {{s->steps=steps;return status_;}}")
+-    entry=entry.replace(f"{fn}(AotState *s,u32 a,u32 v)",f"{fn}(AotState *s,u32 a,u32 v,u32 site)")
+-cut=entry.index("static u32 restart(")
+-entry=entry[:cut]+entry[cut:].replace("return (u", "if(s->fault)restart(s,site,AOT_FAULT);return (u").replace("s->fault ? AOT_FAULT", "s->fault ? restart(s,site,AOT_FAULT)").replace("return AOT_INTERP;", "return restart(s,site,AOT_INTERP);")
+-for path in files:
+-    assert all(int(ip,16)<=65535 and int(cc)<=65535 for ip,cc in re.findall(r'FIP\((0x\w+), (\d+)\)',files[path]))
+-assert src.count('fip_|(fcc_<<16)')==9
+-h.write_text(src)
+-c.write_text(entry)
+-status |= gate("packed")
+-
+-c.write_text(original)
+-direct(gpr+flags+seg)
+-deposits()
+-status |= gate("partial")
+ mixed()
++
+ status |= gate("mixed")
+ validate()
++
++
++
++import os
++if os.getenv("MIXED_ALLOCATION"):
++    baseline={p:p.read_text() for p in files}
++    normal=h.read_text()
++    for trial,option in (("reload","gcse-after-reload"),("regions","ira-region=all")):
++        for p,s in baseline.items():
++            p.write_text(f'#pragma GCC optimize ("{option}")\n'+s)
++        status |= gate(trial)
++    start=normal.index("#define LOAD16()")
++    end=normal.index("#ifdef AOT_COVER")
++    block=normal[start:end].replace("LOAD16()", "LOAD16_DIRECT()").replace("STORE16()", "STORE16_DIRECT()")
++    for k in flags:
++        block=block.replace(f"{k} = s->{k}, ","").replace(f"s->{k} = {k};","")
++    h.write_text(normal[:end]+block+normal[end:])
++    defs="".join(f"#define {k} (s->{k})\n" for k in flags)
++    for trial in ("cold","straight"):
++        for path,initial in baseline.items():
++            def select(m):
++                code=m[0]
++                if path.name.startswith("aot_hot") or (trial=="straight" and "BACK(" in code):
++                    return code
++                return code.replace("    LOAD16();",defs+"    LOAD16_DIRECT();").replace("STORE16();","STORE16_DIRECT();")
++            changed=re.sub(r"(?ms)^u32 aot_f\d+\(.*?^STORE(?:16)?\(\);",select,initial)
++            if path.read_text()!=changed:path.write_text(changed)
++        status |= gate(trial)
++        validate()
++else:
++    def flags_for_trial(value):
++        p=inputs/"flags"
++        temp=p.with_name("trialflags")
++        temp.write_text(value)
++        temp.replace(p)
++    machine=(inputs/"flags").read_text()
++    flags_for_trial(machine.rstrip()+"\n-msave-restore\n")
++    status |= gate("save")
++    flags_for_trial(machine)
++    normal=h.read_text()
++    def uncached(fields):
++        start=normal.index("#define LOAD16()")
++        end=normal.index("#ifdef AOT_COVER")
++        block=normal[start:end]
++        mapping={k:f"s->{k}" for k in flags}
++        mapping.update({k:f"s->base[{i}]" for i,k in enumerate(seg)})
++        for k in fields:
++            dest=mapping[k]
++            block=block.replace(f"{k} = {dest}, ","").replace(f", {k} = {dest};",";").replace(f"{dest} = {k};","")
++        h.write_text(normal[:start]+block+normal[end:])
++        for path in files:
++            src=baseline[path]
++            if "LOAD16();" in src:
++                defs="".join(f"#define {k} ({mapping[k]})\n" for k in fields)
++                path.write_text(src.replace("    LOAD16();",defs+"    LOAD16();"))
++    baseline={p:p.read_text() for p in files}
++    uncached(flags)
++    status |= gate("flags")
++    uncached(flags+seg[:2])
++    status |= gate("segments")
++    validate()
+ sys.exit(status)

@@ -15,7 +15,8 @@ typedef enum {
 	PATTERN_HBARS,
 	PATTERN_BER,
 	PATTERN_FRAME,
-	PATTERN_WHITE
+	PATTERN_WHITE,
+	PATTERN_RAMP
 } Pattern;
 
 typedef struct {
@@ -41,6 +42,7 @@ typedef struct {
 } VideoSpec;
 
 bool spec_from_memory(const VideoSpec* video);
+void spec_pack(PixelFormat format, uint8_t* pixels, size_t at, uint32_t rgb);
 unsigned int spec_bits(PixelFormat format);
 uint32_t spec_source_hz(uint32_t clock_hz);
 uint32_t spec_millihertz(const VideoSpec* video);

@@ -13,6 +13,7 @@ root = tests.parents[1]
 parser = argparse.ArgumentParser(description="Run x86bart Mac verification")
 parser.add_argument("scope", nargs="?", choices=("focused", "full", "historical"), default="full")
 parser.add_argument("--build", type=Path, default=root / "firmware/build/bart-verify/mac")
+parser.add_argument("--ratios", type=Path, metavar="INPUTS", help="include the five private ratio workloads")
 args = parser.parse_args()
 build = args.build.resolve()
 qemu = build / "_deps/qemu-src"
@@ -67,8 +68,15 @@ gate("formal", 10, ["bash", tests / "formal.sh"])
 for name, budget in (("reader", 2), ("semantics", 5), ("host", 2), ("rv32", 5), ("linked", 3)):
     gate(name, budget, [*python, tests / f"verify-{name}.py", build])
 
+if args.ratios:
+    if gate("ratios", 20, [*python, tests / "ratio/check.py", "ratios", args.ratios.resolve(), build]):
+        for line in (logs / "ratios.log").read_text().splitlines():
+            if " RV/x86 " in line:
+                record(line)
+else:
+    record("Private ratios excluded. Supply --ratios INPUTS to check them.")
 if focused:
-    record("Excluded by focused scope: private media, broad translation and damage sweep.")
+    record("Excluded by focused scope: broad media translation and damage sweep.")
 else:
     media = root / "software"
     inputs = sorted(p for p in media.glob("[!.]*"))

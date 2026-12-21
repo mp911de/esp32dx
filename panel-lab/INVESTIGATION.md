@@ -415,7 +415,9 @@ Request: `number command key=value ...`. Reply: `#R number ok key=value ...` or 
 | `setup` | `reset` 5 or 120, `colmod` none, 55, 66 or 77 | Soft reset, table, sleep out |
 | `dsiw` | `speed` lp or hs, `cmd`, `data` | Guarded, see below |
 | `dsir` | `speed` lp or hs, `cmd`, `len` 1 to 97 | Works with video on |
-| `phytime` | `reg` 60 to 65 or 70 to 74, optional one byte `data` | P4 transmitter timing. Lost when the bus closes |
+| `phytime` | `reg` 60 to 65 or 70 to 74, optional one byte `data`. 35 and 55 take 00 or 01, 44 is read only | P4 transmitter timing. 35 and 55 swap the two wires of the clock and of lane 1 (names from `rp1_dsi_dsi.c` 146 to 149). Lost when the bus closes |
+| `hostreg` | `reg` 08, 2c, 94, 98, 9c, a0, a4 or cc, optional 4 byte `data` | P4 host dividers, end packet, clock lane, switch times, transmitter reset, stop wait, skew calibration. Other bits and the lane count are refused |
+| `hdmichip` | nothing, or `reg` 08, 41 or 03 with one byte `data` | LT8912B on the same wires. Shows its registers before and after. 08 takes 00 or ff, 41 changes only in bit 0, 03 only in bit 7 |
 | `i2cw`, `i2cr` | `addr`, `data`, or `addr`, `len`, `reg` for 0x45 | Only 45, 41, 4f |
 | `video`, `videostop` | `mbps`, `clock` in Hz, `mode` burst, pulses or events, `format` 565, 666 or 888, `pattern` bars, hbars, ber, frame or white. Optional `hfp hsync hbp vfp vsync vbp ack width` | Raspberry Pi porches when left out. 666 works with the host patterns only |
 | `light` | `level` 0 to 31 | |

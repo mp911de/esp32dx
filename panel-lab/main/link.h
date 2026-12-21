@@ -23,8 +23,11 @@ void link_bars_off(void);
 void link_acks(bool on);
 void link_speed(bool hs);
 bool link_settle(void);
+bool link_host_register(uint8_t offset, const uint32_t* value, uint32_t* out);
 bool link_phy_time(uint8_t reg, const uint8_t* value, uint8_t* out);
 void link_packed_18_bit(void);
+void link_packed_18_bit_memory(unsigned int vsync, unsigned int vbp,
+							   unsigned int height, unsigned int vfp);
 size_t link_words(bool bridge_block, uint32_t* words, size_t room);
 bool link_read(uint8_t reg, uint8_t* bytes, size_t size);
 void link_sample(LinkSample* sample);

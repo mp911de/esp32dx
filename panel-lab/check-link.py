@@ -1,6 +1,14 @@
 import sys
 
-from link_check import INVALID, NOTHING, RECEIVES, REJECTS, allowed_claim, check_link
+from link_check import (
+    INVALID,
+    NOTHING,
+    RECEIVES,
+    REJECTS,
+    allowed_claim,
+    check_link,
+    hdmi_cause,
+)
 
 
 class Panel:
@@ -38,5 +46,17 @@ for name, panel, expected in CASES:
     good = got == expected and (claim == NOTHING) == (expected != RECEIVES)
     failed += not good
     print(f"{'ok  ' if good else 'FAIL'} {name} -> {got}, {detail}")
+CAUSES = (
+    ("only with the receiver off", REJECTS, RECEIVES, REJECTS, True, "blocks"),
+    ("never", REJECTS, REJECTS, REJECTS, True, "did not fix"),
+    ("never, receiver still on", REJECTS, REJECTS, REJECTS, False, "nothing"),
+    ("always", RECEIVES, RECEIVES, RECEIVES, True, "also arrive"),
+    ("a control failed", REJECTS, INVALID, REJECTS, True, "nothing"),
+)
+for name, untouched, off, restored, read_back, expected in CAUSES:
+    got = hdmi_cause([untouched], [off], [restored], read_back)
+    good = expected in got
+    failed += not good
+    print(f"{'ok  ' if good else 'FAIL'} HDMI chip, arrives {name} -> {got}")
 print(f"{failed} failed")
 sys.exit(failed != 0)

@@ -29,8 +29,9 @@ Standing rules for a Team agent. A brief from the Lead names this file and adds 
 - One build or one Gate set at a time in a lab. They share one build folder.
 - A round ends with the whole Gate set from a deleted `firmware/build/native`: `cmake --workflow --preset gates`. A subset says nothing about the other Gates.
 - A build installs nothing. A missing tool ends that path and goes into the report. `~/.espressif` stays as it is.
-- Wait on a process id: `while kill -0 PID 2>/dev/null; do sleep 30; done`. A wait on `pgrep -f NAME` matches its own command line and never ends.
-- Stop only processes you started, by process id. When you report, none of yours runs and no disk image of yours is attached.
+- Launch background work from the root with `tools/guard.py start COMMAND ...`. Use `tools/guard.py list` to recover job IDs and `tools/guard.py status ID` for the log and time left.
+- Jobs get five minutes. For longer runs inspect the log, then use `tools/guard.py ping ID` before expiry and at intervals shorter than 60 seconds. A ping grants at least 60 seconds from now. Never automate pings. Quiet output alone does not prove a stall.
+- Stop only your own jobs with `tools/guard.py stop ID`. Verify completion with `status`. Expiry and stop send TERM to the group, then KILL after five seconds if needed. Keep children in that group. When you report, none of yours runs and no disk image of yours is attached.
 - A Gate prints a `Proof:` path, and a `Preview:` path when the sheet is large. Look at the preview first. Open the proof sheet when a detail decides.
 - A Codex sandbox cannot start a browser, list processes or mount a disk image. Name each Gate that fails for that reason and leave its verdict to the Lead.
 

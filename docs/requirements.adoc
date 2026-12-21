@@ -144,6 +144,20 @@ It is slimmed down to what this project needs, with a neat user experience.
 * Device tests run directly from the Debug console while their task is open.
 * The Debug console stays clean and tidy.
 
+== Translation
+
+* BART translates whole Guest programs ahead of time. It needs no recorded run of the program.
+* It covers plain DOS programs, drivers, the DOS kernel, boot code, and Windows programs in 16-bit and 32-bit protected mode.
+* A Translation never changes what the Guest does. Where the Intel manual defines a result, the Translation gives that result.
+* A Bartfile is used only with the program file and the firmware version it was made for.
+* A Bartfile contains no copied bytes of the Guest program, including recognition samples.
+* The baseline Translation stays in proportion to the program. A 100 KB program must not give a 1 MB Bank. Never split Banks to meet a size limit.
+* Hard limit for the baseline Translation: at most 8 RISC-V instructions per x86 instruction. With LISA Tiers: at most 4. Both hold for the instructions run and for the instructions in the module, checks included. A baseline over its limit is not done.
+* Before fusion in LISA Tiers, check the baseline on the Mac. Measure executed RISC-V instructions per completed translated x86 instruction, linked code bytes per x86 code byte and the share of entries ending on a write veto. Keep step counting on.
+* A Translation that no longer matches the code in Guest memory is never run. The Guest falls back to the interpreter.
+* Code that is not translated runs in the interpreter, with the same result.
+* The plan and its state are in link:../x86bart/SUITE.md[SUITE.md].
+
 == Build and tooling
 
 * The build is CMake-based, set up like airgrep.
@@ -161,6 +175,18 @@ It is slimmed down to what this project needs, with a neat user experience.
 [cols="2,3"]
 |===
 |Point |State
+
+|How translated code accesses Guest memory
+|After the Gates, pursue Variant 3. Check memory in place and look up translated bytes in constant time. Account for TopBench's reported 1.26 MB growth and beat today's size. Preserve restart, write detection and paging semantics. Then remove embedded program bytes, correct QGen discovery and reduce entry and exit costs for utilities.
+
+|Size and speed of the baseline Translation
+|The limits are set: 8 for the baseline, 4 with Tiers, in RISC-V instructions per x86 instruction. Measured basis: QEMU's operations need 7.0 to 7.9 when mapped one for one with no checks, the hand count for the same programs is 1.2 to 1.8. The link:../x86bart/SUITE.md[ratio Gate] checks the baseline limit and is red: the best modules run 5.0 to 23 and hold 13.5 to 19. Today's figures stay as ceilings and must not get worse on the way. Mark decides any change to tiny386's CPU structure. Only paired Device runs establish speed. Device work needs Mark's clearance.
+
+|Code discovery
+|QGen takes data for code in some programs. Then checks fire on plain data writes, and translated data fills the Bartfile.
+
+|Translated DOS programs under EMM386 and inside Windows
+|No native code runs in V86 mode today. Measured: EMM386 costs 3% and gives no speedup. Open again when protected mode lands.
 
 |Panel on two DSI lanes
 |Unproven. The Raspberry Pi driver uses four lanes. A bench spike in stage 1 decides.

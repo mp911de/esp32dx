@@ -1,0 +1,215 @@
+import re
+import subprocess
+from collections import Counter
+
+from population import DATA, MARKERS
+
+CATEGORIES = [
+    "work",
+    "address",
+    "checks",
+    "slow",
+    "restart",
+    "exit",
+    "steps",
+    "frame",
+    "blocks",
+    "spills",
+    "data",
+    "runtime",
+]
+ACCESS = re.compile(r"\b(?:LDW?|ST)(?:8|16|32)\(")
+ADDRESS = re.compile(r"\bt31\b|_base\b")
+FLOW = re.compile(r"\b(?:goto|BACK|CHAIN|INTERP|LEAVE|JUMP_OUT|STOP|eip)\b")
+SOURCE = re.compile(r"(aot_(?:cold|hot|gen)\d+\.c):(\d+)")
+FUNCTION = re.compile(r"^[0-9a-f]+ <([^>]+)>:")
+INSN = re.compile(r"^([0-9a-f]+):\t([0-9a-f]+) +\t(\S+)\s*(.*)")
+BRANCH = {
+    "beq",
+    "bne",
+    "beqz",
+    "bnez",
+    "bgeu",
+    "bltu",
+    "blt",
+    "bge",
+    "bltz",
+    "bgez",
+    "blez",
+    "bgtz",
+}
+
+
+def source_map(path, excluded):
+    rows = [None]
+    base = ip = pc = 0
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        marker = MARKERS.search(line)
+        if marker:
+            if marker[1]:
+                base, ip = int(marker[1], 16) * 16, int(marker[2], 16)
+                pc = base + ip
+            else:
+                pc = base + (ip if marker[4] else int(marker[3] or marker[5], 16))
+        if raw in ("{", "}") or line.startswith(
+            ("u32 aot_f", "LOAD", "STORE", "switch", "case ", "default")
+        ):
+            pc = 0
+        if pc and pc in excluded:
+            kind = "data"
+        elif line.startswith("STORE"):
+            kind = "writeback"
+        elif line.startswith("LOAD"):
+            kind = "load"
+        elif line.startswith(("switch", "case ", "default")):
+            kind = "dispatch"
+        elif not pc:
+            kind = "frame"
+        elif line.startswith(("COUNT(", "steps -=")):
+            kind = "steps"
+        elif line.startswith("FIP("):
+            kind = "restart"
+        elif ACCESS.search(line):
+            kind = "access"
+        elif FLOW.search(line):
+            kind = "blocks"
+        elif ADDRESS.search(line):
+            kind = "address"
+        else:
+            kind = "work"
+        rows.append(kind)
+    return rows
+
+
+def classify(rows):
+    failures = set()
+    called = False
+    for i, (pc, kind, op, args) in enumerate(rows):
+        if kind == "access" and op in ("beqz", "bnez") and called:
+            if op == "beqz":
+                if i + 1 < len(rows):
+                    failures.add(rows[i + 1][0])
+            else:
+                failures.add(int(args.split(",")[-1].split()[0], 16))
+        if op in ("jal", "jalr"):
+            called = kind == "access"
+            if (
+                called
+                and "<ip_" in args
+                and i + 1 < len(rows)
+                and rows[i + 1][2] == "j"
+            ):
+                failures.add(rows[i + 1][0])
+        elif op in BRANCH or op in ("j", "ret", "jr"):
+            called = False
+    failure = False
+    for pc, kind, op, args in rows:
+        failure = pc in failures or (
+            failure and kind in ("access", "restart", "writeback")
+        )
+        if kind in ("data", "runtime"):
+            yield kind
+        elif "(sp)" in args and kind != "frame":
+            yield "spills"
+        elif kind in ("writeback", "restart") and op == "j":
+            yield "exit"
+        elif kind in ("writeback", "load", "dispatch"):
+            yield "frame"
+        elif failure:
+            yield "exit" if op == "j" or op in BRANCH else "restart"
+        elif kind != "access":
+            yield kind
+        elif op in ("jal", "jalr", "auipc") or (
+            op == "mv" and args.startswith(("a0,", "a1,", "a2,"))
+        ):
+            yield "slow"
+        elif op in BRANCH:
+            yield "slow" if op in ("beqz", "bnez") else "checks"
+        elif op == "j" or op in ("sub", "sltu", "sltiu", "lui", "li", "addi"):
+            yield "checks"
+        elif op == "add":
+            yield "address"
+        else:
+            yield "work"
+        if op == "j" or op in BRANCH or op == "ret":
+            failure = False
+
+
+def report(built, sites, linked, text):
+    excluded = range(*DATA.get(built.name, (0, 0)))
+    maps = {}
+    counts = Counter()
+    work_ops = Counter()
+    frame = Counter()
+    spills = Counter()
+    function = ""
+    rows = []
+    translated = False
+    kind = "runtime"
+    length = locations = missing = 0
+    expected = None
+
+    def flush():
+        for row, category in zip(rows, classify(rows), strict=True):
+            counts[category] += 1
+            if category == "work":
+                work_ops[row[2]] += 1
+            if category == "frame":
+                frame[row[1]] += 1
+            if category == "spills":
+                spills[function] += 1
+        rows.clear()
+
+    cmd = ["riscv32-esp-elf-objdump", "-dlz", "-j", ".text", built / "mod/module.elf"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as proc:
+        for line in proc.stdout:
+            if match := INSN.match(line):
+                addr, word, op, args = match.groups()
+                pc = int(addr, 16)
+                if expected is not None and pc != expected:
+                    raise ValueError(
+                        f"{built.name}: expected instruction at {expected:x}, got {pc:x}"
+                    )
+                expected = pc + len(word) // 2
+                length += len(word) // 2
+                if kind is None:
+                    missing += 1
+                rows.append((pc, kind or "frame", op, args))
+            elif match := FUNCTION.match(line):
+                flush()
+                function = match[1].split(".")[0]
+                translated = bool(re.fullmatch(r"aot_f\d+", function))
+                kind = None if translated else "runtime"
+            elif (
+                translated
+                and ":" in line
+                and (match := SOURCE.match(line.rsplit("/", 1)[-1]))
+            ):
+                name, num = match.groups()
+                if name not in maps:
+                    maps[name] = source_map(built / "src" / name, excluded)
+                kind = maps[name][int(num)]
+                locations += 1
+        flush()
+        if (
+            proc.wait()
+            or not locations
+            or sum(counts[key] for key in CATEGORIES) != linked
+            or length != text
+        ):
+            raise ValueError(
+                f"{built.name}: incomplete line attribution {counts.total()}/{linked}, {length}/{text} bytes, {locations} locations"
+            )
+    return [
+        f"{built.name} module attribution, RV counts / {sites} x86, {missing} without location charged to frame",
+        *(
+            f"  {key} {counts[key]}/{sites} = {counts[key] / sites:.5f}"
+            for key in CATEGORIES
+        ),
+        "  frequent work instructions "
+        + ", ".join(f"{op} {n}" for op, n in work_ops.most_common(10)),
+        "  frame detail " + ", ".join(f"{key} {n}" for key, n in frame.most_common()),
+        "  spills by function "
+        + ", ".join(f"{key} {n}" for key, n in spills.most_common(10)),
+    ]
