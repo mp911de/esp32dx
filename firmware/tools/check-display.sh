@@ -12,6 +12,7 @@ trap 'exit 143' TERM
 cd "$ROOT"
 mkdir -p "$OUTPUT"
 "$BUILD/display-test"
+"$BUILD/display-test-original-shape"
 mkdir -p "$OUTPUT/modes"
 install -m 644 "$BUILD/display-modes.img" "$OUTPUT/display-modes.img"
 "$BUILD/display-modes" "$BUILD/bios.bin" "$BUILD/vgabios.bin" "$OUTPUT/display-modes.img" "$OUTPUT/modes" > "$OUTPUT/modes.log"

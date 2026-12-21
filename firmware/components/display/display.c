@@ -2,6 +2,10 @@
 
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
 uint8_t display_backlight_percent(unsigned int level) {
 	static const uint8_t percents[DISPLAY_LEVELS] = {
 		3, 6, 10, 13, 16, 19, 23, 26, 32, 39, 48, 58, 68, 77, 87, 100};
@@ -38,6 +42,12 @@ bool display_place(DisplaySize picture, DisplaySize output,
 	unsigned int scale_x = across * 16U / picture.width;
 	unsigned int scale_y = down * 16U / picture.height;
 	scale_x = scale_x < scale_y ? scale_x : scale_y;
+#if CONFIG_ESP386_DISPLAY_ORIGINAL_SHAPE
+	if (turned && picture.width != 720) {
+		const unsigned int most = down * 4U / 3U * 16U / picture.width;
+		scale_x = scale_x < most ? scale_x : most;
+	}
+#endif
 	if (!turned) {
 		const bool low = picture.width <= 720 && picture.height <= 480;
 		const unsigned int most = low ? 32U : 16U;
@@ -58,6 +68,86 @@ bool display_place(DisplaySize picture, DisplaySize output,
 									.width = width,
 									.height = height};
 	return true;
+}
+
+typedef struct {
+	unsigned int from;
+	unsigned int to;
+} Cut;
+
+static Cut cut(unsigned int start, unsigned int length, unsigned int margin,
+			   unsigned int shown, unsigned int scale, unsigned int size) {
+	unsigned int step = 16;
+	while (step > 1 && scale * (step / 2) % 16U == 0) {
+		step /= 2;
+	}
+	const unsigned int end = start + length;
+	unsigned int from = start > margin ? start - margin : 0;
+	unsigned int to = end > margin ? end - margin : 0;
+	from = from < shown ? from : shown;
+	to = to < shown ? to : shown;
+	if (from >= to) {
+		return (Cut){0};
+	}
+	from = from * 16U / scale / step * step;
+	to = ((to * 16U + scale - 1U) / scale + step - 1U) / step * step;
+	return (Cut){from, to < size ? to : size};
+}
+
+size_t display_parts(const DisplayPlacement* placement, const DisplayRect* kept,
+					 DisplayPart parts[DISPLAY_PARTS]) {
+	const DisplaySize picture = placement->picture;
+	const DisplaySize screen = placement->output;
+	const bool turned = placement->rotation != DISPLAY_ROTATION_0;
+	const bool clockwise = placement->rotation == DISPLAY_ROTATION_90;
+	const unsigned int across = turned ? placement->height : placement->width;
+	const unsigned int down = turned ? placement->width : placement->height;
+	Cut columns = {0};
+	Cut rows = {0};
+	if (kept != NULL) {
+		const unsigned int left =
+			!turned     ? placement->x
+			: clockwise ? placement->y
+						: screen.height - placement->y - placement->height;
+		const unsigned int top =
+			!turned     ? placement->y
+			: clockwise ? screen.width - placement->x - placement->width
+						: placement->x;
+		columns = cut(kept->x, kept->width, left, across, placement->scale_x,
+					  picture.width);
+		rows = cut(kept->y, kept->height, top, down, placement->scale_y,
+				   picture.height);
+	}
+	if (columns.from == columns.to || rows.from == rows.to) {
+		columns = (Cut){0};
+		rows = (Cut){0};
+	}
+	const unsigned int middle = rows.to - rows.from;
+	const DisplayRect around[DISPLAY_PARTS] = {
+		{0, 0, picture.width, rows.from},
+		{0, rows.from, columns.from, middle},
+		{columns.to, rows.from, picture.width - columns.to, middle},
+		{0, rows.to, picture.width, picture.height - rows.to}};
+	size_t count = 0;
+	for (size_t i = 0; i < DISPLAY_PARTS; i++) {
+		const DisplayRect part = around[i];
+		if (part.width == 0 || part.height == 0) {
+			continue;
+		}
+		const unsigned int x = part.x * placement->scale_x / 16U;
+		const unsigned int y = part.y * placement->scale_y / 16U;
+		const unsigned int width = part.width * placement->scale_x / 16U;
+		const unsigned int height = part.height * placement->scale_y / 16U;
+		parts[count++] = (DisplayPart){
+			.picture = part,
+			.x = placement->x + (!turned     ? x
+								 : clockwise ? down - y - height
+											 : y),
+			.y = placement->y + (!turned     ? y
+								 : clockwise ? x
+											 : across - x - width)};
+	}
+	return count;
 }
 
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,

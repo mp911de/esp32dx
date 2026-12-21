@@ -170,42 +170,53 @@ static ppa_srm_rotation_angle_t ppa_angle(DisplayRotation rotation) {
 
 static esp_err_t convert_native(const DisplayPlacement* placement,
 								const uint16_t* rows, unsigned int left,
-								size_t stride, uint16_t* frame) {
-	if (!display_clear_bars_rgb565(placement, frame, output.width)) {
-		return ESP_ERR_INVALID_SIZE;
+								size_t stride, const DisplayRect* kept,
+								uint16_t* frame) {
+	if (kept == NULL) {
+		if (!display_clear_bars_rgb565(placement, frame, output.width)) {
+			return ESP_ERR_INVALID_SIZE;
+		}
+		const esp_err_t result =
+			esp_cache_msync(frame, frame_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+		if (result != ESP_OK) {
+			return result;
+		}
 	}
-	esp_err_t result =
-		esp_cache_msync(frame, frame_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-	if (result != ESP_OK) {
-		return result;
+	DisplayPart parts[DISPLAY_PARTS];
+	const size_t count = display_parts(placement, kept, parts);
+	for (size_t i = 0; i < count; i++) {
+		const DisplayPart* part = &parts[i];
+		const ppa_srm_oper_config_t operation = {
+			.in = {.buffer = rows,
+				   .pic_w = (uint32_t)stride,
+				   .pic_h = placement->picture.height,
+				   .block_w = part->picture.width,
+				   .block_h = part->picture.height,
+				   .block_offset_x = left + part->picture.x,
+				   .block_offset_y = part->picture.y,
+				   .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+			.out = {.buffer = frame,
+					.buffer_size = frame_bytes,
+					.pic_w = output.width,
+					.pic_h = output.height,
+					.block_offset_x = part->x,
+					.block_offset_y = part->y,
+					.srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+			.rotation_angle = ppa_angle(placement->rotation),
+			.scale_x = (float)placement->scale_x / 16.0F,
+			.scale_y = (float)placement->scale_y / 16.0F,
+			.mode = PPA_TRANS_MODE_NON_BLOCKING};
+		const esp_err_t result =
+			ppa_do_scale_rotate_mirror(converter, &operation);
+		if (result != ESP_OK) {
+			return result;
+		}
+		converting = true;
+		if (!conversion_finished(pdMS_TO_TICKS(CONVERT_TIMEOUT_MS))) {
+			return ESP_ERR_TIMEOUT;
+		}
 	}
-	const ppa_srm_oper_config_t operation = {
-		.in = {.buffer = rows,
-			   .pic_w = (uint32_t)stride,
-			   .pic_h = placement->picture.height,
-			   .block_w = placement->picture.width,
-			   .block_h = placement->picture.height,
-			   .block_offset_x = left,
-			   .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-		.out = {.buffer = frame,
-				.buffer_size = frame_bytes,
-				.pic_w = output.width,
-				.pic_h = output.height,
-				.block_offset_x = placement->x,
-				.block_offset_y = placement->y,
-				.srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-		.rotation_angle = ppa_angle(placement->rotation),
-		.scale_x = (float)placement->scale_x / 16.0F,
-		.scale_y = (float)placement->scale_y / 16.0F,
-		.mode = PPA_TRANS_MODE_NON_BLOCKING};
-	result = ppa_do_scale_rotate_mirror(converter, &operation);
-	if (result != ESP_OK) {
-		return result;
-	}
-	converting = true;
-	return conversion_finished(pdMS_TO_TICKS(CONVERT_TIMEOUT_MS))
-			   ? ESP_OK
-			   : ESP_ERR_TIMEOUT;
+	return ESP_OK;
 }
 
 static esp_err_t check_converter(void) {
@@ -240,7 +251,7 @@ static esp_err_t check_converter(void) {
 			}
 		}
 		esp_err_t result =
-			convert_native(&placement, rows, left, stride, frames[1]);
+			convert_native(&placement, rows, left, stride, NULL, frames[1]);
 		if (result != ESP_OK) {
 			return result;
 		}
@@ -294,11 +305,12 @@ static esp_err_t check_converter(void) {
 }
 
 static esp_err_t render(const FramebufferView* view,
-						const DisplayPlacement* placement, uint16_t* frame) {
+						const DisplayPlacement* placement,
+						const DisplayRect* kept, uint16_t* frame) {
 	const unsigned int left =
 		(unsigned int)((size_t)(view->pixels - source->canvas) % view->stride);
 	return convert_native(placement, view->pixels - left, left, view->stride,
-						  frame);
+						  kept, frame);
 }
 
 static void request_bar(const LevelBar* bar) {
@@ -422,6 +434,8 @@ static void run(void* context) {
 	uint32_t shown = 0;
 	uint32_t reusable = 0;
 	uint32_t queued_bar = 0;
+	uint32_t drawn_bar = 0;
+	DisplayPlacement drawn = {0};
 	bool paused = false;
 	while (true) {
 		DisplayAnimation* animate = atomic_load(&animation);
@@ -465,9 +479,15 @@ static void run(void* context) {
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t started = esp_timer_get_time();
 #endif
+		const bool keep_bar = mode->frames == 1 && step == DISPLAY_RENDER &&
+							  level_bar.kind != LEVEL_BAR_HIDDEN &&
+							  memcmp(&drawn, &placement, sizeof(drawn)) == 0;
+		drawn = (DisplayPlacement){0};
 		esp_err_t result = ESP_OK;
 		if (step == DISPLAY_RENDER) {
-			result = render(&view, &placement, frames[back]);
+			const DisplayRect bar = level_bar_place(output, mode->rotation);
+			result =
+				render(&view, &placement, keep_bar ? &bar : NULL, frames[back]);
 			framebuffer_read_end(source);
 		} else {
 			framebuffer_read_end(source);
@@ -489,7 +509,13 @@ static void run(void* context) {
 			ESP_LOGE(tag, "Render failed: %s", esp_err_to_name(result));
 			continue;
 		}
-		draw_level_bar(frames[back]);
+		if (step == DISPLAY_RENDER) {
+			drawn = placement;
+		}
+		if (!keep_bar || drawn_bar != bar_seen) {
+			draw_level_bar(frames[back]);
+			drawn_bar = bar_seen;
+		}
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t render_us = esp_timer_get_time() - started;
 #endif

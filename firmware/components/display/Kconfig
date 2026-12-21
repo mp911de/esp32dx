@@ -24,4 +24,12 @@ config ESP386_DISPLAY_ROTATION
 	default 90 if ESP386_DISPLAY_ROTATION_90
 	default 270
 
+config ESP386_DISPLAY_ORIGINAL_SHAPE
+	bool "Keep games in their original 4:3 shape on a panel"
+	default n
+	help
+		Games drawn at 320x200, 640x350 or 640x400 fill the width of the panel
+		when this is off. When it is on they get the 4:3 shape of a PC monitor,
+		with black bars left and right. DOS text and HDMI do not change.
+
 endmenu

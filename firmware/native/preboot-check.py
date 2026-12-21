@@ -252,10 +252,10 @@ def led(device):
             system = device.system()
             window.append((system["led"], system["accesses"]))
             time.sleep(LED_PAUSE)
-        return window[0][1] if window == [(True, window[0][1])] * LED_SAMPLES else None
-    accesses = device.wait(steady, "the user LED did not settle on with a fixed access count while FreeDOS waits", 10)
+        return window[0][1] if window == [(False, window[0][1])] * LED_SAMPLES else None
+    accesses = device.wait(steady, "the user LED did not settle off with a fixed access count while FreeDOS waits", 10)
     assert accesses > 0, "FAIL the user LED saw no storage access while FreeDOS booted"
-    ok(f"the user LED saw {accesses} ticks of storage access while FreeDOS booted, then stays on with the count fixed "
+    ok(f"the user LED saw {accesses} ticks of storage access while FreeDOS booted, then stays off with the count fixed "
        f"in {LED_SAMPLES} samples while FreeDOS waits")
 
 

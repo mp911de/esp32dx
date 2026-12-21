@@ -21,5 +21,6 @@ typedef struct {
 	size_t count;
 } LevelBarSpan;
 
+DisplayRect level_bar_place(DisplaySize output, DisplayRotation rotation);
 LevelBarSpan level_bar_draw(const LevelBar* bar, uint16_t* frame,
 							DisplaySize output, DisplayRotation rotation);

@@ -121,8 +121,7 @@ static uint32_t bar_colour(const LevelBar* bar, Icon* icon, unsigned int x,
 	return WHITE;
 }
 
-LevelBarSpan level_bar_draw(const LevelBar* bar, uint16_t* frame,
-							DisplaySize output, DisplayRotation rotation) {
+DisplayRect level_bar_place(DisplaySize output, DisplayRotation rotation) {
 	const bool turned = rotation != DISPLAY_ROTATION_0;
 	const unsigned int across = turned ? output.height : output.width;
 	const unsigned int down = turned ? output.width : output.height;
@@ -130,21 +129,29 @@ LevelBarSpan level_bar_draw(const LevelBar* bar, uint16_t* frame,
 		across >= 2 * DESIGN_WIDTH ? across / DESIGN_WIDTH : 1U;
 	const unsigned int width = WIDTH * scale;
 	const unsigned int height = HEIGHT * scale;
-	if (bar->kind == LEVEL_BAR_HIDDEN || across < width ||
-		down < height + MARGIN * scale) {
+	if (across < width || down < height + MARGIN * scale) {
+		return (DisplayRect){0};
+	}
+	return (DisplayRect){(across - width) / 2, down - height - MARGIN * scale,
+						 width, height};
+}
+
+LevelBarSpan level_bar_draw(const LevelBar* bar, uint16_t* frame,
+							DisplaySize output, DisplayRotation rotation) {
+	const DisplayRect place = level_bar_place(output, rotation);
+	if (bar->kind == LEVEL_BAR_HIDDEN || place.width == 0) {
 		return (LevelBarSpan){0};
 	}
+	const unsigned int scale = place.width / WIDTH;
 	Icon* icon = bar->kind == LEVEL_BAR_BRIGHTNESS ? &sun
 				 : bar->muted                      ? &muted_speaker
 												   : &speaker;
-	const unsigned int left = (across - width) / 2;
-	const unsigned int top = down - height - MARGIN * scale;
 	size_t first = SIZE_MAX;
 	size_t last = 0;
-	for (unsigned int y = 0; y < height; y++) {
-		for (unsigned int x = 0; x < width; x++) {
+	for (unsigned int y = 0; y < place.height; y++) {
+		for (unsigned int x = 0; x < place.width; x++) {
 			const size_t at =
-				display_pixel(output, rotation, left + x, top + y);
+				display_pixel(output, rotation, place.x + x, place.y + y);
 			frame[at] =
 				framebuffer_rgb565(bar_colour(bar, icon, x / scale, y / scale));
 			first = at < first ? at : first;

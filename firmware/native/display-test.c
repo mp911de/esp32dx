@@ -128,6 +128,87 @@ static void level_bars(const LevelBar* bar, DisplaySize screen) {
 	free(turned);
 }
 
+static void parts_around(DisplaySize picture, DisplaySize output,
+						 DisplayRotation rotation) {
+	DisplayPlacement placement;
+	require(display_place(picture, output, rotation, &placement),
+			"placement around a level bar");
+	const DisplayRect bar = level_bar_place(output, rotation);
+	const size_t total = (size_t)output.width * output.height;
+	uint8_t* covered = calloc(total, 1);
+	uint8_t* under = calloc(total, 1);
+	require(covered && under, "coverage allocation");
+	for (unsigned int y = 0; y < bar.height; y++) {
+		for (unsigned int x = 0; x < bar.width; x++) {
+			under[display_pixel(output, rotation, bar.x + x, bar.y + y)] = 1;
+		}
+	}
+	for (int whole = 0; whole < 2; whole++) {
+		memset(covered, 0, total);
+		DisplayPart parts[DISPLAY_PARTS];
+		const size_t count =
+			display_parts(&placement, whole ? NULL : &bar, parts);
+		require(!whole || count == 1, "without a bar the picture is one part");
+		for (size_t i = 0; i < count; i++) {
+			const DisplayRect from = parts[i].picture;
+			const bool turned = rotation != DISPLAY_ROTATION_0;
+			const unsigned int across = from.width * placement.scale_x / 16U;
+			const unsigned int down = from.height * placement.scale_y / 16U;
+			for (unsigned int v = 0; v < (turned ? across : down); v++) {
+				for (unsigned int u = 0; u < (turned ? down : across); u++) {
+					const unsigned int x = parts[i].x + u - placement.x;
+					const unsigned int y = parts[i].y + v - placement.y;
+					require(x < placement.width && y < placement.height,
+							"a part stays inside the picture");
+					const unsigned int part_x =
+						(turned ? v : u) * 16U / placement.scale_x;
+					const unsigned int part_y =
+						(turned ? u : v) * 16U / placement.scale_y;
+					const unsigned int full_x =
+						(turned ? y : x) * 16U / placement.scale_x;
+					const unsigned int full_y =
+						(turned ? x : y) * 16U / placement.scale_y;
+					const bool left = rotation == DISPLAY_ROTATION_270;
+					const bool up = rotation == DISPLAY_ROTATION_90;
+					const int shown_x =
+						(int)(left ? from.x + from.width - 1U - part_x
+								   : from.x + part_x);
+					const int shown_y =
+						(int)(up ? from.y + from.height - 1U - part_y
+								 : from.y + part_y);
+					const int whole_x =
+						(int)(left ? picture.width - 1U - full_x : full_x);
+					const int whole_y =
+						(int)(up ? picture.height - 1U - full_y : full_y);
+					require(abs(shown_x - whole_x) <= 1 &&
+								abs(shown_y - whole_y) <= 1,
+							"a part shows the pixels of the whole picture");
+					covered[(size_t)(parts[i].y + v) * output.width +
+							parts[i].x + u]++;
+				}
+			}
+		}
+		size_t left_out = 0;
+		for (unsigned int y = 0; y < output.height; y++) {
+			for (unsigned int x = 0; x < output.width; x++) {
+				const size_t at = (size_t)y * output.width + x;
+				const bool inside =
+					x >= placement.x && x < placement.x + placement.width &&
+					y >= placement.y && y < placement.y + placement.height;
+				require(covered[at] <= (inside ? 1 : 0) &&
+							(whole || !under[at] || covered[at] == 0),
+						"a redraw never touches a visible level bar");
+				left_out += inside && !under[at] && covered[at] == 0;
+			}
+		}
+		require(whole ? left_out == 0
+					  : left_out <= 48U * 2U * (bar.width + bar.height + 96U),
+				"a redraw leaves out only the level bar and a thin edge");
+	}
+	free(covered);
+	free(under);
+}
+
 static void levels(void) {
 	require(display_backlight_percent(START_BRIGHTNESS) == 48,
 			"the backlight starts at 48 percent");
@@ -158,11 +239,28 @@ int main(void) {
 	levels();
 	const DisplaySize modes[] = {{320, 200}, {640, 350}, {640, 400}, {640, 480},
 								 {720, 400}, {800, 600}, {1024, 768}};
+#if CONFIG_ESP386_DISPLAY_ORIGINAL_SHAPE
+	const DisplaySize ten_inch[] = {{1600, 1200}, {1600, 1181}, {1600, 1200},
+									{1600, 1200}, {1890, 1200}, {1600, 1200},
+									{1600, 1200}};
+	const DisplaySize five_inch[] = {{960, 712}, {960, 700},  {960, 700},
+									 {960, 720}, {1260, 700}, {950, 712}};
+#else
 	const DisplaySize ten_inch[] = {{1920, 1200}, {1920, 1181}, {1920, 1200},
 									{1600, 1200}, {1890, 1200}, {1600, 1200},
 									{1600, 1200}};
 	const DisplaySize five_inch[] = {{1140, 712}, {1280, 700}, {1120, 700},
 									 {960, 720},  {1260, 700}, {950, 712}};
+#endif
+	for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); i++) {
+		parts_around(modes[i], (DisplaySize){1280, 1024}, DISPLAY_ROTATION_0);
+		parts_around(modes[i], (DisplaySize){1200, 1920}, DISPLAY_ROTATION_90);
+		parts_around(modes[i], (DisplaySize){1200, 1920}, DISPLAY_ROTATION_270);
+		if (modes[i].height <= 720) {
+			parts_around(modes[i], (DisplaySize){720, 1280},
+						 DISPLAY_ROTATION_270);
+		}
+	}
 	for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); i++) {
 		DisplayPlacement placement;
 		require(display_place(modes[i], (DisplaySize){1280, 1024},

@@ -24,9 +24,9 @@ static void paint(int from_row, int to_row, uint32_t colour) {
 static int mood_is(uint8_t red, uint8_t green, uint8_t blue) {
 	const FramebufferView view = {
 		.pixels = pixels, .width = WIDTH, .height = HEIGHT, .stride = WIDTH};
-	uint8_t rgb[PICTURE_MOOD_CHANNELS];
-	picture_mood(&view, rgb);
-	return rgb[0] == red && rgb[1] == green && rgb[2] == blue;
+	PictureMood mood;
+	picture_mood(&view, &mood);
+	return mood.ring[0] == red && mood.ring[1] == green && mood.ring[2] == blue;
 }
 
 static void moods(void) {
@@ -45,10 +45,25 @@ static void moods(void) {
 	paint(0, 16, 0xA8A8A8);
 	expect(mood_is(0x07, 0x07, 0x07),
 		   "a line of grey text on black stays nearly dark");
+	paint(0, HEIGHT, 0x0000FF);
+	for (int y = 0; y < 2 * HEIGHT / 3; y++) {
+		for (int x = WIDTH / 3; x < 2 * WIDTH / 3; x++) {
+			pixels[y * WIDTH + x] =
+				framebuffer_rgb565(y < HEIGHT / 3 ? 0x00FF00 : 0xFF0000);
+		}
+	}
+	const FramebufferView view = {
+		.pixels = pixels, .width = WIDTH, .height = HEIGHT, .stride = WIDTH};
+	PictureMood mood;
+	picture_mood(&view, &mood);
+	const PictureMood expected = {
+		.ring = {0, 0, 255}, .wheel = {0, 255, 0}, .logo = {255, 0, 0}};
+	expect(memcmp(&mood, &expected, sizeof(mood)) == 0,
+		   "wheel follows top centre, logo follows centre, ring follows the "
+		   "whole picture");
 	const FramebufferView blank = {0};
-	uint8_t rgb[PICTURE_MOOD_CHANNELS] = {1, 2, 3};
-	picture_mood(&blank, rgb);
-	expect(rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 0,
+	picture_mood(&blank, &mood);
+	expect(memcmp(&mood, &(PictureMood){0}, sizeof(mood)) == 0,
 		   "a blank picture gives black");
 }
 

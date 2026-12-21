@@ -22,10 +22,11 @@ The goal is in link:definition-of-done.adoc[definition-of-done.adoc].
 
 * Two outputs are supported: the 10.1 inch Raspberry Pi Touch Display 2 over DSI at 30 Hz, and HDMI.
 * The firmware detects at startup which output is connected.
-* The panel image is rotated by 90°, not 270°.
+* The panel image is rotated by 90° or 270°. The Kconfig choice "Rotation of the panel picture" selects it. The default is 270°.
 * The panel driver uses the Raspberry Pi kernel driver code, which is GPL-2.0. That is allowed because nothing ships. It is revisited before the firmware is distributed.
-* Low resolutions are pixel-doubled. 640×480 becomes 1280×960.
-* 800×600 and 1024×768 render at native size, centered, with black bars left and right.
+* A panel shows every resolution at full height, to within one 1/16 step of the scale. Pixels stay square unless the picture would be wider than the panel, then it gets narrower. On the 10.1 inch panel 640×480, 800×600 and 1024×768 become 1600×1200, and 720×400 text becomes 1890×1200.
+* The Kconfig setting "Keep games in their original 4:3 shape on a panel" is off by default. When it is on, games drawn at 320×200, 640×350 or 640×400 become 1600 pixels wide on the 10.1 inch panel. DOS text does not change.
+* On HDMI, low resolutions are pixel-doubled. 640×480 becomes 1280×960. 800×600 and 1024×768 render at native size, centered, with black bars.
 
 == Input
 
@@ -53,7 +54,8 @@ All sources feed the PS/2 bridge.
 
 * USB input starts beside the display, before storage and network.
 * A Razer Basilisk V3 on USB shows the bar of the Splash screen on its 11 LEDs. The bar fills clockwise.
-* After startup the LEDs follow the colour of the picture: the strongest hue among 768 points, read every 100 ms.
+* After startup the ring follows the strongest hue across the whole picture. The wheel follows the top centre ninth and the logo the centre ninth.
+  All three share 768 sample points. The driver checks for a new frame every 100 ms.
 * The LEDs fade to a new colour. They do not switch.
 * The driver is a component of its own, chosen by the USB ID when the mouse is plugged in. Without that mouse it runs no task.
 * The protocol is taken from the OpenRazer project. No code of OpenRazer is copied.
