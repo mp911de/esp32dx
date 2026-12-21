@@ -13,13 +13,12 @@ typedef struct {
 static const Case CASES[] = {
 	{"the Pre-boot screen or a stopped Guest keeps it off, access or not",
 	 "pPpP", "....", 0},
-	{"a running Guest without access keeps it on", "rrrr", "####", 0},
-	{"one access darkens it for one tick", "rRrr", "#.##", 1},
-	{"continuous access alternates and never darkens two ticks in a row",
-	 "rRRRRr", "#.#.##", 4},
-	{"access right at the start shows at once", "RRrR", ".##.", 3},
+	{"a running Guest without access keeps it off", "rrrr", "....", 0},
+	{"one access lights it for one tick", "rRrr", ".#..", 1},
+	{"continuous access blinks every other tick", "rRRRRr", ".#.#..", 4},
+	{"access right at the start shows at once", "RRrR", "#..#", 3},
 	{"a stop in the middle of access is off, and the next access shows",
-	 "rRPRr", "#...#", 2},
+	 "rRPRr", ".#.#.", 2},
 };
 
 int main(void) {

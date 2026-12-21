@@ -5,12 +5,13 @@
 enum { LED_TICK_MS = 100 };
 
 typedef struct {
-	bool dark;
+	bool lit;
 	unsigned accesses;
 } LedMemory;
 
 static inline bool led_tick(LedMemory* memory, bool running, bool accessed) {
-	memory->accesses += running && accessed;
-	memory->dark = running && accessed && !memory->dark;
-	return running && !memory->dark;
+	const bool active = running && accessed;
+	memory->accesses += active;
+	memory->lit = active && !memory->lit;
+	return memory->lit;
 }
