@@ -9,6 +9,8 @@
 
 enum {
 	EASE = 2,
+	LOGO = 0,
+	WHEEL = 1,
 	BADGES = 2,
 	RING = RAZER_LEDS - BADGES,
 	FULL = 255,
@@ -21,17 +23,21 @@ static const char* const TAG = "razer";
 static Framebuffer* source;
 static unsigned (*read_years)(void);
 
-static const uint8_t* mood(void) {
-	static uint8_t colour[PICTURE_MOOD_CHANNELS];
+static const PictureMood* mood(void) {
+	static PictureMood colours;
+	static uint32_t sampled;
 	static unsigned calls;
 
 	FramebufferView view;
 	if (calls++ % SAMPLE_EVERY == 0 && source != NULL &&
 		framebuffer_read_begin(source, &view)) {
-		picture_mood(&view, colour);
+		if (view.number != sampled) {
+			picture_mood(&view, &colours);
+			sampled = view.number;
+		}
 		framebuffer_read_end(source);
 	}
-	return colour;
+	return &colours;
 }
 
 static uint8_t eased(uint8_t shown, unsigned wanted) {
@@ -44,9 +50,13 @@ void razer_render_frame(RazerColour leds[RAZER_LEDS]) {
 	static uint8_t shown[RAZER_LEDS][PICTURE_MOOD_CHANNELS];
 	const unsigned years = read_years();
 	const bool starting = years < SPLASH_YEARS;
-	const uint8_t* colour = starting ? BAR : mood();
+	const PictureMood* colours = starting ? NULL : mood();
 	const unsigned filled = (years * RING * FULL) / SPLASH_YEARS;
 	for (unsigned led = 0; led < RAZER_LEDS; led++) {
+		const uint8_t* colour = starting       ? BAR
+								: led == LOGO  ? colours->logo
+								: led == WHEEL ? colours->wheel
+											   : colours->ring;
 		const unsigned before = (RAZER_LEDS - 1 - led) * FULL;
 		const unsigned level =
 			!starting || led < BADGES || filled >= before + FULL ? FULL
