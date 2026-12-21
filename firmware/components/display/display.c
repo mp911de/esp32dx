@@ -70,6 +70,28 @@ bool display_place(DisplaySize picture, DisplaySize output,
 	return true;
 }
 
+static unsigned int along(unsigned int at, unsigned int start,
+						  unsigned int length) {
+	if (length < 2U) {
+		return 0;
+	}
+	const unsigned int last = length - 1U;
+	const unsigned int offset = at > start ? at - start : 0;
+	return (offset < last ? offset : last) * UINT16_MAX / last;
+}
+
+bool display_point(const DisplayPlacement* placement, unsigned int x,
+				   unsigned int y, uint16_t* across, uint16_t* down) {
+	const unsigned int u = along(x, placement->x, placement->width);
+	const unsigned int v = along(y, placement->y, placement->height);
+	const bool turned = placement->rotation != DISPLAY_ROTATION_0;
+	const bool clockwise = placement->rotation == DISPLAY_ROTATION_90;
+	*across = (uint16_t)(!turned ? u : clockwise ? v : UINT16_MAX - v);
+	*down = (uint16_t)(!turned ? v : clockwise ? UINT16_MAX - u : u);
+	return x >= placement->x && x < placement->x + placement->width &&
+		   y >= placement->y && y < placement->y + placement->height;
+}
+
 typedef struct {
 	unsigned int from;
 	unsigned int to;

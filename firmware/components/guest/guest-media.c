@@ -72,7 +72,16 @@ GuestMedia guest_media_locked(void) {
 						.error = floppy_error};
 }
 
+static void cdrom_ejected(void) {
+	guest_media_lock();
+	cdrom_path[0] = 0;
+	guest.settings.hardware.cdrom = NULL;
+	guest_media_unlock();
+	guest_record_cdrom(guest.media_root, "");
+}
+
 void guest_media_prepare(const GuestConfig* config) {
+	guest.settings.hardware.cdrom_ejected = cdrom_ejected;
 	floppy_recover();
 	guest.settings.hardware.floppy = config->floppy;
 	const char* cdrom = config->cdrom;
@@ -148,6 +157,7 @@ void guest_change_cdrom(void) {
 	guest_media_lock();
 	if (!result) {
 		memcpy(cdrom_path, path, sizeof(cdrom_path));
+		guest.settings.hardware.cdrom = file ? cdrom_path : NULL;
 	}
 	pending[CDROM] = false;
 	guest_media_unlock();

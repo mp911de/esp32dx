@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 18:00:00 +0000
+Subject: [PATCH] msc: allow a reset before the medium is there
+
+An optical drive without a disc answers the first TEST UNIT READY with
+02/3A/00. Enumeration then leaves the interface configured but not
+mounted, and it stays so when a disc is loaded later.
+
+tuh_msc_scsi_command() works on such an interface, but tuh_msc_reset()
+refused it. A drive may end a failed read command by a STALL of the
+Bulk-In endpoint (BOT 1.0 6.7.2). The status read stalls as well, the
+interface is fenced, and only the refused reset could lift the fence.
+The drive was lost until it was plugged in again.
+
+The reset needs the endpoints and the interface number only. Both are
+known once the interface is configured, so that is the condition now.
+
+Verified by a build and by reading the source. Not run on a drive yet.
+Gate: check-build.sh
+
+---
+--- a/src/class/msc/msc_host.c
++++ b/src/class/msc/msc_host.c
+@@ -444,7 +444,7 @@
+ bool tuh_msc_reset(uint8_t daddr, tuh_msc_reset_cb_t complete_cb, uintptr_t arg) {
+   TU_VERIFY(daddr > 0 && daddr <= CFG_TUH_DEVICE_MAX);
+   msch_interface_t* p_msc = get_itf(daddr);
+-  TU_VERIFY(p_msc->mounted);
++  TU_VERIFY(p_msc->configured);
+   // held until the recovery ends: commands claim it too, so only one of them is admitted at a time
+   TU_VERIFY(usbh_edpt_claim(daddr, p_msc->ep_out));
+   if (p_msc->stage != MSC_STAGE_IDLE || usbh_edpt_busy(daddr, p_msc->ep_in)) {
+--- a/src/class/msc/msc_host.h
++++ b/src/class/msc/msc_host.h
+@@ -110,7 +110,7 @@
+ 
+ // Run BOT Reset Recovery on the whole interface (all LUNs): Bulk-Only Mass Storage Reset, then Clear HALT on Bulk-In and
+ // Bulk-Out, each followed by a host-side data toggle reset. Always asynchronous; complete_cb may be NULL.
+-// Allowed on a mounted interface with no command in flight, fenced or not; mount and cached geometry are kept.
++// Allowed on a configured interface, mounted or not, with no command in flight, fenced or not; mount and cached geometry are kept.
+ // return false, with no callback and the fence unchanged, if it cannot start. Once started, complete_cb reports the
+ // result: on success the fence is lifted, on any failure (including a host controller whose hcd_edpt_clear_stall()
+ // cannot reset the toggle) the interface stays fenced, even if it was not before. Not called on unplug.

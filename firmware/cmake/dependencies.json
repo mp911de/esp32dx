@@ -179,6 +179,12 @@
 		"sha256": "087ae50048004a8fd23f26f3e3a1bac7985107d1912e9244cf5ec0488432aedc",
 		"license": "GPL-3.0-or-later (source included)"
 	},
+	"vbados": {
+		"url": "https://depot.javispedro.com/vbox/vbados/releases/vbados_0_67.zip",
+		"file": "vbados_0_67.zip",
+		"sha256": "824d74731d719ff4c8ca7914f6f93e554812fca3a9ef8c44317c1da728184d27",
+		"license": "GPL-2.0-or-later (runs in the Guest only)"
+	},
 	"tinyusb": {
 		"url": "https://codeload.github.com/hathach/tinyusb/tar.gz/4bd61795cb7782ef3b1bf9636aa69d09120ae059",
 		"file": "tinyusb-4bd61795cb7782ef3b1bf9636aa69d09120ae059.tar.gz",
@@ -197,10 +203,22 @@
 		"sha256": "50b5d2b7687fd7f6e93fda110aecf00cfe12e2bd34d77b90a01efb6dd904d88d",
 		"license": "Apache-2.0"
 	},
+	"esp_lcd_touch": {
+		"url": "https://components-file.espressif.com/components/espressif/esp_lcd_touch/1.2.1/espressif__esp_lcd_touch-v1.2.1.zip",
+		"file": "espressif__esp_lcd_touch-v1.2.1.zip",
+		"sha256": "9b9e07eef64038956f4768d8eda8c00a25594295b1cd57adfb486c10c90e674a",
+		"license": "Apache-2.0"
+	},
+	"esp_lcd_touch_gt911": {
+		"url": "https://components-file.espressif.com/components/espressif/esp_lcd_touch_gt911/1.2.2/espressif__esp_lcd_touch_gt911-v1.2.2.zip",
+		"file": "espressif__esp_lcd_touch_gt911-v1.2.2.zip",
+		"sha256": "91c4f99b51055b970e2efbcafcbf87b1ed470410731fd01dd753ba64d9ab17ed",
+		"license": "Apache-2.0"
+	},
 	"rpi_touch_display_2": {
-		"url": "https://codeload.github.com/mp911de/esp32-rpi-touch-display-2-drivers/tar.gz/f0a435ef5a7bbfeb64b92257275aa1c39be345e3",
-		"file": "esp32-rpi-touch-display-2-drivers-f0a435ef5a7bbfeb64b92257275aa1c39be345e3.tar.gz",
-		"sha256": "75c42948210c1f73f455ea33419f7ec1b6a41d7cf24ebec3ae6bdb15d32f1edb",
+		"url": "https://codeload.github.com/mp911de/esp32-rpi-touch-display-2-drivers/tar.gz/4c1be047c7c1520055c70c80b5af252bcb2b7c2e",
+		"file": "esp32-rpi-touch-display-2-drivers-4c1be047c7c1520055c70c80b5af252bcb2b7c2e.tar.gz",
+		"sha256": "22901a8c3e2e41f78bc70934d71737fb276dbe490e5ea2cbe9ca20cc41e6462a",
 		"license": "Apache-2.0"
 	},
 	"qemu": {

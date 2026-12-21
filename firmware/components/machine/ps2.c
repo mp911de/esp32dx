@@ -40,8 +40,3 @@ void machine_key(Machine* machine, int down, int code) {
 unsigned machine_leds(const Machine* machine) {
 	return (unsigned)ps2_keyboard_leds(machine->pc->kbd);
 }
-
-void machine_mouse(Machine* machine, int dx, int dy, int dz, int buttons) {
-	machine->ps2.buttons = buttons;
-	ps2_mouse_event(machine->pc->mouse, dx, dy, dz, buttons);
-}

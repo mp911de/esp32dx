@@ -13,7 +13,7 @@ static StreamBufferHandle_t pending;
 static atomic_bool listening;
 
 void service_sound_write(const int16_t* stereo, size_t frames) {
-	const size_t bytes = frames * SERVICE_SOUND_FRAME_BYTES;
+	const size_t bytes = frames * PCM_FRAME_BYTES;
 	if (atomic_load(&listening) &&
 		xStreamBufferSpacesAvailable(pending) >= bytes) {
 		xStreamBufferSend(pending, stereo, bytes, 0);

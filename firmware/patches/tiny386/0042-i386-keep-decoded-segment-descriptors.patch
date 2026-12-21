@@ -12,6 +12,9 @@ are those of the last load of that table slot, the decoded segment is copied
 in place of being decoded again. The page comes from the TLB entry that the
 full path would use.
 
+A 32-bit far return and IRET pop four bytes for CS and use the lower two. The
+upper two stayed in the selector, which now picks the table slot.
+
 Gate: check-cpu.sh
 ---
 --- a/i386.c
@@ -84,3 +87,12 @@ Gate: check-cpu.sh
  	if (seg == SEG_CS) {
  //		if ((sel & 3) != cpu->cpl)
  //			dolog("set_seg: PVL %d => %d\n", cpu->cpl, sel & 3);
+@@ -5672,7 +5705,7 @@
+ 			newflags = laddr32(&meml3);
+ 		}
+ 		newip = laddr32(&meml1);
+-		newcs = laddr32(&meml2);
++		newcs = laddr32(&meml2) & 0xffff;
+ 	}
+ 
+ 	if (isiret) {

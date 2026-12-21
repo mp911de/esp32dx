@@ -5,13 +5,11 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "pcm.h"
 
 enum {
 	SERVICE_REVISION = 17,
-	SERVICE_SOUND_RATE = 44100,
-	SERVICE_SOUND_FRAME_BYTES = 2 * sizeof(int16_t),
-	SERVICE_SOUND_CHUNK_BYTES =
-		SERVICE_SOUND_RATE / 25 * SERVICE_SOUND_FRAME_BYTES,
+	SERVICE_SOUND_CHUNK_BYTES = PCM_RATE / 25 * PCM_FRAME_BYTES,
 	SERVICE_SOUND_PENDING_BYTES = 8 * SERVICE_SOUND_CHUNK_BYTES,
 	SERVICE_TRANSFERS = 2,
 	SERVICE_TRANSFER_BLOCK = 32768,
@@ -44,6 +42,7 @@ typedef struct {
 	void (*mouse)(void* context, int dx, int dy, int wheel, unsigned buttons);
 	void (*console_line)(void* context, const char* line);
 	void (*describe)(void* context);
+	void (*faults)(void* context);
 	bool (*frame_acquire)(void* context, ServiceFrame* frame);
 	void (*frame_release)(void* context);
 	size_t (*status)(void* context, char* json, size_t capacity);
@@ -63,6 +62,7 @@ typedef struct {
 	const char* storage_root;
 	size_t (*device_status)(char* json, size_t capacity);
 	size_t (*usb_table)(char* json, size_t capacity);
+	bool (*eject_optical)(void);
 } ServiceConfig;
 
 esp_err_t service_start(const ServiceConfig* config,

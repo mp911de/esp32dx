@@ -75,6 +75,13 @@ static void merge_bluetooth_key_event(void* context, int code, bool down) {
 						  sink.key, sink.context, code, down);
 }
 
+static void merge_bluetooth_mouse_event(void* context, int dx, int dy,
+										int wheel, unsigned buttons) {
+	const Connection* link = context;
+	input_merge_mouse_event(INPUT_SOURCE_RADIO + (unsigned)(link - connections),
+							sink.mouse, sink.context, dx, dy, wheel, buttons);
+}
+
 static void disconnect(Connection* link) {
 	input_keyboard_release(&link->keyboard);
 	input_mouse_release(&link->mouse);
@@ -475,7 +482,10 @@ bool bluetooth_connected(const uint8_t address[PAIRING_ADDRESS], bool connected,
 				input_keyboard_protocol(&link->keyboard,
 										INPUT_PROTOCOL_PENDING);
 			}
-			input_mouse_start(&link->mouse, sink, &layout);
+			input_mouse_start(&link->mouse,
+							  (InputSink){.mouse = merge_bluetooth_mouse_event,
+										  .context = link},
+							  &layout);
 		}
 	}
 	xSemaphoreGive(lock);

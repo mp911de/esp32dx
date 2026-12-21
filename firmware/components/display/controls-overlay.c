@@ -1,7 +1,8 @@
-#include "level-bar.h"
+#include "controls-overlay.h"
 
 enum {
 	WIDTH = 263,
+	EJECT_WIDTH = 96,
 	HEIGHT = 52,
 	MARGIN = 16,
 	DESIGN_WIDTH = 640,
@@ -17,14 +18,16 @@ enum {
 	BLOCK_WIDTH = 10,
 	BLOCK_HEIGHT = 16,
 	BLOCK_PITCH = 12,
-	BOX_WIDTH = (LEVEL_BAR_BLOCKS * BLOCK_PITCH) + 4,
+	BOX_WIDTH = (CONTROL_BLOCKS * BLOCK_PITCH) + 4,
 	BLACK = 0x000000,
 	BLUE = 0x0000A8,
 	GREY = 0xA8A8A8,
 	DARK = 0x545454,
 	WHITE = 0xFCFCFC,
 	YELLOW = 0xFCFC54,
-	RED = 0xA80000
+	RED = 0xA80000,
+	CYAN = 0x54FCFC,
+	MAGENTA = 0xFC54FC
 };
 
 typedef const char Icon[ICON_SIZE][ICON_SIZE + 1];
@@ -56,6 +59,24 @@ static Icon muted_speaker = {
 	"................",
 };
 
+static Icon disc = {
+	".kkkkkkkkkkkkkk.", "kwwwwwwwwwwwwwwk", "kgggggggggggyggk",
+	"kggggggggggggggk", "kgkkkkkkkkkkkkgk", "kdkwwgkkkkpygkdk",
+	".kkwgkwwwwkygkk.", "..kggkw..wkggk..", "..kpykwwwwkggk..",
+	"..kpcckkkkgwgk..", "k..kccgggwwdk..k", ".k.kkgggwwdkk.k.",
+	".....kkddkk.....", "...k...kk...k...", "..k..........k..",
+	".......kk.......",
+};
+
+static Icon eject = {
+	"................", "................", ".......bb.......",
+	"......bbbb......", ".....bbbbbb.....", "....bbbbbbbb....",
+	"...bbbbbbbbbb...", "..bbbbbbbbbbbb..", ".bbbbbbbbbbbbbb.",
+	"................", "................", ".bbbbbbbbbbbbbb.",
+	".bbbbbbbbbbbbbb.", ".bbbbbbbbbbbbbb.", "................",
+	"................",
+};
+
 static uint32_t icon_colour(char code) {
 	switch (code) {
 		case 'k':
@@ -66,6 +87,12 @@ static uint32_t icon_colour(char code) {
 			return DARK;
 		case 'y':
 			return YELLOW;
+		case 'b':
+			return BLUE;
+		case 'c':
+			return CYAN;
+		case 'p':
+			return MAGENTA;
 		case 'r':
 			return RED;
 		default:
@@ -80,7 +107,7 @@ static unsigned int edge(unsigned int x, unsigned int y, unsigned int width,
 	return across < down ? across : down;
 }
 
-static uint32_t box_colour(const LevelBar* bar, unsigned int x,
+static uint32_t box_colour(const ControlsOverlay* bar, unsigned int x,
 						   unsigned int y) {
 	if (edge(x, y, BOX_WIDTH, BOX_HEIGHT) == 0) {
 		return BLACK;
@@ -100,17 +127,26 @@ static uint32_t box_colour(const LevelBar* bar, unsigned int x,
 																	 : WHITE;
 }
 
-static uint32_t bar_colour(const LevelBar* bar, Icon* icon, unsigned int x,
-						   unsigned int y) {
-	const unsigned int border = edge(x, y, WIDTH, HEIGHT);
+static unsigned int bar_width(ControlKind kind) {
+	return kind == CONTROL_EJECT ? EJECT_WIDTH : WIDTH;
+}
+
+static uint32_t bar_colour(const ControlsOverlay* bar, Icon* icon,
+						   unsigned int x, unsigned int y) {
+	const unsigned int border = edge(x, y, bar_width(bar->kind), HEIGHT);
 	if (border == 0 || border == BEVEL) {
 		return BLACK;
 	}
 	if (border < BEVEL) {
 		return GREY;
 	}
-	if (x >= BOX_X && x < BOX_X + BOX_WIDTH && y >= BOX_Y &&
-		y < BOX_Y + BOX_HEIGHT) {
+	if (bar->kind == CONTROL_EJECT) {
+		if (x >= EJECT_WIDTH - ICON_X - ICON_SIZE * ICON_SCALE) {
+			icon = &eject;
+			x -= EJECT_WIDTH - 2 * ICON_X - ICON_SIZE * ICON_SCALE;
+		}
+	} else if (x >= BOX_X && x < BOX_X + BOX_WIDTH && y >= BOX_Y &&
+			   y < BOX_Y + BOX_HEIGHT) {
 		return box_colour(bar, x - BOX_X, y - BOX_Y);
 	}
 	if (x >= ICON_X && x < ICON_X + ICON_SIZE * ICON_SCALE && y >= ICON_Y &&
@@ -121,13 +157,14 @@ static uint32_t bar_colour(const LevelBar* bar, Icon* icon, unsigned int x,
 	return WHITE;
 }
 
-DisplayRect level_bar_place(DisplaySize output, DisplayRotation rotation) {
+DisplayRect controls_overlay_place(ControlKind kind, DisplaySize output,
+								   DisplayRotation rotation) {
 	const bool turned = rotation != DISPLAY_ROTATION_0;
 	const unsigned int across = turned ? output.height : output.width;
 	const unsigned int down = turned ? output.width : output.height;
 	const unsigned int scale =
 		across >= 2 * DESIGN_WIDTH ? across / DESIGN_WIDTH : 1U;
-	const unsigned int width = WIDTH * scale;
+	const unsigned int width = bar_width(kind) * scale;
 	const unsigned int height = HEIGHT * scale;
 	if (across < width || down < height + MARGIN * scale) {
 		return (DisplayRect){0};
@@ -136,14 +173,17 @@ DisplayRect level_bar_place(DisplaySize output, DisplayRotation rotation) {
 						 width, height};
 }
 
-LevelBarSpan level_bar_draw(const LevelBar* bar, uint16_t* frame,
-							DisplaySize output, DisplayRotation rotation) {
-	const DisplayRect place = level_bar_place(output, rotation);
-	if (bar->kind == LEVEL_BAR_HIDDEN || place.width == 0) {
-		return (LevelBarSpan){0};
+OverlaySpan controls_overlay_draw(const ControlsOverlay* bar, uint16_t* frame,
+								  DisplaySize output,
+								  DisplayRotation rotation) {
+	const DisplayRect place =
+		controls_overlay_place(bar->kind, output, rotation);
+	if (bar->kind == CONTROL_HIDDEN || place.width == 0) {
+		return (OverlaySpan){0};
 	}
-	const unsigned int scale = place.width / WIDTH;
-	Icon* icon = bar->kind == LEVEL_BAR_BRIGHTNESS ? &sun
+	const unsigned int scale = place.height / HEIGHT;
+	Icon* icon = bar->kind == CONTROL_EJECT        ? &disc
+				 : bar->kind == CONTROL_BRIGHTNESS ? &sun
 				 : bar->muted                      ? &muted_speaker
 												   : &speaker;
 	size_t first = SIZE_MAX;
@@ -158,5 +198,5 @@ LevelBarSpan level_bar_draw(const LevelBar* bar, uint16_t* frame,
 			last = at > last ? at : last;
 		}
 	}
-	return (LevelBarSpan){first, last - first + 1U};
+	return (OverlaySpan){first, last - first + 1U};
 }

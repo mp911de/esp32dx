@@ -1,5 +1,6 @@
 #include "usb-devices.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -259,6 +260,11 @@ static void describe_name(const UsbDevice* device, char text[NAME]) {
 	}
 }
 
+const char* usb_speed_name(unsigned speed) {
+	static const char* const names[] = {"full", "low", "high"};
+	return speed < sizeof(names) / sizeof(names[0]) ? names[speed] : "unknown";
+}
+
 static void describe_kinds(const UsbDevice* device, char text[KINDS]) {
 	static const char* const names[] = {"hub", "keyboard", "mouse", "storage"};
 	size_t used = 0;
@@ -297,11 +303,13 @@ size_t usb_devices_json(const UsbDevice list[USB_DEVICES], bool ready,
 		const UsbDevice* device = places[index].device;
 		Description text;
 		describe(&places[index], &text);
+		text.kinds[0] = (char)toupper((unsigned char)text.kinds[0]);
 		used = ADD(json, capacity, used,
-				   "%s[\"%s\",\"%s\",\"%04x:%04x\",\"%s\",\"%s\",%u,\"%s\"]",
+				   "%s[\"%s\",\"%s\",\"%04x:%04x\",\"%s\",\"%c%s\",%u,\"%s\"]",
 				   index > 0 ? "," : "", text.place, text.name, device->vendor,
-				   device->product, text.kinds, device->speed,
-				   device->milliamps, device->used ? "yes" : "no");
+				   device->product, text.kinds,
+				   toupper((unsigned char)device->speed[0]), device->speed + 1,
+				   device->milliamps, device->used ? "Yes" : "No");
 	}
 	used = ADD(json, capacity, used, "]}");
 	return used < capacity ? used : 0;

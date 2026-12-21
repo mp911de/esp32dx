@@ -1,5 +1,7 @@
 #ifndef MACHINE_INTERNAL_H
 #define MACHINE_INTERNAL_H
+#include <stdatomic.h>
+
 #include "exchange-disc.h"
 #include "machine-core.h"
 
@@ -57,9 +59,57 @@ typedef struct {
 	int control;
 } MachinePs2;
 
+typedef enum { POINTER_OFF, POINTER_READY, POINTER_ABSOLUTE } PointerMode;
+
+typedef struct {
+	bool placed;
+	bool pressed;
+	uint16_t x;
+	uint16_t y;
+	int dx;
+	int dy;
+	int dz;
+	int buttons;
+} PointerEvent;
+
+enum { POINTER_EVENTS = 8 };
+
+typedef struct {
+	PointerMode mode;
+	bool unread;
+	bool placed;
+	uint16_t x;
+	uint16_t y;
+	PointerEvent events[POINTER_EVENTS];
+	unsigned count;
+	int dx;
+	int dy;
+	int dz;
+	int buttons;
+	int nudge;
+	uint64_t sent_us;
+} MachinePointer;
+
+enum { MACHINE_FAULTS = 8 };
+
+typedef struct {
+	CPUI386_Fault cpu;
+	uint32_t times;
+	uint32_t order;
+	uint64_t first_us;
+	uint64_t last_us;
+} MachineFault;
+
+typedef struct {
+	atomic_uint changes;
+	uint32_t order;
+	MachineFault entries[MACHINE_FAULTS];
+} MachineFaults;
+
 struct Machine {
 	PC* pc;
 	ExchangeDisc* cdrom;
+	void (*cdrom_ejected)(void);
 	int fill_cmos;
 	GuestPort network;
 	MachineBoot boot;
@@ -74,6 +124,8 @@ struct Machine {
 	MachineVideo video;
 	MachineAudio audio;
 	MachinePs2 ps2;
+	MachinePointer pointer;
+	MachineFaults faults;
 };
 
 uint64_t cpu_clock(const MachineCpu* cpu);
@@ -91,7 +143,14 @@ void audio_reset(Machine* machine);
 void video_retrace(void* opaque);
 void video_init(Machine* machine, const MachineConfig* config,
 				uint16_t* pixels);
+void faults_attach(Machine* machine);
+void pointer_attach(Machine* machine);
+void pointer_step(Machine* machine);
 void machine_disk_error(void* context, int writing);
 int machine_disk(Machine* machine, const char* path);
+#ifdef MACHINE_OPTICAL
+void optical_drive_attach(IDEIFState* ide);
+void optical_drive_update(IDEIFState* ide);
+#endif
 const char* cdrom_folder(const char* path);
 #endif

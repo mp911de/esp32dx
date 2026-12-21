@@ -49,6 +49,8 @@ enum { DISPLAY_LEVELS = 16, DISPLAY_PARTS = 4 };
 uint8_t display_backlight_percent(unsigned int level);
 size_t display_pixel(DisplaySize output, DisplayRotation rotation,
 					 unsigned int x, unsigned int y);
+bool display_point(const DisplayPlacement* placement, unsigned int x,
+				   unsigned int y, uint16_t* across, uint16_t* down);
 DisplayStep display_step(const FramebufferView* view, uint32_t shown,
 						 DisplaySize output, DisplayRotation rotation,
 						 DisplayPlacement* placement);

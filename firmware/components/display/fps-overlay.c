@@ -1,4 +1,4 @@
-#include "overlay.h"
+#include "fps-overlay.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -131,16 +131,16 @@ static void stamp(uint16_t* frame, DisplaySize output,
 	}
 }
 
-void display_overlay_drawn(uint16_t* frame, DisplaySize output,
-						   DisplayRotation rotation, uint32_t render_us) {
+void fps_overlay_drawn(uint16_t* frame, DisplaySize output,
+					   DisplayRotation rotation, uint32_t render_us) {
 	pictures++;
 	last_render_us = render_us;
 	(void)measure();
 	stamp(frame, output, rotation);
 }
 
-void display_overlay_kept(uint16_t* frame, DisplaySize output,
-						  DisplayRotation rotation) {
+void fps_overlay_kept(uint16_t* frame, DisplaySize output,
+					  DisplayRotation rotation) {
 	if (measure()) {
 		stamp(frame, output, rotation);
 	}

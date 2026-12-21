@@ -15,6 +15,7 @@ A fun experiment to burn tokens based on https://github.com/hchunhui/tiny386[tin
 * Network: Built-in Ethernet port for guest usage
 ** Bluetooth for wireless Mouse and Keyboard
 * USB: Mouse and Keyboard
+** USB optical drive alongside the virtual CD-ROM (data CDs, data DVDs and audio CDs)
 ** Special support for Razer mouse with LED
 
 == Performance

@@ -2,7 +2,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     esp386_dependency(tinyusb)
 endif()
 set(tusb "${tinyusb_SOURCE_DIR}/src")
-set(sources tusb.c common/tusb_fifo.c host/usbh.c host/hub.c class/hid/hid_host.c
+set(sources tusb.c common/tusb_fifo.c host/usbh.c host/hub.c class/hid/hid_host.c class/msc/msc_host.c
         portable/synopsys/dwc2/hcd_dwc2.c portable/synopsys/dwc2/dwc2_common.c)
 list(TRANSFORM sources PREPEND "${tusb}/")
 idf_component_register(SRCS ${sources} INCLUDE_DIRS include "${tusb}" REQUIRES freertos PRIV_REQUIRES esp_mm soc)

@@ -86,5 +86,11 @@ install -m 644 "$W/wfw311.img" "$W/play.img"
  --expect-line WINDOWS_CHKDSK_OK --timeout 300 --screenshot "$W/final.ppm" \
  > "$W/play.log" 2>&1 || { tail -n 40 "$W/play.log"; exit 1; }
 grep -qx DOSBOX_OK "$W/play.log"
+install -m 644 "$W/wfw311.img" "$W/play.img"
+"$B/esp386dx-native" --bios "$B/bios.bin" --vga-bios "$B/vgabios.bin" --disk "$W/play.img" --keyboard de \
+ --after-line 'C:\>' --type $'win\r' --run-for 60 --screenshot "$W/idle.ppm" \
+ > "$W/idle.log" 2>&1 || { tail -n 40 "$W/idle.log"; exit 1; }
+grep '^Halted:' "$W/idle.log"
+grep -Eq '^Halted: (9[0-9]|100)%' "$W/idle.log" || { echo 'Idle Windows does not halt the CPU'; exit 1; }
 sed -n '/^Guest text screen:/,$p' "$W/play.log"
 python3 -I "$ROOT/native/claims.py" "$ROOT/native/windows.claims" "$W" "$B/read-text"

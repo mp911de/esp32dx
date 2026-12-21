@@ -470,7 +470,9 @@ static void work(void* unused) {
 	}
 }
 
-static bool started(void) {
+static bool started(void) { return atomic_load(&state) != WIFI_ABSENT; }
+
+void wifi_start(void) {
 	if (!atomic_exchange(&asked, true)) {
 		lock = xSemaphoreCreateMutexStatic(&lock_memory);
 		if (xTaskCreatePinnedToCore(work, "wifi", TASK_STACK, NULL,
@@ -479,10 +481,7 @@ static bool started(void) {
 			worker = NULL;
 		}
 	}
-	return atomic_load(&state) != WIFI_ABSENT;
 }
-
-void wifi_start(void) { (void)started(); }
 
 bool wifi_setup_redirect_url(int socket, char* url, size_t capacity) {
 	const uint32_t own = atomic_load(&portal_address);
@@ -537,7 +536,6 @@ static void describe_link(WifiStatus* status, bool joined) {
 }
 
 void wifi_status(WifiStatus* status) {
-	(void)started();
 	const WifiState now = atomic_load(&state);
 	status->state = now;
 	(void)snprintf(status->setup_network, sizeof(status->setup_network), "%s",

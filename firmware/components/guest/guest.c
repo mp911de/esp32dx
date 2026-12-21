@@ -124,6 +124,9 @@ static void apply(const Event* event) {
 			machine_mouse(guest.machine, event->mouse.dx, event->mouse.dy,
 						  event->mouse.wheel, event->buttons);
 			break;
+		case EVENT_POINT:
+			machine_point(guest.machine, event->point.x, event->point.y);
+			break;
 		case EVENT_RESET:
 			if (disk_failed) {
 				service_console_printf(
@@ -147,10 +150,10 @@ static int receive_frame(void* context, const uint8_t* frame, size_t size,
 	return guest_port_receive(context, frame, size, time_us);
 }
 
-static void sound(void) {
+static void distribute_audio(void) {
 	static int16_t block[MACHINE_SOUND_FRAMES * 2];
 	while (machine_claim_guest_audio_block(guest.machine)) {
-		machine_sound(guest.machine, block, MACHINE_SOUND_FRAMES);
+		machine_mix_audio(guest.machine, block, MACHINE_SOUND_FRAMES);
 		service_sound_write(block, MACHINE_SOUND_FRAMES);
 #if CONFIG_ESP386_AUDIO_RECORDING
 		sound_capture_write(block, MACHINE_SOUND_FRAMES);
@@ -211,6 +214,7 @@ static void run(void* config) {
 			bridge_deliver_to_guest(bridge, receive_frame, network);
 		}
 		if (boot_visible()) {
+			atomic_store(&guest.takes_points, false);
 			storage_lost = false;
 			boot_tick();
 			draw(false);
@@ -237,6 +241,7 @@ static void run(void* config) {
 		const MachineState before = (MachineState)atomic_load(&guest.state);
 		const MachineState now = machine_step(guest.machine);
 		atomic_store(&guest.clocks, machine_clocks(guest.machine));
+		atomic_store(&guest.takes_points, machine_takes_points(guest.machine));
 		if (now == MACHINE_RESET) {
 			boot_show(true);
 			continue;
@@ -246,7 +251,7 @@ static void run(void* config) {
 		draw((cpu_abort || disk_failed) && now == MACHINE_STOPPED);
 		atomic_store(&guest.state, now);
 		if (now == MACHINE_RUNNING) {
-			sound();
+			distribute_audio();
 		}
 		light();
 		if (now != before && stop != NULL && stop->disk) {

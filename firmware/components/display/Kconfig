@@ -24,6 +24,21 @@ config ESP386_DISPLAY_ROTATION
 	default 90 if ESP386_DISPLAY_ROTATION_90
 	default 270
 
+config ESP386_TOUCH
+	bool "Touch on the panel is the mouse of the Guest"
+	default y
+	help
+		The pointer goes to the finger. The Guest needs a mouse driver that
+		takes positions, for example VBMOUSE. Without one, touch does nothing.
+
+config ESP386_TOUCH_10_INCH
+	bool "Touch on the 10.1 inch panel"
+	depends on ESP386_TOUCH
+	default y
+	help
+		At 60 Hz with RGB565 and a 160 MHz clock, touch disturbs the lines at
+		the top of this panel. The mode in use is 30 Hz at 120 MHz.
+
 config ESP386_DISPLAY_ORIGINAL_SHAPE
 	bool "Keep games in their original 4:3 shape on a panel"
 	default n

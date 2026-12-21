@@ -395,7 +395,7 @@ function fits(entry) {
 		ends(entry, ".img") && entry.size <= FLOPPY_BYTES && ["A:", () => insert("floppy", join(entry.name), `${entry.name} is in drive A:.`)],
 		ends(entry, ".img") && ui.path === "/images" && ["C: next restart", () => activate(entry.name)],
 		ui.path === "/discs" && (entry.type === "folder" || ends(entry, ".iso"))
-			&& ["CD-ROM", () => insert("cdrom", join(entry.name), `${entry.name} is in the CD-ROM drive.`)],
+			&& ["CD-ROM", () => insert("cdrom", join(entry.name), `Requested insertion of ${entry.name}.`)],
 	].filter(Boolean);
 }
 
@@ -454,6 +454,7 @@ function bays() {
 	const status = store.status;
 	const system = status.system;
 	const floppy = system.floppy?.source || "";
+	const optical = status.device?.optical;
 	const images = store.images.images;
 	const size = (list, name) => {
 		const found = list.find((entry) => entry.name === name);
@@ -466,9 +467,11 @@ function bays() {
 		{ id: "disk", kind: "hd", name: "C:", medium: system.attached || "", size: size(images, system.attached),
 			next: store.images.active !== (system.attached || "") ? store.images.active : "",
 			options: images.sort(byName).map((entry) => [entry.name, entry.name, () => activate(entry.name)]) },
-		{ id: "disc", kind: "cd", name: "CD-ROM", medium: base(disc()), size: disc().slice(0, disc().lastIndexOf("/")), eject: () => insert("cdrom", "", "The CD-ROM drive is empty."),
+		{ id: "disc", kind: "cd", name: "Virtual CD-ROM", medium: base(disc()), size: disc().slice(0, disc().lastIndexOf("/")), eject: () => insert("cdrom", "", "Virtual CD-ROM eject requested."),
 			options: store.discs.sort(byName).filter((entry) => entry.type === "folder" || ends(entry, ".iso"))
-				.map((entry) => [entry.name, `/discs/${entry.name}`, () => insert("cdrom", `/discs/${entry.name}`, `${entry.name} is in the CD-ROM drive.`)]) },
+				.map((entry) => [entry.name, `/discs/${entry.name}`, () => insert("cdrom", `/discs/${entry.name}`, `Requested insertion of ${entry.name}.`)]) },
+		...(optical ? [{ id: "optical", kind: "cd", name: "USB", medium: optical,
+			eject: () => run(`Eject requested for ${optical}.`, () => call("POST", "/api/v1/optical/eject")) }] : []),
 		{ id: "card", kind: "sd", name: "SD", medium: status.storage.message.replace(/^Storage: /, ""), size: store.card ? bytes(store.card.total) : "" },
 	];
 	for (const lamp of document.querySelectorAll(".bay.hd")) {
@@ -481,13 +484,13 @@ function bays() {
 	ui.bays = key;
 	for (const holder of [$("quick"), $("media")]) {
 		const prefix = holder.id === "quick" ? "quick-" : "";
-		holder.replaceChildren(...list.filter((bay) => bay.id === "card" || "cdrom" in system).map((bay) =>
+		holder.replaceChildren(...list.filter((bay) => bay.id === "card" || bay.id === "optical" || "cdrom" in system).map((bay) =>
 			el("li", `bay ${bay.kind}${bay.medium ? "" : " empty"}${bay.kind === "hd" && system.led ? " lit" : ""}`,
 				el("div", "slot"),
 				el("div", 0, el("b", 0, `${bay.name} `), bay.medium || "Empty", el("small", bay.next ? "next" : "", bay.next ? `Restart: ${bay.next}` : bay.size)),
-				bay.options && el("div", "row",
-					bay.eject && el("button", { type: "button", id: `${prefix}${bay.id}-eject`, disabled: !bay.medium, onclick: bay.eject }, "Eject"),
-					el("select", { id: `${prefix}${bay.id}-select`, ariaLabel: `${bay.eject ? "Insert into" : "Change"} ${bay.name}`, disabled: !bay.options.length,
+				(bay.options || bay.eject) && el("div", "row",
+					bay.eject && el("button", { type: "button", id: `${prefix}${bay.id}-eject`, ariaLabel: `Eject ${bay.id === "optical" ? bay.medium : bay.name}`, disabled: !bay.medium, onclick: bay.eject }, "Eject"),
+					bay.options && el("select", { id: `${prefix}${bay.id}-select`, ariaLabel: `${bay.eject ? "Insert into" : "Change"} ${bay.name}`, disabled: !bay.options.length,
 						onchange: (event) => bay.options.find(([, value]) => value === event.target.value)?.[2]() },
 					el("option", { value: "", hidden: true }, bay.eject ? "Insert" : "Change"),
 					bay.options.map(([label, value]) => el("option", { value }, label)))))));

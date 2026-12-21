@@ -44,6 +44,15 @@ typedef struct {
 	const char* cdrom_folder;
 } Construction;
 
+static void ejected(void* context) {
+	Machine* machine = context;
+	exchange_disc_close(machine->cdrom);
+	machine->cdrom = NULL;
+	if (machine->cdrom_ejected) {
+		machine->cdrom_ejected();
+	}
+}
+
 static void construct(void* argument) {
 	machine_allocations_begin();
 	Construction* construction = argument;
@@ -69,10 +78,17 @@ static void construct(void* argument) {
 	machine->pc =
 		pc_new(construction->redraw, construction->redraw_data,
 			   (uint8_t*)construction->pixels, &pc, &machine->cpu.timers);
+	pointer_attach(machine);
+	faults_attach(machine);
 	ide_watch_disk_error(machine->pc->ide, machine_disk_error, machine);
 	if (pc.disks[2] == NULL) {
 		ide_attach_cd(machine->pc->ide2, 0, NULL);
 	}
+	machine->cdrom_ejected = config->hardware.cdrom_ejected;
+	ide_watch_cd_eject(machine->pc->ide2, 0, ejected, machine);
+#ifdef MACHINE_OPTICAL
+	optical_drive_attach(machine->pc->ide2);
+#endif
 	if (construction->cdrom_folder != NULL &&
 		machine_cdrom(machine, construction->cdrom_folder) != 0) {
 		machine_core_abort();
@@ -120,6 +136,9 @@ MachineState machine_step(Machine* machine) {
 	if (machine->state != MACHINE_RUNNING) {
 		return machine->state;
 	}
+#ifdef MACHINE_OPTICAL
+	optical_drive_update(machine->pc->ide2);
+#endif
 	const bool aborted = machine_guard(cpu_run_slice, machine);
 	const uint64_t sliced = machine_clock_us();
 	if (aborted) {
@@ -130,7 +149,7 @@ MachineState machine_step(Machine* machine) {
 									  state.seg[1], state.ip, disk != NULL};
 		machine->state = MACHINE_STOPPED;
 	} else {
-		ps2_mouse_event(machine->pc->mouse, 0, 0, 0, machine->ps2.buttons);
+		pointer_step(machine);
 	}
 	cpu_wait_for_slice(machine, sliced);
 	if (machine->state == MACHINE_RUNNING) {
@@ -153,6 +172,8 @@ const MachineSpeed* machine_clock(const Machine* machine) {
 MemoryWaits machine_waits(const Machine* machine) { return machine->waits; }
 
 uint64_t machine_clocks(const Machine* machine) { return machine->cpu.cycles; }
+
+bool machine_halted(const Machine* machine) { return machine->cpu.halted; }
 
 int machine_boot(Machine* machine, MachineBoot boot) {
 	if (boot.disk != machine->boot.disk &&
@@ -182,6 +203,7 @@ int machine_boot(Machine* machine, MachineBoot boot) {
 	pc->boot_start_time = (uint32_t)(machine->cpu.time_base_ns / 1000);
 	pc->reset_request = pc->shutdown_state = 0;
 	machine->disk_error = NULL;
+	machine->pointer = (MachinePointer){0};
 	memset(pc->vga_mem, 0, pc->vga_mem_size);
 	cpu_clock_start(machine);
 	pc->full_update = 2;

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 20:00:00 +0100
+Subject: [PATCH] msc: retire timed out bulk commands before reset
+
+Cancel only the transfer belonging to the requested tag. Leave a queued
+completion to the host controller. Require a reply or stall for MAX LUN.
+
+Gate: check-build.sh
+
+---
+--- a/src/class/msc/msc_host.c
++++ b/src/class/msc/msc_host.c
+@@ -222,7 +222,8 @@
+   }
+   msch_epbuf_t* epbuf = get_epbuf(daddr);
+ 
+-  epbuf->u.cbw = *cbw;
++  p_msc->cbw = *cbw;
++  epbuf->u.cbw = p_msc->cbw;
+   p_msc->buffer = data;
+   p_msc->complete_cb = complete_cb;
+   p_msc->complete_arg = arg;
+@@ -457,6 +458,20 @@
+   }
+ }
+ 
++bool tuh_msc_abort_bulk(uint8_t daddr, uint32_t tag) {
++  TU_VERIFY(daddr > 0 && daddr <= CFG_TUH_DEVICE_MAX);
++  msch_interface_t* m = get_itf(daddr);
++  TU_VERIFY(m->configured && m->cbw.tag == tag);
++  TU_VERIFY(m->stage == MSC_STAGE_CMD || m->stage == MSC_STAGE_DATA || m->stage == MSC_STAGE_STATUS);
++  const bool out = m->stage == MSC_STAGE_CMD || (m->stage == MSC_STAGE_DATA && !m->cbw.dir);
++  TU_VERIFY(tuh_edpt_abort_xfer(daddr, out ? m->ep_out : m->ep_in));
++  m->desync = true;
++  msc_csw_t failed = { .signature = MSC_CSW_SIGNATURE, .tag = tag,
++                       .status = MSC_CSW_STATUS_PHASE_ERROR };
++  scsi_command_complete(daddr, m, &m->cbw, &failed);
++  return true;
++}
++
+ bool tuh_msc_reset(uint8_t daddr, tuh_msc_reset_cb_t complete_cb, uintptr_t arg) {
+   TU_VERIFY(daddr > 0 && daddr <= CFG_TUH_DEVICE_MAX);
+   msch_interface_t* p_msc = get_itf(daddr);
+@@ -524,8 +539,6 @@
+ 
+   switch (p_msc->stage) {
+     case MSC_STAGE_CMD:
+-      // keep the CBW sent: the data tail and the CSW are received into the same buffer
+-      p_msc->cbw = epbuf->u.cbw;
+       // Must be Command Block
+       if (!(ep_addr == p_msc->ep_out && event == XFER_RESULT_SUCCESS && xferred_bytes == sizeof(msc_cbw_t))) {
+         submitted = false;
+@@ -714,13 +727,16 @@
+   TU_VERIFY(p_msc->configured && tuh_connected(daddr),);
+ 
+   // MAXLUN's response is minus 1 by specs, STALL means 1
+-  if (XFER_RESULT_SUCCESS == xfer->result) {
++  if (XFER_RESULT_SUCCESS == xfer->result && xfer->actual_len == 1) {
+     uint8_t* enum_buf = usbh_get_enum_buf();
+     // enum_buf[0] is device-controlled; clamp the LUN count to the capacity[] storage (and widen the
+     // +1) so it can't exceed CFG_TUH_MSC_MAXLUN in the per-LUN getters, nor wrap to 0 at 0xFF.
+     p_msc->max_lun = (uint8_t) tu_min32((uint32_t) enum_buf[0] + 1u, CFG_TUH_MSC_MAXLUN);
++  } else if (xfer->result == XFER_RESULT_STALLED) {
++    p_msc->max_lun = 1;
+   } else {
+-    p_msc->max_lun = 1;
++    config_abort(daddr);
++    return;
+   }
+ 
+   TU_LOG_DRV("  Max LUN = %u\r\n", p_msc->max_lun);
+--- a/src/class/msc/msc_host.h
++++ b/src/class/msc/msc_host.h
+@@ -118,6 +118,7 @@
+ // Issue commands and tuh_msc_reset() for one interface from the task running tuh_task() (completion callbacks
+ // included), or from another task that waits for each call's completion callback before the next one: admission is
+ // checked under the Bulk-Out claim, which does not synchronize with completion processing.
++bool tuh_msc_abort_bulk(uint8_t daddr, uint32_t tag);
+ bool tuh_msc_reset(uint8_t daddr, tuh_msc_reset_cb_t complete_cb, uintptr_t arg);
+ 
+ //------------- Application Callback -------------//

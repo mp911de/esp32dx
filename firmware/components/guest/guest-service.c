@@ -36,6 +36,16 @@ static void mouse(void* context, int dx, int dy, int wheel, unsigned buttons) {
 	xQueueSend(guest.events, &event, portMAX_DELAY);
 }
 
+bool guest_point(void* context, uint16_t x, uint16_t y) {
+	(void)context;
+	if (!atomic_load(&guest.takes_points)) {
+		return false;
+	}
+	const Event event = {.kind = EVENT_POINT, .point = {.x = x, .y = y}};
+	xQueueSend(guest.events, &event, portMAX_DELAY);
+	return true;
+}
+
 static bool request_floppy(void* context, const char* file,
 						   const char* expected, bool read_write, bool fork,
 						   char* receipt) {
@@ -65,6 +75,16 @@ static void describe(void* context) {
 	guest_media_unlock();
 	service_console_printf("Guest: %s, %s", STATE_NAMES[current],
 						   console_speed_label(boot.clock->name));
+}
+
+static void write_line(void* context, const char* line) {
+	(void)context;
+	service_console_printf("%s", line);
+}
+
+static void faults(void* context) {
+	(void)context;
+	machine_faults(guest.machine, write_line, NULL);
 }
 
 static bool frame_acquire(void* context, ServiceFrame* frame) {
@@ -158,6 +178,7 @@ const ServiceSystem* guest_service_start(const GuestConfig* config) {
 	static const ServiceSystem system = {.key = key,
 										 .mouse = mouse,
 										 .describe = describe,
+										 .faults = faults,
 										 .frame_acquire = frame_acquire,
 										 .frame_release = frame_release,
 										 .status = status,

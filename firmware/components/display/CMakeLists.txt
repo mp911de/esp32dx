@@ -1,9 +1,9 @@
 if(IDF_TARGET STREQUAL "linux")
     idf_component_register(SRCS "display.c" INCLUDE_DIRS "." REQUIRES framebuffer)
 else()
-    set(sources "display.c" "level-bar.c" "port-p4.c" "board-lt8912b.c")
+    set(sources "display.c" "controls-overlay.c" "port-p4.c" "output.c" "display-ppa.c" "board-lt8912b.c")
     if(CONFIG_ESP386_DISPLAY_FPS)
-        list(APPEND sources "overlay.c")
+        list(APPEND sources "fps-overlay.c")
     endif()
     idf_component_register(SRCS ${sources} INCLUDE_DIRS "." REQUIRES framebuffer
             PRIV_REQUIRES rpi_touch_display_2 esp_lcd i2c esp_driver_ppa esp_mm esp_hw_support esp_timer runtime)

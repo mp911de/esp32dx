@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 20:00:00 +0100
+Subject: [PATCH] msc: clear halted bulk input before fetching status
+
+Follow BOT 6.7.2 on data and first status stalls. Expose actual data
+length so callers can distinguish short responses from failed reads.
+
+Gate: check-build.sh
+
+---
+--- a/src/class/msc/msc_host.c
++++ b/src/class/msc/msc_host.c
+@@ -51,6 +51,7 @@
+   uint32_t data_xferred;
+   uint16_t bounce_len; // != 0: the transfer in flight is a data tail received into the endpoint buffer
+   uint16_t ep_in_mps;
++  bool status_retried;
+   msc_cbw_t cbw; // the command in flight, kept from the endpoint buffer once sent: the CSW and a tail reuse it
+   union { // a command and a recovery never run together
+     tuh_msc_complete_cb_t complete_cb;
+@@ -144,6 +145,7 @@
+         .cbw = cbw,
+         .csw = &csw_copy,
+         .scsi_data = p_msc->buffer,
++        .transferred = p_msc->data_xferred,
+         .user_arg = p_msc->complete_arg
+     };
+     (void) p_msc->complete_cb(daddr, &cb_data);
+@@ -225,6 +227,7 @@
+   p_msc->complete_cb = complete_cb;
+   p_msc->complete_arg = arg;
+   p_msc->data_xferred = 0;
++  p_msc->status_retried = false;
+   p_msc->stage = MSC_STAGE_CMD;
+ 
+   if (!usbh_edpt_xfer(daddr, p_msc->ep_out, epbuf->u.buf, sizeof(msc_cbw_t))) {
+@@ -359,6 +362,18 @@
+ // PUBLIC API: Reset Recovery
+ //--------------------------------------------------------------------+
+ static void reset_recovery_complete(tuh_xfer_t* xfer);
++
++static void clear_in_complete(tuh_xfer_t* xfer) {
++  uint8_t daddr = xfer->daddr;
++  msch_interface_t* m = get_itf(daddr);
++  if (!m->configured || !tuh_connected(daddr)) return;
++  if (xfer->result == XFER_RESULT_SUCCESS && usbh_edpt_clear_stall(daddr, m->ep_in) &&
++      status_stage_xfer(daddr, m)) return;
++  m->desync = true;
++  msc_csw_t failed = { .signature = MSC_CSW_SIGNATURE, .tag = m->cbw.tag,
++                       .status = MSC_CSW_STATUS_PHASE_ERROR };
++  scsi_command_complete(daddr, m, &m->cbw, &failed);
++}
+ 
+ // Submit the request of the current recovery stage: Bulk-Only Mass Storage Reset, then CLEAR_FEATURE(ENDPOINT_HALT)
+ // to Bulk-In and Bulk-Out
+@@ -374,6 +389,7 @@
+       .wIndex   = p_msc->itf_num,
+       .wLength  = 0
+   };
++  const bool retry = p_msc->stage == MSC_STAGE_DATA || p_msc->stage == MSC_STAGE_STATUS;
+   const tusb_control_request_t clear_halt = {
+       .bmRequestType_bit = {
+           .recipient = TUSB_REQ_RCPT_ENDPOINT,
+@@ -382,7 +398,7 @@
+       },
+       .bRequest = TUSB_REQ_CLEAR_FEATURE,
+       .wValue   = TUSB_REQ_FEATURE_EDPT_HALT,
+-      .wIndex   = (p_msc->stage == MSC_STAGE_CLEAR_HALT_IN) ? p_msc->ep_in : p_msc->ep_out,
++      .wIndex   = (retry || p_msc->stage == MSC_STAGE_CLEAR_HALT_IN) ? p_msc->ep_in : p_msc->ep_out,
+       .wLength  = 0
+   };
+ 
+@@ -391,7 +407,7 @@
+       .ep_addr     = 0,
+       .setup       = (p_msc->stage == MSC_STAGE_RESET) ? &bomsr : &clear_halt,
+       .buffer      = NULL,
+-      .complete_cb = reset_recovery_complete
++      .complete_cb = retry ? clear_in_complete : reset_recovery_complete
+   };
+   return tuh_control_xfer(&xfer);
+ }
+@@ -530,7 +546,11 @@
+         memcpy((uint8_t*) p_msc->buffer + p_msc->data_xferred, epbuf->u.buf, xferred_bytes);
+       }
+       p_msc->data_xferred += xferred_bytes;
+-      if (event == XFER_RESULT_SUCCESS && xferred_bytes == armed && p_msc->data_xferred < cbw->total_bytes) {
++      if (event == XFER_RESULT_STALLED && ep_addr == p_msc->ep_in) {
++        submitted = reset_recovery_submit(dev_addr, p_msc);
++      } else if (event != XFER_RESULT_SUCCESS && event != XFER_RESULT_STALLED) {
++        submitted = false;
++      } else if (event == XFER_RESULT_SUCCESS && xferred_bytes == armed && p_msc->data_xferred < cbw->total_bytes) {
+         submitted = data_stage_xfer(dev_addr, p_msc, cbw);
+       } else {
+         submitted = status_stage_xfer(dev_addr, p_msc);
+@@ -539,6 +559,11 @@
+     }
+ 
+     case MSC_STAGE_STATUS:
++      if (event == XFER_RESULT_STALLED && !p_msc->status_retried) {
++        p_msc->status_retried = true;
++        submitted = reset_recovery_submit(dev_addr, p_msc);
++        break;
++      }
+       // a failed or short CSW transfer leaves the endpoint buffer stale: fail the command instead of reporting it
+       if (event != XFER_RESULT_SUCCESS || xferred_bytes != sizeof(msc_csw_t)) {
+         submitted = false;
+--- a/src/class/msc/msc_host.h
++++ b/src/class/msc/msc_host.h
+@@ -34,6 +34,7 @@
+   const msc_csw_t *csw;       // SCSI status
+   void            *scsi_data; // SCSI Data
+   uintptr_t        user_arg;  // user argument
++  uint32_t transferred;
+ } tuh_msc_complete_data_t;
+ 
+ typedef bool (*tuh_msc_complete_cb_t)(uint8_t dev_addr, const tuh_msc_complete_data_t *cb_data);

@@ -22,7 +22,7 @@ enum {
 static const uint16_t consumer_usages[INPUT_MEDIA_KEYS] = {
 	[INPUT_BRIGHTNESS_UP] = 0x6F, [INPUT_BRIGHTNESS_DOWN] = 0x70,
 	[INPUT_VOLUME_UP] = 0xE9,     [INPUT_VOLUME_DOWN] = 0xEA,
-	[INPUT_MUTE] = 0xE2,
+	[INPUT_MUTE] = 0xE2,          [INPUT_EJECT] = 0xB8,
 };
 
 typedef struct {
@@ -272,8 +272,8 @@ void input_media_report(InputMedia* media, uint8_t report_id,
 }
 
 void input_media_repeat(InputMedia* media, uint64_t now_us) {
-	if (media->repeat == INPUT_MUTE || !(media->held & (1U << media->repeat)) ||
-		now_us < media->repeat_at) {
+	if (media->repeat == INPUT_MUTE || media->repeat == INPUT_EJECT ||
+		!(media->held & (1U << media->repeat)) || now_us < media->repeat_at) {
 		return;
 	}
 	emit_media_key(media, media->repeat);

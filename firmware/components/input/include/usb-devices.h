@@ -46,6 +46,7 @@ typedef struct {
 	bool broken;
 } UsbNames;
 
+const char* usb_speed_name(unsigned speed);
 void usb_device_configuration(UsbDevice* device, const uint8_t* descriptor,
 							  size_t length);
 void usb_device_text(char text[USB_DEVICES_NAME], const uint8_t* descriptor,

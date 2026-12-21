@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 18:00:00 +0100
+Subject: [PATCH] ide: let a CD drive handle additional ATAPI packets
+
+A sector reader can deliver data, but cannot supply a real table of
+contents or respond to audio playback commands. Allow a host to handle
+packets after unit attention, retaining the existing data path and
+default replies for commands it leaves to the emulator. Keep the media
+profile in sync with changes to the attached reader.
+
+The build checks the interface. Playback and disc changes need a drive.
+Gate: check-build.sh
+
+---
+--- a/ide.h
++++ b/ide.h
+@@ -44,6 +44,15 @@
+ int ide_change_cd_reader(IDEIFState *sif, int drive, IDECDReadFunc *read,
+                          void *opaque, uint32_t sectors);
+ 
++enum {
++    IDE_CD_DEFAULT = -1,
++    IDE_CD_INVALID = -2,
++    IDE_CD_EMPTY = -3
++};
++typedef int IDECDPacketFunc(void *opaque, const uint8_t *packet, uint8_t *reply);
++int ide_set_cd_packet(IDEIFState *sif, int drive, IDECDPacketFunc *packet,
++                      void *opaque);
++
+ typedef void IDECDWatchFunc(void *opaque, int lba, int sectors, int sector);
+ int ide_watch_cd_read(IDEIFState *sif, int drive, IDECDWatchFunc *watch,
+                       void *opaque);
+--- a/ide.c
++++ b/ide.c
+@@ -364,6 +364,8 @@
+     int cd_sector_size;
+     int read_lba;
+     int read_sectors;
++    IDECDPacketFunc *cd_packet;
++    void *cd_packet_opaque;
+     IDECDWatchFunc *cd_watch;
+     void *cd_watch_opaque;
+ 
+@@ -1237,6 +1239,23 @@
+         s->asc = ASC_MEDIUM_MAY_HAVE_CHANGED;
+         ide_atapi_cmd_check_status(s);
+         return;
++    }
++    if (s->cd_packet) {
++        uint8_t command[ATAPI_PACKET_SIZE];
++        memcpy(command, packet, sizeof(command));
++        int size = s->cd_packet(s->cd_packet_opaque, command, buf);
++        if (size != IDE_CD_DEFAULT) {
++            if (size == IDE_CD_EMPTY)
++                ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
++            else if (size < 0 || size > (int)sizeof(s->io_buffer))
++                ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST,
++                                    ASC_INV_FIELD_IN_CMD_PACKET);
++            else if (size == 0)
++                ide_atapi_cmd_ok(s);
++            else
++                ide_atapi_cmd_reply(s, size, size);
++            return;
++        }
+     }
+     switch(s->io_buffer[0]) {
+     case GPCMD_TEST_UNIT_READY:
+@@ -2603,6 +2622,7 @@
+     bf->cd_read = read;
+     bf->cd_opaque = opaque;
+     bf->nb_sectors = (int64_t)sectors * 4;
++    s->nb_sectors = s->bs->get_sector_count(s->bs);
+     s->cdrom_changed = 1;
+     ide_set_irq(s);
+     return 0;
+@@ -2615,8 +2635,22 @@
+     IDEState *s = sif->drives[drive];
+     if (!s || s->drive_kind != IDE_CD || block_device_reinit(s->bs, filename))
+         return -1;
++    s->nb_sectors = s->bs->get_sector_count(s->bs);
+     s->cdrom_changed = 1;
+     ide_set_irq(s);
++    return 0;
++}
++
++int ide_set_cd_packet(IDEIFState *sif, int drive, IDECDPacketFunc *packet,
++                      void *opaque)
++{
++    if (drive < 0 || drive > 1)
++        return -1;
++    IDEState *s = sif->drives[drive];
++    if (!s || s->drive_kind != IDE_CD)
++        return -1;
++    s->cd_packet = packet;
++    s->cd_packet_opaque = opaque;
+     return 0;
+ }
+ 

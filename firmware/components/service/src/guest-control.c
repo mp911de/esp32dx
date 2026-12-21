@@ -127,7 +127,23 @@ static esp_err_t media(httpd_req_t* request) {
 	return service_reply_json(request, "{\"ok\":true}");
 }
 
+static esp_err_t eject_optical(httpd_req_t* request) {
+	if (!service_config->eject_optical()) {
+		return httpd_resp_send_custom_err(
+			request, "409 Conflict",
+			"USB optical drive unavailable or locked.");
+	}
+	return service_reply_json(request, "{\"ok\":true}");
+}
+
 esp_err_t service_guest_control_register(void) {
+	if (service_config->eject_optical != NULL) {
+		const esp_err_t eject =
+			service_register("/api/v1/optical/eject", HTTP_POST, eject_optical);
+		if (eject != ESP_OK) {
+			return eject;
+		}
+	}
 	const esp_err_t result =
 		service_system->reset != NULL
 			? service_register("/api/v1/guest/reset", HTTP_POST, reset)

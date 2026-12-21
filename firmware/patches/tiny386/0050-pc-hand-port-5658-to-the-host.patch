@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 19:00:00 +0100
+Subject: [PATCH] pc: hand port 0x5658 to the host
+
+A PS/2 mouse reports movement only, so a host with a touch panel cannot say
+where the pointer belongs. Guest drivers such as VBMOUSE ask for an absolute
+position with a 32-bit read of port 0x5658, as VMware and QEMU offer it.
+
+The question and the answer are in EAX, EBX, ECX and EDX, but a port callback
+returns one value. The host can now name a function for this port. It reads
+the registers with cpui386_get_state, sets EBX, ECX and EDX with
+cpui386_set_gpr and returns EAX. Without a function the port reads as before.
+
+Gate: check-pointer.sh
+---
+--- a/pc.c
++++ b/pc.c
+@@ -433,6 +433,10 @@
+ 	case 0xf1f0:
+ 		val = emulink_status_read(pc->emulink);
+ 		return val;
++	case 0x5658:
++		if (pc->vmport)
++			return pc->vmport(pc->vmport_data);
++		/* fall through */
+ 	default:
+ 		SOUND_EVENT("port", addr, 0, 0, 1);
+ 	}
+@@ -982,6 +986,7 @@
+ 	pc->port92 = 0x2;
+ 	pc->shutdown_state = 0;
+ 	pc->reset_request = 0;
++	pc->vmport = NULL;
+ 	return pc;
+ }
+ 
+--- a/pc.h
++++ b/pc.h
+@@ -97,6 +97,10 @@
+ 	int enable_serial;
+ 	int full_update;
+ 	SoundCard sound;
++
++	/* the 32-bit read of port 0x5658: the call and its answer are in the registers */
++	u32 (*vmport)(void *opaque);
++	void *vmport_data;
+ } PC;
+ 
+ // if filled by ini_parse(), all strings are malloc'd

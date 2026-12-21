@@ -1,6 +1,10 @@
 #include <string.h>
 
 #include "machine-internal.h"
+#include "pcm.h"
+#ifdef MACHINE_OPTICAL
+#include "cdda.h"
+#endif
 
 static Machine* speaker_machine;
 
@@ -16,13 +20,12 @@ static void apply_next_level(MachineAudio* audio) {
 static void record_level_change(Machine* machine) {
 	MachineAudio* audio = &machine->audio;
 #ifdef I386_TIMING
-	const uint32_t frame = (uint32_t)(cpu_clock(&machine->cpu) *
-									  MACHINE_SOUND_RATE / machine->cpu.hz);
+	const uint32_t frame =
+		(uint32_t)(cpu_clock(&machine->cpu) * PCM_RATE / machine->cpu.hz);
 #else
 	const uint64_t elapsed_ns =
 		clock_now(&machine->cpu.timers) - machine->cpu.time_base_ns;
-	const uint32_t frame =
-		(uint32_t)(elapsed_ns / 1000 * MACHINE_SOUND_RATE / 1000000);
+	const uint32_t frame = (uint32_t)(elapsed_ns / 1000 * PCM_RATE / 1000000);
 #endif
 	const int speaker = audio->speaker_input * SPEAKER_LEVEL;
 	const AudioLevelChange change = {
@@ -67,6 +70,9 @@ void audio_attach(Machine* machine) {
 }
 
 void audio_reset(Machine* machine) {
+#ifdef MACHINE_OPTICAL
+	cdda_stop();
+#endif
 	MachineAudio* audio = &machine->audio;
 	audio->produced_frames = audio->playback_frame = 0;
 	audio->speaker_input = 0;
@@ -93,7 +99,7 @@ bool machine_claim_guest_audio_block(Machine* machine) {
 }
 
 bool machine_claim_audio_block(uint64_t* produced_frames, uint64_t elapsed_us) {
-	if (elapsed_us * MACHINE_SOUND_RATE / 1000000 - *produced_frames <
+	if (elapsed_us * PCM_RATE / 1000000 - *produced_frames <
 		MACHINE_SOUND_FRAMES) {
 		return false;
 	}
@@ -105,7 +111,7 @@ uint64_t machine_missing_audio_frames(const Machine* machine) {
 	return machine->audio.missing_frames;
 }
 
-void machine_sound(Machine* machine, int16_t* stereo, unsigned int frames) {
+void machine_mix_audio(Machine* machine, int16_t* stereo, unsigned int frames) {
 	MachineAudio* audio = &machine->audio;
 	memset(stereo, 0, (size_t)frames * 4);
 	for (unsigned int done = 0; done < frames;) {
@@ -136,4 +142,7 @@ void machine_sound(Machine* machine, int16_t* stereo, unsigned int frames) {
 												  : sum);
 		}
 	}
+#ifdef MACHINE_OPTICAL
+	cdda_mix(stereo, frames);
+#endif
 }

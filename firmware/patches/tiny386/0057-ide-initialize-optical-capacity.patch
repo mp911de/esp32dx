@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 20:00:00 +0100
+Subject: [PATCH] ide: report a disc attached at startup
+
+Use the same sector count at attachment and on media change so MODE
+SENSE agrees with TEST UNIT READY before the first swap.
+
+Gate: check-build.sh
+
+---
+--- a/ide.c
++++ b/ide.c
+@@ -2200,6 +2200,7 @@
+     s->ide_if = ide_if;
+     s->bs = bs;
+     s->drive_kind = IDE_CD;
++    s->nb_sectors = bs->get_sector_count(bs);
+ 
+     /* ide regs */
+     s->feature = 0;

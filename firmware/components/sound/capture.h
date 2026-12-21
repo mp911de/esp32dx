@@ -4,10 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "sound.h"
+#include "pcm.h"
 
 enum {
-	CAPTURE_PENDING_BYTES = 24000 * 2 * sizeof(int16_t),
+	CAPTURE_PENDING_BYTES = 24000 * PCM_FRAME_BYTES,
 	CAPTURE_CHUNK_BYTES = 8192,
 };
 

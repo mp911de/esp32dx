@@ -85,6 +85,14 @@ static void status(void) {
 	show_settings();
 }
 
+static void faults(void) {
+	if (guest != NULL && guest->faults != NULL) {
+		guest->faults(guest->context);
+	} else {
+		service_console_printf("Guest unavailable.");
+	}
+}
+
 static void display(void) {
 	if (configuration.display != NULL) {
 		configuration.display(configuration.context);
@@ -112,6 +120,12 @@ static void reboot(void) {
 	service_console_printf("Device rebooting.");
 	if (configuration.reboot != NULL) {
 		configuration.reboot(configuration.context);
+	}
+}
+
+static void eject(void) {
+	if (configuration.eject == NULL || !configuration.eject()) {
+		service_console_printf("USB optical drive unavailable or locked.");
 	}
 }
 
@@ -261,11 +275,13 @@ static void help(void);
 static const Command commands[] = {
 	{"help", .run = help},
 	{"status", .run = status},
+	{"faults", .run = faults},
 	{"radio", .run = service_radio_describe},
 	{"display", .run = display},
 	{"usb", .run = usb},
 	{"uptime", .run = uptime},
 	{"reboot", .run = reboot},
+	{"eject", .run = eject},
 	{"speed", "default|16mhz|33mhz|40mhz", .apply = speed},
 	{"387", "on|off", .apply = fpu},
 	{"safe", "on|off", .apply = safe},

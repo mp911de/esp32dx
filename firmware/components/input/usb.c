@@ -13,6 +13,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "input_usb.h"
+#include "optical.h"
 #include "priority.h"
 #include "soc/usb_dwc_struct.h"
 #include "task-stacks.h"
@@ -41,7 +42,6 @@ typedef struct {
 } MediaInterface;
 
 static const char* const TAG = "input";
-static const char* const SPEEDS[] = {"full", "low", "high"};
 
 static SemaphoreHandle_t lock;
 static InputSink sink;
@@ -76,13 +76,14 @@ static bool interface_matches(InputUsbDevice interface, uint8_t address,
 	return interface.address == address && interface.index == index;
 }
 
-static const char* speed_name(unsigned speed) {
-	return speed < sizeof(SPEEDS) / sizeof(SPEEDS[0]) ? SPEEDS[speed]
-													  : "unknown";
-}
-
 static void merge_usb_key_event(void* context, int code, bool down) {
 	input_merge_key_event(INPUT_SOURCE_USB, sink.key, context, code, down);
+}
+
+static void merge_usb_mouse_event(void* context, int dx, int dy, int wheel,
+								  unsigned buttons) {
+	input_merge_mouse_event(INPUT_SOURCE_USB, sink.mouse, context, dx, dy,
+							wheel, buttons);
 }
 
 static void request_hid_report(uint8_t address, uint8_t index) {
@@ -156,7 +157,10 @@ static void attach_mouse(uint8_t address, uint8_t index,
 	(void)tuh_vid_pid_get(address, &vendor, &product);
 	xSemaphoreTake(lock, portMAX_DELAY);
 	mouse_vendor = vendor;
-	input_mouse_start(&mouse, sink, layout);
+	input_mouse_start(
+		&mouse,
+		(InputSink){.mouse = merge_usb_mouse_event, .context = sink.context},
+		layout);
 	mouse_interface = (InputUsbDevice){address, index};
 	xSemaphoreGive(lock);
 	ESP_LOGI(TAG, "USB mouse at address %u, interface %u, %s protocol%s",
@@ -179,11 +183,13 @@ void esp386_tuh_mount_cb(uint8_t daddr) {
 	(void)tuh_bus_info_get(daddr, &bus);
 	ESP_LOGI(TAG,
 			 "USB device %04x:%04x at address %u, %s speed, hub %u port %u",
-			 vendor, product, daddr, speed_name(bus.speed), bus.hub_addr,
+			 vendor, product, daddr, usb_speed_name(bus.speed), bus.hub_addr,
 			 bus.hub_port);
+	optical_attach(daddr);
 }
 
 void esp386_tuh_umount_cb(uint8_t daddr) {
+	optical_detach(daddr);
 	ESP_LOGI(TAG, "USB device at address %u removed", daddr);
 }
 
@@ -431,7 +437,7 @@ static void list_device(uint8_t address) {
 	device->port = bus.hub_port;
 	device->maker_string = descriptor.iManufacturer;
 	device->model_string = descriptor.iProduct;
-	device->speed = speed_name(bus.speed);
+	device->speed = usb_speed_name(bus.speed);
 	xSemaphoreGive(lock);
 	usb_names_add(&names, address);
 }
@@ -615,6 +621,7 @@ bool input_usb_devices(UsbDevice list[USB_DEVICES]) {
 		used |= 1U << media_interfaces[slot].device.address;
 	}
 	xSemaphoreGive(lock);
+	used |= 1U << optical_address();
 	for (size_t index = 0; index < USB_DEVICES; index++) {
 		UsbDevice* device = &list[index];
 		const size_t address = index + 1;

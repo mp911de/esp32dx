@@ -14,12 +14,14 @@ enum {
 	INPUT_MEDIA_MATCHES = 32,
 	INPUT_SOURCE_USB = 0,
 	INPUT_SOURCE_SERVICE = 1,
-	INPUT_SOURCE_RADIO = 2,
+	INPUT_SOURCE_TOUCH = 2,
+	INPUT_SOURCE_RADIO = 3,
 };
 
 typedef void InputKey(void* context, int code, bool down);
 typedef void InputMove(void* context, int dx, int dy, int wheel,
 					   unsigned buttons);
+typedef bool InputPoint(void* context, uint16_t x, uint16_t y);
 
 typedef enum {
 	INPUT_BRIGHTNESS_UP,
@@ -27,6 +29,7 @@ typedef enum {
 	INPUT_VOLUME_UP,
 	INPUT_VOLUME_DOWN,
 	INPUT_MUTE,
+	INPUT_EJECT,
 	INPUT_MEDIA_KEYS
 } InputMediaKey;
 
@@ -35,6 +38,7 @@ typedef void InputMediaPress(InputMediaKey key);
 typedef struct {
 	InputKey* key;
 	InputMove* mouse;
+	InputPoint* point;
 	InputMediaPress* media;
 	void* context;
 } InputSink;
@@ -135,6 +139,8 @@ extern const InputMouseLayout input_boot_mouse;
 void input_key_state_init(void);
 void input_merge_key_event(unsigned source, InputKey* key, void* context,
 						   int code, bool down);
+void input_merge_mouse_event(unsigned source, InputMove* move, void* context,
+							 int dx, int dy, int wheel, unsigned buttons);
 
 void input_keyboard_start(InputKeyboard* keyboard, InputSink sink);
 void input_keyboard_protocol(InputKeyboard* keyboard, InputProtocol protocol);

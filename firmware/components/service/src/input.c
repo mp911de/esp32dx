@@ -83,7 +83,8 @@ static void move_mouse(Client* client, int dx, int dy, int wheel,
 	for (size_t index = 0; index < CLIENTS; index++) {
 		buttons |= clients[index].buttons;
 	}
-	service_system->mouse(service_system->context, dx, dy, wheel, buttons);
+	input_merge_mouse_event(INPUT_SOURCE_SERVICE, service_system->mouse,
+							service_system->context, dx, dy, wheel, buttons);
 }
 
 static void release(Client* client) {

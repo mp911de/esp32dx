@@ -21,8 +21,7 @@ static StreamBufferHandle_t pending;
 static uint8_t* chunk;
 static CaptureFiles files;
 static atomic_int state;
-static atomic_uint written;
-static atomic_uint lost;
+static atomic_uint submitted;
 static atomic_uint longest_pause_us;
 static uint64_t arrived_us;
 
@@ -36,15 +35,15 @@ void sound_capture_write(const int16_t* stereo, size_t frames) {
 		atomic_store(&longest_pause_us, pause_us);
 	}
 	arrived_us = now_us;
-	const size_t bytes = frames * CAPTURE_FRAME_BYTES;
+	const size_t bytes = frames * PCM_FRAME_BYTES;
+	atomic_fetch_add(&submitted, (unsigned)frames);
 	if (xStreamBufferSpacesAvailable(pending) < bytes) {
-		atomic_fetch_add(&lost, (unsigned)frames);
 		return;
 	}
 	(void)xStreamBufferSend(pending, stereo, bytes, 0);
 }
 
-static void run(void* unused) {
+static void record_audio(void* unused) {
 	(void)unused;
 	uint64_t slowest_us = 0;
 	bool ok = true;
@@ -62,10 +61,9 @@ static void run(void* unused) {
 		}
 		const uint64_t began_us = machine_clock_us();
 		ok = capture_files_write(&files, (const int16_t*)chunk,
-								 length / CAPTURE_FRAME_BYTES);
+								 length / PCM_FRAME_BYTES);
 		const uint64_t took_us = machine_clock_us() - began_us;
 		slowest_us = took_us > slowest_us ? took_us : slowest_us;
-		atomic_fetch_add(&written, (unsigned)(length / CAPTURE_FRAME_BYTES));
 		if (!ok || (ending && length == 0)) {
 			break;
 		}
@@ -75,9 +73,9 @@ static void run(void* unused) {
 	service_console_printf(
 		"Sound recording %s: %u frames written, %u lost, longest pause between "
 		"blocks %u us, slowest card write %" PRIu64 " us.",
-		ok ? "ended" : "failed, the SD card did not take it",
-		atomic_load(&written), atomic_load(&lost),
-		atomic_load(&longest_pause_us), slowest_us);
+		ok ? "ended" : "failed, the SD card did not take it", files.written,
+		atomic_load(&submitted) - files.written, atomic_load(&longest_pause_us),
+		slowest_us);
 	atomic_store(&state, CAPTURE_IDLE);
 	vTaskDelete(NULL);
 }
@@ -124,12 +122,11 @@ void sound_capture(const char* root, bool on) {
 		service_console_printf("Sound was not recorded, memory is short.");
 		return;
 	}
-	atomic_store(&written, 0);
-	atomic_store(&lost, 0);
+	atomic_store(&submitted, 0);
 	atomic_store(&longest_pause_us, 0);
 	arrived_us = 0;
 	atomic_store(&state, CAPTURE_ON);
-	if (xTaskCreatePinnedToCore(run, "capture", STACK_CAPTURE, NULL,
+	if (xTaskCreatePinnedToCore(record_audio, "capture", STACK_CAPTURE, NULL,
 								PRIORITY_CAPTURE, NULL,
 								CORE_DEVICES) != pdPASS) {
 		atomic_store(&state, CAPTURE_IDLE);

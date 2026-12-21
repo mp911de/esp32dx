@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 #include "board-display.h"
+#include "display.h"
 #include "esp_err.h"
-#include "framebuffer.h"
 
 enum { DISPLAY_PORT_FRAMES = 2 };
 
@@ -18,12 +18,18 @@ typedef struct {
 	char message[160];
 } DisplayStatus;
 
-typedef void DisplayVolume(unsigned int level);
+typedef struct {
+	uint8_t address;
+	DisplaySize size;
+} DisplayTouch;
+
 typedef bool DisplayAnimation(Framebuffer* framebuffer);
 
 bool display_port_start(Framebuffer* framebuffer);
 void display_port_animate(DisplayAnimation* animate);
 const DisplayStatus* display_port_status(void);
-void display_port_brightness(unsigned int level);
-void display_port_volume(unsigned int level, bool muted,
-						 DisplayVolume* changed);
+void display_show_eject(void);
+DisplayTouch display_port_touch(void);
+bool display_touch_placement(DisplayPlacement* placement);
+void display_set_brightness(unsigned int level);
+void display_show_volume(unsigned int level, bool muted);

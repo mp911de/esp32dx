@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 20:00:00 +0100
+Subject: [PATCH] i386: show the host the fault of a program
+
+Windows ends a program with "allgemeine Schutzverletzung" and shows only the
+address. What the segment registers held is lost by then, and the fault may
+not come back.
+
+The host can now name a function for the invalid opcode, stack and general
+protection faults of a program at ring 3 of protected mode. It gets the
+registers, each segment as the CPU holds it and as the descriptor table has
+it, the instruction and the top of the stack. The reads leave the CPU and its
+clock as they were. Windows lets CLI, STI, HLT, IN, OUT, reads of CR0, software
+interrupts and the opcode 0F FF fault all the time and carries them out
+itself, INT 28 alone 4380 times a second when idle at 58 MHz. These are left
+out before anything else is read. A string port access is shown, because it
+also fails on its memory. Without a function nothing changes.
+
+Gate: check-cpu.sh
+---
+--- a/i386.c
++++ b/i386.c
+@@ -5805,10 +5805,82 @@
+ static bool contributory(int no)
+ {
+ 	return no == EX_DE || (no >= EX_INT9 && no <= EX_GP);
++}
++
++/* CLI, STI, HLT, IN, OUT, a read of CR0 and the invalid opcode 0F FF, which Windows lets fault to act on them */
++static bool supervised(const u8 *code, int size)
++{
++	if (size > 1 && code[0] == 0x0f && code[1] == 0xff)
++		return true;
++	if (size > 2 && code[0] == 0x0f && code[1] == 0x20 && !(code[2] & 0x38))
++		return true;
++	for (int i = 0; i < size; i++) {
++		switch (code[i]) {
++		case 0x26: case 0x2e: case 0x36: case 0x3e: case 0x64: case 0x65:
++		case 0x66: case 0x67: case 0xf2: case 0xf3:
++			continue;
++		case 0xe4: case 0xe5: case 0xe6: case 0xe7:
++		case 0xec: case 0xed: case 0xee: case 0xef:
++		case 0xf4: case 0xfa: case 0xfb:
++			return true;
++		default:
++			return false;
++		}
++	}
++	return false;
++}
++
++/* reads as the program would, and leaves the CPU and its clock as they were */
++static void __attribute__((__noinline__)) report_fault(CPUI386 *cpu, int no)
++{
++	const int excno = cpu->excno;
++	const uword excerr = cpu->excerr;
++	const uword cr2 = cpu->cr2;
++	const long cycle = cpu->cycle;
++	const uword next_ip = cpu->next_ip;
++	CPUI386_Fault fault = { .no = no, .error = no == EX_UD ? 0 : excerr, .ip = cpu->ip };
++	cpu->next_ip = cpu->ip;
++	while (fault.code_size < 8 && cpu->next_ip <= cpu->seg[SEG_CS].limit &&
++	       peek8(cpu, &fault.code[fault.code_size])) {
++		fault.code_size++;
++		cpu->next_ip++;
++	}
++	cpu->next_ip = next_ip;
++	if (fault.error == 0 && supervised(fault.code, fault.code_size))
++		goto restore;
++	refresh_flags(cpu);
++	fault.flags = cpu->flags;
++	for (int i = 0; i < 8; i++)
++		fault.gpr[i] = REGi(i);
++	for (int i = 0; i < 6; i++) {
++		const struct I386Segment *seg = &cpu->seg[i];
++		fault.seg[i].sel = seg->sel;
++		fault.seg[i].base = seg->base;
++		fault.seg[i].limit = seg->limit;
++		fault.seg[i].flags = seg->flags;
++		uword w1, w2;
++		if ((seg->sel & 0xfffc) && read_desc(cpu, seg->sel, &w1, &w2)) {
++			fault.seg[i].table[0] = w1;
++			fault.seg[i].table[1] = w2;
++		}
++	}
++	while (fault.stack_size < 8 &&
++	       cpu_load16(cpu, SEG_SS, (REGi(4) + 2 * fault.stack_size) & cpu->sp_mask,
++			  &fault.stack[fault.stack_size]))
++		fault.stack_size++;
++	cpu->cb.fault(cpu->cb.fault_data, &fault);
++restore:
++	cpu->excno = excno;
++	cpu->excerr = excerr;
++	cpu->cr2 = cr2;
++	cpu->cycle = cycle;
+ }
+ 
+ static bool deliver(CPUI386 *cpu, int no, bool irq)
+ {
++	if (!irq && cpu->cb.fault && cpu->cpl == 3 && (cpu->cr0 & 1) && !(cpu->flags & VM) &&
++	    (no == EX_UD || ((no == EX_SS || no == EX_GP) && !(cpu->excerr & 2))))
++		report_fault(cpu, no);
+ 	for (;;) {
+ 		bool pusherr = !irq && (no == EX_DF || (no >= EX_TS && no <= EX_PF));
+ #ifdef USE_FAST
+@@ -6093,6 +6165,12 @@
+ 	state->efer = GET_LM_EFER(cpu);
+ }
+ 
++void cpui386_watch_faults(CPUI386 *cpu, void (*fault)(void *, const CPUI386_Fault *), void *data)
++{
++	cpu->cb.fault_data = data;
++	cpu->cb.fault = fault;
++}
++
+ int cpui386_get_excno(CPUI386 *cpu)
+ {
+ 	return cpu->excno;
+--- a/i386.h
++++ b/i386.h
+@@ -23,7 +23,24 @@
+ 
+ typedef struct CPUI386 CPUI386;
+ 
++/* what a program at ring 3 of protected mode had when an instruction of it failed */
+ typedef struct {
++	int no;
++	u32 error;
++	u32 gpr[8];
++	u32 ip;
++	u32 flags;
++	struct {
++		u32 sel, base, limit, flags;    /* as the CPU holds it */
++		u32 table[2];                   /* as the descriptor table has it now, 0 if unreadable */
++	} seg[6];
++	u8 code[8];
++	int code_size;
++	u16 stack[8];
++	int stack_size;
++} CPUI386_Fault;
++
++typedef struct {
+ 	void *pic;
+ 	int (*pic_read_irq)(void *);
+ 
+@@ -47,6 +64,9 @@
+ 	void (*iomem_write32)(void *, uword, u32);
+ 	bool (*iomem_write_string)(void *, uword, uint8_t *, int);
+ 	bool (*iomem_fill)(void *, uword, u8, uword);
++
++	void *fault_data;
++	void (*fault)(void *, const CPUI386_Fault *);
+ } CPU_CB;
+ 
+ typedef struct {
+@@ -63,6 +83,7 @@
+ 
+ void cpui386_get_state(CPUI386 *cpu, CPUI386_State *state);
+ int cpui386_get_excno(CPUI386 *cpu);
++void cpui386_watch_faults(CPUI386 *cpu, void (*fault)(void *, const CPUI386_Fault *), void *data);
+ 
+ CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb);
+ void cpui386_delete(CPUI386 *cpu);

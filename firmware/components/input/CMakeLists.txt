@@ -1,10 +1,10 @@
-set(sources keyboard.c mouse.c media.c levels.c descriptor.c key-state.c usb-devices.c)
+set(sources keyboard.c mouse.c touch-gestures.c media.c levels.c descriptor.c key-state.c usb-devices.c)
 if(IDF_TARGET STREQUAL "linux")
     idf_component_register(SRCS ${sources} INCLUDE_DIRS include PRIV_REQUIRES freertos runtime)
     target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror -pedantic)
     return()
 endif()
 idf_component_register(SRCS ${sources} usb.c INCLUDE_DIRS include
-        PRIV_REQUIRES tinyusb esp_driver_gpio esp_hw_support esp_timer runtime soc)
+        PRIV_REQUIRES optical tinyusb esp_driver_gpio esp_hw_support esp_timer runtime soc)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror)
 target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=input_usb_start")

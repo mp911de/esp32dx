@@ -32,6 +32,20 @@ target_include_directories(usb-devices-test PRIVATE "${FIRMWARE}/components/inpu
 target_compile_options(usb-devices-test PRIVATE -Wall -Wextra -Werror -pedantic)
 add_test(NAME input.usb-devices COMMAND usb-devices-test)
 
+set(wifi_headers "${CMAKE_BINARY_DIR}/wifi-headers")
+foreach(header esp_attr.h esp_err.h esp_event.h esp_hosted_event.h esp_log.h esp_mac.h esp_netif.h esp_task.h esp_wifi.h
+        freertos/FreeRTOS.h freertos/semphr.h freertos/task.h lwip/sockets.h)
+    file(CONFIGURE OUTPUT "${wifi_headers}/${header}" CONTENT "#include \"${FIRMWARE}/native/wifi-test.h\"\n")
+endforeach()
+add_executable(wifi-test "${FIRMWARE}/native/wifi-test.c" "${FIRMWARE}/components/network/wifi/wifi.c")
+target_include_directories(wifi-test PRIVATE "${FIRMWARE}/components/network" "${FIRMWARE}/components/network/include"
+    "${FIRMWARE}/components/runtime")
+target_include_directories(wifi-test SYSTEM PRIVATE "${wifi_headers}")
+target_compile_options(wifi-test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+foreach(early status scan join forget)
+    add_test(NAME wifi.early-${early} COMMAND wifi-test ${early})
+endforeach()
+
 include("${FIRMWARE}/cmake/dependencies.cmake")
 esp386_dependency(esp_hosted)
 file(READ "${esp_hosted_SOURCE_DIR}/coprocessor/eh_cp_core/src/eh_cp_core.c" radio_core)

@@ -5,10 +5,11 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "pcm.h"
+
 enum {
 	CAPTURE_FILES = 10,
 	CAPTURE_SECONDS = 10,
-	CAPTURE_FRAME_BYTES = 2 * sizeof(int16_t),
 	CAPTURE_PATH = 512,
 };
 
@@ -17,6 +18,7 @@ typedef struct {
 	unsigned next;
 	FILE* file;
 	uint32_t frames;
+	unsigned written;
 } CaptureFiles;
 
 bool capture_files_start(CaptureFiles* files, const char* root);

@@ -6,10 +6,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "sound.h"
-
 enum {
-	FRAMES = SOUND_RATE * CAPTURE_SECONDS,
+	FRAMES = PCM_RATE * CAPTURE_SECONDS,
 	LAST_NUMBER = 999999,
 	NAME = 32,
 	HEADER = 44
@@ -91,14 +89,14 @@ static void put(uint8_t* at, uint32_t value, size_t bytes) {
 static bool write_header(FILE* file, uint32_t frames) {
 	uint8_t header[HEADER] =
 		"RIFF\0\0\0\0WAVEfmt \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0data";
-	const uint32_t bytes = frames * CAPTURE_FRAME_BYTES;
+	const uint32_t bytes = frames * PCM_FRAME_BYTES;
 	put(header + 4, bytes + HEADER - 8, 4);
 	put(header + 16, 16, 4);
 	put(header + 20, 1, 2);
 	put(header + 22, 2, 2);
-	put(header + 24, SOUND_RATE, 4);
-	put(header + 28, SOUND_RATE * CAPTURE_FRAME_BYTES, 4);
-	put(header + 32, CAPTURE_FRAME_BYTES, 2);
+	put(header + 24, PCM_RATE, 4);
+	put(header + 28, PCM_RATE * PCM_FRAME_BYTES, 4);
+	put(header + 32, PCM_FRAME_BYTES, 2);
 	put(header + 34, 16, 2);
 	put(header + 40, bytes, 4);
 	return fwrite(header, 1, sizeof(header), file) == sizeof(header);
@@ -144,6 +142,9 @@ bool capture_files_stop(CaptureFiles* files) {
 									write_header(files->file, files->frames));
 	ok = fclose(files->file) == 0 && ok;
 	files->file = NULL;
+	if (ok) {
+		files->written += files->frames;
+	}
 	return ok;
 }
 
@@ -155,7 +156,7 @@ bool capture_files_write(CaptureFiles* files, const int16_t* stereo,
 		}
 		const size_t room = FRAMES - files->frames;
 		const size_t part = frames < room ? frames : room;
-		if (fwrite(stereo, CAPTURE_FRAME_BYTES, part, files->file) != part) {
+		if (fwrite(stereo, PCM_FRAME_BYTES, part, files->file) != part) {
 			return false;
 		}
 		files->frames += (uint32_t)part;

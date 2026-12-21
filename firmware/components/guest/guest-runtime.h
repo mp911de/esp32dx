@@ -12,6 +12,7 @@
 typedef enum {
 	EVENT_KEY,
 	EVENT_MOUSE,
+	EVENT_POINT,
 	EVENT_RESET,
 	EVENT_FLOPPY,
 	EVENT_CDROM
@@ -28,6 +29,9 @@ typedef struct {
 		struct {
 			int16_t dx, dy, wheel;
 		} mouse;
+		struct {
+			uint16_t x, y;
+		} point;
 	};
 } Event;
 
@@ -39,7 +43,7 @@ typedef struct {
 	QueueHandle_t events;
 	SemaphoreHandle_t text_user, text_done;
 	atomic_int state;
-	atomic_bool led_lit, counting;
+	atomic_bool led_lit, counting, takes_points;
 	atomic_uint led_accesses, screen_presses;
 	_Atomic uint64_t clocks;
 } GuestRuntime;
