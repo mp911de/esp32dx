@@ -23,8 +23,10 @@
 #include "machine.h"
 #include "memory-budget.h"
 #include "openrazer.h"
+#include "optical.h"
 #include "port-display.h"
 #include "port-sound.h"
+#include "port-touch.h"
 #include "recovery.h"
 #include "roms.h"
 #include "sdkconfig.h"
@@ -104,17 +106,28 @@ static void mouse(void* context, int dx, int dy, int wheel, unsigned buttons) {
 	}
 }
 
+static void merge_touch_event(void* context, int dx, int dy, int wheel,
+							  unsigned buttons) {
+	input_merge_mouse_event(INPUT_SOURCE_TOUCH, mouse, context, dx, dy, wheel,
+							buttons);
+}
+
 static void media(InputMediaKey pressed) {
+	if (pressed == INPUT_EJECT) {
+		optical_eject();
+		return;
+	}
 	taskENTER_CRITICAL(&levels_lock);
 	levels_press(&levels, pressed);
 	const Levels now = levels;
 	taskEXIT_CRITICAL(&levels_lock);
 	if (pressed == INPUT_BRIGHTNESS_UP || pressed == INPUT_BRIGHTNESS_DOWN) {
-		display_port_brightness(now.brightness);
-		sound_port_feedback(SOUND_FEEDBACK_BRIGHTNESS);
+		display_set_brightness(now.brightness);
+		sound_request_feedback(SOUND_FEEDBACK_BRIGHTNESS);
 	} else {
-		display_port_volume(now.volume, now.muted, sound_port_volume);
-		sound_port_feedback(SOUND_FEEDBACK_VOLUME);
+		sound_set_volume(now.muted ? 0U : now.volume);
+		display_show_volume(now.volume, now.muted);
+		sound_request_feedback(SOUND_FEEDBACK_VOLUME);
 	}
 }
 
@@ -124,12 +137,14 @@ void esp386_app_main(void) {
 	device_banner();
 	trace_start();
 	memory_budget_apply();
+	optical_on_eject(display_show_eject);
 	const ConsoleConfig console = {
 		.storage_root = "/sdcard",
 		.status = device_console_status,
 		.display = device_display_status,
 		.usb = device_usb_status,
 		.reboot = reboot,
+		.eject = optical_eject,
 #if CONFIG_ESP386_AUDIO_RECORDING
 		.record = sound_capture,
 #endif
@@ -196,7 +211,7 @@ void esp386_app_main(void) {
 			.keyboard = keyboard_connected,
 			.base_mac = base_mac,
 			.bridge = network,
-			.sound = sound_result == ESP_OK ? sound_port_submit : NULL,
+			.sound = sound_result == ESP_OK ? sound_queue_audio : NULL,
 			.leds = keyboard_leds,
 			.user_led = user_led};
 		user_led(false);
@@ -218,9 +233,16 @@ void esp386_app_main(void) {
 	}
 	system = console_bind(system);
 	atomic_store(&running, system);
+	const DisplayTouch touch = display_port_touch();
+	if (touch.address != 0) {
+		report("Touch",
+			   touch_port_start(touch, (InputSink){.mouse = merge_touch_event,
+												   .point = guest_point}));
+	}
 	static ServiceConfig service = {.port = PORT,
 									.device_status = device_status,
-									.usb_table = device_usb_table};
+									.usb_table = device_usb_table,
+									.eject_optical = optical_eject};
 	service.storage_root = storage_root();
 	report("Service interface", service_start(&service, system));
 	if (console_result != ESP_OK) {

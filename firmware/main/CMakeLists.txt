@@ -3,7 +3,7 @@ if(IDF_TARGET STREQUAL "linux")
 else()
     idf_build_get_property(radio ESP386_RADIO)
     idf_component_register(SRCS "main.c" "entries.S" "roms.c" "failure.c" "disk-problem.c" "app-splash.c" "app-framebuffer.c" "device-status.c" "memory-budget.c"
-            PRIV_REQUIRES preboot fatfs esp_partition esp_rom debug_console display esp_app_format esp_driver_gpio esp_psram espcoredump guest input log machine media network openrazer framebuffer preboot runtime recovery service sound storage trace)
+            PRIV_REQUIRES preboot fatfs esp_partition esp_rom debug_console display esp_app_format esp_driver_gpio esp_psram espcoredump guest input log machine media network openrazer optical framebuffer preboot runtime recovery service sound storage touch trace)
     if(radio)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE BUDGET_RADIO_PRESENT=1)
     endif()

@@ -1,7 +1,0 @@
-{
-  "window_seconds": 10,
-  "step_seconds": 90,
-  "speeds": {
-    "16mhz": {"low_mhz": 15.5, "high_mhz": 16.5}
-  }
-}

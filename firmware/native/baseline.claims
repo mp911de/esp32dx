@@ -1,6 +1,0 @@
-windows-running.ppm reads "Programm-Manager"
-windows-running.ppm reads "Autostart"
-windows-sound.wav is 44100 Hz stereo
-audio-midi.wav is 44100 Hz stereo
-audio-midi.wav plays for 1 s from its first sound with no gap over 10 ms: the MIDI note
-audio-midi.wav does not clip

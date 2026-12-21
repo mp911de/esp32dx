@@ -11,6 +11,7 @@
 #include "ethernet.h"
 #include "input_usb.h"
 #include "network-time.h"
+#include "optical.h"
 #include "port-display.h"
 #include "psram.h"
 #include "service.h"
@@ -97,6 +98,10 @@ size_t device_usb_table(char* json, size_t capacity) {
 }
 
 size_t device_status(char* json, size_t capacity) {
+	char optical[32];
+	if (!optical_name(optical)) {
+		optical[0] = 0;
+	}
 	const DisplayStatus* display = display_port_status();
 	struct timeval now;
 	gettimeofday(&now, NULL);
@@ -104,11 +109,11 @@ size_t device_status(char* json, size_t capacity) {
 		json, capacity,
 		"{\"psram_free\":%zu,\"psram_largest\":%zu,\"internal_free\":%zu,"
 		"\"utc_ms\":%lld,\"sntp_sync_s\":%lu,"
-		"\"display\":{\"on\":%s,\"message\":\"%s\"}}",
+		"\"optical\":\"%s\",\"display\":{\"on\":%s,\"message\":\"%s\"}}",
 		psram_free(), psram_largest(),
 		heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
 		(long long)now.tv_sec * 1000 + now.tv_usec / 1000,
-		(unsigned long)network_time_last_sync(), display->on ? "true" : "false",
-		display->message);
+		(unsigned long)network_time_last_sync(), optical,
+		display->on ? "true" : "false", display->message);
 	return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
 }
