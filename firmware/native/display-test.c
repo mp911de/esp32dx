@@ -7,7 +7,6 @@
 
 #include "config.h"
 #include "level-bar.h"
-#include "panel-modes.h"
 #include "port-display.h"
 
 static void require(bool condition, const char* message) {
@@ -58,17 +57,16 @@ static void pixels(DisplaySize picture, DisplaySize output,
 				expected = 0x5aa5;
 			} else if (x >= placement.x && x < placement.x + placement.width &&
 					   y >= placement.y && y < placement.y + placement.height) {
-				unsigned int u = ((unsigned int)x - placement.x) * 16U /
-								 placement.sixteenths;
-				unsigned int v = (y - placement.y) * 16U / placement.sixteenths;
-				unsigned int sx = u;
-				unsigned int sy = v;
+				const unsigned int u = (unsigned int)x - placement.x;
+				const unsigned int v = y - placement.y;
+				unsigned int sx = u * 16U / placement.scale_x;
+				unsigned int sy = v * 16U / placement.scale_y;
 				if (rotation == DISPLAY_ROTATION_90) {
-					sx = v;
-					sy = picture.height - 1 - u;
+					sx = v * 16U / placement.scale_x;
+					sy = picture.height - 1 - u * 16U / placement.scale_y;
 				} else if (rotation == DISPLAY_ROTATION_270) {
-					sx = picture.width - 1 - v;
-					sy = u;
+					sx = picture.width - 1 - v * 16U / placement.scale_x;
+					sy = u * 16U / placement.scale_y;
 				}
 				expected = rgb565(colour(sx, sy));
 			}
@@ -131,15 +129,15 @@ static void level_bars(const LevelBar* bar, DisplaySize screen) {
 }
 
 static void levels(void) {
-	require(display_backlight_duty(START_BRIGHTNESS) == 15,
-			"the backlight starts at duty 15");
-	require(display_backlight_duty(0) == 1 &&
-				display_backlight_duty(DISPLAY_LEVELS) == 31,
-			"the backlight runs from duty 1, never off, to 31");
+	require(display_backlight_percent(START_BRIGHTNESS) == 48,
+			"the backlight starts at 48 percent");
+	require(display_backlight_percent(0) == 3 &&
+				display_backlight_percent(DISPLAY_LEVELS) == 100,
+			"the backlight runs from 3 percent, never off, to 100");
 	for (unsigned int level = 2; level <= DISPLAY_LEVELS; level++) {
-		require(
-			display_backlight_duty(level) > display_backlight_duty(level - 1U),
-			"each brightness step is brighter");
+		require(display_backlight_percent(level) >
+					display_backlight_percent(level - 1U),
+				"each brightness step is brighter");
 	}
 	const LevelBar bars[] = {{.kind = LEVEL_BAR_BRIGHTNESS, .level = 1},
 							 {.kind = LEVEL_BAR_VOLUME, .level = 16},
@@ -160,14 +158,20 @@ int main(void) {
 	levels();
 	const DisplaySize modes[] = {{320, 200}, {640, 350}, {640, 400}, {640, 480},
 								 {720, 400}, {800, 600}, {1024, 768}};
+	const DisplaySize ten_inch[] = {{1920, 1200}, {1920, 1181}, {1920, 1200},
+									{1600, 1200}, {1890, 1200}, {1600, 1200},
+									{1600, 1200}};
+	const DisplaySize five_inch[] = {{1140, 712}, {1280, 700}, {1120, 700},
+									 {960, 720},  {1260, 700}, {950, 712}};
 	for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); i++) {
 		DisplayPlacement placement;
 		require(display_place(modes[i], (DisplaySize){1280, 1024},
 							  DISPLAY_ROTATION_0, &placement),
 				"HDMI modes fit");
-		require(placement.sixteenths == (i < 4    ? 32U
-										 : i == 4 ? 28U
-												  : 16U),
+		require(placement.scale_x == placement.scale_y &&
+					placement.scale_x == (i < 4    ? 32U
+										  : i == 4 ? 28U
+												   : 16U),
 				"HDMI text scales as close to double as fits");
 		require(placement.width <= 1280 && placement.height <= 1024 &&
 					placement.x == (1280 - placement.width) / 2 &&
@@ -177,18 +181,19 @@ int main(void) {
 		require(display_place(modes[i], (DisplaySize){1200, 1920},
 							  DISPLAY_ROTATION_90, &placement),
 				"panel modes fit");
-		require(placement.sixteenths == (i < 5 ? 32U : 16U),
-				"panel text doubles, VBE native");
+		require(placement.height == ten_inch[i].width &&
+					placement.width == ten_inch[i].height,
+				"the 10.1 inch panel shows each mode at full height");
 		pixels(modes[i], (DisplaySize){1200, 1920}, DISPLAY_ROTATION_90);
 		pixels(modes[i], (DisplaySize){1200, 1920}, DISPLAY_ROTATION_270);
 	}
-	const unsigned int five_inch[] = {32, 32, 28, 24, 28, 16};
 	for (size_t i = 0; i < sizeof(five_inch) / sizeof(*five_inch); i++) {
 		DisplayPlacement placement;
 		require(display_place(modes[i], (DisplaySize){720, 1280},
 							  DISPLAY_ROTATION_90, &placement) &&
-					placement.sixteenths == five_inch[i],
-				"5 inch panel scales as close to double as fits");
+					placement.height == five_inch[i].width &&
+					placement.width == five_inch[i].height,
+				"the 5 and 7 inch panels show each mode at full height");
 		pixels(modes[i], (DisplaySize){720, 1280}, DISPLAY_ROTATION_90);
 		pixels(modes[i], (DisplaySize){720, 1280}, DISPLAY_ROTATION_270);
 	}
@@ -211,7 +216,7 @@ int main(void) {
 		"reject oversized picture");
 	require(display_place((DisplaySize){640, 480}, (DisplaySize){640, 480},
 						  DISPLAY_ROTATION_0, &placement) &&
-				placement.sixteenths == 16U,
+				placement.scale_x == 16U && placement.scale_y == 16U,
 			"show a low mode native when doubling does not fit");
 	require(!display_place((DisplaySize){1, 1}, (DisplaySize){1, 1},
 						   DISPLAY_ROTATION_0, NULL),
@@ -242,62 +247,17 @@ int main(void) {
 			"a kept picture names its path");
 	require(strcmp(display_path(DISPLAY_RENDER), "PPA") == 0,
 			"rendering names the PPA path");
-	for (unsigned int i = 0; i < DISPLAY_PANEL_COUNT; i++) {
-		const DisplayPanel* row = &display_panels[i];
-		const DisplayMode* mode = &row->mode;
-		const uint64_t htotal =
-			mode->width + mode->hfp + mode->hsync + mode->hbp;
-		const uint64_t vtotal =
-			mode->height + mode->vfp + mode->vsync + mode->vbp;
-		const uint32_t millihertz = display_mode_millihertz(mode);
-		require(millihertz == mode->clock_hz * 1000ULL / (htotal * vtotal),
-				"a panel refresh follows its totals and pixel clock");
-		require(millihertz >= 28000 && millihertz <= 61000,
-				"a panel refreshes between 28 and 61 Hz");
-		require(mode->lanes == 2, "a panel runs on the two DSI lanes");
-		require(display_mode_lane_need_mbps(mode) <= mode->lane_mbps &&
-					mode->lane_mbps <= 1500,
-				"a panel lane rate carries its RGB888 pixels within 1.5 Gbps");
-		require(mode->width <= DISPLAY_PANEL_MAX_WIDTH &&
-					mode->height <= DISPLAY_PANEL_MAX_HEIGHT,
-				"the frame memory holds the largest panel");
-		require((size_t)mode->frames * mode->width * mode->height <=
-						DISPLAY_PANEL_MAX_FRAME_PIXELS &&
-					(size_t)mode->frames * mode->width * mode->height * 2U <=
-						DISPLAY_PORT_PSRAM_BYTES &&
-					(mode->frames == 1 || mode->frames == 2),
-				"the claimed frames fit the display budget");
-		require((row->pairs != NULL) != (row->stream != NULL),
-				"a panel has one init table");
-		require(row->pairs ? row->pairs[0][0] == 0xff
-						   : row->stream[0] == 4 && row->stream[1] == 0xff,
-				"an init table starts with a page switch");
-		for (size_t at = 0; row->stream && at < row->stream_bytes;
-			 at += 1U + row->stream[at]) {
-			require(row->stream[at] > 0 &&
-						at + 1U + row->stream[at] <= row->stream_bytes,
-					"an init stream holds whole commands");
-		}
-		require(display_place((DisplaySize){640, 480},
-							  (DisplaySize){mode->width, mode->height},
-							  mode->rotation, &placement) &&
-					placement.sixteenths ==
-						(mode->width >= 960 ? 32U : mode->width * 16U / 480U),
-				"640x480 turns and scales as close to double as the panel "
-				"allows");
-		require(
-			display_place((DisplaySize){1024, 768},
-						  (DisplaySize){mode->width, mode->height},
-						  mode->rotation, &placement) == (mode->width >= 768),
-			"1024x768 turns at native size where the panel is 768 wide");
-		printf(
-			"display: %s %ux%u %u.%03u Hz, lane need %u of %u Mbps, "
-			"frames %zu of %zu bytes\n",
-			mode->name, mode->width, mode->height, millihertz / 1000U,
-			millihertz % 1000U, display_mode_lane_need_mbps(mode),
-			mode->lane_mbps,
-			(size_t)mode->frames * mode->width * mode->height * 2U,
-			(size_t)DISPLAY_PORT_PSRAM_BYTES);
+	const DisplaySize panels[] = {{720, 1280}, {1200, 1920}};
+	for (size_t i = 0; i < sizeof(panels) / sizeof(panels[0]); i++) {
+		require(display_place((DisplaySize){640, 480}, panels[i],
+							  DISPLAY_ROTATION_90, &placement) &&
+					placement.width == panels[i].width &&
+					placement.height == panels[i].width * 4U / 3U,
+				"640x480 turns and fills the short side of the panel");
+		require(display_place((DisplaySize){1024, 768}, panels[i],
+							  DISPLAY_ROTATION_90,
+							  &placement) == (panels[i].width >= 768),
+				"1024x768 turns where the panel is at least 768 wide");
 	}
 	puts(
 		"display: exact RGB565 pixels, clockwise90, doubled pixels, centered "

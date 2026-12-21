@@ -197,6 +197,12 @@
 		"sha256": "50b5d2b7687fd7f6e93fda110aecf00cfe12e2bd34d77b90a01efb6dd904d88d",
 		"license": "Apache-2.0"
 	},
+	"rpi_touch_display_2": {
+		"url": "https://codeload.github.com/mp911de/esp32-rpi-touch-display-2-drivers/tar.gz/f0a435ef5a7bbfeb64b92257275aa1c39be345e3",
+		"file": "esp32-rpi-touch-display-2-drivers-f0a435ef5a7bbfeb64b92257275aa1c39be345e3.tar.gz",
+		"sha256": "75c42948210c1f73f455ea33419f7ec1b6a41d7cf24ebec3ae6bdb15d32f1edb",
+		"license": "Apache-2.0"
+	},
 	"qemu": {
 		"url": "https://download.qemu.org/qemu-8.0.5.tar.xz",
 		"file": "qemu-8.0.5.tar.xz",

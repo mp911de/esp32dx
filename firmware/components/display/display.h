@@ -21,7 +21,8 @@ typedef struct {
 	DisplaySize picture;
 	DisplaySize output;
 	DisplayRotation rotation;
-	unsigned int sixteenths;
+	unsigned int scale_x;
+	unsigned int scale_y;
 	unsigned int x;
 	unsigned int y;
 	unsigned int width;
@@ -32,7 +33,7 @@ typedef enum { DISPLAY_KEEP, DISPLAY_BLACK, DISPLAY_RENDER } DisplayStep;
 
 enum { DISPLAY_LEVELS = 16 };
 
-uint8_t display_backlight_duty(unsigned int level);
+uint8_t display_backlight_percent(unsigned int level);
 size_t display_pixel(DisplaySize output, DisplayRotation rotation,
 					 unsigned int x, unsigned int y);
 DisplayStep display_step(const FramebufferView* view, uint32_t shown,

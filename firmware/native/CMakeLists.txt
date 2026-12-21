@@ -105,8 +105,7 @@ native_executable(test386-native-fast cpu.c tiny386_fast)
 native_executable(cpu-test cpu-test.c tiny386)
 native_executable(cpu-test-fast cpu-test.c tiny386_fast)
 
-add_library(display STATIC ../components/display/display.c ../components/display/level-bar.c
-  ../components/display/panel-modes.c)
+add_library(display STATIC ../components/display/display.c ../components/display/level-bar.c)
 target_link_libraries(display PUBLIC framebuffer)
 target_include_directories(display PUBLIC ../components/display ../components/runtime)
 target_compile_options(display PRIVATE -Wall -Wextra -Werror -pedantic)

@@ -6,7 +6,6 @@
 #include "board-display.h"
 #include "board-i2c.h"
 #include "board-lt8912b.h"
-#include "board-panel.h"
 #include "config.h"
 #include "display.h"
 #include "driver/i2c_master.h"
@@ -27,6 +26,7 @@
 #include "port-display.h"
 #include "priority.h"
 #include "psram.h"
+#include "rpi_touch_display_2.h"
 #include "task-stacks.h"
 
 enum {
@@ -40,7 +40,52 @@ enum {
 	BAR_SERIAL = 0x10000
 };
 
+typedef struct {
+	const char* name;
+	unsigned int width;
+	unsigned int height;
+	unsigned int hfp;
+	unsigned int hsync;
+	unsigned int hbp;
+	unsigned int vfp;
+	unsigned int vsync;
+	unsigned int vbp;
+	uint32_t clock_hz;
+	unsigned int lanes;
+	unsigned int lane_mbps;
+	unsigned int frames;
+	DisplayRotation rotation;
+} DisplayMode;
+
+typedef struct {
+	const char* name;
+	unsigned int frames;
+	rpi_touch_display_2_mode_t timing;
+} PanelTiming;
+
+static const PanelTiming panel_timings[] = {
+	{"Touch Display 2 5 inch",
+	 2,
+	 {110, 2, 105, 100, 2, 100, 80, 1000, false,
+	  MIPI_DSI_VIDEO_BURST_WITH_SYNC_PULSES, LCD_COLOR_FMT_RGB565}},
+	{"Touch Display 2 7 inch",
+	 2,
+	 {239, 33, 50, 20, 2, 30, 80, 1000, false,
+	  MIPI_DSI_VIDEO_BURST_WITH_SYNC_PULSES, LCD_COLOR_FMT_RGB565}},
+	{"Touch Display 2 10.1 inch",
+	 1,
+	 {8, 10, 30, 185, 4, 28, 80, 640, true,
+	  MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES, LCD_COLOR_FMT_RGB565}},
+};
+
 static const char* const tag = "display";
+
+static uint32_t display_mode_millihertz(const DisplayMode* mode) {
+	const uint64_t total =
+		(uint64_t)(mode->width + mode->hfp + mode->hsync + mode->hbp) *
+		(mode->height + mode->vfp + mode->vsync + mode->vbp);
+	return (uint32_t)((uint64_t)mode->clock_hz * 1000U / total);
+}
 static const DisplayMode hdmi = {.name = "HDMI",
 								 .width = DISPLAY_HDMI_WIDTH,
 								 .height = DISPLAY_HDMI_HEIGHT,
@@ -56,7 +101,8 @@ static const DisplayMode hdmi = {.name = "HDMI",
 								 .frames = DISPLAY_PORT_FRAMES,
 								 .rotation = DISPLAY_ROTATION_0};
 static const DisplayMode* mode;
-static const DisplayPanel* attached;
+static DisplayMode touch_display;
+static const PanelTiming* attached;
 static DisplaySize output;
 static size_t frame_bytes;
 static size_t claimed_bytes;
@@ -149,8 +195,8 @@ static esp_err_t convert_native(const DisplayPlacement* placement,
 				.block_offset_y = placement->y,
 				.srm_cm = PPA_SRM_COLOR_MODE_RGB565},
 		.rotation_angle = ppa_angle(placement->rotation),
-		.scale_x = (float)placement->sixteenths / 16.0F,
-		.scale_y = (float)placement->sixteenths / 16.0F,
+		.scale_x = (float)placement->scale_x / 16.0F,
+		.scale_y = (float)placement->scale_y / 16.0F,
 		.mode = PPA_TRANS_MODE_NON_BLOCKING};
 	result = ppa_do_scale_rotate_mirror(converter, &operation);
 	if (result != ESP_OK) {
@@ -183,7 +229,7 @@ static esp_err_t check_converter(void) {
 			!display_place(sizes[i], output, mode->rotation, &placement)) {
 			return ESP_ERR_INVALID_SIZE;
 		}
-		if (placement.sixteenths != 16) {
+		if (placement.scale_x != 16 || placement.scale_y != 16) {
 			continue;
 		}
 		const unsigned int left = (unsigned int)(stride - sizes[i].width) / 2;
@@ -292,7 +338,7 @@ static void update_backlight(void) {
 	}
 	applied = level;
 	const esp_err_t result =
-		display_panel_backlight(display_backlight_duty(level));
+		esp_lcd_panel_set_brightness(panel, display_backlight_percent(level));
 	if (result != ESP_OK) {
 		ESP_LOGE(tag, "Backlight level %u failed: %s", level,
 				 esp_err_to_name(result));
@@ -483,7 +529,6 @@ static void close_port(void) {
 		esp_lcd_panel_del(panel);
 		panel = NULL;
 	}
-	display_panel_close();
 	if (claimed_bytes) {
 		psram_release(PSRAM_PICTURE, claimed_bytes);
 		claimed_bytes = 0;
@@ -572,7 +617,8 @@ static esp_err_t choose_output(void) {
 		ESP_LOGI(tag, "Output: HDMI, the bridge reports a monitor");
 		return ESP_OK;
 	}
-	result = display_panel_detect(i2c, &attached);
+	rpi_touch_display_2_info_t info;
+	result = rpi_touch_display_2_detect(i2c, &info);
 	if (result == ESP_ERR_NOT_FOUND) {
 		ESP_LOGI(tag, "No HDMI HPD or panel MCU at startup");
 		return result;
@@ -580,7 +626,32 @@ static esp_err_t choose_output(void) {
 	if (result != ESP_OK) {
 		return result;
 	}
-	mode = &attached->mode;
+	for (size_t i = 0; i < sizeof(panel_timings) / sizeof(panel_timings[0]);
+		 i++) {
+		if (strcmp(info.name, panel_timings[i].name) == 0) {
+			attached = &panel_timings[i];
+		}
+	}
+	if (attached == NULL) {
+		ESP_LOGE(tag, "%s has no timing here", info.name);
+		return ESP_ERR_NOT_SUPPORTED;
+	}
+	const rpi_touch_display_2_mode_t* timing = &attached->timing;
+	touch_display = (DisplayMode){.name = info.name,
+								  .width = info.width,
+								  .height = info.height,
+								  .hfp = timing->hfp,
+								  .hsync = timing->hsync,
+								  .hbp = timing->hbp,
+								  .vfp = timing->vfp,
+								  .vsync = timing->vsync,
+								  .vbp = timing->vbp,
+								  .clock_hz = timing->clock_mhz * 1000000U,
+								  .lanes = DISPLAY_DSI_LANES,
+								  .lane_mbps = timing->lane_mbps,
+								  .frames = attached->frames,
+								  .rotation = CONFIG_ESP386_DISPLAY_ROTATION};
+	mode = &touch_display;
 	ESP_LOGI(tag, "Output: panel, %s", mode->name);
 	return ESP_OK;
 }
@@ -591,6 +662,57 @@ static esp_err_t step(const char* name, esp_err_t result) {
 				 esp_err_to_name(result));
 	}
 	return result;
+}
+
+static esp_err_t open_hdmi(uint32_t* actual_clock) {
+	const esp_ldo_channel_config_t power = {.chan_id = DISPLAY_DSI_LDO_CHANNEL,
+											.voltage_mv = DISPLAY_DSI_LDO_MV};
+	esp_err_t result =
+		step("DSI PHY power", esp_ldo_acquire_channel(&power, &phy_power));
+	if (result != ESP_OK) {
+		return result;
+	}
+	result = esp_clk_tree_enable_src(SOC_MOD_CLK_APLL, true);
+	if (result != ESP_OK) {
+		return result;
+	}
+	own_apll = true;
+	result = esp_clk_tree_src_set_freq_hz(SOC_MOD_CLK_APLL, mode->clock_hz,
+										  actual_clock);
+	if (result != ESP_OK) {
+		return result;
+	}
+	if (*actual_clock < mode->clock_hz - 1000U ||
+		*actual_clock > mode->clock_hz + 1000U) {
+		return ESP_ERR_INVALID_STATE;
+	}
+	const esp_lcd_dsi_bus_config_t bus = {
+		.bus_id = 0,
+		.num_data_lanes = (uint8_t)mode->lanes,
+		.lane_bit_rate_mbps = (float)mode->lane_mbps,
+		.flags.clock_lane_force_hs = true};
+	result = step("DSI bus", esp_lcd_new_dsi_bus(&bus, &dsi));
+	if (result != ESP_OK) {
+		return result;
+	}
+	const esp_lcd_dpi_panel_config_t configuration = {
+		.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_APLL,
+		.dpi_clock_freq_mhz = (float)*actual_clock / 1000000.0F,
+		.in_color_format = LCD_COLOR_FMT_RGB565,
+		.out_color_format = LCD_COLOR_FMT_RGB565,
+		.num_fbs = mode->frames,
+		.video_burst_type = MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES,
+		.video_timing = {.h_size = mode->width,
+						 .v_size = mode->height,
+						 .hsync_back_porch = mode->hbp,
+						 .hsync_pulse_width = mode->hsync,
+						 .hsync_front_porch = mode->hfp,
+						 .vsync_back_porch = mode->vbp,
+						 .vsync_pulse_width = mode->vsync,
+						 .vsync_front_porch = mode->vfp},
+		.flags.disable_lp = true};
+	return step("DPI panel",
+				esp_lcd_new_panel_dpi(dsi, &configuration, &panel));
 }
 
 static esp_err_t open_port(void) {
@@ -610,39 +732,6 @@ static esp_err_t open_port(void) {
 	ESP_LOGD(tag, "%s timings h %u/%u/%u v %u/%u/%u rotation=%d", mode->name,
 			 mode->hfp, mode->hsync, mode->hbp, mode->vfp, mode->vsync,
 			 mode->vbp, (int)mode->rotation);
-	const esp_ldo_channel_config_t power = {.chan_id = DISPLAY_DSI_LDO_CHANNEL,
-											.voltage_mv = DISPLAY_DSI_LDO_MV};
-	result = step("DSI PHY power", esp_ldo_acquire_channel(&power, &phy_power));
-	if (result != ESP_OK) {
-		return result;
-	}
-	uint32_t actual_clock = mode->clock_hz;
-	const bool apll = mode == &hdmi;
-	if (apll) {
-		result = esp_clk_tree_enable_src(SOC_MOD_CLK_APLL, true);
-		if (result != ESP_OK) {
-			return result;
-		}
-		own_apll = true;
-		result = esp_clk_tree_src_set_freq_hz(SOC_MOD_CLK_APLL, mode->clock_hz,
-											  &actual_clock);
-		if (result != ESP_OK) {
-			return result;
-		}
-		if (actual_clock < mode->clock_hz - 1000U ||
-			actual_clock > mode->clock_hz + 1000U) {
-			return ESP_ERR_INVALID_STATE;
-		}
-	}
-	const esp_lcd_dsi_bus_config_t bus = {
-		.bus_id = 0,
-		.num_data_lanes = (uint8_t)mode->lanes,
-		.lane_bit_rate_mbps = (float)mode->lane_mbps,
-		.flags.clock_lane_force_hs = apll};
-	result = step("DSI bus", esp_lcd_new_dsi_bus(&bus, &dsi));
-	if (result != ESP_OK) {
-		return result;
-	}
 	const size_t bytes = (size_t)mode->frames * frame_bytes;
 	if (!psram_claim(PSRAM_PICTURE, bytes)) {
 		ESP_LOGE(tag,
@@ -654,32 +743,16 @@ static esp_err_t open_port(void) {
 	claimed_bytes = bytes;
 	ESP_LOGI(tag, "%s frames claimed: %zu of %zu bytes, free PSRAM=%zu",
 			 mode->name, bytes, (size_t)DISPLAY_PORT_PSRAM_BYTES, psram_free());
+	uint32_t actual_clock = mode->clock_hz;
 	if (attached) {
-		result = display_panel_init(dsi, attached);
-		if (result != ESP_OK) {
-			return result;
-		}
+		const rpi_touch_display_2_config_t config = {
+			.i2c_bus = i2c,
+			.frame_buffers = (uint8_t)mode->frames,
+			.mode = &attached->timing};
+		result = step("Panel", rpi_touch_display_2_new(&config, NULL, &panel));
+	} else {
+		result = open_hdmi(&actual_clock);
 	}
-	const esp_lcd_dpi_panel_config_t configuration = {
-		.dpi_clk_src =
-			apll ? MIPI_DSI_DPI_CLK_SRC_APLL : MIPI_DSI_DPI_CLK_SRC_DEFAULT,
-		.dpi_clock_freq_mhz = (float)actual_clock / 1000000.0F,
-		.in_color_format = LCD_COLOR_FMT_RGB565,
-		.out_color_format = LCD_COLOR_FMT_RGB565,
-		.num_fbs = mode->frames,
-		.video_burst_type = apll ? MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES
-								 : MIPI_DSI_VIDEO_BURST_WITH_SYNC_PULSES,
-		.video_timing = {.h_size = mode->width,
-						 .v_size = mode->height,
-						 .hsync_back_porch = mode->hbp,
-						 .hsync_pulse_width = mode->hsync,
-						 .hsync_front_porch = mode->hfp,
-						 .vsync_back_porch = mode->vbp,
-						 .vsync_pulse_width = mode->vsync,
-						 .vsync_front_porch = mode->vfp},
-		.flags.disable_lp = apll};
-	result =
-		step("DPI panel", esp_lcd_new_panel_dpi(dsi, &configuration, &panel));
 	if (result != ESP_OK) {
 		return result;
 	}
@@ -744,11 +817,9 @@ static esp_err_t open_port(void) {
 	}
 	ESP_LOGI(tag, "%s DPI started", mode->name);
 	if (attached) {
-		result = display_panel_on();
-		if (result == ESP_OK) {
-			result = display_panel_backlight(
-				display_backlight_duty(START_BRIGHTNESS));
-		}
+		result = step("Backlight",
+					  esp_lcd_panel_set_brightness(
+						  panel, display_backlight_percent(START_BRIGHTNESS)));
 		if (result != ESP_OK) {
 			return result;
 		}

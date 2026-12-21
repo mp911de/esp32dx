@@ -2,12 +2,12 @@
 
 #include <string.h>
 
-uint8_t display_backlight_duty(unsigned int level) {
-	static const uint8_t duties[DISPLAY_LEVELS] = {
-		1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 18, 21, 24, 27, 31};
+uint8_t display_backlight_percent(unsigned int level) {
+	static const uint8_t percents[DISPLAY_LEVELS] = {
+		3, 6, 10, 13, 16, 19, 23, 26, 32, 39, 48, 58, 68, 77, 87, 100};
 	const unsigned int last = DISPLAY_LEVELS - 1U;
 	const unsigned int index = level == 0 ? 0 : level - 1U;
-	return duties[index < last ? index : last];
+	return percents[index < last ? index : last];
 }
 
 size_t display_pixel(DisplaySize output, DisplayRotation rotation,
@@ -29,27 +29,30 @@ bool display_place(DisplaySize picture, DisplaySize output,
 		 rotation != DISPLAY_ROTATION_270)) {
 		return false;
 	}
-	unsigned int width =
-		rotation == DISPLAY_ROTATION_0 ? picture.width : picture.height;
-	unsigned int height =
-		rotation == DISPLAY_ROTATION_0 ? picture.height : picture.width;
-	if (width > output.width || height > output.height) {
+	const bool turned = rotation != DISPLAY_ROTATION_0;
+	const unsigned int across = turned ? output.height : output.width;
+	const unsigned int down = turned ? output.width : output.height;
+	if (picture.width > across || picture.height > down) {
 		return false;
 	}
-	unsigned int sixteenths = 16U;
-	if (picture.width <= 720 && picture.height <= 480) {
-		const unsigned int across =
-			output.width >= 2 * width ? 32U : output.width * 16U / width;
-		const unsigned int down =
-			output.height >= 2 * height ? 32U : output.height * 16U / height;
-		sixteenths = across < down ? across : down;
+	unsigned int scale_x = across * 16U / picture.width;
+	unsigned int scale_y = down * 16U / picture.height;
+	scale_x = scale_x < scale_y ? scale_x : scale_y;
+	if (!turned) {
+		const bool low = picture.width <= 720 && picture.height <= 480;
+		const unsigned int most = low ? 32U : 16U;
+		scale_x = scale_x < most ? scale_x : most;
+		scale_y = scale_x;
 	}
-	width = width * sixteenths / 16U;
-	height = height * sixteenths / 16U;
+	const unsigned int shown_width = picture.width * scale_x / 16U;
+	const unsigned int shown_height = picture.height * scale_y / 16U;
+	const unsigned int width = turned ? shown_height : shown_width;
+	const unsigned int height = turned ? shown_width : shown_height;
 	*placement = (DisplayPlacement){.picture = picture,
 									.output = output,
 									.rotation = rotation,
-									.sixteenths = sixteenths,
+									.scale_x = scale_x,
+									.scale_y = scale_y,
 									.x = (output.width - width) / 2,
 									.y = (output.height - height) / 2,
 									.width = width,
@@ -70,9 +73,9 @@ bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 	DisplayPlacement expected;
 	if (!display_place(placement->picture, placement->output,
 					   placement->rotation, &expected) ||
-		placement->sixteenths != expected.sixteenths ||
-		placement->x != expected.x || placement->y != expected.y ||
-		placement->width != expected.width ||
+		placement->scale_x != expected.scale_x ||
+		placement->scale_y != expected.scale_y || placement->x != expected.x ||
+		placement->y != expected.y || placement->width != expected.width ||
 		placement->height != expected.height) {
 		return false;
 	}
@@ -103,16 +106,13 @@ bool display_blit_rgb565(const DisplayPlacement* placement,
 	}
 	for (unsigned int v = 0; v < placement->height; v++) {
 		for (unsigned int u = 0; u < placement->width; u++) {
-			const unsigned int pu = u * 16U / placement->sixteenths;
-			const unsigned int pv = v * 16U / placement->sixteenths;
-			unsigned int x = pu;
-			unsigned int y = pv;
+			const bool turned = placement->rotation != DISPLAY_ROTATION_0;
+			unsigned int x = (turned ? v : u) * 16U / placement->scale_x;
+			unsigned int y = (turned ? u : v) * 16U / placement->scale_y;
 			if (placement->rotation == DISPLAY_ROTATION_90) {
-				x = pv;
-				y = placement->picture.height - 1 - pu;
+				y = placement->picture.height - 1 - y;
 			} else if (placement->rotation == DISPLAY_ROTATION_270) {
-				x = placement->picture.width - 1 - pv;
-				y = pu;
+				x = placement->picture.width - 1 - x;
 			}
 			destination[(placement->y + v) * destination_stride + placement->x +
 						u] = source[y * source_stride + x];

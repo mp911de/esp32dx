@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -19,10 +20,10 @@ PATCH_NAME = re.compile(r"(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.patch")
 GATE = re.compile(r"^Gate: (\S+)$", re.MULTILINE)
 FIXED_TIME = re.compile(r"--(?:at-ms|pause)\b")
 FIXED_TIME_BUDGET = 133
-HASH = re.compile(r"(?<!hashlib)\.sha256\b|\bshasum\b")
-STORED = {".ppm", ".wav"}
-SKILLS = "../.claude/skills"
-HASHED = set()
+HASH = re.compile(
+    r"\b[0-9a-f]{64}\b|\.sha256\b(?!\s*\()|"
+    r"\bsha(?:256)?sum\s+(?:-a\s+256\s+)?(?:-c|--check)\s+[^\s|;&<-]", re.IGNORECASE)
+STORED = {".ppm", ".wav", ".sha256"}
 PSRAM_ALLOCATOR = "components/runtime/psram.c"
 PSRAM_ITEMS = "components/runtime/psram.h"
 PSRAM_BUDGET = "main/memory-budget.c"
@@ -30,10 +31,14 @@ PSRAM_TOKEN = re.compile(r"\bMALLOC_CAP_SPIRAM\b|\bxStreamBufferCreateWithCaps\b
 PSRAM_FOREIGN = re.compile(r"\bjpeg_alloc_encoder_mem\s*\(|\.num_fbs\s*=")
 
 
-def owned(pattern="*"):
-    for path in sorted(FIRMWARE.rglob(pattern)):
-        if path.is_file() and not FOREIGN & set(path.relative_to(FIRMWARE).parts):
-            yield path
+def owned(suffix=""):
+    for root, folders, files in os.walk(FIRMWARE):
+        folders[:] = sorted(set(folders) - FOREIGN)
+        for name in sorted(files):
+            if name.endswith(suffix):
+                path = Path(root) / name
+                if path.is_file():
+                    yield path
 
 
 def lines(path):
@@ -86,24 +91,19 @@ def pins():
 
 def hashes():
     findings = 0
-    found = {path.relative_to(FIRMWARE).as_posix(): path for path in owned() if path.suffix == ".sha256"}
-    sources = [path for path in owned() if path.suffix in (".sh", ".py", ".cmake", ".json", ".txt") and path != Path(__file__).resolve()]
-    recipes = sorted((FIRMWARE / SKILLS).rglob("*.md"))
-    for path in sources + recipes:
-        if any(HASH.search(line) for line in lines(path)):
-            name = path.relative_to(FIRMWARE / SKILLS).as_posix() if path in recipes else path.relative_to(FIRMWARE).as_posix()
-            found[name] = path
+    excluded = {FIRMWARE / MANIFEST, FIRMWARE / "tests/host/rules.py", FIRMWARE / "tests/host/rules-test.py"}
+    sources = []
     for path in owned():
-        if path.suffix in STORED:
-            findings += 1
-            print(f"FAIL hashes   {path.relative_to(FIRMWARE)}  stored picture or recording: assert what the output shows, see docs/adr/0008-proofs-assert-claims-not-hashes.md")
-    for name in sorted(found.keys() - HASHED):
-        findings += 1
-        print(f"FAIL hashes   {name}  compares test output by hash: assert what the output shows, see docs/adr/0008-proofs-assert-claims-not-hashes.md")
-    for name in sorted(HASHED - found.keys()):
-        findings += 1
-        print(f"FAIL hashes   {name}  no longer uses a hash: remove it from HASHED")
-    print(f"hashes: {len(HASHED)} files left to convert")
+        if path.suffix.lower() in STORED:
+            findings += fail("hashes", path, 0, "stored picture, recording or digest: see ADR 0008")
+        elif path.suffix in (".sh", ".py", ".cmake", ".json", ".txt") and path not in excluded:
+            sources.append(path)
+    for folder in (".claude", ".agents"):
+        sources.extend(sorted((FIRMWARE / ".." / folder / "skills").rglob("*.md")))
+    for path in sources:
+        for number, line in enumerate(lines(path), 1):
+            if HASH.search(line):
+                findings += fail("hashes", path, number, "stored digest: pin inputs in the manifest and assert output claims, see ADR 0008")
     return findings
 
 
@@ -142,7 +142,7 @@ def patches():
 
 def psram():
     findings = 0
-    for path in owned("*.c"):
+    for path in owned(".c"):
         relative = path.relative_to(FIRMWARE).as_posix()
         if relative.split("/")[0] not in ("main", "components") or relative == PSRAM_ALLOCATOR:
             continue

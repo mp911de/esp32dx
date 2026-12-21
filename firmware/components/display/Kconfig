@@ -1,11 +1,27 @@
 menu "esp386dx display"
 
-config ESP386_DISPLAY_ALTERNATE_PANEL
-	bool "Use the experimental Touch Display 2 driver with GPL panel tables"
-	default n
-
 config ESP386_DISPLAY_FPS
 	bool "Show the frame rate on the output"
 	default n
+
+choice ESP386_DISPLAY_ROTATION_CHOICE
+	prompt "Rotation of the panel picture"
+	default ESP386_DISPLAY_ROTATION_270
+	help
+		Clockwise rotation of the picture on a Touch Display 2. HDMI is not
+		rotated.
+
+config ESP386_DISPLAY_ROTATION_90
+	bool "90 degrees"
+
+config ESP386_DISPLAY_ROTATION_270
+	bool "270 degrees"
+
+endchoice
+
+config ESP386_DISPLAY_ROTATION
+	int
+	default 90 if ESP386_DISPLAY_ROTATION_90
+	default 270
 
 endmenu
