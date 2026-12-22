@@ -120,10 +120,8 @@ unsigned splash_years(uint32_t elapsed_ms, bool finished) {
 	if (finished) {
 		return SPLASH_YEARS;
 	}
-	const uint32_t moving =
-		elapsed_ms > SPLASH_WAIT_MS ? elapsed_ms - SPLASH_WAIT_MS : 0;
-	const unsigned years = (unsigned)(((uint64_t)moving * SPLASH_YEARS) /
-									  (SPLASH_RUN_MS - SPLASH_WAIT_MS));
+	const unsigned years =
+		(unsigned)(((uint64_t)elapsed_ms * SPLASH_YEARS) / SPLASH_RUN_MS);
 	return years < SPLASH_YEARS ? years : SPLASH_YEARS - 1;
 }
 
@@ -153,9 +151,11 @@ void splash_draw(unsigned years, uint16_t* pixels, size_t stride) {
 			 BLOCK_HEIGHT, BLUE);
 	}
 	const unsigned year = FIRST_YEAR - years;
-	const char digits[] = {
-		(char)('0' + (year / 1000) % 10), (char)('0' + (year / 100) % 10),
-		(char)('0' + (year / 10) % 10), (char)('0' + year % 10), '\0'};
+	const bool shortened = year < 1999;
+	const char digits[] = {shortened ? ' ' : (char)('0' + (year / 1000) % 10),
+						   shortened ? '\'' : (char)('0' + (year / 100) % 10),
+						   (char)('0' + (year / 10) % 10),
+						   (char)('0' + year % 10), '\0'};
 	write(surface, BAR_X + BAR_WIDTH + 12, BAR_Y + 3, digits, BLACK, 1);
 }
 

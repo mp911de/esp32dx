@@ -46,7 +46,8 @@ All sources feed the PS/2 bridge.
 * The display starts before storage, network, sound and input.
 * The Splash screen appears as soon as the display is up and stays until the Pre-boot screen appears.
 * It shows the icon, the name, "Booting..." and a bar with a year that runs from 2026 to 1993.
-* The bar runs on time. It stays empty for 1 second, then fills at an even pace for 5 seconds. It waits one year short of 1993 until startup has finished, then shows 1993 for half a second.
+* The bar runs on time. It fills at an even pace.
+* From 1998 on the year is short: '98, '97, and so on.
 * It appears once, when the Device starts. A Guest reset does not show it.
 * It takes no key.
 * The recovery setting shows no Splash screen.

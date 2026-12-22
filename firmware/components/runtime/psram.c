@@ -45,7 +45,7 @@ PsramLoan psram_borrow(void) {
 	}
 	size_t bytes = limits[PSRAM_JOB];
 	if (owner.lend == NULL && bytes > 0) {
-		own_region = heap_caps_malloc(bytes, CAPS);
+		own_region = heap_caps_aligned_alloc(HEADER, bytes, CAPS);
 	}
 	void* region = owner.lend != NULL ? owner.lend(&bytes) : own_region;
 	if (region == NULL) {
@@ -73,8 +73,9 @@ void* psram_take(PsramItem item, size_t bytes) {
 		!psram_claim(item, bytes + HEADER)) {
 		return NULL;
 	}
-	size_t* block = item == PSRAM_JOB ? multi_heap_malloc(job, bytes + HEADER)
-									  : heap_caps_malloc(bytes + HEADER, CAPS);
+	size_t* block = item == PSRAM_JOB
+						? multi_heap_aligned_alloc(job, bytes + HEADER, HEADER)
+						: heap_caps_aligned_alloc(HEADER, bytes + HEADER, CAPS);
 	if (block == NULL) {
 		psram_release(item, bytes + HEADER);
 		return NULL;

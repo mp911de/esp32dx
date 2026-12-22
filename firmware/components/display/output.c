@@ -20,6 +20,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hal/axi_icm_ll.h"
 #include "psram.h"
 #include "rpi_touch_display_2.h"
 
@@ -39,6 +40,8 @@
 #else
 #define ROWS_10_INCH 25
 #endif
+
+enum { SCANOUT_PRIORITY = 15 };
 
 enum { PANEL_RETRY_MS = 20 };
 
@@ -357,6 +360,8 @@ esp_err_t display_output_start(void) {
 			return result;
 		}
 	}
+	axi_icm_ll_set_dw_gdma_qos_arbiter_prio(0, 0, SCANOUT_PRIORITY);
+	axi_icm_ll_set_dw_gdma_qos_arbiter_prio(1, 0, SCANOUT_PRIORITY);
 	result = log_step("DPI start", esp_lcd_panel_init(panel));
 	if (result != ESP_OK) {
 		return result;

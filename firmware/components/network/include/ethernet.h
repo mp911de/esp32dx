@@ -4,7 +4,7 @@
 #include "bridge.h"
 #include "esp_err.h"
 
-esp_err_t ethernet_device_start(Bridge** output);
+Bridge* ethernet_device_start(void (*complete)(esp_err_t result));
 typedef struct {
 	bool ready;
 	bool link;

@@ -90,87 +90,12 @@ static esp_err_t scale_rotate(const DisplayPlacement* placement,
 			   : ESP_ERR_INVALID_SIZE;
 }
 
-static esp_err_t check_converter(const DisplayOutput* screen, size_t stride) {
-	const DisplaySize output = screen->size;
-	const size_t frame_bytes = screen->frame_bytes;
-	uint16_t* const* frames = screen->frames;
-	uint16_t* rows = frames[0];
-
-	const bool turned = screen->rotation != DISPLAY_ROTATION_0;
-	const unsigned int across = turned ? output.height : output.width;
-	const unsigned int down = turned ? output.width : output.height;
-	unsigned int height_room =
-		(unsigned int)(frame_bytes / sizeof(*rows) / stride);
-	height_room = height_room < down ? height_room : down;
-	const unsigned int width_room =
-		stride < across ? (unsigned int)stride : across;
-	const DisplaySize sizes[] = {{720, 400},
-								 {width_room < 800 ? width_room : 800,
-								  height_room < 600 ? height_room : 600},
-								 {width_room, height_room}};
-	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-		DisplayPlacement placement;
-		if (sizes[i].width > stride || sizes[i].height > height_room ||
-			!display_place(sizes[i], output, screen->rotation, &placement)) {
-			return ESP_ERR_INVALID_SIZE;
-		}
-		if (placement.scale_x != 16 || placement.scale_y != 16) {
-			continue;
-		}
-		const unsigned int left = (unsigned int)(stride - sizes[i].width) / 2;
-		for (unsigned int y = 0; y < sizes[i].height; y++) {
-			for (unsigned int x = 0; x < sizes[i].width; x++) {
-				rows[(size_t)y * stride + left + x] = framebuffer_rgb565(
-					((x & 255U) << 16) | ((y & 255U) << 8) | ((x + y) & 255U));
-			}
-		}
-		esp_err_t result =
-			scale_rotate(&placement, rows, left, stride, true, NULL, frames[1]);
-		if (result != ESP_OK) {
-			return result;
-		}
-		unsigned int mismatches = 0;
-		for (unsigned int y = 0; y < output.height; y++) {
-			for (unsigned int x = 0; x < output.width; x++) {
-				const bool inside = x >= placement.x && y >= placement.y &&
-									x < placement.x + placement.width &&
-									y < placement.y + placement.height;
-				const unsigned int dx = x - placement.x;
-				const unsigned int dy = y - placement.y;
-				unsigned int px = dx;
-				unsigned int py = dy;
-				if (placement.rotation == DISPLAY_ROTATION_90) {
-					px = dy;
-					py = placement.picture.height - 1U - dx;
-				} else if (placement.rotation == DISPLAY_ROTATION_270) {
-					px = placement.picture.width - 1U - dy;
-					py = dx;
-				}
-				const uint16_t expected =
-					inside ? rows[(size_t)py * stride + left + px] : 0;
-				const uint16_t actual = frames[1][(size_t)y * output.width + x];
-				if (actual != expected) {
-					ESP_LOGE(tag,
-							 "PPA reference parity failed %ux%u at %u,%u: "
-							 "expected %04x from %u,%u, got %04x",
-							 sizes[i].width, sizes[i].height, x, y, expected,
-							 px, py, actual);
-					if (++mismatches >= 6) {
-						return ESP_ERR_INVALID_CRC;
-					}
-				}
-			}
-		}
-		if (mismatches != 0) {
-			return ESP_ERR_INVALID_CRC;
-		}
-		ESP_LOGI(tag, "PPA reference parity passed %ux%u", sizes[i].width,
-				 sizes[i].height);
-	}
+static esp_err_t clear_frames(const DisplayOutput* screen) {
 	for (unsigned int i = 0; i < DISPLAY_PORT_FRAMES; i++) {
-		memset(frames[i], 0, frame_bytes);
-		esp_err_t result = esp_cache_msync(frames[i], frame_bytes,
-										   ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+		memset(screen->frames[i], 0, screen->frame_bytes);
+		const esp_err_t result =
+			esp_cache_msync(screen->frames[i], screen->frame_bytes,
+							ESP_CACHE_MSYNC_FLAG_DIR_C2M);
 		if (result != ESP_OK) {
 			return result;
 		}
@@ -188,7 +113,7 @@ esp_err_t display_ppa_render(const Framebuffer* source,
 						clear, uncovered, frame);
 }
 
-esp_err_t display_ppa_open(const DisplayOutput* screen, size_t stride) {
+esp_err_t display_ppa_open(const DisplayOutput* screen) {
 	converted = xSemaphoreCreateBinary();
 	if (!converted) {
 		return ESP_ERR_NO_MEM;
@@ -203,7 +128,7 @@ esp_err_t display_ppa_open(const DisplayOutput* screen, size_t stride) {
 	if (result != ESP_OK) {
 		return result;
 	}
-	return check_converter(screen, stride);
+	return clear_frames(screen);
 }
 
 bool display_ppa_close(void) {

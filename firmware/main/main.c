@@ -141,6 +141,8 @@ static void media(InputMediaKey pressed) {
 
 static void usb_started(esp_err_t result) { report("USB input", result); }
 
+static void ethernet_started(esp_err_t result) { report("Ethernet", result); }
+
 void esp386_app_main(void) {
 	device_banner();
 	trace_start();
@@ -192,8 +194,7 @@ void esp386_app_main(void) {
 		service_console_printf("Storage: %s (%s)", storage_status(),
 							   esp_err_to_name(storage));
 	}
-	Bridge* network = NULL;
-	report("Ethernet", ethernet_device_start(&network));
+	Bridge* network = ethernet_device_start(ethernet_started);
 #if CONFIG_ESP_HOSTED
 	report("Bluetooth input", bluetooth_start(sink));
 #endif
@@ -254,6 +255,7 @@ void esp386_app_main(void) {
 									.eject_optical = optical_eject};
 	service.storage_root = storage_root();
 	report("Service interface", service_start(&service, system));
+	app_splash_init_done();
 	if (console_result != ESP_OK) {
 		for (;;) {
 			service_poll();

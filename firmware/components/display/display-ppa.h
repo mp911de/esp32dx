@@ -2,7 +2,7 @@
 
 #include "output.h"
 
-esp_err_t display_ppa_open(const DisplayOutput* screen, size_t stride);
+esp_err_t display_ppa_open(const DisplayOutput* screen);
 esp_err_t display_ppa_render(const Framebuffer* source,
 							 const FramebufferView* view,
 							 const DisplayPlacement* placement, bool clear,

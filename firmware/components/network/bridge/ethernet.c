@@ -44,6 +44,7 @@ static esp_event_handler_instance_t got_ip_handler;
 static esp_event_handler_instance_t lost_ip_handler;
 static atomic_uint device_failed;
 static bool start_attempted;
+static void (*startup_complete)(esp_err_t result);
 static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool linked;
 static esp_ip4_addr_t address;
@@ -156,14 +157,6 @@ static int send_frame(void* context, const uint8_t* frame, size_t size,
 	return esp_eth_transmit(driver, (void*)frame, size) == ESP_OK ? 0 : -1;
 }
 
-static void ethernet_tx_task(void* context) {
-	(void)context;
-	for (;;) {
-		(void)bridge_transmit_to_wire(&network, send_frame, NULL);
-		vTaskDelay(1);
-	}
-}
-
 static esp_err_t cleanup_failed_start(esp_err_t result) {
 	if (start_attempted) {
 		(void)esp_eth_stop(driver);
@@ -207,28 +200,7 @@ static esp_err_t cleanup_failed_start(esp_err_t result) {
 	return result;
 }
 
-esp_err_t ethernet_device_start(Bridge** output) {
-	if (output == NULL) {
-		return ESP_ERR_INVALID_ARG;
-	}
-	*output = NULL;
-	if (driver != NULL) {
-		return ESP_ERR_INVALID_STATE;
-	}
-	uint8_t base[6];
-	esp_err_t result = esp_efuse_mac_get_default(base);
-	if (result != ESP_OK) {
-		return result;
-	}
-	bridge_init(&network, base);
-	result = esp_netif_init();
-	if (result != ESP_OK) {
-		return result;
-	}
-	result = esp_event_loop_create_default();
-	if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
-		return result;
-	}
+static esp_err_t start_driver(void) {
 	const esp_netif_config_t netif_config = ESP_NETIF_DEFAULT_ETH();
 	netif = esp_netif_new(&netif_config);
 	if (netif == NULL) {
@@ -250,11 +222,11 @@ esp_err_t ethernet_device_start(Bridge** output) {
 		return cleanup_failed_start(ESP_ERR_NO_MEM);
 	}
 	const esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
-	result = esp_eth_driver_install(&config, &driver);
+	esp_err_t result = esp_eth_driver_install(&config, &driver);
 	if (result != ESP_OK) {
 		return cleanup_failed_start(result);
 	}
-	result = esp_eth_ioctl(driver, ETH_CMD_S_MAC_ADDR, base);
+	result = esp_eth_ioctl(driver, ETH_CMD_S_MAC_ADDR, network.device_mac);
 	if (result != ESP_OK) {
 		return cleanup_failed_start(result);
 	}
@@ -296,16 +268,53 @@ esp_err_t ethernet_device_start(Bridge** output) {
 	}
 	start_attempted = true;
 	result = esp_eth_start(driver);
+	return result == ESP_OK ? ESP_OK : cleanup_failed_start(result);
+}
+
+static void ethernet_task(void* context) {
+	(void)context;
+	const esp_err_t result = start_driver();
+	atomic_store(&device_ready, result == ESP_OK);
+	startup_complete(result);
 	if (result != ESP_OK) {
-		return cleanup_failed_start(result);
+		vTaskDelete(NULL);
+		return;
 	}
-	if (xTaskCreatePinnedToCore(
-			ethernet_tx_task, "ethernet-tx", STACK_ETHERNET_TX, NULL,
-			PRIORITY_ETHERNET_TRANSMIT, NULL, CORE_DEVICES) != pdPASS) {
-		return cleanup_failed_start(ESP_ERR_NO_MEM);
-	}
-	*output = &network;
-	atomic_store(&device_ready, true);
 	log_ethernet_status();
-	return ESP_OK;
+	for (;;) {
+		(void)bridge_transmit_to_wire(&network, send_frame, NULL);
+		vTaskDelay(1);
+	}
+}
+
+static esp_err_t start_network(void) {
+	uint8_t base[6];
+	esp_err_t result = esp_efuse_mac_get_default(base);
+	if (result != ESP_OK) {
+		return result;
+	}
+	bridge_init(&network, base);
+	result = esp_netif_init();
+	if (result != ESP_OK) {
+		return result;
+	}
+	result = esp_event_loop_create_default();
+	if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+		return result;
+	}
+	return xTaskCreatePinnedToCore(ethernet_task, "ethernet", STACK_ETHERNET_TX,
+								   NULL, PRIORITY_ETHERNET_TRANSMIT, NULL,
+								   CORE_DEVICES) == pdPASS
+			   ? ESP_OK
+			   : ESP_ERR_NO_MEM;
+}
+
+Bridge* ethernet_device_start(void (*complete)(esp_err_t result)) {
+	startup_complete = complete;
+	const esp_err_t result = start_network();
+	if (result != ESP_OK) {
+		complete(result);
+		return NULL;
+	}
+	return &network;
 }

@@ -22,6 +22,7 @@ typedef enum {
 } SplashState;
 
 static _Atomic SplashState state;
+static atomic_bool init_done;
 static uint32_t started;
 static atomic_uint startup_years = SPLASH_YEARS;
 
@@ -31,9 +32,12 @@ static uint32_t now_ms(void) {
 
 static bool splash(Framebuffer* framebuffer) {
 	static unsigned shown = SPLASH_YEARS + 1;
-	const SplashState request = atomic_load(&state);
-	const unsigned years =
-		splash_years(now_ms() - started, request == SPLASH_FINISH);
+	const uint32_t elapsed = now_ms() - started;
+	SplashState request = atomic_load(&state);
+	if (request == SPLASH_FINISH && !atomic_load(&init_done)) {
+		request = SPLASH_RUNNING;
+	}
+	const unsigned years = splash_years(elapsed, request == SPLASH_FINISH);
 	if (request == SPLASH_RUNNING && years == shown) {
 		return true;
 	}
@@ -68,9 +72,6 @@ static void leave_splash(SplashState request) {
 	while (atomic_load(&state) != SPLASH_OFF) {
 		vTaskDelay(1);
 	}
-	if (request == SPLASH_FINISH) {
-		vTaskDelay(pdMS_TO_TICKS(SPLASH_HOLD_MS));
-	}
 }
 
 void app_splash_start(void) {
@@ -81,6 +82,8 @@ void app_splash_start(void) {
 }
 
 void app_splash_cancel(void) { leave_splash(SPLASH_CANCEL); }
+
+void app_splash_init_done(void) { atomic_store(&init_done, true); }
 
 void app_splash_finish(void) { leave_splash(SPLASH_FINISH); }
 

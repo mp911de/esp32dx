@@ -405,7 +405,7 @@ static esp_err_t start_presentation(void) {
 	if (screen.frame_us > FRAMEBUFFER_INTERVAL_US) {
 		atomic_store(&source->interval_us, screen.frame_us / 16U * 15U);
 	}
-	result = display_ppa_open(&screen, source->stride);
+	result = display_ppa_open(&screen);
 	if (result != ESP_OK) {
 		return result;
 	}

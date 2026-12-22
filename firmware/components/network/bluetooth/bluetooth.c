@@ -267,10 +267,12 @@ esp_err_t bluetooth_start(InputSink target) {
 		return ESP_ERR_NO_MEM;
 	}
 	pairing.state = PAIRING_STARTING;
-	return xTaskCreatePinnedToCore(bluetooth_task, "radio", TASK_STACK, NULL,
-								   PRIORITY_RADIO, NULL, CORE_DEVICES) == pdPASS
-			   ? ESP_OK
-			   : ESP_ERR_NO_MEM;
+	if (xTaskCreatePinnedToCore(bluetooth_task, "radio", TASK_STACK, NULL,
+								PRIORITY_RADIO, NULL, CORE_DEVICES) != pdPASS) {
+		pairing.state = PAIRING_ABSENT;
+		return ESP_ERR_NO_MEM;
+	}
+	return ESP_OK;
 }
 
 void bluetooth_status(Pairing* snapshot) {
