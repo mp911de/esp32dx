@@ -47,6 +47,7 @@ static InputSink sink;
 static Connection connections[CONNECTIONS];
 static atomic_uint leds;
 static atomic_bool present;
+static atomic_bool keyboard_present;
 static uint64_t last_heartbeat_ms;
 static bool heartbeat_timeout;
 static bool transport_failed;
@@ -67,6 +68,15 @@ static bool is_keyboard(const Connection* link) {
 	const PairingDevice* device =
 		pairing_find_paired_device(&pairing, link->address);
 	return device != NULL && device->kind == PAIRING_KEYBOARD;
+}
+
+static void unlock(void) {
+	bool any = false;
+	for (size_t index = 0; index < CONNECTIONS; index++) {
+		any |= connections[index].used && is_keyboard(&connections[index]);
+	}
+	atomic_store(&keyboard_present, any);
+	xSemaphoreGive(lock);
 }
 
 static void merge_bluetooth_key_event(void* context, int code, bool down) {
@@ -109,14 +119,14 @@ static void mark_device_connected(const Connection* link) {
 static void mark_radio_silent(void) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	mark_radio_silent_locked();
-	xSemaphoreGive(lock);
+	unlock();
 }
 
 static void save_paired_devices(void) {
 	char text[PAIRING_RECORD];
 	xSemaphoreTake(lock, portMAX_DELAY);
 	(void)pairing_save(&pairing, text, sizeof(text));
-	xSemaphoreGive(lock);
+	unlock();
 	link_save(text);
 }
 
@@ -132,7 +142,7 @@ static void load_bonded_devices(void) {
 			pairing.paired[pairing.paired_count++] = loaded.paired[index];
 		}
 	}
-	xSemaphoreGive(lock);
+	unlock();
 }
 
 static void execute_command(const Command* command) {
@@ -193,7 +203,7 @@ static void poll_devices(void) {
 		heartbeat_timeout = true;
 		mark_radio_silent_locked();
 	}
-	xSemaphoreGive(lock);
+	unlock();
 	if (overdue && scanning) {
 		link_scan_stop();
 	} else if (overdue) {
@@ -214,7 +224,7 @@ static void bluetooth_task(void* unused) {
 	if (started == LINK_ABSENT) {
 		xSemaphoreTake(lock, portMAX_DELAY);
 		pairing.state = PAIRING_ABSENT;
-		xSemaphoreGive(lock);
+		unlock();
 		vTaskDelete(NULL);
 		return;
 	}
@@ -225,7 +235,7 @@ static void bluetooth_task(void* unused) {
 	pairing_started(&pairing, started == LINK_READY);
 	last_heartbeat_ms = link_now_ms();
 	transport_failed = started != LINK_READY;
-	xSemaphoreGive(lock);
+	unlock();
 	atomic_store(&present, started == LINK_READY);
 	for (;;) {
 		Command command;
@@ -270,7 +280,7 @@ void bluetooth_status(Pairing* snapshot) {
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
 	*snapshot = pairing;
-	xSemaphoreGive(lock);
+	unlock();
 }
 
 bool bluetooth_scan(void) {
@@ -279,7 +289,7 @@ bool bluetooth_scan(void) {
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
 	const bool accepted = pairing_scan(&pairing, link_now_ms());
-	xSemaphoreGive(lock);
+	unlock();
 	return accepted && queue_command((Command){.type = DO_SCAN}, NULL);
 }
 
@@ -293,7 +303,7 @@ bool bluetooth_pair(const uint8_t address[PAIRING_ADDRESS]) {
 	target_connected = false;
 	authenticated = false;
 	const PairingKind kind = pairing.target.kind;
-	xSemaphoreGive(lock);
+	unlock();
 	return accepted &&
 		   queue_command(
 			   (Command){.type = DO_PAIR, .kind = kind, .stop_scan = scanning},
@@ -306,7 +316,7 @@ bool bluetooth_confirm(const uint8_t address[PAIRING_ADDRESS], bool same) {
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
 	const bool accepted = pairing_confirm(&pairing, address, same);
-	xSemaphoreGive(lock);
+	unlock();
 	return accepted &&
 		   queue_command((Command){.type = DO_CONFIRM, .codes_match = same},
 						 address);
@@ -322,7 +332,7 @@ bool bluetooth_forget(const uint8_t address[PAIRING_ADDRESS]) {
 	if (forgotten && link != NULL) {
 		disconnect(link);
 	}
-	xSemaphoreGive(lock);
+	unlock();
 	return forgotten && queue_command((Command){.type = DO_FORGET}, address);
 }
 
@@ -331,15 +341,7 @@ void bluetooth_leds(unsigned ps2_leds) {
 }
 
 bool bluetooth_keyboard_connected(void) {
-	bool any = false;
-	if (lock != NULL) {
-		xSemaphoreTake(lock, portMAX_DELAY);
-		for (size_t index = 0; index < CONNECTIONS; index++) {
-			any |= connections[index].used && is_keyboard(&connections[index]);
-		}
-		xSemaphoreGive(lock);
-	}
-	return any;
+	return atomic_load(&keyboard_present);
 }
 
 bool bluetooth_present(void) { return atomic_load(&present); }
@@ -347,13 +349,13 @@ bool bluetooth_present(void) { return atomic_load(&present); }
 void bluetooth_found(const PairingDevice* device) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	pairing_found(&pairing, device);
-	xSemaphoreGive(lock);
+	unlock();
 }
 
 void bluetooth_scan_done(void) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	pairing_scan_done(&pairing);
-	xSemaphoreGive(lock);
+	unlock();
 }
 
 bool bluetooth_prompt(const uint8_t address[PAIRING_ADDRESS],
@@ -363,7 +365,7 @@ bool bluetooth_prompt(const uint8_t address[PAIRING_ADDRESS],
 		pairing.state == PAIRING_PAIRING &&
 		memcmp(pairing.target.address, address, PAIRING_ADDRESS) == 0;
 	pairing_prompt(&pairing, address, prompt, code);
-	xSemaphoreGive(lock);
+	unlock();
 	return aimed;
 }
 
@@ -374,7 +376,7 @@ static void complete_pairing_if_ready(const uint8_t address[PAIRING_ADDRESS]) {
 	if (done) {
 		pairing_finished(&pairing, address, PAIRING_PAIRED);
 	}
-	xSemaphoreGive(lock);
+	unlock();
 	if (done) {
 		atomic_fetch_or(&leds, LEDS_UNSENT);
 		save_paired_devices();
@@ -384,7 +386,7 @@ static void complete_pairing_if_ready(const uint8_t address[PAIRING_ADDRESS]) {
 void bluetooth_authenticated(const uint8_t address[PAIRING_ADDRESS]) {
 	xSemaphoreTake(lock, portMAX_DELAY);
 	authenticated |= pairing_targets(&pairing, address);
-	xSemaphoreGive(lock);
+	unlock();
 	complete_pairing_if_ready(address);
 }
 
@@ -397,7 +399,7 @@ void bluetooth_finished(const uint8_t address[PAIRING_ADDRESS],
 		disconnect(link);
 	}
 	pairing_finished(&pairing, address, outcome);
-	xSemaphoreGive(lock);
+	unlock();
 	if (drop) {
 		(void)queue_command((Command){.type = DO_DROP}, address);
 	}
@@ -420,7 +422,7 @@ void bluetooth_transport(LinkEvent event) {
 			pairing_radio_recovered(&pairing);
 		}
 	}
-	xSemaphoreGive(lock);
+	unlock();
 }
 
 void bluetooth_protocol(const uint8_t address[PAIRING_ADDRESS], bool boot) {
@@ -436,7 +438,7 @@ void bluetooth_protocol(const uint8_t address[PAIRING_ADDRESS], bool boot) {
 			pairing_unreadable(&pairing, address);
 		}
 	}
-	xSemaphoreGive(lock);
+	unlock();
 }
 
 bool bluetooth_connected(const uint8_t address[PAIRING_ADDRESS], bool connected,
@@ -488,7 +490,7 @@ bool bluetooth_connected(const uint8_t address[PAIRING_ADDRESS], bool connected,
 							  &layout);
 		}
 	}
-	xSemaphoreGive(lock);
+	unlock();
 	if (connected && accepted) {
 		atomic_fetch_or(&leds, LEDS_UNSENT);
 		complete_pairing_if_ready(address);
@@ -521,5 +523,5 @@ void bluetooth_report(const uint8_t address[PAIRING_ADDRESS], PairingKind usage,
 		input_media_report(&link->keyboard.media, report_id, data, length,
 						   now_us);
 	}
-	xSemaphoreGive(lock);
+	unlock();
 }

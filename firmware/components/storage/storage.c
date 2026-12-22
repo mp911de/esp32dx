@@ -475,6 +475,13 @@ static char* canonical(const char* path) {
 	return resolved;
 }
 
+bool storage_same_name(const char* a, const char* b) {
+	const char* first = strrchr(a, '/');
+	const char* second = strrchr(b, '/');
+	return strcasecmp(first != NULL ? first + 1 : a,
+					  second != NULL ? second + 1 : b) == 0;
+}
+
 bool storage_same_path(const char* a, const char* b) {
 	storage_lock();
 	char* first = canonical(a);

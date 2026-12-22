@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] pcspk: derive oscillator enable from both port bits
+
+SND4: A gate transition from one to zero left the previous oscillator
+enable latched. Assign it directly after each write to port 61h.
+
+Gate: check-sound.sh
+---
+diff --git a/pcspk.c b/pcspk.c
+--- a/pcspk.c
++++ b/pcspk.c
+@@ -119,26 +119,17 @@
+     return pit_get_gate(s->pit, 2) | (s->data_on << 1) | s->dummy_refresh_clock | out;
+ }
+ 
+-static void AUD_set_active_out (PCSpkState *s, int i)
+-{
+-    s->active_out = i;
+-}
+-
+ void pcspk_ioport_write(void *opaque, uint32_t val)
+ {
+     PCSpkState *s = opaque;
+     const int gate = val & 1;
+-    int oldout = gate & s->data_on;
+ 
+     s->data_on = (val >> 1) & 1;
+     pit_set_gate(s->pit, 2, gate);
+     if (gate) /* restart */
+         s->play_pos = 0;
+ 
+-    int newout = gate & s->data_on;
+-    if (oldout != newout) {
+-        AUD_set_active_out(s, gate & s->data_on);
+-    }
++    s->active_out = gate & s->data_on;
+ }
+ 
+ int pcspk_get_active_out(PCSpkState *s)

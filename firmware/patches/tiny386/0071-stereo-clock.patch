@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] sb16: preserve the stereo sample clock on a rate write
+
+SND5: The Pro uses a byte clock for legacy stereo. SB16 stereo DMA
+uses the full programmed frame rate, including during a rate change.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -485,7 +485,7 @@
+ static void time_constant(SB16State *s)
+ {
+     s->sample_rate = 1000000 / (256 - s->args[0]);
+-    s->freq = s->sample_rate >> s->fmt_stereo;
++    s->freq = s->sample_rate >> (s->pro && s->fmt_stereo);
+     restart_samples(s);
+ }
+ 

@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: check port permissions before direct IN and OUT
+
+Protected port accesses fell back even when the permission map allowed
+them. Check the full port width and return denied accesses to the
+interpreter with its fault state intact.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0043.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -212,6 +212,21 @@
+ #define fast_io_write(cpu, paddr, size, v) \
+ 	(CLK(vram_clocks((cpu), (paddr), (size) == 4 ? 2 : 1, (cpu)->mem_clocks.write)), fast_io_store((cpu), (paddr), (size), (v)))
+ 
++/* whether the I/O permission map allows a port; if not, tiny386 raises the fault */
++static noinline bool fast_port(CPUI386 *cpu, int port, int bits)
++{
++	const uword cr2 = cpu->cr2, err = cpu->excerr;
++	const int no = cpu->excno;
++	const long cycle = cpu->cycle;
++	if (check_ioperm(cpu, port, bits))
++		return true;
++	cpu->cr2 = cr2;
++	cpu->excerr = err;
++	cpu->excno = no;
++	cpu->cycle = cycle;
++	return false;
++}
++
+ /* where an access goes: 1 RAM (*host), 2 MMIO (*paddr), 0 tiny386 */
+ static noinline int fast_where(CPUI386 *cpu, uword lin, int size, int write, u8 **host, uword *paddr)
+ {
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -1076,14 +1076,18 @@
+ 	// port I/O without permission checks (real mode, or CPL <= IOPL)
+ #define IO_ALLOWED (!PMODE || (!(cpu->flags & VM) && cpu->cpl <= get_IOPL(cpu)))
+ FL(op_in_ib): FL(op_in_dx): {
+-	if (!IO_ALLOWED) goto slow;
+-	FV_SKIP;
+-	if (PMODE) CLK(6 - 12);
+ #ifdef TRACE_IO_IP
+ 	cpu->ip = EIP_OF(ins);
+ #endif
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
++	if (!IO_ALLOWED) {
++		COUNT_DONE;
++		if (!fast_port(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32)) goto slow;
++		steps = (int)(deadline - cpu->cycle - PD_STEPS);
++	}
++	FV_SKIP;
++	CLK(clk386_io(cpu));
+ 	CLK(io_wait(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32));
+ 	COUNT_DONE;
+ 	if (!(b & 1)) fw8(0, cpu->cb.io_read8(cpu->cb.io, port));
+@@ -1091,14 +1095,18 @@
+ 	else sreg32(0, cpu->cb.io_read32(cpu->cb.io, port));
+ 	NEXT; }
+ FL(op_out_ib): FL(op_out_dx): {
+-	if (!IO_ALLOWED) goto slow;
+-	FV_SKIP;
+-	if (PMODE) CLK(4 - 10);
+ #ifdef TRACE_IO_IP
+ 	cpu->ip = EIP_OF(ins);
+ #endif
+ 	u8 b = pc[-1];
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
++	if (!IO_ALLOWED) {
++		COUNT_DONE;
++		if (!fast_port(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32)) goto slow;
++		steps = (int)(deadline - cpu->cycle - PD_STEPS);
++	}
++	FV_SKIP;
++	CLK(clk386_io(cpu));
+ 	CLK(io_wait(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32));
+ 	COUNT_DONE;
+ 	if (!(b & 1)) cpu->cb.io_write8(cpu->cb.io, port, fr8(0));

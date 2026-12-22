@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] i386: limit string port callbacks to valid segment elements
+
+CPU1. Stop before the first invalid word. Let scalar translation handle
+expand-down segments and raise any fault before the next port transfer.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -3499,9 +3499,11 @@
+ 		TRY(translate ## BIT(cpu, &meml, 2, SEG_ES, offset)); \
+ 		uword addr = meml.addr1; \
+ 		int done = 0; \
+-		if (cpu->cb.io_read_string && dir > 0 && !(addr % (BIT / 8)) && \
++		uword room = rep_room(cpu, SEG_ES, 1, offset, BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		if (room && cpu->cb.io_read_string && dir > 0 && !(addr % (BIT / 8)) && \
+ 		    (addr | 4095) < cpu->phys_mem_size && direct_page(cpu, addr)) { \
+ 			uword count = (4096 - (addr & 4095)) / (BIT / 8); \
++			if (count > room) count = room; \
+ 			if (count > cx - stop_cx) count = cx - stop_cx; \
+ 			if (ABIT == 16 && offset + count * dir > 65536) count = (65536 - offset + dir - 1) / dir; \
+ 			done = cpu->cb.io_read_string(cpu->cb.io, lreg16(2), cpu->phys_mem + addr, dir, count); \
+@@ -3553,9 +3555,11 @@
+ 		TRY(translate ## BIT(cpu, &meml, 1, curr_seg, offset)); \
+ 		uword addr = meml.addr1; \
+ 		int done = 0; \
+-		if (cpu->cb.io_write_string && dir > 0 && !(addr % (BIT / 8)) && \
++		uword room = rep_room(cpu, curr_seg, 0, offset, BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		if (room && cpu->cb.io_write_string && dir > 0 && !(addr % (BIT / 8)) && \
+ 		    (addr | 4095) < cpu->phys_mem_size && direct_page(cpu, addr)) { \
+ 			uword count = (4096 - (addr & 4095)) / (BIT / 8); \
++			if (count > room) count = room; \
+ 			if (count > cx - stop_cx) count = cx - stop_cx; \
+ 			if (ABIT == 16 && offset + count * dir > 65536) count = (65536 - offset + dir - 1) / dir; \
+ 			done = cpu->cb.io_write_string(cpu->cb.io, lreg16(2), cpu->phys_mem + addr, dir, count); \

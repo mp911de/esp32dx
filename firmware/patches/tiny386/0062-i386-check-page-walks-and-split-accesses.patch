@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] i386: check page walks and both halves of a split access
+
+Page walks could follow tables outside Guest RAM and a split operand
+could bypass routing on the second page. Reject absent table bases and
+use checked byte accesses across memory boundaries.
+
+CPU3, CPU5: an unmapped first frame can precede valid RAM, and with paging
+off a wide access can cross the edge of the video aperture. Dispatch each
+byte to its own region in both cases.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0064, 0066.
+The routing of these two cases was added later and is in neither mail.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -743,11 +743,15 @@
+ 	uword base_addr = cpu->cr3 & ~0xfff;
+ 	uword i = lpgno >> 10;
+ 	uword j = lpgno & 1023;
++	if (base_addr >= (uword) cpu->phys_mem_size)
++		return 0;
+ 	uword dir = pload32(cpu, base_addr + i * 4);
+ 	if (!(dir & 1))
+ 		return 0;
+ 	*pde = &mem[base_addr + i * 4];
+ 	uword base_addr2 = dir & ~0xfff;
++	if (base_addr2 >= (uword) cpu->phys_mem_size)
++		return 0;
+ 	uword table = pload32(cpu, base_addr2 + j * 4);
+ 	if (!(table & 1))
+ 		return 0;
+@@ -1019,7 +1023,15 @@
+ 
+ static inline bool touches_hole(CPUI386 *cpu, OptAddr *res, int size)
+ {
+-	return rom_hole(cpu, res->addr1, size) ||
++	const uword last = (uword) cpu->phys_mem_size - size;
++	if (res->res == ADDR_OK2 &&
++		(res->addr1 > last || res->addr2 > last || in_iomem(res->addr1) || in_iomem(res->addr2)))
++		return true;
++	if (res->res == ADDR_OK1 && (res->addr1 & 4095) + size > 4096 &&
++		(in_iomem(res->addr1) || in_iomem(res->addr1 + size - 1)))
++		return true;
++	return (res->addr1 > last && res->addr1 < (uword) cpu->phys_mem_size) ||
++		rom_hole(cpu, res->addr1, size) ||
+ 		(res->res == ADDR_OK2 && rom_hole(cpu, res->addr2, size - 1));
+ }
+ 

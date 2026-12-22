@@ -121,12 +121,20 @@ static void** locate(const void* ptr) {
 	return NULL;
 }
 
-void* machine_malloc(size_t size) {
+void* machine_try_malloc(size_t size) {
+	if (allocations && allocations->count == RECORDS) {
+		return NULL;
+	}
 	void* memory = inject_failure() ? NULL : raw_malloc(size);
+	remember(memory);
+	return memory;
+}
+
+void* machine_malloc(size_t size) {
+	void* memory = machine_try_malloc(size);
 	if (memory == NULL && size != 0) {
 		machine_core_abort();
 	}
-	remember(memory);
 	return memory;
 }
 

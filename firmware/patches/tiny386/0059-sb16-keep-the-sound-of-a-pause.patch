@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 22:00:00 +0100
+Subject: [PATCH] sb16: keep the sound of a pause
+
+After a pause of the machine the missed time is fetched from the DMA buffer
+at once. The ring held 23 ms and dropped what was older, so a pause of 23 to
+58 ms was heard as a gap, although the player holds 58 ms. The ring now
+holds 93 ms.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -39,7 +39,7 @@
+ #ifdef __wasm__
+ #define AUDIO_BUF_LEN 8192
+ #else
+-#define AUDIO_BUF_LEN 4096
++#define AUDIO_BUF_LEN 16384
+ #endif
+ 
+ enum { MIX_RATE = 44100, MIX_FRAMES = AUDIO_BUF_LEN / 4 };

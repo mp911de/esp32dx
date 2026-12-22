@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: exchange a byte with video memory
+
+A byte exchange with video memory fell back to the interpreter. Resolve
+the device address and perform the read and write through its callbacks.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0043.
+
+Gate: check-cpu.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -858,6 +858,15 @@
+ 	CLK(FAST_MEM_CLK(store, msize, pa));
+ 	fast_io_write(cpu, pa, msize, mval);
+ 	NEXT; }
++mmio_xchg: {
++	uword pa = fast_mmio_addr(cpu, mlin, 1, 1);
++	if (pa == (uword) -1) goto slow;
++	FV_SKIP;
++	CLK(FAST_MEM_CLK(rmw, 1, pa) - 2);
++	u8 v = fast_io_read(cpu, pa, 1);
++	fast_io_write(cpu, pa, 1, fr8(mreg));
++	fw8(mreg, v);
++	NEXT; }
+ mmio_mov:
+ 	CLK(2);
+ mmio_ld: {
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -72,7 +72,14 @@
+ 	NEXT; }
+ FL(op_86): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) { XCHGb(rm, r, fr8, fw8, fr8, fw8) }
+-	else { u8 *p; PRICED_EA(p, m, 1, 1); CLK(-2); XCHGb(p, r, raw_fm8, raw_fs8, fr8, fw8) }
++	else {
++		EA_OFF(off, m)
++		mreg = r;
++		u8 *p;
++		FPTR_IO(p, seg, off, 1, 1, mmio_xchg);
++		CLK(FAST_MEM_CLK(rmw, 1, p) - 2);
++		XCHGb(p, r, raw_fm8, raw_fs8, fr8, fw8)
++	}
+ 	NEXT; }
+ FL(op_87): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) {

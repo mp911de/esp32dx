@@ -339,12 +339,17 @@ async function upload(list) {
 	}
 }
 
-async function archive(action, entry) {
-	const zipping = action === "zip";
-	say(`${zipping ? "Zipping" : "Unzipping"} ${entry.name}`);
-	ui.job = `${zipping ? "Zipped" : "Unzipped"} ${entry.name}.`;
+function archive(action, entry) {
+	const verb = action === "zip" ? "Zipp" : "Unzipp";
+	return job(`${verb}ing`, `${verb}ed`, entry.name, `/api/v1/files/${action}?path=${encodeURIComponent(join(entry.name))}`);
+}
+
+async function job(doing, done, name, address) {
+	say(`${doing} ${name}`);
+	ui.job = `${done} ${name}.`;
+	ui.finished = ui.serial;
 	try {
-		views.job(await call("POST", `/api/v1/files/${action}?path=${encodeURIComponent(join(entry.name))}`));
+		views.job(await call("POST", address));
 	} catch (error) {
 		ui.job = null;
 		say(error.message, true);
@@ -365,7 +370,7 @@ const TOOLS = [
 			{ text: "Blank. Partition and format it in the Guest." },
 		]);
 		if (reply) {
-			await run(`Created ${reply.name}.`, () => call("POST", `/api/v1/images?name=${encodeURIComponent(reply.name)}&size_mb=${reply.size}`));
+			await job("Creating", "Created", reply.name, `/api/v1/images?name=${encodeURIComponent(reply.name)}&size_mb=${reply.size}`);
 			ui.path === "/images" || open("/images");
 		}
 	}],
@@ -545,7 +550,8 @@ const views = {
 		}
 	},
 	job(data) {
-		if (ui.job && data.state !== "running") {
+		ui.serial = data.serial;
+		if (ui.job && data.serial !== ui.finished && data.state !== "running") {
 			say(data.state === "done" ? ui.job : data.error, data.state !== "done");
 			ui.job = null;
 			open();

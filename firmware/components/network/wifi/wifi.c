@@ -75,6 +75,10 @@ static TickType_t setup_due;
 static bool retry_pending;
 static TickType_t retry_due;
 static bool scan_pending;
+static atomic_bool leaving;
+static atomic_int setup_clients;
+static WifiStatus link_seen;
+static TickType_t link_due;
 
 static const char* refused_because(uint8_t reason) {
 	if (reason == WIFI_REASON_AUTH_FAIL ||
@@ -100,10 +104,11 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 	if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
 		const WifiState now = atomic_load(&state);
 		const wifi_event_sta_disconnected_t* lost = data;
-		if (lost->reason == WIFI_REASON_ASSOC_LEAVE) {
+		ESP_LOGW(TAG, "Disconnect reason %u", (unsigned)lost->reason);
+		if (atomic_exchange(&leaving, false) &&
+			lost->reason == WIFI_REASON_ASSOC_LEAVE) {
 			return;
 		}
-		ESP_LOGW(TAG, "Disconnect reason %u", (unsigned)lost->reason);
 		if (now == WIFI_JOINED) {
 			atomic_store(&state, WIFI_JOINING);
 			ask(DO_RECONNECT);
@@ -111,6 +116,22 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 			atomic_store(&disconnect_reason, lost->reason);
 			atomic_store(&state, WIFI_FAILED);
 			ask(DO_RETRY);
+		}
+	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+		atomic_store(&leaving, false);
+	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_STOP) {
+		const WifiState now = atomic_load(&state);
+		if (now == WIFI_JOINED || now == WIFI_JOINING) {
+			ESP_LOGW(TAG, "The Radio module stopped the station");
+			atomic_store(&disconnect_reason, 0);
+			atomic_store(&state, WIFI_FAILED);
+			ask(DO_RETRY);
+		}
+	} else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+		atomic_fetch_add(&setup_clients, 1);
+	} else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
+		if (atomic_load(&setup_clients) > 0) {
+			atomic_fetch_sub(&setup_clients, 1);
 		}
 	} else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
 		const ip_event_got_ip_t* got = data;
@@ -168,6 +189,11 @@ static void silenced(void) {
 	atomic_store(&state, WIFI_FAILED);
 }
 
+static void setup_again(void) {
+	setup_pending = !atomic_load(&broken);
+	setup_due = xTaskGetTickCount() + pdMS_TO_TICKS(RETRY_MS);
+}
+
 static void open_setup(void) {
 	setup_pending = false;
 	if (atomic_load(&setup_open)) {
@@ -185,6 +211,8 @@ static void open_setup(void) {
 	if (result != ESP_OK) {
 		ESP_LOGW(TAG, "The setup network %s did not open: %s", SETUP_NETWORK,
 				 esp_err_to_name(result));
+		(void)esp_wifi_set_mode(WIFI_MODE_STA);
+		setup_again();
 		return;
 	}
 	atomic_store(&setup_open, true);
@@ -193,9 +221,14 @@ static void open_setup(void) {
 
 static void close_setup(void) {
 	setup_pending = false;
-	if (atomic_load(&setup_open) &&
-		esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
+	if (!atomic_load(&setup_open)) {
+		return;
+	}
+	if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) {
+		setup_again();
+	} else {
 		atomic_store(&setup_open, false);
+		atomic_store(&setup_clients, 0);
 		ESP_LOGI(TAG, "Setup network %s closed", SETUP_NETWORK);
 	}
 }
@@ -211,9 +244,9 @@ static void open_setup_later(void) {
 
 static void retry_later(void) {
 	retry_pending = true;
-	retry_due =
-		xTaskGetTickCount() +
-		pdMS_TO_TICKS(atomic_load(&setup_open) ? RETRY_SETUP_MS : RETRY_MS);
+	retry_due = xTaskGetTickCount() +
+				pdMS_TO_TICKS(atomic_load(&setup_clients) > 0 ? RETRY_SETUP_MS
+															  : RETRY_MS);
 }
 
 static void joined(void) {
@@ -239,7 +272,9 @@ static TickType_t sooner(TickType_t wait, bool pending, TickType_t when) {
 
 static TickType_t until_due(void) {
 	const TickType_t wait = sooner(portMAX_DELAY, setup_pending, setup_due);
-	return sooner(wait, retry_pending, retry_due);
+	return sooner(sooner(wait, retry_pending, retry_due),
+				  atomic_load(&state) == WIFI_JOINED && !atomic_load(&broken),
+				  link_due);
 }
 
 static void reconnect(void) {
@@ -247,6 +282,7 @@ static void reconnect(void) {
 	wifi_config_t joined = {0};
 	if (esp_wifi_get_config(WIFI_IF_STA, &joined) != ESP_OK) {
 		silenced();
+		retry_later();
 		return;
 	}
 	const bool remembered = joined.sta.ssid[0] != '\0';
@@ -287,6 +323,36 @@ static void scan(void) {
 	xSemaphoreGive(lock);
 }
 
+static void leave(void) {
+	atomic_store(&leaving, true);
+	(void)esp_wifi_disconnect();
+}
+
+static void describe_link(void) {
+	WifiStatus seen = {0};
+	wifi_ap_record_t access = {0};
+	esp_netif_ip_info_t route = {0};
+	uint8_t mac[6] = {0};
+	if (esp_wifi_sta_get_ap_info(&access) == ESP_OK) {
+		seen.signal = (int)access.rssi;
+		seen.channel = access.primary;
+	}
+	if (esp_netif_get_ip_info(station_netif, &route) == ESP_OK) {
+		(void)snprintf(seen.gateway, sizeof(seen.gateway), IPSTR,
+					   IP2STR(&route.gw));
+	}
+	const bool named = esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK;
+	xSemaphoreTake(lock, portMAX_DELAY);
+	if (named) {
+		(void)snprintf(seen.mac, sizeof(seen.mac), MACSTR, MAC2STR(mac));
+	} else {
+		memcpy(seen.mac, link_seen.mac, sizeof(seen.mac));
+	}
+	link_seen = seen;
+	xSemaphoreGive(lock);
+	link_due = xTaskGetTickCount() + pdMS_TO_TICKS(LINK_MS);
+}
+
 static void join(void) {
 	retry_pending = false;
 	wifi_config_t joined = {0};
@@ -297,9 +363,10 @@ static void join(void) {
 		   strnlen(passphrase, sizeof(joined.sta.password)));
 	memset(passphrase, 0, sizeof(passphrase));
 	xSemaphoreGive(lock);
-	(void)esp_wifi_disconnect();
+	leave();
 	if (esp_wifi_set_config(WIFI_IF_STA, &joined) != ESP_OK) {
 		silenced();
+		retry_later();
 		return;
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
@@ -315,10 +382,11 @@ static void join(void) {
 
 static void forget(void) {
 	retry_pending = false;
-	(void)esp_wifi_disconnect();
+	leave();
 	wifi_config_t none = {0};
 	if (esp_wifi_set_config(WIFI_IF_STA, &none) != ESP_OK) {
 		silenced();
+		retry_later();
 		return;
 	}
 	atomic_store(&state, WIFI_SETUP);
@@ -426,6 +494,7 @@ static void work(void* unused) {
 		return;
 	}
 	open_portal();
+	describe_link();
 	reconnect();
 	scan_pending = true;
 	for (;;) {
@@ -438,6 +507,7 @@ static void work(void* unused) {
 		(void)xTaskNotifyWait(0, UINT32_MAX, &asked_for, until_due());
 		if ((asked_for & DO_JOINED) != 0) {
 			joined();
+			link_due = xTaskGetTickCount();
 		}
 		if ((asked_for & DO_FORGET) != 0) {
 			forget();
@@ -460,6 +530,10 @@ static void work(void* unused) {
 				reconnect();
 			}
 		}
+		if (due(atomic_load(&state) == WIFI_JOINED && !atomic_load(&broken),
+				link_due)) {
+			describe_link();
+		}
 		if (due(setup_pending, setup_due)) {
 			if (atomic_load(&state) == WIFI_JOINED) {
 				close_setup();
@@ -470,7 +544,9 @@ static void work(void* unused) {
 	}
 }
 
-static bool started(void) { return atomic_load(&state) != WIFI_ABSENT; }
+static bool started(void) {
+	return atomic_load(&state) != WIFI_ABSENT && worker != NULL;
+}
 
 void wifi_start(void) {
 	if (!atomic_exchange(&asked, true)) {
@@ -506,35 +582,6 @@ bool wifi_setup_redirect_url(int socket, char* url, size_t capacity) {
 	return true;
 }
 
-static void describe_link(WifiStatus* status, bool joined) {
-	static WifiStatus link;
-	static TickType_t described;
-	const TickType_t now = xTaskGetTickCount();
-	if (described == 0 || now - described >= pdMS_TO_TICKS(LINK_MS)) {
-		wifi_ap_record_t access = {0};
-		esp_netif_ip_info_t route = {0};
-		uint8_t mac[6] = {0};
-		if (esp_wifi_sta_get_ap_info(&access) == ESP_OK) {
-			link.signal = (int)access.rssi;
-			link.channel = access.primary;
-		}
-		if (esp_netif_get_ip_info(station_netif, &route) == ESP_OK) {
-			(void)snprintf(link.gateway, sizeof(link.gateway), IPSTR,
-						   IP2STR(&route.gw));
-		}
-		if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) {
-			(void)snprintf(link.mac, sizeof(link.mac), MACSTR, MAC2STR(mac));
-		}
-		described = now != 0 ? now : 1;
-	}
-	memcpy(status->mac, link.mac, sizeof(link.mac));
-	if (joined) {
-		status->signal = link.signal;
-		status->channel = link.channel;
-		memcpy(status->gateway, link.gateway, sizeof(link.gateway));
-	}
-}
-
 void wifi_status(WifiStatus* status) {
 	const WifiState now = atomic_load(&state);
 	status->state = now;
@@ -551,8 +598,13 @@ void wifi_status(WifiStatus* status) {
 	if (now == WIFI_JOINED) {
 		(void)snprintf(status->address, sizeof(status->address), "%s", address);
 	}
+	memcpy(status->mac, link_seen.mac, sizeof(status->mac));
+	if (now == WIFI_JOINED) {
+		status->signal = link_seen.signal;
+		status->channel = link_seen.channel;
+		memcpy(status->gateway, link_seen.gateway, sizeof(status->gateway));
+	}
 	xSemaphoreGive(lock);
-	describe_link(status, now == WIFI_JOINED);
 	if (now == WIFI_FAILED) {
 		status->disconnect_reason = atomic_load(&disconnect_reason);
 		status->error = status->disconnect_reason

@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 14 Dec 2026 01:00:00 +0100
+Subject: [PATCH] vga: pass over unchanged planar words at 32 bits a pixel
+
+Root cause: at 32 bits a pixel the 16-colour modes took the pixel-by-pixel
+loop for every pixel of every picture, because the planar fast path was
+built only for 16 bits a pixel. On the ESP32-P4 that loop took 53 to 58
+percent of the Guest's core during Windows Setup in mode 12h. Build the
+fast path for 32 bits a pixel too, so an unchanged word of the four planes
+costs one comparison.
+
+Gate: check-display.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -32,15 +32,20 @@
+ #include "vga.h"
+ #include "pci.h"
+ 
+-/* A quicker way of drawing the 16-colour modes, for a screen of 16 bits a
+-   pixel that is drawn on directly and is slow to write: see
+-   vga_graphic_refresh().  It takes the planes' bytes and the screen's
+-   pixels in little-endian order. */
+-#if BPP == 16 && defined(VGA_STORE_CHANGED) && \
++/* A quicker way of drawing the 16-colour modes, for a screen of 16 or 32
++   bits a pixel that is drawn on directly: see vga_graphic_refresh().  It
++   takes the planes' bytes and the screen's pixels in little-endian
++   order. */
++#if (BPP == 16 && defined(VGA_STORE_CHANGED) || BPP == 32) && \
+     !defined(SCALE_3_2) && !defined(SCALE_2_1) && !defined(SWAPXY) && \
+     !defined(HOST_WORDS_BIGENDIAN)
+ #define VGA_PLANAR_FAST
++#if BPP == 32
++typedef uint32_t vga_pixel;
++#else
++typedef uint16_t vga_pixel;
+ #endif
++#endif
+ /* 0 draws them the way every other mode is drawn, pixel by pixel */
+ int vga_planar_fast = 1;
+ 
+@@ -1423,8 +1428,8 @@
+         if (fast && x0 == 0 && !(addr & 3)) {
+             const uint32_t *src = (const uint32_t *) (vram + addr);
+             uint32_t *seen = s->seen + (size_t) y * s->seen_cols;
+-            uint16_t *d = (uint16_t *) (fb_dev->fb_data +
+-                                        (BPP / 8) * (y * fb_dev->width) + i0);
++            vga_pixel *d = (vga_pixel *) (fb_dev->fb_data +
++                                          (BPP / 8) * (y * fb_dev->width) + i0);
+             /* a loop for each dot clock, the first said to be the likely
+                one, which keeps more of both loops in registers */
+             if (__builtin_expect(xdiv == 1, 1)) {
+@@ -1442,7 +1447,7 @@
+                            are next to each other in the highest byte,
+                            plane 0 lowest */
+                         uint32_t t = (pl >> (7 - b)) & 0x01010101;
+-                        uint16_t px = palette[(t * 0x01020408) >> 24];
++                        vga_pixel px = palette[(t * 0x01020408) >> 24];
+                         if (d[b] != px)
+                             d[b] = px;
+                     }
+@@ -1460,7 +1465,7 @@
+                         n = 16;
+                     for (int b = 0; b < n; b += 2) {
+                         uint32_t t = (pl >> (7 - (b >> 1))) & 0x01010101;
+-                        uint16_t px = palette[(t * 0x01020408) >> 24];
++                        vga_pixel px = palette[(t * 0x01020408) >> 24];
+                         if (d[b] != px)
+                             d[b] = px;
+                         if (b + 1 < n && d[b + 1] != px)

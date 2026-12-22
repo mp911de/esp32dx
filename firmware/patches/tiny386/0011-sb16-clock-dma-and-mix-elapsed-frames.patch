@@ -1,0 +1,1186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 20:00:00 +0000
+Subject: [PATCH] sb16: drive DMA and the mixer from elapsed Guest time
+
+Mixer block size used to decide when DMA advanced. Synchronize playback
+to Guest time at DMA ports and block boundaries, carry a late transfer
+across reload and ignore an already serviced deadline. Convert samples
+into the elapsed stereo frames.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0002, 0024,
+0025.
+
+Gate: check-sound.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -237,10 +237,12 @@
+ 		return val;
+ 	case 0x00: case 0x01: case 0x02: case 0x03:
+ 	case 0x04: case 0x05: case 0x06: case 0x07:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_chan(pc->isa_dma, addr - 0x00, 1);
+ 		return val;
+ 	case 0x08: case 0x09: case 0x0a: case 0x0b:
+ 	case 0x0c: case 0x0d: case 0x0e: case 0x0f:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_cont(pc->isa_dma, addr - 0x08, 1);
+ 		return val;
+ 	case 0x81: case 0x82: case 0x83: case 0x87:
+@@ -251,10 +253,12 @@
+ 		return val;
+ 	case 0xc0: case 0xc2: case 0xc4: case 0xc6:
+ 	case 0xc8: case 0xca: case 0xcc: case 0xce:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_chan(pc->isa_hdma, addr - 0xc0, 1);
+ 		return val;
+ 	case 0xd0: case 0xd2: case 0xd4: case 0xd6:
+ 	case 0xd8: case 0xda: case 0xdc: case 0xde:
++		sb16_dma_sync(pc->sb16);
+ 		val = i8257_read_cont(pc->isa_hdma, addr - 0xd0, 1);
+ 		return val;
+ 	case 0x89: case 0x8a: case 0x8b: case 0x8f:
+@@ -458,30 +462,42 @@
+ 		return;
+ 	case 0x00: case 0x01: case 0x02: case 0x03:
+ 	case 0x04: case 0x05: case 0x06: case 0x07:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_chan(pc->isa_dma, addr - 0x00, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0x08: case 0x09: case 0x0a: case 0x0b:
+ 	case 0x0c: case 0x0d: case 0x0e: case 0x0f:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_cont(pc->isa_dma, addr - 0x08, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0x81: case 0x82: case 0x83: case 0x87:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_page(pc->isa_dma, addr - 0x80, val);
+ 		return;
+ 	case 0x481: case 0x482: case 0x483: case 0x487:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_pageh(pc->isa_dma, addr - 0x480, val);
+ 		return;
+ 	case 0xc0: case 0xc2: case 0xc4: case 0xc6:
+ 	case 0xc8: case 0xca: case 0xcc: case 0xce:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_chan(pc->isa_hdma, addr - 0xc0, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0xd0: case 0xd2: case 0xd4: case 0xd6:
+ 	case 0xd8: case 0xda: case 0xdc: case 0xde:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_cont(pc->isa_hdma, addr - 0xd0, val, 1);
++		sb16_dma_schedule(pc->sb16);
+ 		return;
+ 	case 0x89: case 0x8a: case 0x8b: case 0x8f:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_page(pc->isa_hdma, addr - 0x88, val);
+ 		return;
+ 	case 0x489: case 0x48a: case 0x48b: case 0x48f:
++		sb16_dma_sync(pc->sb16);
+ 		i8257_write_pageh(pc->isa_hdma, addr - 0x488, val);
+ 		return;
+ 	case 0x224:
+@@ -883,7 +899,7 @@
+ 				 0xc0, 0x88, 0x488, 1);
+ 	pc->sb16 = sb16_new(0x220, 5,
+ 			    pc->isa_dma, pc->isa_hdma,
+-			    pc->pic, set_irq);
++			    pc->pic, set_irq, clock);
+ 	pc->pcspk = pcspk_init(pc->pit);
+ 	pc->port92 = 0x2;
+ 	pc->shutdown_state = 0;
+@@ -891,7 +907,7 @@
+ 	return pc;
+ }
+ 
+-void mixer_callback (void *opaque, uint8_t *stream, int free)
++unsigned mixer_callback (void *opaque, uint8_t *stream, int free)
+ {
+ 	PC *pc = opaque;
+ 	assert(free / 2 <= MIXER_BUF_LEN);
+@@ -904,9 +920,12 @@
+ 	memset(tmpbuf, 0, MIXER_BUF_LEN);
+ 	adlib_callback(pc->adlib, tmpbuf, free / 2); // s16, mono
+ #endif
+-	sb16_audio_callback(pc->sb16, stream, free); // s16, stereo
++	unsigned frames = sb16_audio_callback(pc->sb16, stream, free); // s16, stereo
+ 
+ 	int16_t *d2 = (int16_t *) stream;
++#ifdef SOUND_DATA
++	SOUND_DATA("adlib", tmpbuf, free / 2);
++#endif
+ 	int16_t *d1 = (int16_t *) tmpbuf;
+ 	for (int i = 0; i < free / 2; i++) {
+ #ifdef USE_NUKED_OPL3
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -24,6 +24,7 @@
+ 
+ #include "sb16.h"
+ #include <stdio.h>
++
+ #include <stdlib.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -31,24 +32,22 @@
+ 
+ #ifdef BUILD_ESP32
+ void *pcmalloc(long size);
+-#define TMPBUF_LEN 512
+ #else
+ #define pcmalloc malloc
+-#define TMPBUF_LEN 4096
+ #endif
+ 
+ #ifdef __wasm__
+ #define AUDIO_BUF_LEN 8192
+-#define AUDIO_BUF_LIMIT 4096
+-#define AUDIO_BUF_LIMIT_HIGH 8192
+-#define AUDIO_BUF_LIMIT_LOW 2048
+ #else
+ #define AUDIO_BUF_LEN 4096
+-#define AUDIO_BUF_LIMIT 4096
+-#define AUDIO_BUF_LIMIT_HIGH 4096
+-#define AUDIO_BUF_LIMIT_LOW 2048
+ #endif
+ 
++enum { MIX_RATE = 44100, MIX_FRAMES = AUDIO_BUF_LEN / 4 };
++
++#ifndef SOUND_EVENT
++#define SOUND_EVENT(...)
++#endif
++
+ #ifdef SB16_LOG
+ #define dolog(...) fprintf(stderr, "sb16: " __VA_ARGS__)
+ #define qemu_log_mask(_, ...) fprintf(stderr, "sb16: " __VA_ARGS__)
+@@ -88,7 +87,8 @@
+     IsaDma *isa_hdma;
+ 
+     int in_index;
+-    int out_data_len;
++    unsigned out_data_len;
++    unsigned out_head;
+     int fmt_stereo;
+     int fmt_signed;
+     int fmt_bits;
+@@ -97,29 +97,27 @@
+     int block_size;
+     int fifo;
+     int freq;
+-    int time_const;
++    int sample_rate;
+     int speaker;
+-    int needed_bytes;
++    void (*dac_write)(void *, int);
++    void *dac_opaque;
+     int cmd;
+     int use_hdma;
+     int highspeed;
+     int can_write;
+ 
+-    int v2x6;
++    int reset_asserted;
+ 
+-    uint8_t csp_param;
+-    uint8_t csp_value;
+-    uint8_t csp_mode;
+     uint8_t csp_regs[256];
+-    uint8_t csp_index;
+     uint8_t csp_reg83[4];
+-    int csp_reg83r;
+-    int csp_reg83w;
++    unsigned csp_reg83r;
++    unsigned csp_reg83w;
+ 
+-    uint8_t in2_data[10];
++    uint8_t args[3];
+     uint8_t out_data[50];
+     uint8_t test_reg;
+     uint8_t last_read_byte;
++    uint8_t dsp_active;
+     int nzero;
+ 
+     int left_till_irq;
+@@ -127,13 +125,15 @@
+     int dma_running;
+     int bytes_per_second;
+     int align;
+-    int audio_free;
+-    uint8_t audio_buf[AUDIO_BUF_LEN];
+-    unsigned int audio_p, audio_q;
++    GuestTimer dma_timer;
++    uint64_t dma_time;
++    unsigned dma_phase;
++    int dma_request;
++    uint64_t audio_origin, audio_p, audio_q, next_frame;
++    unsigned mix_phase;
++    int16_t pcm[2], audio_buf[MIX_FRAMES][2];
+     void *voice;
+-    int active_out;
+-
+-//    QEMUTimer *aux_ts;
++    GuestTimer aux_ts;
+     /* mixer state */
+     int mixer_nreg;
+     uint8_t mixer_regs[256];
+@@ -142,11 +142,6 @@
+     uint8_t e2_valxor;
+ };
+ 
+-static void AUD_set_active_out (SB16State *s, int i)
+-{
+-    s->active_out = i;
+-}
+-
+ static void set_audio(void *s, int format, int freq, int nchan)
+ {
+     dolog("audio fmt %d freq %d chan %d\n", format, freq, nchan);
+@@ -186,53 +181,139 @@
+     }
+ }
+ 
+-#if 0
+-static void log_dsp (SB16State *dsp)
++void sb16_set_dac(SB16State *s, void (*write)(void *, int), void *opaque)
+ {
+-    ldebug ("%s:%s:%d:%s:dmasize=%d:freq=%d:const=%d:speaker=%d\n",
+-            dsp->fmt_stereo ? "Stereo" : "Mono",
+-            dsp->fmt_signed ? "Signed" : "Unsigned",
+-            dsp->fmt_bits,
+-            dsp->dma_auto ? "Auto" : "Single",
+-            dsp->block_size,
+-            dsp->freq,
+-            dsp->time_const,
+-            dsp->speaker);
++    s->dac_write = write;
++    s->dac_opaque = opaque;
+ }
+-#endif
+ 
+ static void speaker (SB16State *s, int on)
+ {
++    if (!on && s->dac_write) {
++        s->dac_write(s->dac_opaque, 0);
++    }
+     s->speaker = on;
+     /* AUD_enable (s->voice, on); */
+ }
+ 
+-static void control (SB16State *s, int hold)
++static uint64_t mix_frames(uint64_t ns)
+ {
++    return ns / 1000000000 * MIX_RATE + ns % 1000000000 * MIX_RATE / 1000000000;
++}
++
++static void render_pcm(SB16State *s, uint64_t end)
++{
++    if (s->audio_q < s->audio_p)
++        s->audio_q = s->audio_p;
++    if (end > s->audio_q + MIX_FRAMES)
++        s->audio_q = end - MIX_FRAMES;
++    while (s->audio_q < end) {
++        int16_t *out = s->audio_buf[s->audio_q++ % MIX_FRAMES];
++        out[0] = s->pcm[0];
++        out[1] = s->pcm[1];
++    }
++}
++
++static void advance_pcm(SB16State *s, uint64_t phase)
++{
++    s->next_frame += phase / s->freq;
++    s->mix_phase = phase % s->freq;
++}
++
++void sb16_dma_sync(SB16State *s)
++{
++    if (!s->dma_running || s->freq <= 0)
++        return;
++
++    uint64_t now = clock_now(s->dma_timer.clock);
++    if (now <= s->dma_time)
++        return;
++    uint64_t ticks = (now - s->dma_time) * s->freq + s->dma_phase;
++    s->dma_time = now;
++    s->dma_phase = ticks % 1000000000;
++    int frames = ticks / 1000000000;
++    if (!frames)
++        return;
++
+     int dma = s->use_hdma ? s->hdma : s->dma;
+     IsaDma *isa_dma = s->use_hdma ? s->isa_hdma : s->isa_dma;
+-    s->dma_running = hold;
++    s->dma_request = frames * (s->align + 1);
++    i8257_dma_hold_DREQ(isa_dma, dma);
++    for (int left = 0; s->dma_running && s->dma_request != left;) {
++        left = s->dma_request;
++        i8257_dma_run(isa_dma);
++    }
++    if (s->dma_request) {
++        render_pcm(s, s->next_frame);
++        s->pcm[0] = s->pcm[1] = 0;
++        unsigned missed = (s->dma_request + s->align) / (s->align + 1);
++        advance_pcm(s, s->mix_phase + (uint64_t)missed * MIX_RATE);
++    }
++    s->dma_request = 0;
++    i8257_dma_release_DREQ(isa_dma, dma);
++}
+ 
+-    ldebug ("hold %d high %d dma %d\n", hold, s->use_hdma, dma);
++void sb16_dma_schedule(SB16State *s)
++{
++    if (!s->dma_running || s->freq <= 0 || s->block_size <= 0) {
++        timer_del(&s->dma_timer);
++        return;
++    }
++    int bytes = s->use_hdma ? i8257_remaining(s->isa_hdma, s->hdma)
++                            : i8257_remaining(s->isa_dma, s->dma);
++    if (bytes <= 0) {
++        timer_del(&s->dma_timer);
++        return;
++    }
++    if (bytes > s->left_till_irq)
++        bytes = s->left_till_irq;
++    uint64_t frames = (bytes + s->align) / (s->align + 1);
++    uint64_t ticks = frames * 1000000000 - s->dma_phase;
++    timer_mod(&s->dma_timer, s->dma_time + (ticks + s->freq - 1) / s->freq);
++}
+ 
+-    if (hold) {
+-        i8257_dma_hold_DREQ(isa_dma, dma);
+-        AUD_set_active_out (s->voice, 1);
++static void dma_boundary(void *opaque)
++{
++    sb16_dma_sync(opaque);
++    sb16_dma_schedule(opaque);
++}
++
++static void restart_samples(SB16State *s)
++{
++    s->dma_time = clock_now(s->dma_timer.clock);
++    s->dma_phase = 0;
++    if (s->dma_running && s->freq > 0) {
++        SOUND_EVENT("pcm", s->fmt_bits, s->freq, s->fmt_stereo, 0);
++        uint64_t ns = s->dma_time - s->audio_origin;
++        uint64_t fraction = ns % 1000000000 * MIX_RATE % 1000000000;
++        s->next_frame = mix_frames(ns);
++        uint64_t phase = (fraction * s->freq + 999999999) / 1000000000;
++        advance_pcm(s, phase + MIX_RATE - 1);
++        if (s->audio_q > s->next_frame)
++            s->audio_q = s->next_frame;
+     }
+-    else {
+-        i8257_dma_release_DREQ(isa_dma, dma);
+-        AUD_set_active_out (s->voice, 0);
++    sb16_dma_schedule(s);
++}
++
++static void control (SB16State *s, int hold)
++{
++    if (s->dma_running) {
++        render_pcm(s, s->next_frame);
++        s->pcm[0] = s->pcm[1] = 0;
+     }
++    s->dma_running = hold;
++    restart_samples(s);
++
++    if (hold && s->dac_write)
++        s->dac_write(s->dac_opaque, 0);
+ }
+ 
+-#if 0
+ static void aux_timer (void *opaque)
+ {
+     SB16State *s = opaque;
+-    s->can_write = 1;
++    s->mixer_regs[0x82] |= 1;
+     s->set_irq(s->pic, s->irq, 1);
+ }
+-#endif
+ 
+ #define DMA8_AUTO 1
+ #define DMA8_HIGH 2
+@@ -253,42 +334,18 @@
+     s->use_hdma = 0;
+     s->fmt_bits = 8;
+     s->fmt_signed = 0;
+-    s->fmt_stereo = (s->mixer_regs[0x0e] & 2) != 0;
+-    if (-1 == s->time_const) {
+-        if (s->freq <= 0)
+-            s->freq = 11025;
+-    }
+-    else {
+-        int tmp = (256 - s->time_const);
+-        s->freq = (1000000 + (tmp / 2)) / tmp;
+-    }
++    s->fmt_stereo = 0;
++    s->freq = s->sample_rate > 0 ? s->sample_rate : 11025;
+ 
+     if (dma_len != -1) {
+-        s->block_size = dma_len << s->fmt_stereo;
++        s->block_size = dma_len;
+     }
+-    else {
+-        /* This is apparently the only way to make both Act1/PL
+-           and SecondReality/FC work
+ 
+-           Act1 sets block size via command 0x48 and it's an odd number
+-           SR does the same with even number
+-           Both use stereo, and Creatives own documentation states that
+-           0x48 sets block size in bytes less one.. go figure */
+-        s->block_size &= ~s->fmt_stereo;
+-    }
+-
+-    s->freq >>= s->fmt_stereo;
+     s->left_till_irq = s->block_size;
+-    s->bytes_per_second = (s->freq << s->fmt_stereo);
+-    /* s->highspeed = (mask & DMA8_HIGH) != 0; */
++    s->bytes_per_second = s->freq;
+     s->dma_auto = (mask & DMA8_AUTO) != 0;
+-    s->align = (1 << s->fmt_stereo) - 1;
++    s->align = 0;
+ 
+-    if (s->block_size & s->align) {
+-        qemu_log_mask(LOG_GUEST_ERROR, "warning: misaligned block size %d,"
+-                      " alignment %d\n", s->block_size, s->align + 1);
+-    }
+-
+     ldebug ("freq %d, stereo %d, sign %d, bits %d, "
+             "dma %d, auto %d, fifo %d, high %d\n",
+             s->freq, s->fmt_stereo, s->fmt_signed, s->fmt_bits,
+@@ -316,26 +373,10 @@
+         break;
+     }
+ 
+-    if (-1 != s->time_const) {
+-#if 1
+-        int tmp = 256 - s->time_const;
+-        s->freq = (1000000 + (tmp / 2)) / tmp;
+-#else
+-        /* s->freq = 1000000 / ((255 - s->time_const) << s->fmt_stereo); */
+-        s->freq = 1000000 / ((255 - s->time_const));
+-#endif
+-        s->time_const = -1;
+-    }
++    s->freq = s->sample_rate;
+ 
+     s->block_size = dma_len + 1;
+     s->block_size <<= (s->fmt_bits == 16);
+-    if (!s->dma_auto) {
+-        /* It is clear that for DOOM and auto-init this value
+-           shouldn't take stereo into account, while Miles Sound Systems
+-           setsound.exe with single transfer mode wouldn't work without it
+-           wonders of SB16 yet again */
+-        s->block_size <<= s->fmt_stereo;
+-    }
+ 
+     ldebug ("freq %d, stereo %d, sign %d, bits %d, "
+             "dma %d, auto %d, fifo %d, high %d\n",
+@@ -1067,222 +1108,170 @@
+     return 0xff;
+ }
+ 
+-static void reset_mixer (SB16State *s)
+-{
+-    int i;
++enum MixerEffect { UNUSED, RESET, STEREO, MONO, MIC, STORE, IRQ_ROUTE, DMA_ROUTE, STATUS };
+ 
+-    memset (s->mixer_regs, 0xff, 0x7f);
+-    memset (s->mixer_regs + 0x83, 0xff, sizeof (s->mixer_regs) - 0x83);
++typedef struct {
++    uint8_t mask;
++    uint8_t initial;
++    uint8_t alias;
++    uint8_t effect;
++} MixerRegister;
+ 
+-    s->mixer_regs[0x02] = 4;    /* master volume 3bits */
+-    s->mixer_regs[0x06] = 4;    /* MIDI volume 3bits */
+-    s->mixer_regs[0x08] = 0;    /* CD volume 3bits */
+-    s->mixer_regs[0x0a] = 0;    /* voice volume 2bits */
+-
+-    /* d5=input filt, d3=lowpass filt, d1,d2=input source */
+-    s->mixer_regs[0x0c] = 0;
+-
+-    /* d5=output filt, d1=stereo switch */
+-    s->mixer_regs[0x0e] = 0;
++static const MixerRegister mixer[256] = {
++    [0x00] = { 0xff, 0x00, 0x00, RESET },
++    [0x02] = { 0x0e, 0x00, 0x30, MONO },
++    [0x04] = { 0xff, 0x00, 0x32, STEREO },
++    [0x06] = { 0x0e, 0x00, 0x34, MONO },
++    [0x08] = { 0x0e, 0x00, 0x36, MONO },
++    [0x0a] = { 0x07, 0x00, 0x3a, MIC },
++    [0x22] = { 0xff, 0x00, 0x30, STEREO },
++    [0x26] = { 0xff, 0x00, 0x34, STEREO },
++    [0x28] = { 0xff, 0x00, 0x36, STEREO },
++    [0x2e] = { 0xff, 0x00, 0x38, STEREO },
++    [0x30] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x31] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x32] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x33] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x34] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x35] = { 0xf8, 0xc0, 0x00, STORE },
++    [0x36] = { 0xf8, 0x00, 0x00, STORE },
++    [0x37] = { 0xf8, 0x00, 0x00, STORE },
++    [0x38] = { 0xf8, 0x00, 0x00, STORE },
++    [0x39] = { 0xf8, 0x00, 0x00, STORE },
++    [0x3a] = { 0xf8, 0x00, 0x00, STORE },
++    [0x3b] = { 0xc0, 0x00, 0x00, STORE },
++    [0x3c] = { 0x1f, 0x1f, 0x00, STORE },
++    [0x3d] = { 0x7f, 0x15, 0x00, STORE },
++    [0x3e] = { 0x7f, 0x0b, 0x00, STORE },
++    [0x3f] = { 0xc0, 0x00, 0x00, STORE },
++    [0x40] = { 0xc0, 0x00, 0x00, STORE },
++    [0x41] = { 0xc0, 0x00, 0x00, STORE },
++    [0x42] = { 0xc0, 0x00, 0x00, STORE },
++    [0x43] = { 0x01, 0x00, 0x00, STORE },
++    [0x44] = { 0xf0, 0x80, 0x00, STORE },
++    [0x45] = { 0xf0, 0x80, 0x00, STORE },
++    [0x46] = { 0xf0, 0x80, 0x00, STORE },
++    [0x47] = { 0xf0, 0x80, 0x00, STORE },
++    [0x80] = { 0x0f, 0x00, 0x00, IRQ_ROUTE },
++    [0x81] = { 0xeb, 0x00, 0x00, DMA_ROUTE },
++    [0x82] = { 0x07, 0x20, 0x00, STATUS },
++};
+ 
+-    /* voice volume L d5,d7, R d1,d3 */
+-    s->mixer_regs[0x04] = (4 << 5) | (4 << 1);
+-    /* master ... */
+-    s->mixer_regs[0x22] = (4 << 5) | (4 << 1);
+-    /* MIDI ... */
+-    s->mixer_regs[0x26] = (4 << 5) | (4 << 1);
+-
+-    for (i = 0x30; i < 0x48; i++) {
+-        s->mixer_regs[i] = 0x20;
+-    }
++static void reset_mixer(SB16State *s)
++{
++    for (unsigned i = 0; i < 0x80; ++i)
++        s->mixer_regs[i] = mixer[i].initial;
+ }
+ 
+ void sb16_mixer_write_indexb(void *opaque, uint32_t nport, uint32_t val)
+ {
+     SB16State *s = opaque;
+-    (void) nport;
+-    s->mixer_nreg = val;
++    (void)nport;
++    s->mixer_nreg = (uint8_t)val;
+ }
+ 
+ void sb16_mixer_write_datab(void *opaque, uint32_t nport, uint32_t val)
+ {
+     SB16State *s = opaque;
++    unsigned reg = s->mixer_nreg;
++    const MixerRegister *r = &mixer[reg];
++    unsigned data = val & r->mask;
++    unsigned alias = r->alias;
++    int irq = r->effect == IRQ_ROUTE ? irq_of_magic(data) : 0;
++    (void)nport;
+ 
+-    (void) nport;
+-    ldebug ("mixer_write [%#x] <- %#x\n", s->mixer_nreg, val);
+-
+-    switch (s->mixer_nreg) {
+-    case 0x00:
+-        reset_mixer (s);
+-        break;
+-
+-    case 0x80:
+-        {
+-            int irq = irq_of_magic (val);
+-            ldebug ("setting irq to %d (val=%#x)\n", irq, val);
+-            if (irq > 0) {
+-                s->irq = irq;
+-            }
+-        }
+-        break;
+-
+-    case 0x81:
+-        {
+-            int dma, hdma;
+-
+-            dma = __builtin_ctz (val & 0xf);
+-            hdma = __builtin_ctz (val & 0xf0);
+-            if (dma != s->dma || hdma != s->hdma) {
+-                qemu_log_mask(LOG_GUEST_ERROR, "attempt to change DMA 8bit"
+-                              " %d(%d), 16bit %d(%d) (val=%#x)\n", dma, s->dma,
+-                              hdma, s->hdma, val);
+-            }
+-#if 0
+-            s->dma = dma;
+-            s->hdma = hdma;
+-#endif
+-        }
+-        break;
+-
+-    case 0x82:
+-        qemu_log_mask(LOG_GUEST_ERROR, "attempt to write into IRQ status"
+-                      " register (val=%#x)\n", val);
+-        return;
+-
+-    default:
+-        if (s->mixer_nreg >= 0x80) {
+-            ldebug ("attempt to write mixer[%#x] <- %#x\n", s->mixer_nreg, val);
+-        }
+-        break;
++    if (r->effect == RESET) {
++        reset_mixer(s);
++    } else if (r->effect == STEREO) {
++        s->mixer_regs[alias] = data & 0xf0;
++        s->mixer_regs[alias + 1] = data << 4;
++    } else if (r->effect == MONO) {
++        s->mixer_regs[alias] = s->mixer_regs[alias + 1] = data << 4;
++    } else if (r->effect == MIC) {
++        s->mixer_regs[alias] = data << 5;
++    } else if (irq > 0) {
++        s->irq = irq;
++        s->mixer_regs[reg] = data;
++    } else if (r->effect == STORE) {
++        s->mixer_regs[reg] = data;
+     }
+-
+-    s->mixer_regs[s->mixer_nreg] = val;
++    SOUND_EVENT("mixer-write", nport, val, reg,
++                irq < 0 || !r->effect || r->effect == STATUS ||
++                (r->effect == DMA_ROUTE && data != s->mixer_regs[reg]));
+ }
+ 
+ uint32_t sb16_mixer_read(void *opaque, uint32_t nport)
+ {
+     SB16State *s = opaque;
++    unsigned reg = s->mixer_nreg;
++    const MixerRegister *r = &mixer[reg];
++    unsigned alias = r->alias;
++    (void)nport;
++    unsigned value = s->mixer_regs[reg];
++    if (r->effect == STEREO)
++        value = (s->mixer_regs[alias] & 0xf0) | (s->mixer_regs[alias + 1] >> 4);
++    else if (r->effect == MONO)
++        value = (s->mixer_regs[alias] >> 4) & r->mask;
++    else if (r->effect == MIC)
++        value = s->mixer_regs[alias] >> 5;
++    else if (r->effect == STATUS)
++        value = r->initial | (value & r->mask);
++    else if (!r->effect)
++        value = 0xff;
++    SOUND_EVENT("mixer-read", nport, value, reg, !r->effect);
++    return value;
++}
+ 
+-    (void) nport;
+-#ifndef DEBUG_SB16_MOST
+-    if (s->mixer_nreg != 0x82) {
+-        ldebug ("mixer_read[%#x] -> %#x\n",
+-                s->mixer_nreg, s->mixer_regs[s->mixer_nreg]);
+-    }
+-#else
+-    ldebug ("mixer_read[%#x] -> %#x\n",
+-            s->mixer_nreg, s->mixer_regs[s->mixer_nreg]);
+-#endif
+-    return s->mixer_regs[s->mixer_nreg];
++static int16_t pcm_sample(const uint8_t *p, int wide, int sign)
++{
++    unsigned value = wide ? p[0] | p[1] << 8 : p[0] << 8;
++    return (int16_t)(value ^ (sign ? 0 : 0x8000));
+ }
+ 
+-static int write_audio (SB16State *s, int nchan, int dma_pos,
+-                        int dma_len, int len)
++static void queue_pcm(SB16State *s, const uint8_t *bytes)
+ {
+-    IsaDma *isa_dma = nchan == s->dma ? s->isa_dma : s->isa_hdma;
+-
+-    int temp, net;
+-    uint8_t tmpbuf[TMPBUF_LEN];
+-
+-    temp = len;
+-    net = 0;
+-
+-    while (temp) {
+-        int left = dma_len - dma_pos;
+-        int copied;
+-        size_t to_copy;
+-
+-        unsigned int limit = AUDIO_BUF_LIMIT;
+-        if (s->freq >= 44100 && s->fmt >= 2)
+-            limit = AUDIO_BUF_LIMIT_HIGH;
+-        else if (s->freq < 22050 || s->fmt < 2)
+-            limit = AUDIO_BUF_LIMIT_LOW;
+-        unsigned int len = limit - (s->audio_q - s->audio_p);
+-        if (len > AUDIO_BUF_LEN)
+-            len = 0;
+-
+-        to_copy = temp;
+-        if (left < temp)
+-            to_copy = left;
+-        if (to_copy > sizeof (tmpbuf)) {
+-            to_copy = sizeof (tmpbuf);
+-        }
+-        if (to_copy > len)   /* only what the buffer has room for */
+-            to_copy = len;
+-        if (!to_copy)
+-            break;
+-
+-        copied = i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, to_copy);
+-        if (copied < len)
+-            len = copied;
+-        if (len) {
+-            unsigned int q = s->audio_q % AUDIO_BUF_LEN;
+-            if (q + len < AUDIO_BUF_LEN) {
+-                memcpy(s->audio_buf + q, tmpbuf, len);
+-            } else {
+-                unsigned int r = AUDIO_BUF_LEN - q;
+-                memcpy(s->audio_buf + q, tmpbuf, r);
+-                memcpy(s->audio_buf, tmpbuf + r, len - r);
+-            }
+-            s->audio_q += len;
+-        }
+-        copied = len;
+-
+-        temp -= copied;
+-        dma_pos = (dma_pos + copied) % dma_len;
+-        net += copied;
+-
+-        if (!copied) {
+-            break;
+-        }
++    int wide = s->fmt_bits == 16;
++    render_pcm(s, s->next_frame);
++    s->pcm[0] = pcm_sample(bytes, wide, s->fmt_signed);
++    s->pcm[1] = s->fmt_stereo ? pcm_sample(bytes + 1 + wide, wide, s->fmt_signed) : s->pcm[0];
++    s->mix_phase += MIX_RATE;
++    while (s->mix_phase >= (unsigned)s->freq) {
++        s->mix_phase -= s->freq;
++        s->next_frame++;
+     }
+-    return net;
+ }
+ 
+ static int SB_read_DMA (void *opaque, int nchan, int dma_pos, int dma_len)
+ {
+     SB16State *s = opaque;
+-    int till, copy, written, free;
+-
+-    if (s->block_size <= 0) {
+-        qemu_log_mask(LOG_GUEST_ERROR, "invalid block size=%d nchan=%d"
+-                      " dma_pos=%d dma_len=%d\n", s->block_size, nchan,
+-                      dma_pos, dma_len);
++    int copy = s->dma_request;
++    if (!s->dma_request || s->block_size <= 0 || dma_pos >= dma_len)
+         return dma_pos;
++    if (copy > s->left_till_irq && !s->dma_auto)
++        copy = s->left_till_irq;
++    if (copy > dma_len - dma_pos) {
++        copy = dma_len - dma_pos;
+     }
+-
+-    if (s->left_till_irq < 0) {
+-        s->left_till_irq = s->block_size;
+-    }
+-
+-    if (s->voice) {
+-        free = s->audio_free & ~s->align;
+-        if ((free <= 0) || !dma_len) {
+-            return dma_pos;
+-        }
+-    }
+-    else {
+-        free = dma_len;
+-    }
+-
+-    copy = free;
+-    till = s->left_till_irq;
+-
+-#ifdef DEBUG_SB16_MOST
+-    dolog ("pos:%06d %d till:%d len:%d\n",
+-           dma_pos, free, till, dma_len);
++    IsaDma *dma = nchan == s->dma ? s->isa_dma : s->isa_hdma;
++    int stride = s->align + 1;
++    for (int offset = 0; offset < copy;) {
++        uint8_t bytes[128];
++        int n = copy - offset;
++        if (n > (int)sizeof(bytes))
++            n = sizeof(bytes);
++        memset(bytes, 0, n);
++        i8257_dma_read_memory(dma, nchan, bytes, dma_pos + offset, n);
++#ifdef SOUND_DATA
++        SOUND_DATA("grant", bytes, n);
+ #endif
+-
+-    if (till <= copy) {
+-        if (s->dma_auto == 0) {
+-            copy = till;
+-        }
++        for (int i = 0; i + stride <= n; i += stride)
++            queue_pcm(s, bytes + i);
++        offset += n;
+     }
++    s->dma_request -= copy;
++    dma_pos += copy;
++    s->left_till_irq -= copy;
+ 
+-    written = write_audio (s, nchan, dma_pos, dma_len, copy);
+-    dma_pos = (dma_pos + written) % dma_len;
+-    s->left_till_irq -= written;
+-
+     if (s->left_till_irq <= 0) {
+         s->mixer_regs[0x82] |= (nchan & 4) ? 2 : 1;
+         s->set_irq(s->pic, s->irq, 1);
+@@ -1292,12 +1281,6 @@
+         }
+     }
+ 
+-#ifdef DEBUG_SB16_MOST
+-    ldebug ("pos %5d free %5d size %5d till % 5d copy %5d written %5d size %5d\n",
+-            dma_pos, free, dma_len, s->left_till_irq, copy, written,
+-            s->block_size);
+-#endif
+-
+     while (s->left_till_irq <= 0) {
+         s->left_till_irq = s->block_size + s->left_till_irq;
+     }
+@@ -1305,245 +1288,37 @@
+     return dma_pos;
+ }
+ 
+-static void approx_frac(int *pn, int *pd)
++void sb16_audio_boot(SB16State *s, uint64_t origin)
+ {
+-    int limit = 8;
+-    int h0 = 0, h1 = 1;
+-    int k0 = 1, k1 = 0;
+-
+-    int r = *pn, s = *pd;
+-    int a, h2, k2;
+-
+-    while (s != 0) {
+-        a = r / s;
+-        int next_s = r % s;
+-        r = s;
+-        s = next_s;
+-
+-        h2 = a * h1 + h0;
+-        k2 = a * k1 + k0;
+-
+-        if (k2 > limit) {
+-            break;
+-        }
+-
+-        h0 = h1; h1 = h2;
+-        k0 = k1; k1 = k2;
+-    }
+-
+-    *pn = h1;
+-    *pd = k1;
+-}
+-
+-static int resample_s16m(int16_t *out, int olen, int os,
+-                         int16_t *in, int ip, int ilen, int itlen, int is)
+-{
+-    approx_frac(&os, &is);
+-    int uc = os;
+-    int dc = is;
+-    int i = 0;
+-    int j = 0;
+-    while (i < ilen && j + 1 < olen) {
+-        dc--;
+-        if (dc == 0) {
+-            dc = is;
+-            out[j + 1] = out[j] = in[(ip + i) % itlen];
+-            j += 2;
+-        }
+-        uc--;
+-        if (uc == 0) {
+-            uc = os;
+-            i++;
+-        }
+-    }
+-    return i;
+-}
+-
+-static int resample_s16s(int16_t *out, int olen, int os,
+-                         int16_t *in, int ip, int ilen, int itlen, int is)
+-{
+-    approx_frac(&os, &is);
+-    int uc = os;
+-    int dc = is;
+-    int i = 0;
+-    int j = 0;
+-    while (i + 1 < ilen && j + 1 < olen) {
+-        dc--;
+-        if (dc == 0) {
+-            dc = is;
+-            out[j] = in[(ip + i) % itlen];
+-            out[j + 1] = in[(ip + i + 1) % itlen];
+-            j += 2;
+-        }
+-        uc--;
+-        if (uc == 0) {
+-            uc = os;
+-            i += 2;
+-        }
+-    }
+-    return i;
++    control(s, 0);
++    s->audio_origin = origin;
++    s->audio_p = s->audio_q = s->next_frame = 0;
+ }
+ 
+-static int resample_u16m(int16_t *out, int olen, int os,
+-                         int16_t *in, int ip, int ilen, int itlen, int is)
++unsigned sb16_audio_callback (void *opaque, uint8_t *stream, int free)
+ {
+-    approx_frac(&os, &is);
+-    int uc = os;
+-    int dc = is;
+-    int i = 0;
+-    int j = 0;
+-    while (i < ilen && j + 1 < olen) {
+-        dc--;
+-        if (dc == 0) {
+-            dc = is;
+-            out[j + 1] = out[j] = in[(ip + i) % itlen] - 32768;
+-            j += 2;
+-        }
+-        uc--;
+-        if (uc == 0) {
+-            uc = os;
+-            i++;
+-        }
+-    }
+-    return i;
+-}
+-
+-static int resample_u16s(int16_t *out, int olen, int os,
+-                         int16_t *in, int ip, int ilen, int itlen, int is)
+-{
+-    approx_frac(&os, &is);
+-    int uc = os;
+-    int dc = is;
+-    int i = 0;
+-    int j = 0;
+-    while (i + 1 < ilen && j + 1 < olen) {
+-        dc--;
+-        if (dc == 0) {
+-            dc = is;
+-            out[j] = in[(ip + i) % itlen] - 32768;
+-            out[j + 1] = in[(ip + i + 1) % itlen] - 32768;
+-            j += 2;
+-        }
+-        uc--;
+-        if (uc == 0) {
+-            uc = os;
+-            i += 2;
+-        }
+-    }
+-    return i;
+-}
+-
+-static int resample_u8m(int16_t *out, int olen, int os,
+-                        uint8_t *in, int ip, int ilen, int itlen, int is)
+-{
+-    approx_frac(&os, &is);
+-    int uc = os;
+-    int dc = is;
+-    int i = 0;
+-    int j = 0;
+-    while (i < ilen && j + 1 < olen) {
+-        dc--;
+-        if (dc == 0) {
+-            dc = is;
+-            int8_t d = in[(ip + i) % itlen] - 128;
+-            out[j] = d << 8;
+-            out[j + 1] = out[j];
+-            j += 2;
+-        }
+-        uc--;
+-        if (uc == 0) {
+-            uc = os;
+-            i++;
+-        }
+-    }
+-    return i;
+-}
+-
+-static int resample_u8s(int16_t *out, int olen, int os,
+-                        uint8_t *in, int ip, int ilen, int itlen, int is)
+-{
+-    approx_frac(&os, &is);
+-    int uc = os;
+-    int dc = is;
+-    int i = 0;
+-    int j = 0;
+-    while (i + 1 < ilen && j + 1 < olen) {
+-        dc--;
+-        if (dc == 0) {
+-            dc = is;
+-            int8_t d;
+-            d = in[(ip + i) % itlen] - 128;
+-            out[j] = d << 8;
+-            d = in[(ip + i + 1) % itlen] - 128;
+-            out[j + 1] = d << 8;
+-            j += 2;
+-        }
+-        uc--;
+-        if (uc == 0) {
+-            uc = os;
+-            i += 2;
+-        }
+-    }
+-    return i;
+-}
+-
+-// XXX: There are races, but we accept them for now.
+-void sb16_audio_callback (void *opaque, uint8_t *stream, int free)
+-{
+     SB16State *s = opaque;
+-    s->audio_free = free;
+-
+-    unsigned int len = s->audio_q - s->audio_p;
+-    if (len > AUDIO_BUF_LEN) {
+-        s->audio_p = s->audio_q;
+-        return;
++    uint64_t due = mix_frames(clock_now(s->dma_timer.clock) - s->audio_origin);
++    uint64_t end = s->audio_p + free / 4;
++    if (end > due)
++        end = due;
++    if (s->dma_running)
++        render_pcm(s, end < s->next_frame ? end : s->next_frame);
++    uint64_t first = s->audio_p;
++    if (s->audio_q > first + MIX_FRAMES)
++        first = s->audio_q - MIX_FRAMES;
++    uint64_t last = s->audio_q < end ? s->audio_q : end;
++    while (first < last) {
++        unsigned pos = first % MIX_FRAMES;
++        unsigned n = MIX_FRAMES - pos;
++        if (n > last - first)
++            n = last - first;
++        memcpy(stream + (first - s->audio_p) * 4, s->audio_buf[pos], n * 4);
++        first += n;
+     }
+-
+-    if (!s->active_out && !len) {
+-        return;
+-    }
+-
+-    unsigned int p = s->audio_p % AUDIO_BUF_LEN;
+-
+-    int i = 0;
+-    switch (s->fmt) {
+-    case AUDIO_FORMAT_S16:
+-        if (s->fmt_stereo) {
+-            i = resample_s16s((int16_t *) stream, free / 2, 44100,
+-                              (int16_t *) s->audio_buf, p / 2, len / 2,
+-                              AUDIO_BUF_LEN / 2, s->freq);
+-        } else {
+-            i = resample_s16m((int16_t *) stream, free / 2, 44100,
+-                              (int16_t *) s->audio_buf, p / 2, len / 2,
+-                              AUDIO_BUF_LEN / 2, s->freq);
+-        }
+-        s->audio_p = (s->audio_p + i * 2) & ~1;
+-        break;
+-    case AUDIO_FORMAT_U16:
+-        if (s->fmt_stereo) {
+-            i = resample_u16s((int16_t *) stream, free / 2, 44100,
+-                              (int16_t *) s->audio_buf, p / 2, len / 2,
+-                              AUDIO_BUF_LEN / 2, s->freq);
+-        } else {
+-            i = resample_u16m((int16_t *) stream, free / 2, 44100,
+-                              (int16_t *) s->audio_buf, p / 2, len / 2,
+-                              AUDIO_BUF_LEN / 2, s->freq);
+-        }
+-        s->audio_p = (s->audio_p + i * 2) & ~1;
+-        break;
+-    case AUDIO_FORMAT_U8:
+-        if (s->fmt_stereo) {
+-            i = resample_u8s((int16_t *) stream, free / 2, 44100,
+-                             s->audio_buf, p, len, AUDIO_BUF_LEN, s->freq);
+-        } else {
+-            i = resample_u8m((int16_t *) stream, free / 2, 44100,
+-                             s->audio_buf, p, len, AUDIO_BUF_LEN, s->freq);
+-        }
+-        s->audio_p += i;
+-        break;
+-    default:
+-        dolog("bad format %d\n", s->fmt);
+-    }
++    unsigned frames = end - s->audio_p;
++    s->audio_p = end;
++    return frames;
+ }
+ 
+ #if 0
+@@ -1585,12 +1360,13 @@
+     void *isa_dma,
+     void *isa_hdma,
+     void *pic,
+-    void (*set_irq)(void *pic, int irq, int level))
++    void (*set_irq)(void *pic, int irq, int level), GuestClock *clock)
+ {
+     SB16State *s = pcmalloc(sizeof(SB16State));
+     memset(s, 0, sizeof(SB16State));
+     s->voice = s;
+ 
++    s->sample_rate = 11025;
+     s->ver = 0x0405;
+     s->port = port;
+     s->irq = irq;
+@@ -1606,16 +1382,13 @@
+ 
+     s->mixer_regs[0x80] = magic_of_irq (s->irq);
+     s->mixer_regs[0x81] = (1 << s->dma) | (1 << s->hdma);
+-    s->mixer_regs[0x82] = 2 << 5;
+ 
+     s->csp_regs[5] = 1;
+     s->csp_regs[9] = 0xf8;
+ 
+     reset_mixer (s);
+-//    s->aux_ts = timer_new_ns(QEMU_CLOCK_VIRTUAL, aux_timer, s);
+-//    if (!s->aux_ts) {
+-//        error_setg(errp, "warning: Could not create auxiliary timer");
+-//    }
++    timer_init(&s->aux_ts, clock, aux_timer, s);
++    timer_init(&s->dma_timer, clock, dma_boundary, s);
+ 
+     i8257_dma_register_channel(s->isa_hdma, s->hdma, SB_read_DMA, s);
+ 
+diff --git a/sb16.h b/sb16.h
+--- a/sb16.h
++++ b/sb16.h
+@@ -2,6 +2,7 @@
+ #define SB16_H
+ 
+ #include <stdint.h>
++#include "guest-timer.h"
+ 
+ typedef struct SB16State SB16State;
+ uint32_t sb16_dsp_read(void *opaque, uint32_t nport);
+@@ -9,7 +10,11 @@
+ uint32_t sb16_mixer_read(void *opaque, uint32_t nport);
+ void sb16_mixer_write_indexb(void *opaque, uint32_t nport, uint32_t val);
+ void sb16_mixer_write_datab(void *opaque, uint32_t nport, uint32_t val);
+-void sb16_audio_callback (void *opaque, uint8_t *stream, int free);
++void sb16_dma_sync(SB16State *s);
++void sb16_dma_schedule(SB16State *s);
++void sb16_set_dac(SB16State *s, void (*write)(void *, int), void *opaque);
++void sb16_audio_boot(SB16State *s, uint64_t origin);
++unsigned sb16_audio_callback (void *opaque, uint8_t *stream, int free);
+ 
+ SB16State *sb16_new(
+     int port, // 0x220
+@@ -17,6 +22,6 @@
+     void *isa_hdma,
+     void *isa_dma,
+     void *pic,
+-    void (*set_irq)(void *pic, int irq, int level));
++    void (*set_irq)(void *pic, int irq, int level), GuestClock *clock);
+ 
+ #endif /* SB16_H */

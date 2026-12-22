@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] sb16: reset pending DSP work on machine boot
+
+SND2: Reusing the card across boots also reused its command parser,
+high-speed lock and scheduled interrupt. Run a full DSP reset on boot
+without producing the reply reserved for a reset at the DSP port.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -761,9 +761,9 @@
+     /* AUD_set_active_out (s->voice, 1); */
+ }
+ 
+-static void reset (SB16State *s)
++static void reset(SB16State *s, int dsp_reset)
+ {
+-    int fast = s->highspeed;
++    int fast = dsp_reset && s->highspeed;
+ 
+     s->set_irq(s->pic, s->irq, 0);
+     timer_del(&s->aux_ts);
+@@ -774,7 +774,13 @@
+     s->highspeed = 0;
+     s->cmd = -1;
+ 
+-    dsp_out_data (s, 0xaa);
++    if (dsp_reset) {
++        dsp_out_data(s, 0xaa);
++    } else {
++        s->reset_asserted = 0;
++        s->dsp_active = 0;
++        s->last_read_byte = 0;
++    }
+     control (s, 0);
+     if (fast)
+         return;
+@@ -801,7 +807,7 @@
+     switch (iport) {
+     case 0x06:
+         if (s->reset_asserted && !(val & 1))
+-            reset(s);
++            reset(s, 1);
+         s->reset_asserted = val & 1;
+         break;
+ 
+@@ -1129,7 +1135,7 @@
+ 
+ void sb16_audio_boot(SB16State *s, uint64_t origin)
+ {
+-    control(s, 0);
++    reset(s, 0);
+     reset_mixer(s);
+     s->audio_origin = origin;
+     s->audio_p = s->audio_q = s->next_frame = 0;

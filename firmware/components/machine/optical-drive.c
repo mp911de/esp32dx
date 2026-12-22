@@ -326,6 +326,7 @@ void optical_drive_attach(IDEIFState* ide) {
 		ide_set_cd_packet(ide, PHYSICAL, packet, NULL, optical_locked) != 0) {
 		machine_core_abort();
 	}
+	ide_set_cd_unlock_retry(ide, PHYSICAL, optical_retry_unlock);
 	optical_drive_update(ide);
 	ide_set_cd_audio(ide, PHYSICAL, controls);
 }

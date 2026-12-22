@@ -18,7 +18,7 @@ typedef struct {
 	void (*status)(void* context);
 	void (*display)(void* context);
 	void (*usb)(void* context);
-	void (*reboot)(void* context);
+	void (*reboot)(void* context, bool force);
 	bool (*eject)(void);
 	void (*record)(const char* storage_root, bool on);
 	void* context;

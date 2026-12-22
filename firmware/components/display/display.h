@@ -57,8 +57,8 @@ DisplayStep display_step(const FramebufferView* view, uint32_t shown,
 const char* display_path(DisplayStep step);
 bool display_place(DisplaySize picture, DisplaySize output,
 				   DisplayRotation rotation, DisplayPlacement* placement);
-size_t display_parts(const DisplayPlacement* placement, const DisplayRect* kept,
-					 DisplayPart parts[DISPLAY_PARTS]);
+size_t display_parts(const DisplayPlacement* placement, const DisplayRect* bar,
+					 bool under, DisplayPart parts[DISPLAY_PARTS]);
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 							   uint16_t* destination,
 							   size_t destination_stride);

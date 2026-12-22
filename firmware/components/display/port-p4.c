@@ -170,18 +170,67 @@ static void draw_controls(uint16_t* frame) {
 	}
 }
 
+typedef struct {
+	DisplayPlacement placement;
+	uint32_t picture;
+	uint32_t controls;
+	ControlKind bar;
+} DrawnFrame;
+
+static bool bar_covers(ControlKind bar, ControlKind drawn) {
+	if (drawn == CONTROL_HIDDEN || bar == drawn) {
+		return true;
+	}
+	if (bar == CONTROL_HIDDEN) {
+		return false;
+	}
+	const DisplayRect above =
+		controls_overlay_place(bar, screen.size, screen.rotation);
+	const DisplayRect below =
+		controls_overlay_place(drawn, screen.size, screen.rotation);
+	return above.width >= below.width;
+}
+
+static void await_boundary(void) {
+	const int64_t limit = esp_timer_get_time() + 4 * (int64_t)screen.frame_us;
+	display_output_await_frame();
+	while (display_output_scanning() && esp_timer_get_time() < limit) {
+		display_output_wait_frame(IDLE_MS);
+	}
+}
+
+static bool bar_inside(ControlKind bar, const DisplayPlacement* placement) {
+	const DisplayRect place =
+		controls_overlay_place(bar, screen.size, screen.rotation);
+	if (bar == CONTROL_HIDDEN || place.width == 0) {
+		return true;
+	}
+	const size_t corners[] = {
+		display_pixel(screen.size, screen.rotation, place.x, place.y),
+		display_pixel(screen.size, screen.rotation, place.x + place.width - 1U,
+					  place.y + place.height - 1U)};
+	for (size_t i = 0; i < 2; i++) {
+		const size_t x = corners[i] % screen.size.width;
+		const size_t y = corners[i] / screen.size.width;
+		if (x < placement->x || x >= placement->x + placement->width ||
+			y < placement->y || y >= placement->y + placement->height) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static void present_frames(void* context) {
 	(void)context;
 	bool redraw = false;
+	bool aligned = false;
 	unsigned int front = 0;
 #if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	uint32_t rendered = 0;
 #endif
 	uint32_t shown = 0;
 	uint32_t queued_controls = 0;
-	uint32_t drawn_controls = 0;
-	ControlKind drawn_kind = CONTROL_HIDDEN;
-	DisplayPlacement drawn = {0};
+	DrawnFrame frames[DISPLAY_PORT_FRAMES] = {0};
 	while (true) {
 		if (display_ppa_pending()) {
 			if (!display_ppa_wait(IDLE_MS)) {
@@ -200,12 +249,16 @@ static void present_frames(void* context) {
 		apply_pending_brightness(scanning ? 0 : queued_controls);
 		if (scanning) {
 			display_output_wait_frame(IDLE_MS);
+			aligned = true;
 			continue;
 		}
-		redraw |= controls_changed();
+		if (controls_changed()) {
+			redraw = true;
+		}
 		FramebufferView view;
 		if (!framebuffer_read_begin(source, &view)) {
 			xSemaphoreTake(published, 1);
+			aligned = false;
 			continue;
 		}
 		DisplayPlacement placement = {0};
@@ -219,24 +272,43 @@ static void present_frames(void* context) {
 							 screen.rotation);
 #endif
 			xSemaphoreTake(published, pdMS_TO_TICKS(IDLE_MS));
+			aligned = false;
 			continue;
 		}
+		if (screen.frame_count == 1 && !aligned) {
+			await_boundary();
+		}
+		aligned = false;
 		unsigned int back = screen.frame_count == 1 ? 0U : 1U - front;
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t started = esp_timer_get_time();
 #endif
-		const bool keep_controls =
-			screen.frame_count == 1 && step == DISPLAY_RENDER &&
-			controls.kind != CONTROL_HIDDEN && drawn_kind == controls.kind &&
-			memcmp(&drawn, &placement, sizeof(drawn)) == 0;
-		drawn = (DisplayPlacement){0};
+		DrawnFrame* drawn = &frames[back];
+		const DrawnFrame before = *drawn;
+		*drawn = (DrawnFrame){0};
+		const bool placed =
+			step == DISPLAY_RENDER &&
+			memcmp(&before.placement, &placement, sizeof(placement)) == 0;
+		const bool keep_controls = screen.frame_count == 1 && placed &&
+								   controls.kind != CONTROL_HIDDEN &&
+								   before.bar == controls.kind;
+		const bool keep_picture = placed && before.picture == view.number &&
+								  bar_covers(controls.kind, before.bar);
 		esp_err_t result = ESP_OK;
-		if (step == DISPLAY_RENDER) {
-			const DisplayRect bar = controls_overlay_place(
-				controls.kind, screen.size, screen.rotation);
-			result = display_ppa_render(source, &view, &placement,
-										keep_controls ? &bar : NULL,
-										screen.frames[back]);
+		if (keep_picture) {
+			result = ESP_OK;
+		} else if (step == DISPLAY_RENDER) {
+			const bool uncover = placed && before.picture == view.number &&
+								 before.bar != CONTROL_HIDDEN &&
+								 bar_inside(before.bar, &placement);
+			const DisplayRect bar =
+				controls_overlay_place(uncover ? before.bar : controls.kind,
+									   screen.size, screen.rotation);
+			const bool clear = !placed || (!keep_controls &&
+										   !bar_inside(before.bar, &placement));
+			result = display_ppa_render(source, &view, &placement, clear,
+										keep_controls || uncover ? &bar : NULL,
+										uncover, screen.frames[back]);
 			if (display_ppa_pending()) {
 				ESP_LOGE(tag, "%s paused: PPA still reading the canvas",
 						 screen.name);
@@ -253,10 +325,8 @@ static void present_frames(void* context) {
 			vTaskDelay(pdMS_TO_TICKS(IDLE_MS));
 			continue;
 		}
-		if (!keep_controls || drawn_controls != controls_seen) {
+		if (!keep_controls || before.controls != controls_seen) {
 			draw_controls(screen.frames[back]);
-			drawn_controls = controls_seen;
-			drawn_kind = controls.kind;
 		}
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t render_us = esp_timer_get_time() - started;
@@ -273,7 +343,10 @@ static void present_frames(void* context) {
 		}
 		shown = view.number;
 		redraw = false;
-		drawn = placement;
+		*drawn = (DrawnFrame){.placement = placement,
+							  .picture = view.number,
+							  .controls = controls_seen,
+							  .bar = controls.kind};
 		atomic_store(&shown_picture,
 					 placement.picture.width << 16 | placement.picture.height);
 		front = back;
@@ -312,6 +385,9 @@ static esp_err_t start_presentation(void) {
 		return ESP_ERR_NO_MEM;
 	}
 	framebuffer_listen(source, framebuffer_published, NULL);
+	if (screen.frame_us > FRAMEBUFFER_INTERVAL_US) {
+		atomic_store(&source->interval_us, screen.frame_us / 16U * 15U);
+	}
 	result = display_ppa_open(&screen, source->stride);
 	if (result != ESP_OK) {
 		return result;

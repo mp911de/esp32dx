@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] ide: release the file when the first disk cannot be attached
+
+IDE4. Allocate the first reset-time disk and its file backend together with the recoverable allocator. Close the replacement on either allocation or measurement failure before publishing the slot.
+
+Gate: check-startup.sh
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -2186,11 +2186,8 @@
+         s->bs->get_chs(s->bs, &s->cylinders, &s->heads, &s->sectors);
+ }
+ 
+-static IDEState *ide_hddrive_init(IDEIFState *ide_if, BlockDevice *bs)
++static IDEState *ide_hddrive_init(IDEIFState *ide_if, BlockDevice *bs, IDEState *s)
+ {
+-    IDEState *s;
+-
+-    s = pcmalloc(sizeof(*s));
+     memset(s, 0, sizeof(*s));
+ 
+     s->ide_if = ide_if;
+@@ -2475,18 +2472,23 @@
+     return 0;
+ }
+ 
+-static BlockDevice *block_device_file(FILE *f, BlockDeviceModeEnum mode)
++typedef struct {
++    BlockDevice device;
++    BlockDeviceFile file;
++} FileDevice;
++
++static BlockDevice *block_device_file(FILE *f, BlockDeviceModeEnum mode, FileDevice *storage)
+ {
+-    BlockDevice *bs;
+-    BlockDeviceFile *bf;
+ 
+     BlockDevice device = {0};
+     BlockDeviceFile file = {.mode = mode};
+     if (bf_measure(&device, &file, f) != 0)
+         return NULL;
+ 
+-    bs = pcmalloc(sizeof(*bs));
+-    bf = pcmalloc(sizeof(*bf));
++    if (!storage)
++        storage = pcmalloc(sizeof(*storage));
++    BlockDevice *bs = &storage->device;
++    BlockDeviceFile *bf = &storage->file;
+     *bs = device;
+     *bf = file;
+ 
+@@ -2525,7 +2527,7 @@
+     } else {
+         assert(mode == BF_MODE_RO);
+     }
+-    BlockDevice *bs = block_device_file(f, mode);
++    BlockDevice *bs = block_device_file(f, mode, NULL);
+     if (!bs) {
+         fprintf(stderr, "%s cannot be read\n", filename);
+         exit(1);
+@@ -2782,7 +2784,7 @@
+ #else
+     BlockDevice *bs = block_device_init(filename, BF_MODE_RW);
+ #endif
+-    s->drives[drive] = ide_hddrive_init(s, bs);
++    s->drives[drive] = ide_hddrive_init(s, bs, pcmalloc(sizeof(IDEState)));
+     return 0;
+ }
+ 
+@@ -2799,12 +2801,16 @@
+             return -1;
+     }
+     if (!s && f) {
+-        BlockDevice *bs = block_device_file(f, BF_MODE_RW);
+-        if (!bs) {
++        struct {
++            IDEState drive;
++            FileDevice backend;
++        } *disk = IDE_TRY_MALLOC(sizeof(*disk));
++        if (!disk || !block_device_file(f, BF_MODE_RW, &disk->backend)) {
++            free(disk);
+             fclose(f);
+             return -1;
+         }
+-        s = ide_hddrive_init(sif, bs);
++        s = ide_hddrive_init(sif, &disk->backend.device, &disk->drive);
+     } else if (s) {
+         BlockDeviceFile *bf = s->bs->opaque;
+         FILE *old = bf->f;

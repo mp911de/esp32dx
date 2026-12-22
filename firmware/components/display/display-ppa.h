@@ -5,8 +5,9 @@
 esp_err_t display_ppa_open(const DisplayOutput* screen, size_t stride);
 esp_err_t display_ppa_render(const Framebuffer* source,
 							 const FramebufferView* view,
-							 const DisplayPlacement* placement,
-							 const DisplayRect* kept, uint16_t* frame);
+							 const DisplayPlacement* placement, bool clear,
+							 const DisplayRect* bar, bool under,
+							 uint16_t* frame);
 bool display_ppa_pending(void);
 bool display_ppa_wait(unsigned int timeout_ms);
 bool display_ppa_close(void);

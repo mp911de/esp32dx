@@ -14,6 +14,7 @@ enum {
 	LOCAL_USAGE = 0x08,
 	LOCAL_MINIMUM = 0x18,
 	LOCAL_MAXIMUM = 0x28,
+	SAVED_STATES = 4,
 	LONG_ITEM = 0xFE,
 	APPLICATION = 0x01,
 };
@@ -21,6 +22,14 @@ enum {
 typedef struct {
 	DescriptorInput input;
 	int depth;
+	int saved_count;
+	struct {
+		uint16_t page;
+		int32_t minimum;
+		uint32_t size;
+		uint32_t count;
+		uint8_t report_id;
+	} saved[SAVED_STATES];
 	uint16_t offsets[256];
 } Parser;
 
@@ -73,6 +82,34 @@ static bool visit_input(Parser* parser, uint8_t flags, DescriptorVisit* visit,
 	return visit(context, input);
 }
 
+static bool save_globals(Parser* parser) {
+	if (parser->saved_count == SAVED_STATES) {
+		return false;
+	}
+	const DescriptorInput* input = &parser->input;
+	const int at = parser->saved_count++;
+	parser->saved[at].page = input->page;
+	parser->saved[at].minimum = input->minimum;
+	parser->saved[at].size = input->size;
+	parser->saved[at].count = input->count;
+	parser->saved[at].report_id = input->report_id;
+	return true;
+}
+
+static bool restore_globals(Parser* parser) {
+	if (parser->saved_count == 0) {
+		return false;
+	}
+	DescriptorInput* input = &parser->input;
+	const int at = --parser->saved_count;
+	input->page = parser->saved[at].page;
+	input->minimum = parser->saved[at].minimum;
+	input->size = parser->saved[at].size;
+	input->count = parser->saved[at].count;
+	input->report_id = parser->saved[at].report_id;
+	return true;
+}
+
 bool descriptor_walk(const uint8_t* descriptor, size_t length,
 					 DescriptorVisit* visit, void* context) {
 	Parser parser = {0};
@@ -110,8 +147,15 @@ bool descriptor_walk(const uint8_t* descriptor, size_t length,
 				input->report_id = (uint8_t)value;
 				break;
 			case GLOBAL_PUSH:
+				if (!save_globals(&parser)) {
+					return false;
+				}
+				break;
 			case GLOBAL_POP:
-				return false;
+				if (!restore_globals(&parser)) {
+					return false;
+				}
+				break;
 			case LOCAL_USAGE:
 				if (input->usage_count < DESCRIPTOR_USAGES) {
 					input->usages[input->usage_count] =

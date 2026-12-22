@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] i386: inspect fault memory without changing guest state
+
+CPU2. Reuse permission checks without refilling the TLB, setting page
+bits or invoking device reads. Preserve the fault and lazy flags across
+sampling. Stop at inaccessible memory.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -789,18 +789,31 @@
+ 	return -1;
+ }
+ 
+-static bool page_ok(CPUI386 *cpu, int rwm, uword laddr)
+-{
+-	if (!(cpu->cr0 & CR0_PG) || GET_LM_EFER(cpu))
++static bool probe_page(CPUI386 *cpu, int rwm, int cpl, uword laddr, uword *paddr)
++{
++	if (!(cpu->cr0 & CR0_PG) || GET_LM_EFER(cpu)) {
++		*paddr = laddr;
+ 		return true;
++	}
+ 	uword lpgno = laddr >> 12;
+ 	struct tlb_entry *ent = &(cpu->tlb.tab[lpgno % tlb_size]);
+-	if (ent->lpgno == lpgno)
+-		return !ent->pte_lookup[cpu->cpl == 3][rwm > 1];
++	if (ent->lpgno == lpgno) {
++		*paddr = ent->xaddr ^ laddr;
++		return !ent->pte_lookup[cpl == 3][rwm > 1];
++	}
+ 	u8 *pde, *pte;
+ 	uword frame;
+ 	int (*lookup)[2];
+-	return page_walk(cpu, lpgno, cpu->cpl, rwm, &pde, &pte, &frame, &lookup) < 0;
++	if (page_walk(cpu, lpgno, cpl, rwm, &pde, &pte, &frame, &lookup) >= 0)
++		return false;
++	*paddr = frame | (laddr & 4095);
++	return true;
++}
++
++static bool page_ok(CPUI386 *cpu, int rwm, uword laddr)
++{
++	uword addr;
++	return probe_page(cpu, rwm, cpu->cpl, laddr, &addr);
+ }
+ 
+ static bool IRAM_ATTR translate_lpgno(CPUI386 *cpu, int rwm, uword lpgno, uword laddr, int cpl, uword *paddr)
+@@ -5846,26 +5859,32 @@
+ 	return false;
+ }
+ 
+-/* reads as the program would, and leaves the CPU and its clock as they were */
++static bool sample_memory(CPUI386 *cpu, int cpl, uword linear, void *out, int size)
++{
++	u8 *bytes = out;
++	for (int i = 0; i < size; i++) {
++		uword addr;
++		if (!probe_page(cpu, 1, cpl, linear + i, &addr) ||
++		    in_iomem(addr) || addr >= cpu->phys_mem_size)
++			return false;
++		bytes[i] = rom_hole(cpu, addr, 1) ? 0xff : pload8(cpu, addr);
++	}
++	return true;
++}
++
+ static void __attribute__((__noinline__)) report_fault(CPUI386 *cpu, int no)
+ {
+-	const int excno = cpu->excno;
+-	const uword excerr = cpu->excerr;
+-	const uword cr2 = cpu->cr2;
+-	const long cycle = cpu->cycle;
+-	const uword next_ip = cpu->next_ip;
+-	CPUI386_Fault fault = { .no = no, .error = no == EX_UD ? 0 : excerr, .ip = cpu->ip };
+-	cpu->next_ip = cpu->ip;
+-	while (fault.code_size < 8 && cpu->next_ip <= cpu->seg[SEG_CS].limit &&
+-	       peek8(cpu, &fault.code[fault.code_size])) {
++	CPUI386_Fault fault = { .no = no, .error = no == EX_UD ? 0 : cpu->excerr, .ip = cpu->ip };
++	const struct I386Segment *cs = &cpu->seg[SEG_CS];
++	while (fault.code_size < 8 && cpu->ip <= cs->limit && fault.code_size <= cs->limit - cpu->ip &&
++	       sample_memory(cpu, cpu->cpl, cs->base + cpu->ip + fault.code_size, &fault.code[fault.code_size], 1))
+ 		fault.code_size++;
+-		cpu->next_ip++;
+-	}
+-	cpu->next_ip = next_ip;
+ 	if (fault.error == 0 && supervised(fault.code, fault.code_size))
+-		goto restore;
++		return;
++	const uword flags = cpu->flags;
+ 	refresh_flags(cpu);
+ 	fault.flags = cpu->flags;
++	cpu->flags = flags;
+ 	for (int i = 0; i < 8; i++)
+ 		fault.gpr[i] = REGi(i);
+ 	for (int i = 0; i < 6; i++) {
+@@ -5874,22 +5893,27 @@
+ 		fault.seg[i].base = seg->base;
+ 		fault.seg[i].limit = seg->limit;
+ 		fault.seg[i].flags = seg->flags;
+-		uword w1, w2;
+-		if ((seg->sel & 0xfffc) && read_desc(cpu, seg->sel, &w1, &w2)) {
+-			fault.seg[i].table[0] = w1;
+-			fault.seg[i].table[1] = w2;
+-		}
+-	}
+-	while (fault.stack_size < 8 &&
+-	       cpu_load16(cpu, SEG_SS, (REGi(4) + 2 * fault.stack_size) & cpu->sp_mask,
+-			  &fault.stack[fault.stack_size]))
+-		fault.stack_size++;
+-	cpu->cb.fault(cpu->cb.fault_data, &fault);
+-restore:
++		uword off = seg->sel & 0xfff8;
++		bool local = seg->sel & 4;
++		uword base = local ? cpu->seg[SEG_LDT].base : cpu->gdt.base;
++		uword limit = local ? cpu->seg[SEG_LDT].limit : cpu->gdt.limit;
++		uword words[2];
++		if ((seg->sel & 0xfffc) && off + 7 <= limit && sample_memory(cpu, 0, base + off, words, 8))
++			memcpy(fault.seg[i].table, words, 8);
++	}
++	const int excno = cpu->excno;
++	const uword excerr = cpu->excerr;
++	while (fault.stack_size < 8) {
++		uword off = (REGi(4) + 2 * fault.stack_size) & cpu->sp_mask;
++		u16 word;
++		if (!segcheck(cpu, 1, SEG_SS, off, 2) ||
++		    !sample_memory(cpu, cpu->cpl, cpu->seg[SEG_SS].base + off, &word, 2))
++			break;
++		fault.stack[fault.stack_size++] = word;
++	}
+ 	cpu->excno = excno;
+ 	cpu->excerr = excerr;
+-	cpu->cr2 = cr2;
+-	cpu->cycle = cycle;
++	cpu->cb.fault(cpu->cb.fault_data, &fault);
+ }
+ 
+ static bool deliver(CPUI386 *cpu, int no, bool irq)

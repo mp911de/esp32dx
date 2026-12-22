@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: search strings a page at a time
+
+REP SCAS checked the segment, the page, the clock and the flags for each element.
+It now passes over the elements that cannot end the search and leaves the last
+one to the old loop, so the flags and the way out stay the same.
+
+FAST3: the raw scan charges no read wait or split cost. With the clock model
+active, use the existing priced comparison unless reads are aligned and have
+no wait states.
+
+Gate: check-cpu.sh
+---
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -993,6 +993,29 @@
+ 	if (rep) {
+ 		REP_BEGIN;
+ 		stop_cx = rep_stop(CX_, REP_STEPS, 8);
++		/* all but one of the elements in this page that cannot end the search */
++		uword ld = cpu->seg[SEG_ES].base + DI_, cnt = CX_ - stop_cx, c = IN_PAGE(ld, n, dir);
++		if (c < cnt) cnt = c;
++		c = rep_room(cpu, SEG_ES, 0, DI_, n, dir, adsz16 ? 0xffff : (uword) -1);
++		if (c < cnt) cnt = c;
++		c = REP_STEPS > 0 ? (REP_STEPS - 1) / 8 : 0;
++		if (c < cnt) cnt = c;
++#ifdef I386_TIMING
++		if (cpu->mem_clocks.read || (ld & (n - 1))) cnt = 0;
++#endif
++		if (cnt > 1 && !rep_straddles(ld, n)) {
++			u8 *d; FPTR(d, SEGP(SEG_ES), DI_, n, 0);
++			const u32 a = n == 1 ? fr8(0) : n == 2 ? lreg16(0) : lreg32(0);
++			uword k = 0;
++			while (k < cnt - 1 && ((n == 1 ? raw_fm8(d) : n == 2 ? (u16) raw_fm16(d) : (u32) raw_fm32(d)) == a) == (rep == 1)) {
++				k++;
++				d += dir;
++			}
++			SET_DI(DI_ + k * dir);
++			SET_CX(CX_ - k);
++			REP_DONE(8 * (int) k);
++			REP_MARK;
++		}
+ 	}
+ 	do {
+ 		if (rep && CX_ == stop_cx) {

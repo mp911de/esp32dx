@@ -6,7 +6,12 @@
 
 #include "guest-port.h"
 
-enum { BRIDGE_QUEUE = 8, BRIDGE_DEVICE = 1, BRIDGE_GUEST = 2 };
+enum {
+	BRIDGE_QUEUE = 8,
+	BRIDGE_DEVICE = 1,
+	BRIDGE_GUEST = 2,
+	BRIDGE_ANSWER_MAX = 342
+};
 
 typedef struct {
 	uint8_t bytes[BRIDGE_FRAME_MAX];
@@ -27,6 +32,11 @@ typedef struct {
 	uint8_t guest_mac[6];
 	BridgeQueue receive;
 	BridgeQueue transmit;
+	struct {
+		uint8_t bytes[BRIDGE_ANSWER_MAX];
+		size_t size;
+	} answer;
+	atomic_bool link;
 	atomic_uint invalid;
 	atomic_uint filtered;
 } Bridge;

@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 22 Dec 2026 17:00:00 +0100
+Subject: [PATCH] ne2000: give the card 16 KiB of packet memory
+
+An NE2000 has 16 KiB of packet memory at 4000h to 7FFFh. The emulated card
+had 32 KiB. NE2000.386 of Windows for Workgroups writes and reads all of it,
+four bytes at a time, at every Windows start.
+
+Cost: the receive ring is smaller. NE2000.386 keeps 12 pages for sending, so
+52 pages remain for receiving instead of 116.
+
+Gate: check-network.sh
+---
+diff --git a/ne2000.c b/ne2000.c
+--- a/ne2000.c
++++ b/ne2000.c
+@@ -142,7 +142,7 @@
+ #define ENTSR_CDH 0x40	/* The collision detect "heartbeat" signal was lost. */
+ #define ENTSR_OWC 0x80  /* There was an out-of-window collision. */
+ 
+-#define NE2000_PMEM_SIZE    (32*1024)
++#define NE2000_PMEM_SIZE    (16*1024)
+ #define NE2000_PMEM_START   (16*1024)
+ #define NE2000_PMEM_END     (NE2000_PMEM_SIZE+NE2000_PMEM_START)
+ #define NE2000_MEM_SIZE     NE2000_PMEM_END

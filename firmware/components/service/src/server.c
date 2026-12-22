@@ -214,6 +214,8 @@ void service_clients_send(ServiceClients* clients, httpd_ws_type_t type,
 		if (httpd_ws_send_frame_async(service_server, socket, &frame) !=
 			ESP_OK) {
 			service_clients_remove(clients, socket);
+			service_socket_closed(socket);
+			(void)httpd_sess_trigger_close(service_server, socket);
 		}
 	}
 }

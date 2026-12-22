@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 14 Dec 2026 23:30:00 +0100
+Subject: [PATCH] fast: copy misaligned REP MOVS through page crossings
+
+Misaligned REP MOVS fell back for the remaining slice. Keep contiguous
+elements in bulk and translate every byte of a crossing element before
+copying it. Preserve segment and clock limits.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0019, 0020.
+
+Gate: check-timing.sh
+---
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -839,13 +839,34 @@
+ 	}
+ 	steps = ins_steps - (cpu->repeating ? 0 : 5);
+ 	uword stop_cx = rep_stop(CX_, steps, cpu->mem_clocks.movs);
++	int left = steps;
+ 	while (CX_ != stop_cx) {
+ 		uword si = SI_, di = DI_;
+ 		uword ls = cpu->seg[ss].base + si, ld = cpu->seg[SEG_ES].base + di;
+-		if ((ls | ld) & (n - 1)) goto slow;   // misaligned: tiny386
++		bool misaligned = (ls | ld) & (n - 1);
++		if (misaligned && (rep_straddles(ls, n) || rep_straddles(ld, n))) {
++			if (unlikely(!SEG_OK(ss, si, n, 0) || !SEG_OK(SEG_ES, di, n, 1))) goto slow;
++			u8 *sb[4], *db[4], v[4];
++			for (int b = 0; b < n; b++) {
++				FPTR(sb[b], ss, si + b, 1, 0);
++				FPTR(db[b], SEG_ES, di + b, 1, 1);
++			}
++			for (int b = 0; b < n; b++) v[b] = *sb[b];
++			for (int b = 0; b < n; b++) *db[b] = v[b];
++			int clocks = cpu->mem_clocks.movs + rep_split_clocks(cpu, ls, ld, n);
++			SET_SI(si + dir);
++			SET_DI(di + dir);
++			SET_CX(CX_ - 1);
++			REP_DONE(clocks);
++			left -= clocks;
++			if (left <= 0) stop_cx = CX_;
++			continue;
++		}
+ 		uword cnt = CX_ - stop_cx, c1 = IN_PAGE(ls, n, dir), c2 = IN_PAGE(ld, n, dir);
+ 		if (c1 < cnt) cnt = c1;
+ 		if (c2 < cnt) cnt = c2;
++		int clocks = cpu->mem_clocks.movs * (int) cnt;
++		if (misaligned) cnt = rep_fit(cpu, left, cpu->mem_clocks.movs, ls, ld, n, dir, cnt, &clocks);
+ 		uword mask = adsz16 ? 0xffff : (uword) -1;
+ 		if (rep_room(cpu, ss, 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 1, di, n, dir, mask) < cnt)
+ 			goto slow;
+@@ -862,7 +883,9 @@
+ 		SET_SI(si + cnt * dir);
+ 		SET_DI(di + cnt * dir);
+ 		SET_CX(CX_ - cnt);
+-		REP_DONE(cpu->mem_clocks.movs * (int) cnt);
++		REP_DONE(clocks);
++		left -= clocks;
++		if (misaligned && left <= 0) stop_cx = CX_;
+ 	}
+ 	if (stop_cx) goto repeat;
+ 	cpu->repeating = false;
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -3091,6 +3091,31 @@
+ 	if (top > mask - (size - 1)) top = mask - (size - 1) + 1;
+ 	if (addr >= top) return 0;
+ 	return dir > 0 ? 1 + (top - addr - 1) / size : 1 + addr / size;
++}
++
++static inline bool rep_straddles(uword addr, int size)
++{
++	return (addr & 4095) + size > 4096;
++}
++
++static inline int rep_split_clocks(CPUI386 *cpu, uword src, uword dst, int size)
++{
++	return (split_transfer(size, src) ? 2 + cpu->mem_clocks.read : 0) +
++	       (split_transfer(size, dst) ? 2 + cpu->mem_clocks.write : 0);
++}
++
++/* misaligned elements of up to count that run while clocks are left, as REP_ADVANCE stops; *clocks: their cost */
++static inline uword rep_fit(CPUI386 *cpu, int left, int each, uword src, uword dst, int size, int dir, uword count,
++			    int *clocks)
++{
++	uword done = 0;
++	int used = 0;
++	while (done < count && (done == 0 || used < left)) {
++		used += each + rep_split_clocks(cpu, src + done * dir, dst + done * dir, size);
++		done++;
++	}
++	*clocks = used;
++	return done;
+ }
+ 
+ static inline int rep_credit(CPUI386 *cpu, int setup)
+@@ -3231,7 +3256,7 @@
+ 		TRY(translate ## BIT(cpu, &memld, 2, SEG_ES, lreg ## ABIT(7))); \
+ 		uword rooms = rep_room(cpu, curr_seg, 0, lreg ## ABIT(6), BIT / 8, dir, (uword) (u ## ABIT) -1); \
+ 		uword roomd = rep_room(cpu, SEG_ES, 1, lreg ## ABIT(7), BIT / 8, dir, (uword) (u ## ABIT) -1); \
+-		if (memls.addr1 % (BIT / 8) || memld.addr1 % (BIT / 8) || !rooms || !roomd) { \
++		if (!rooms || !roomd) { \
+ 			/* slow path */ \
+ 			while (lreg ## ABIT(1) != stop_cx) { \
+ 				ldsistdi(BIT, ABIT) \
+@@ -3257,6 +3282,29 @@
+ 			count = rooms; \
+ 		if (roomd < count) \
+ 			count = roomd; \
++		if ((memls.addr1 | memld.addr1) % (BIT / 8)) { \
++			if (rep_straddles(memls.addr1, BIT / 8) || rep_straddles(memld.addr1, BIT / 8)) { \
++				ldsistdi(BIT, ABIT) \
++				CLK(4); \
++				REP_ADVANCE(ABIT); \
++				cx = lreg ## ABIT(1); \
++				continue; \
++			} \
++			int clocks; \
++			count = rep_fit(cpu, (int)(deadline - cpu->cycle), iteration, memls.addr1, memld.addr1, BIT / 8, dir, count, &clocks); \
++			for (uword i = 0; i < count; i++) { \
++				raw_store ## BIT(cpu, &memld, raw_load ## BIT(cpu, &memls)); \
++				memld.addr1 += dir; \
++				memls.addr1 += dir; \
++			} \
++			sreg ## ABIT(6, lreg ## ABIT(6) + count * dir); \
++			sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
++			CLK(clocks); \
++			sreg ## ABIT(1, cx - count); \
++			cx = lreg ## ABIT(1); \
++			if ((int)(deadline - cpu->cycle) <= 0) stop_cx = cx; \
++			continue; \
++		} \
+ 		if (cpu->cb.iomem_write_string && in_iomem(memld.addr1) && \
+ 		    dir > 0  && in_iomem(memld.addr1 + count - 1) && \
+ 		    (memls.addr1 | 4095) < cpu->phys_mem_size && \

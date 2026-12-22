@@ -1,0 +1,1044 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 20:00:00 +0000
+Subject: [PATCH] i386: budget instruction clocks and resume repeated strings
+
+Instruction counts alone let timed loops outrun the PIT. Charge
+instruction classes and bus waits, bound repeated strings by the
+deadline and preserve progress across yields. Initialize the selected
+CPU on boot and restrict CR0 to the chosen generation.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0002, 0012.
+
+Gate: check-timing.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -43,6 +43,7 @@
+ 	uword ip, next_ip;
+ 	uword flags;
+ 	uword flags_mask;
++	uword cr0_mask;
+ 	int cpl;
+ 	bool code16;
+ 	uword sp_mask;
+@@ -541,9 +542,152 @@
+ 	return (cpu->flags & IOPL) >> 12;
+ }
+ 
++/* CPU clocks of the 386 DX Programmer's Reference Manual (Intel 230985-003, 1990), chapter 17 */
++#define CLK(n) (cpu->cycle = (unsigned long)cpu->cycle + (n))
++#define CLK_RR 2
++#define CLK_MEM 3
++#define CLK_TAKEN 4
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Woverride-init"
++static const u8 clk386[256] = {
++	[0x00 ... 0xff] = CLK_RR,
++	[0x07] = 7, [0x17] = 7, [0x1f] = 7, [0x0f] = 0,
++	[0x26] = 0, [0x2e] = 0, [0x36] = 0, [0x3e] = 0, [0x64 ... 0x67] = 0, [0xf0] = 0, [0xf2] = 0, [0xf3] = 0,
++	[0x27] = 4, [0x2f] = 4, [0x37] = 4, [0x3f] = 4,
++	[0x58 ... 0x5f] = 4, [0x60] = 18, [0x61] = 24, [0x62] = 10, [0x63] = 20,
++	[0x6c ... 0x6d] = 15, [0x6e ... 0x6f] = 14, [0x70 ... 0x7f] = 3,
++	[0x86 ... 0x87] = 3, [0x8f] = 5, [0x90 ... 0x98] = 3, [0x9a] = 17, [0x9b] = 7,
++	[0x9c] = 4, [0x9d] = 5, [0x9e] = 3,
++	[0xa0 ... 0xa1] = 4, [0xa4 ... 0xa5] = 8, [0xa6 ... 0xa7] = 10, [0xaa ... 0xad] = 5, [0xae ... 0xaf] = 8,
++	[0xc0 ... 0xc1] = 3, [0xc2 ... 0xc3] = 10 - CLK_TAKEN, [0xc4 ... 0xc5] = 7 - CLK_MEM, [0xc8] = 10, [0xc9] = 4,
++	[0xca ... 0xcb] = 18, [0xcc] = 33, [0xcd] = 37, [0xce] = 3, [0xcf] = 22,
++	[0xd0 ... 0xd3] = 3, [0xd4] = 17, [0xd5] = 19, [0xd7] = 5,
++	[0xe0 ... 0xe2] = 11 - CLK_TAKEN, [0xe3] = 9 - CLK_TAKEN, [0xe4 ... 0xe5] = 12, [0xe6 ... 0xe7] = 10,
++	[0xe8 ... 0xe9] = 7 - CLK_TAKEN, [0xea] = 12, [0xeb] = 7 - CLK_TAKEN,
++	[0xec ... 0xed] = 13, [0xee ... 0xef] = 11, [0xf4] = 5, [0xfa ... 0xfb] = 8,
++};
++static const u8 clk386_0f[256] = {
++	[0x00 ... 0xff] = CLK_RR,
++	[0x00 ... 0x01] = 10, [0x02] = 15, [0x03] = 20, [0x06] = 5, [0x20 ... 0x26] = 10,
++	[0x80 ... 0x8f] = 3, [0x90 ... 0x9f] = 4, [0xa1] = 7, [0xa3 ... 0xa5] = 3, [0xa9] = 7,
++	[0xab] = 6, [0xac ... 0xad] = 3, [0xb2] = 7 - CLK_MEM, [0xb3] = 6, [0xb4 ... 0xb5] = 7 - CLK_MEM,
++	[0xb6 ... 0xb7] = 3, [0xba] = 3, [0xbb] = 6, [0xbc ... 0xbd] = 10, [0xbe ... 0xbf] = 3,
++};
++#pragma GCC diagnostic pop
++
++void cpui386_boot(CPUI386 *cpu, unsigned read_wait, unsigned write_wait)
++{
++	for (int op = 0; op < 256; op++)
++		cpu->mem_clocks.op[op] = clk386[op];
++	for (int i = 0; i < 8; i++) {
++		cpu->mem_clocks.op[0x50 + i] += write_wait;
++		cpu->mem_clocks.op[0x58 + i] += read_wait;
++	}
++	cpu->mem_clocks.op[0x60] += 8 * write_wait;
++	cpu->mem_clocks.op[0x61] += 7 * read_wait;
++	cpu->mem_clocks.op[0x68] += write_wait;
++	cpu->mem_clocks.op[0x6a] += write_wait;
++	cpu->mem_clocks.op[0x8f] += read_wait;
++	cpu->mem_clocks.op[0x9c] += write_wait;
++	cpu->mem_clocks.op[0x9d] += read_wait;
++	cpu->mem_clocks.op[0xc2] += read_wait;
++	cpu->mem_clocks.op[0xc3] += read_wait;
++	cpu->mem_clocks.op[0xc8] += write_wait;
++	cpu->mem_clocks.op[0xc9] += read_wait;
++	cpu->mem_clocks.op[0xe8] += write_wait;
++	for (int split = 0; split < 2; split++) {
++		int r = split ? 2 + read_wait : 0;
++		int w = split ? 2 + write_wait : 0;
++		cpu->mem_clocks.pop[split] = r;
++		cpu->mem_clocks.push[split] = w;
++		r += read_wait;
++		w += write_wait;
++		cpu->mem_clocks.load[split] = r;
++		cpu->mem_clocks.store[split] = w;
++		cpu->mem_clocks.ea[split] = CLK_MEM + r;
++		cpu->mem_clocks.rmw[split] = CLK_MEM + 1 + r + w;
++		cpu->mem_clocks.mov[split] = 2 + r;
++	}
++	cpu->mem_clocks.read = read_wait;
++	cpu->mem_clocks.write = write_wait;
++	cpu->mem_clocks.movs = 4 + read_wait + write_wait;
++	cpu->mem_clocks.stos = 5 + write_wait;
++	cpu->mem_clocks.ins = 6 + write_wait;
++	cpu->mem_clocks.outs = 5 + read_wait;
++	cpui386_reset(cpu);
++}
++
++static inline bool split_transfer(unsigned size, uintptr_t addr)
++{
++	return (addr & 3) + size > 4;
++}
++
++static inline int data_clocks(int wait, unsigned size, uintptr_t addr)
++{
++	return wait + (split_transfer(size, addr) ? 2 + wait : 0);
++}
++
++#define MEM_CLK(kind, size, addr) data_clocks(cpu->mem_clocks.kind, size, (uintptr_t)(addr))
++
++static inline int clk386_mul(u32 m)
++{
++	return m == 0 ? 9 : 6 + (m <= 8 ? 3 : 32 - __builtin_clz(m - 1));
++}
++
++static inline int clk386_imul(u32 m)
++{
++	return clk386_mul((s32) m < 0 ? -m : m);
++}
++
++static inline int io_wait(CPUI386 *cpu, int port, unsigned bits)
++{
++	return cpu->cb.io_wait ? cpu->cb.io_wait(cpu->cb.io, port, bits) : 0;
++}
++
++static inline int clk386_io(CPUI386 *cpu)
++{
++	if (!(cpu->cr0 & 1))
++		return 0;
++	return (cpu->flags & VM) || cpu->cpl > get_IOPL(cpu) ? 14 : -6;
++}
++
++static inline int clk386_pm(CPUI386 *cpu, int op)
++{
++	switch (op) {
++	case 0x6c: case 0x6d: case 0x6e: case 0x6f:
++	case 0xe4: case 0xe5: case 0xe6: case 0xe7:
++	case 0xec: case 0xed: case 0xee: case 0xef:
++		return clk386_io(cpu);
++	}
++	if (cpu->flags & VM)
++		return 0;
++	switch (op) {
++	case 0x07: case 0x17: case 0x1f: return 14;
++	case 0x8e: return 16;
++	case 0xc4: case 0xc5: return 15;
++	}
++	return 0;
++}
++
++enum { CLK386_INT, CLK386_IRET, CLK386_CALLF, CLK386_RETF, CLK386_JMPF };
++
++static inline int clk386_transfer(CPUI386 *cpu, int kind, int cpl0, uword flags0)
++{
++	static const u8 extra[5][3] = {
++		[CLK386_INT] = { 59 - 37, 99 - 37, 119 - 37 },
++		[CLK386_IRET] = { 38 - 22, 82 - 22, 60 - 22 },
++		[CLK386_CALLF] = { 34 - 17, 86 - 17, 86 - 17 },
++		[CLK386_RETF] = { 32 - 18, 69 - 18, 69 - 18 },
++		[CLK386_JMPF] = { 27 - 12, 27 - 12, 27 - 12 },
++	};
++	int to = (flags0 ^ cpu->flags) & VM ? 2 : cpl0 != cpu->cpl;
++	return extra[kind][to];
++}
++
+ /* MMU */
+ #define CR0_PG (1<<31)
+ #define CR0_WP (0x10000)
++#define CR0_MASK_386 (CR0_PG | 0x1f)
+ #ifdef BUILD_ESP32
+ #define tlb_size 256
+ #else
+@@ -1263,6 +1407,7 @@
+ 
+ static bool IRAM_ATTR modsib(CPUI386 *cpu, int adsz16, int mod, int rm, uword *addr, int *seg)
+ {
++	CLK(CLK_MEM);
+ 	if (adsz16) return modsib16(cpu, mod, rm, addr, seg);
+ 	else return modsib32(cpu, mod, rm, addr, seg);
+ }
+@@ -2238,6 +2383,7 @@
+ #define IMUL2w(a, b, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext16(la(a)); \
+ 	cpu->cc.src2 = sext16(lb(b)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL16; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2246,6 +2392,7 @@
+ #define IMUL2d(a, b, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext32(la(a)); \
+ 	cpu->cc.src2 = sext32(lb(b)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	int64_t res = (int64_t) (s32) cpu->cc.src1 * (int64_t) (s32) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2256,6 +2403,7 @@
+ #define IMUL2wI_helper(BIT, BITI, a, b, c, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext ## BIT(lb(b)); \
+ 	cpu->cc.src2 = sext ## BITI(c); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL ## BIT; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2264,6 +2412,7 @@
+ #define IMUL2dI_helper(BIT, BITI, a, b, c, la, sa, lb, sb) \
+ 	cpu->cc.src1 = sext ## BIT(lb(b)); \
+ 	cpu->cc.src2 = sext ## BITI(c); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	int64_t res = (int64_t) (s32) cpu->cc.src1 * (int64_t) (s32) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2279,6 +2428,7 @@
+ #define IMULb(a, la, sa) \
+ 	cpu->cc.src1 = sext8(lreg8(0)); \
+ 	cpu->cc.src2 = sext8(la(a)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL8; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2287,6 +2437,7 @@
+ #define IMULw(a, la, sa) \
+ 	cpu->cc.src1 = sext16(lreg16(0)); \
+ 	cpu->cc.src2 = sext16(la(a)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_IMUL16; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2296,6 +2447,7 @@
+ #define IMULd(a, la, sa) \
+ 	cpu->cc.src1 = sext32(lreg32(0)); \
+ 	cpu->cc.src2 = sext32(la(a)); \
++	CLK(clk386_imul(cpu->cc.src2) - CLK_RR); \
+ 	int64_t res = (int64_t) (s32) cpu->cc.src1 * (int64_t) (s32) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2307,6 +2459,7 @@
+ #define MULb(a, la, sa) \
+ 	cpu->cc.src1 = lreg8(0); \
+ 	cpu->cc.src2 = la(a); \
++	CLK(clk386_mul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = sext16(cpu->cc.src1 * cpu->cc.src2); \
+ 	cpu->cc.op = CC_MUL8; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2315,6 +2468,7 @@
+ #define MULw(a, la, sa) \
+ 	cpu->cc.src1 = lreg16(0); \
+ 	cpu->cc.src2 = la(a); \
++	CLK(clk386_mul(cpu->cc.src2) - CLK_RR); \
+ 	cpu->cc.dst = cpu->cc.src1 * cpu->cc.src2; \
+ 	cpu->cc.op = CC_MUL16; \
+ 	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+@@ -2324,6 +2478,7 @@
+ #define MULd(a, la, sa) \
+ 	cpu->cc.src1 = lreg32(0); \
+ 	cpu->cc.src2 = la(a); \
++	CLK(clk386_mul(cpu->cc.src2) - CLK_RR); \
+ 	uint64_t res = (uint64_t) cpu->cc.src1 * (uint64_t) cpu->cc.src2; \
+ 	cpu->cc.dst = res; \
+ 	cpu->cc.dst2 = res >> 32; \
+@@ -2333,6 +2488,7 @@
+ 	sreg32(2, cpu->cc.dst2);
+ 
+ #define IDIVb(a, la, sa) \
++	CLK(8 + 11 - CLK_RR); \
+ 	sword src1 = sext16(lreg16(0)); \
+ 	sword src2 = sext8(la(a)); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2342,6 +2498,7 @@
+ 	sreg8(4, src1 % src2);
+ 
+ #define IDIVw(a, la, sa) \
++	CLK(16 + 11 - CLK_RR); \
+ 	sword src1 = sext32(lreg16(0) | (lreg16(2)<< 16)); \
+ 	sword src2 = sext16(la(a)); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2351,6 +2508,7 @@
+ 	sreg16(2, src1 % src2);
+ 
+ #define IDIVd(a, la, sa) \
++	CLK(32 + 11 - CLK_RR); \
+ 	int64_t src1 = (((uint64_t) lreg32(2)) << 32) | lreg32(0); \
+ 	int64_t src2 = (sword) (la(a));	\
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2360,6 +2518,7 @@
+ 	sreg32(2, src1 % src2);
+ 
+ #define DIVb(a, la, sa) \
++	CLK(8 + 6 - CLK_RR); \
+ 	uword src1 = lreg16(0); \
+ 	uword src2 = la(a); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2371,6 +2530,7 @@
+ 	sreg8(4, src1 % src2);
+ 
+ #define DIVw(a, la, sa) \
++	CLK(16 + 6 - CLK_RR); \
+ 	uword src1 = lreg16(0) | (lreg16(2)<< 16); \
+ 	uword src2 = la(a); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2382,6 +2542,7 @@
+ 	sreg16(2, src1 % src2);
+ 
+ #define DIVd(a, la, sa) \
++	CLK(32 + 6 - CLK_RR); \
+ 	uint64_t src1 = (((uint64_t) lreg32(2)) << 32) | lreg32(0); \
+ 	uint64_t src2 = la(a); \
+ 	if (src2 == 0) THROW0(EX_DE); \
+@@ -2521,7 +2682,7 @@
+ 	int reg = (modrm >> 3) & 7; \
+ 	int rm = modrm & 7; \
+ 	if (reg == 0) { \
+-		u32 new_cr0 = lreg32(rm); \
++		u32 new_cr0 = lreg32(rm) & cpu->cr0_mask; \
+ 		if ((new_cr0 ^ cpu->cr0) & (CR0_PG | CR0_WP | 1)) \
+ 			tlb_clear(cpu); \
+ 		if (cpu->fpu) new_cr0 |= 0x10; \
+@@ -2623,7 +2784,7 @@
+ 
+ #define HLT() \
+ 	if (cpu->cpl != 0) THROW(EX_GP, 0); \
+-	cpu->halt = true; return true;
++	cpu->stop = CPU_HALTED; return true;
+ #define NOP()
+ 
+ #define LAHF() \
+@@ -2897,31 +3058,71 @@
+ #define xdir8 int dir = (cpu->flags & DF) ? -1 : 1;
+ #define xdir16 int dir = (cpu->flags & DF) ? -2 : 2;
+ #define xdir32 int dir = (cpu->flags & DF) ? -4 : 4;
++
++static inline uword rep_stop(uword cx, int left, int each)
++{
++	if ((int64_t) cx * each <= left) return 0;
++	uword count = left > 0 ? 1 + (left - 1) / each : 1;
++	return cx > count ? cx - count : 0;
++}
+ 
++static inline uword rep_room(CPUI386 *cpu, int seg, int wr, uword addr, int size, int dir, uword mask)
++{
++	uword top = cpu->seg[seg].ok[wr][size >> 1];
++	if (top > mask - (size - 1)) top = mask - (size - 1) + 1;
++	if (addr >= top) return 0;
++	return dir > 0 ? 1 + (top - addr - 1) / size : 1 + addr / size;
++}
++
++static inline int rep_credit(CPUI386 *cpu, int setup)
++{
++	if (!cpu->repeating)
++		return 0;
++	cpu->repeating = false;
++	return setup;
++}
++
++static inline bool rep_yield(CPUI386 *cpu, uword ip)
++{
++	cpu->repeating = true;
++	cpu->next_ip = ip;
++	return true;
++}
++
++#define REP_ADVANCE(ABIT) do { \
++	sreg ## ABIT(1, lreg ## ABIT(1) - 1); \
++	if ((int)(deadline - cpu->cycle) <= 0) stop_cx = lreg ## ABIT(1); \
++} while (0)
++
+ #define STOS_helper2(BIT, ABIT) \
+ 	OptAddr memld; \
+ 	uword cx = lreg ## ABIT(1); \
+-	while (cx) { \
++	while (cx != stop_cx) { \
+ 		TRY(translate ## BIT(cpu, &memld, 2, SEG_ES, lreg ## ABIT(7))); \
+-		if (memld.addr1 % (BIT / 8)) { \
++		uword room = rep_room(cpu, SEG_ES, 1, lreg ## ABIT(7), BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		if (memld.addr1 % (BIT / 8) || !room) { \
+ 			/* slow path */ \
+-			while (lreg ## ABIT(1)) { \
++			while (lreg ## ABIT(1) != stop_cx) { \
+ 				stdi(BIT, ABIT) \
+-				sreg ## ABIT(1, lreg ## ABIT(1) - 1); \
++				CLK(5); \
++				REP_ADVANCE(ABIT); \
+ 			} \
+ 			break; \
+ 		} \
+-		uword count = cx; \
++		uword count = cx - stop_cx; \
+ 		int countd; \
+ 		if (dir > 0) countd = (4096 - (memld.addr1 & 4095)) / (BIT / 8); \
+ 		else countd = 1 + (memld.addr1 & 4095) / (BIT / 8); \
+ 		if (countd < count) \
+ 			count = countd; \
++		if (room < count) \
++			count = room; \
+ 		for (uword i = 0; i <= count - 1; i++) { \
+-			saddr ## BIT(&memld, ax); \
++			raw_store ## BIT(cpu, &memld, ax); \
+ 			memld.addr1 += dir; \
+ 		} \
+ 		sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
++		CLK(count * iteration); \
+ 		sreg ## ABIT(1, cx - count); \
+ 		cx = lreg ## ABIT(1); \
+ 	}
+@@ -2945,16 +3146,18 @@
+ 		sreg ## BIT(0, ax); \
+ 	} else { \
+ 		if (adsz16) { \
+-			while (lreg16(1)) { \
++			while (lreg16(1) != stop_cx) { \
+ 				ldsi(BIT, 16) \
+ 				sreg ## BIT(0, ax); \
+-				sreg16(1, lreg16(1) - 1); \
++				CLK(iteration); \
++				REP_ADVANCE(16); \
+ 			} \
+ 		} else { \
+-			while (lreg32(1)) { \
++			while (lreg32(1) != stop_cx) { \
+ 				ldsi(BIT, 32) \
+ 				sreg ## BIT(0, ax); \
+-				sreg32(1, lreg32(1) - 1); \
++				CLK(iteration); \
++				REP_ADVANCE(32); \
+ 			} \
+ 		} \
+ 	}
+@@ -2973,28 +3176,30 @@
+ 		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+ 	} else { \
+ 		if (adsz16) { \
+-			while (lreg16(1)) { \
++			while (lreg16(1) != stop_cx) { \
+ 				lddi(BIT, 16) \
+-				sreg16(1, lreg16(1) - 1); \
++				CLK(iteration); \
++				REP_ADVANCE(16); \
+ 				cpu->cc.src1 = sext ## BIT(ax0); \
+ 				cpu->cc.src2 = sext ## BIT(ax); \
+ 				cpu->cc.dst = sext ## BIT(cpu->cc.src1 - cpu->cc.src2); \
+ 				cpu->cc.op = CC_SUB; \
+ 				cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+ 				bool zf = get_ZF(cpu); \
+-				if ((zf && rep == 2) || (!zf && rep == 1)) break; \
++				if (zf == (rep == 2)) { stop_cx = 0; break; } \
+ 			} \
+ 		} else { \
+-			while (lreg32(1)) { \
++			while (lreg32(1) != stop_cx) { \
+ 				lddi(BIT, 32) \
+-				sreg32(1, lreg32(1) - 1); \
++				CLK(iteration); \
++				REP_ADVANCE(32); \
+ 				cpu->cc.src1 = sext ## BIT(ax0); \
+ 				cpu->cc.src2 = sext ## BIT(ax); \
+ 				cpu->cc.dst = sext ## BIT(cpu->cc.src1 - cpu->cc.src2); \
+ 				cpu->cc.op = CC_SUB; \
+ 				cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+ 				bool zf = get_ZF(cpu); \
+-				if ((zf && rep == 2) || (!zf && rep == 1)) break; \
++				if (zf == (rep == 2)) { stop_cx = 0; break; } \
+ 			} \
+ 		} \
+ 	}
+@@ -3002,18 +3207,21 @@
+ #define MOVS_helper2(BIT, ABIT) \
+ 	OptAddr memls, memld; \
+ 	uword cx = lreg ## ABIT(1); \
+-	while (cx) { \
++	while (cx != stop_cx) { \
+ 		TRY(translate ## BIT(cpu, &memls, 1, curr_seg, lreg ## ABIT(6))); \
+ 		TRY(translate ## BIT(cpu, &memld, 2, SEG_ES, lreg ## ABIT(7))); \
+-		if (memls.addr1 % (BIT / 8) || memld.addr1 % (BIT / 8)) { \
++		uword rooms = rep_room(cpu, curr_seg, 0, lreg ## ABIT(6), BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		uword roomd = rep_room(cpu, SEG_ES, 1, lreg ## ABIT(7), BIT / 8, dir, (uword) (u ## ABIT) -1); \
++		if (memls.addr1 % (BIT / 8) || memld.addr1 % (BIT / 8) || !rooms || !roomd) { \
+ 			/* slow path */ \
+-			while (lreg ## ABIT(1)) { \
++			while (lreg ## ABIT(1) != stop_cx) { \
+ 				ldsistdi(BIT, ABIT) \
+-				sreg ## ABIT(1, lreg ## ABIT(1) - 1); \
++				CLK(4); \
++				REP_ADVANCE(ABIT); \
+ 			} \
+ 			break; \
+ 		} \
+-		uword count = cx; \
++		uword count = cx - stop_cx; \
+ 		int counts, countd; \
+ 		if (dir > 0) { \
+ 			counts = (4096 - (memls.addr1 & 4095)) / (BIT / 8); \
+@@ -3026,27 +3234,33 @@
+ 			count = counts; \
+ 		if (countd < count) \
+ 			count = countd; \
++		if (rooms < count) \
++			count = rooms; \
++		if (roomd < count) \
++			count = roomd; \
+ 		if (cpu->cb.iomem_write_string && in_iomem(memld.addr1) && \
+ 		    dir > 0  && in_iomem(memld.addr1 + count - 1) && \
+ 		    (memls.addr1 | 4095) < cpu->phys_mem_size && \
+-		    !in_iomem(memls.addr1) && !in_iomem(memls.addr1 | 4095)) { \
++		    direct_page(cpu, memls.addr1)) { \
+ 			if (cpu->cb.iomem_write_string( \
+ 				    cpu->cb.iomem, memld.addr1, \
+ 				    cpu->phys_mem + memls.addr1, count * dir)) { \
+ 				sreg ## ABIT(6, lreg ## ABIT(6) + count * dir); \
+ 				sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
++				CLK(count * iteration); \
+ 				sreg ## ABIT(1, cx - count); \
+ 				cx = lreg ## ABIT(1); \
+ 				continue; \
+ 			} \
+ 		} \
+ 		for (uword i = 0; i <= count - 1; i++) { \
+-			store ## BIT(cpu, &memld, load ## BIT(cpu, &memls)); \
++			raw_store ## BIT(cpu, &memld, raw_load ## BIT(cpu, &memls)); \
+ 			memld.addr1 += dir; \
+ 			memls.addr1 += dir; \
+ 		} \
+ 		sreg ## ABIT(6, lreg ## ABIT(6) + count * dir); \
+ 		sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
++		CLK(count * iteration); \
+ 		sreg ## ABIT(1, cx - count); \
+ 		cx = lreg ## ABIT(1); \
+ 	}
+@@ -3074,91 +3288,97 @@
+ 		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+ 	} else { \
+ 		if (adsz16) { \
+-			while (lreg16(1)) { \
++			while (lreg16(1) != stop_cx) { \
+ 				ldsilddi(BIT, 16) \
+-				sreg16(1, lreg16(1) - 1); \
++				CLK(iteration); \
++				REP_ADVANCE(16); \
+ 				cpu->cc.src1 = sext ## BIT(ax0); \
+ 				cpu->cc.src2 = sext ## BIT(ax); \
+ 				cpu->cc.dst = sext ## BIT(cpu->cc.src1 - cpu->cc.src2); \
+ 				cpu->cc.op = CC_SUB; \
+ 				cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+ 				bool zf = get_ZF(cpu); \
+-				if ((zf && rep == 2) || (!zf && rep == 1)) break; \
++				if (zf == (rep == 2)) { stop_cx = 0; break; } \
+ 			} \
+ 		} else { \
+-			while (lreg32(1)) { \
++			while (lreg32(1) != stop_cx) { \
+ 				ldsilddi(BIT, 32) \
+-				sreg32(1, lreg32(1) - 1); \
++				CLK(iteration); \
++				REP_ADVANCE(32); \
+ 				cpu->cc.src1 = sext ## BIT(ax0); \
+ 				cpu->cc.src2 = sext ## BIT(ax); \
+ 				cpu->cc.dst = sext ## BIT(cpu->cc.src1 - cpu->cc.src2); \
+ 				cpu->cc.op = CC_SUB; \
+ 				cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
+ 				bool zf = get_ZF(cpu); \
+-				if ((zf && rep == 2) || (!zf && rep == 1)) break; \
++				if (zf == (rep == 2)) { stop_cx = 0; break; } \
+ 			} \
+ 		} \
+ 	}
+ 
+-#define STOSb() STOS_helper(8)
+-#define LODSb() LODS_helper(8)
+-#define SCASb() SCAS_helper(8)
+-#define MOVSb() MOVS_helper(8)
+-#define CMPSb() CMPS_helper(8)
+-#define STOS() if (opsz16) { STOS_helper(16) } else { STOS_helper(32) }
+-#define LODS() if (opsz16) { LODS_helper(16) } else { LODS_helper(32) }
+-#define SCAS() if (opsz16) { SCAS_helper(16) } else { SCAS_helper(32) }
+-#define MOVS() if (opsz16) { MOVS_helper(16) } else { MOVS_helper(32) }
+-#define CMPS() if (opsz16) { CMPS_helper(16) } else { CMPS_helper(32) }
++#define REP_CLK(setup, each, STRING) { \
++	const int iteration = each; \
++	uword stop_cx = 0; \
++	if (rep) { \
++		CLK((setup) - rep_credit(cpu, 5)); \
++		stop_cx = rep_stop(adsz16 ? lreg16(1) : lreg32(1), (int)(deadline - cpu->cycle), each); \
++	} \
++	STRING \
++	if (rep) { \
++		if (stop_cx) return rep_yield(cpu, cpu->ip); \
++		if ((int)(deadline - cpu->cycle) <= 0) return true; \
++	} \
++}
++#define STOSb() REP_CLK(0, cpu->mem_clocks.stos, STOS_helper(8))
++#define LODSb() REP_CLK(0, 5, LODS_helper(8))
++#define SCASb() REP_CLK(-3, 8, SCAS_helper(8))
++#define MOVSb() REP_CLK(-3, cpu->mem_clocks.movs, MOVS_helper(8))
++#define CMPSb() REP_CLK(-5, 9, CMPS_helper(8))
++#define STOS() REP_CLK(0, cpu->mem_clocks.stos, if (opsz16) { STOS_helper(16) } else { STOS_helper(32) })
++#define LODS() REP_CLK(0, 5, if (opsz16) { LODS_helper(16) } else { LODS_helper(32) })
++#define SCAS() REP_CLK(-3, 8, if (opsz16) { SCAS_helper(16) } else { SCAS_helper(32) })
++#define MOVS() REP_CLK(-3, cpu->mem_clocks.movs, if (opsz16) { MOVS_helper(16) } else { MOVS_helper(32) })
++#define CMPS() REP_CLK(-5, 9, if (opsz16) { CMPS_helper(16) } else { CMPS_helper(32) })
+ 
+ #define indxstdi(BIT, ABIT) \
+ 	TRY(translate ## BIT(cpu, &meml, 2, SEG_ES, lreg ## ABIT(7))); \
++	CLK(io_wait(cpu, lreg16(2), BIT)); \
+ 	ax = cpu->cb.io_read ## BIT(cpu->cb.io, lreg16(2)); \
+ 	saddr ## BIT(&meml, ax); \
+ 	sreg ## ABIT(7, lreg ## ABIT(7) + dir);
+ 
+ #define INS_helper2(BIT, ABIT) \
+-	OptAddr memld; \
++	int each = io_wait(cpu, lreg16(2), BIT) + cpu->mem_clocks.ins; \
++	CLK(-2 - rep_credit(cpu, 13 + clk386_io(cpu))); \
+ 	uword cx = lreg ## ABIT(1); \
+-	while (cx) { \
+-		TRY(translate ## BIT(cpu, &memld, 2, SEG_ES, lreg ## ABIT(7))); \
+-		if (memld.addr1 % (BIT / 8)) { \
+-			/* slow path */ \
+-			while (lreg ## ABIT(1)) { \
+-				indxstdi(BIT, ABIT) \
+-				sreg ## ABIT(1, lreg ## ABIT(1) - 1); \
+-			} \
+-			break; \
++	uword stop_cx = rep_stop(cx, (int)(deadline - cpu->cycle), each); \
++	while (cx != stop_cx) { \
++		uword offset = lreg ## ABIT(7); \
++		TRY(translate ## BIT(cpu, &meml, 2, SEG_ES, offset)); \
++		uword addr = meml.addr1; \
++		int done = 0; \
++		if (cpu->cb.io_read_string && dir > 0 && !(addr % (BIT / 8)) && \
++		    (addr | 4095) < cpu->phys_mem_size && direct_page(cpu, addr)) { \
++			uword count = (4096 - (addr & 4095)) / (BIT / 8); \
++			if (count > cx - stop_cx) count = cx - stop_cx; \
++			if (ABIT == 16 && offset + count * dir > 65536) count = (65536 - offset + dir - 1) / dir; \
++			done = cpu->cb.io_read_string(cpu->cb.io, lreg16(2), cpu->phys_mem + addr, dir, count); \
+ 		} \
+-		uword count = cx; \
+-		int countd; \
+-		if (dir > 0) countd = (4096 - (memld.addr1 & 4095)) / (BIT / 8); \
+-		else countd = 1 + (memld.addr1 & 4095) / (BIT / 8); \
+-		if (countd < count) \
+-			count = countd; \
+-		if (cpu->cb.io_read_string && dir > 0 && \
+-		    (memld.addr1 | 4095) < cpu->phys_mem_size && \
+-		    !in_iomem(memld.addr1) && !in_iomem(memld.addr1 | 4095)) { \
+-			int count1 = cpu->cb.io_read_string( \
+-				cpu->cb.io, lreg16(2), \
+-				cpu->phys_mem + memld.addr1, dir, count); \
+-			if (count1 > 0) { \
+-				count = count1; \
+-				sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
+-				sreg ## ABIT(1, cx - count); \
+-				cx = lreg ## ABIT(1); \
+-				continue; \
+-			} \
+-		} \
+-		for (uword i = 0; i <= count - 1; i++) { \
++		if (done > 0) { \
++			CLK(done * each); \
++		} else { \
++			CLK(each - cpu->mem_clocks.write); \
+ 			ax = cpu->cb.io_read ## BIT(cpu->cb.io, lreg16(2)); \
+-			saddr ## BIT(&memld, ax); \
+-			memld.addr1 += dir; \
++			saddr ## BIT(&meml, ax); \
++			done = 1; \
+ 		} \
+-		sreg ## ABIT(7, lreg ## ABIT(7) + count * dir); \
+-		sreg ## ABIT(1, cx - count); \
+-		cx = lreg ## ABIT(1); \
+-	}
++		sreg ## ABIT(7, offset + done * dir); \
++		cx -= done; \
++		sreg ## ABIT(1, cx); \
++		if ((int)(deadline - cpu->cycle) <= 0 || cpu->stop || (cpu->intr && (cpu->flags & IF))) break; \
++	} \
++	if (cx) return rep_yield(cpu, cpu->ip); \
++	if ((int)(deadline - cpu->cycle) <= 0 || cpu->stop) return true;
+ 
+ #define INS_helper(BIT) \
+ 	TRY(check_ioperm(cpu, lreg16(2), BIT)); \
+@@ -3171,57 +3391,48 @@
+ 		if (adsz16) { INS_helper2(BIT, 16) } else { INS_helper2(BIT, 32) } \
+ 	}
+ 
+-#define INSb() INS_helper(8)
+-#define INS() if (opsz16) { INS_helper(16) } else { INS_helper(32) }
++#define INSb() { INS_helper(8) }
++#define INS() { if (opsz16) { INS_helper(16) } else { INS_helper(32) } }
+ 
+ #define ldsioutdx(BIT, ABIT) \
+ 	TRY(translate ## BIT(cpu, &meml, 1, curr_seg, lreg ## ABIT(6))); \
+ 	ax = laddr ## BIT(&meml); \
++	CLK(io_wait(cpu, lreg16(2), BIT)); \
+ 	cpu->cb.io_write ## BIT(cpu->cb.io, lreg16(2), ax); \
+ 	sreg ## ABIT(6, lreg ## ABIT(6) + dir);
+ 
+ #define OUTS_helper2(BIT, ABIT) \
+-	OptAddr memls; \
++	int each = io_wait(cpu, lreg16(2), BIT) + cpu->mem_clocks.outs; \
++	CLK(-2 - rep_credit(cpu, 12 + clk386_io(cpu))); \
+ 	uword cx = lreg ## ABIT(1); \
+-	while (cx) { \
+-		TRY(translate ## BIT(cpu, &memls, 1, curr_seg, lreg ## ABIT(6))); \
+-		if (memls.addr1 % (BIT / 8)) { \
+-			/* slow path */ \
+-			while (lreg ## ABIT(1)) { \
+-				ldsioutdx(BIT, ABIT) \
+-				sreg ## ABIT(1, lreg ## ABIT(1) - 1); \
+-			} \
+-			break; \
+-		} \
+-		uword count = cx; \
+-		int counts; \
+-		if (dir > 0) counts = (4096 - (memls.addr1 & 4095)) / (BIT / 8); \
+-		else counts = 1 + (memls.addr1 & 4095) / (BIT / 8); \
+-		if (counts < count) \
+-			count = counts; \
+-		if (cpu->cb.io_write_string && dir > 0 && \
+-		    (memls.addr1 | 4095) < cpu->phys_mem_size && \
+-		    !in_iomem(memls.addr1) && !in_iomem(memls.addr1 | 4095)) { \
+-			int count1 = cpu->cb.io_write_string( \
+-				cpu->cb.io, lreg16(2), \
+-				cpu->phys_mem + memls.addr1, dir, count); \
+-			if (count1 > 0) { \
+-				count = count1; \
+-				sreg ## ABIT(6, lreg ## ABIT(6) + count * dir); \
+-				sreg ## ABIT(1, cx - count); \
+-				cx = lreg ## ABIT(1); \
+-				continue; \
+-			} \
++	uword stop_cx = rep_stop(cx, (int)(deadline - cpu->cycle), each); \
++	while (cx != stop_cx) { \
++		uword offset = lreg ## ABIT(6); \
++		TRY(translate ## BIT(cpu, &meml, 1, curr_seg, offset)); \
++		uword addr = meml.addr1; \
++		int done = 0; \
++		if (cpu->cb.io_write_string && dir > 0 && !(addr % (BIT / 8)) && \
++		    (addr | 4095) < cpu->phys_mem_size && direct_page(cpu, addr)) { \
++			uword count = (4096 - (addr & 4095)) / (BIT / 8); \
++			if (count > cx - stop_cx) count = cx - stop_cx; \
++			if (ABIT == 16 && offset + count * dir > 65536) count = (65536 - offset + dir - 1) / dir; \
++			done = cpu->cb.io_write_string(cpu->cb.io, lreg16(2), cpu->phys_mem + addr, dir, count); \
+ 		} \
+-		for (uword i = 0; i <= count - 1; i++) { \
+-			ax = laddr ## BIT(&memls); \
++		if (done > 0) { \
++			CLK(done * each); \
++		} else { \
++			ax = laddr ## BIT(&meml); \
++			CLK(each - cpu->mem_clocks.read); \
+ 			cpu->cb.io_write ## BIT(cpu->cb.io, lreg16(2), ax); \
+-			memls.addr1 += dir; \
++			done = 1; \
+ 		} \
+-		sreg ## ABIT(6, lreg ## ABIT(6) + count * dir); \
+-		sreg ## ABIT(1, cx - count); \
+-		cx = lreg ## ABIT(1); \
+-	}
++		sreg ## ABIT(6, offset + done * dir); \
++		cx -= done; \
++		sreg ## ABIT(1, cx); \
++		if ((int)(deadline - cpu->cycle) <= 0 || cpu->stop || (cpu->intr && (cpu->flags & IF))) break; \
++	} \
++	if (cx) return rep_yield(cpu, cpu->ip); \
++	if ((int)(deadline - cpu->cycle) <= 0 || cpu->stop) return true;
+ 
+ #define OUTS_helper(BIT) \
+ 	if (curr_seg == -1) curr_seg = SEG_DS; \
+@@ -3239,8 +3450,8 @@
+ 		} \
+ 	}
+ 
+-#define OUTSb() OUTS_helper(8)
+-#define OUTS() if (opsz16) { OUTS_helper(16) } else { OUTS_helper(32) }
++#define OUTSb() { OUTS_helper(8) }
++#define OUTS() { if (opsz16) { OUTS_helper(16) } else { OUTS_helper(32) } }
+ 
+ #define JCXZb(i, li, _) \
+ 	sword d = sext8(li(i)); \
+@@ -3340,16 +3551,21 @@
+ 	cpu->next_ip = li(i);
+ 
+ #define JMPFAR(addr, seg) \
++	if (b1 == 0xff) CLK((cpu->cr0 & 1) && !(cpu->flags & VM) ? 31 - 27 + 12 - CLK_RR - CLK_MEM : 43 - CLK_RR - CLK_MEM); \
+ 	if ((cpu->cr0 & 1) && !(cpu->flags & VM)) { \
+ 		TRY(pmcall(cpu, opsz16, addr, seg, true)); \
++		CLK(clk386_transfer(cpu, CLK386_JMPF, cpu->cpl, cpu->flags)); \
+ 	} else { \
+ 	TRY(set_seg(cpu, SEG_CS, seg)); \
+ 	cpu->next_ip = addr; \
+ 	}
+ 
+ #define CALLFAR(addr, seg) \
++	if (b1 == 0xff) CLK((cpu->cr0 & 1) && !(cpu->flags & VM) ? 38 - 34 + 17 - CLK_RR - CLK_MEM : 22 - CLK_RR - CLK_MEM); \
+ 	if ((cpu->cr0 & 1) && !(cpu->flags & VM)) { \
++		int cpl0 = cpu->cpl; \
+ 		TRY(pmcall(cpu, opsz16, addr, seg, false)); \
++		CLK(clk386_transfer(cpu, CLK386_CALLF, cpl0, cpu->flags)); \
+ 	} else { \
+ 	OptAddr meml1, meml2; \
+ 	uword sp = lreg32(4); \
+@@ -3643,31 +3859,37 @@
+ #define INb(a, b, la, sa, lb, sb) \
+ 	int port = lb(b); \
+ 	TRY(check_ioperm(cpu, port, 8)); \
++	CLK(io_wait(cpu, port, 8)); \
+ 	sa(a, cpu->cb.io_read8(cpu->cb.io, port));
+ 
+ #define INw(a, b, la, sa, lb, sb) \
+ 	int port = lb(b); \
+ 	TRY(check_ioperm(cpu, port, 16)); \
++	CLK(io_wait(cpu, port, 16)); \
+ 	sa(a, cpu->cb.io_read16(cpu->cb.io, port));
+ 
+ #define INd(a, b, la, sa, lb, sb) \
+ 	int port = lb(b); \
+ 	TRY(check_ioperm(cpu, port, 32)); \
++	CLK(io_wait(cpu, port, 32)); \
+ 	sa(a, cpu->cb.io_read32(cpu->cb.io, port));
+ 
+ #define OUTb(a, b, la, sa, lb, sb) \
+ 	int port = la(a); \
+ 	TRY(check_ioperm(cpu, port, 8)); \
++	CLK(io_wait(cpu, port, 8)); \
+ 	cpu->cb.io_write8(cpu->cb.io, port, lb(b));
+ 
+ #define OUTw(a, b, la, sa, lb, sb) \
+ 	int port = la(a); \
+ 	TRY(check_ioperm(cpu, port, 16)); \
++	CLK(io_wait(cpu, port, 16)); \
+ 	cpu->cb.io_write16(cpu->cb.io, port, lb(b));
+ 
+ #define OUTd(a, b, la, sa, lb, sb) \
+ 	int port = la(a); \
+ 	TRY(check_ioperm(cpu, port, 32)); \
++	CLK(io_wait(cpu, port, 32)); \
+ 	cpu->cb.io_write32(cpu->cb.io, port, lb(b));
+ 
+ #define CLTS() \
+@@ -4229,8 +4451,34 @@
+ #define C_16(_1, ...) CX(_1) C_15(__VA_ARGS__)
+ #define C(...) PASTE(C_, ARGCOUNT(__VA_ARGS__))(__VA_ARGS__)
+ 
+-static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount)
++static bool lock_allowed(CPUI386 *cpu)
+ {
++	uword ip = cpu->next_ip;
++	uword paddr = cpu->ifetch.paddr;
++	u8 op, modrm = 0xc0;
++	do {
++		TRY(fetch8(cpu, &op));
++	} while ((op & 0xe7) == 0x26 || (op & 0xfc) == 0x64 || op == 0xf0 || op == 0xf2 || op == 0xf3);
++	bool two = op == 0x0f;
++	if (two)
++		TRY(fetch8(cpu, &op));
++	bool by_reg = two ? op == 0xba : (op >= 0x80 && op <= 0x83) || (op & 0xf6) == 0xf6;
++	bool allowed = two ? op == 0xab || op == 0xb3 || op == 0xbb :
++		((op & 0xc6) == 0 && op < 0x38) || (op & 0xfe) == 0x86;
++	if (by_reg || allowed)
++		TRY(fetch8(cpu, &modrm));
++	cpu->next_ip = ip;
++	cpu->ifetch.paddr = paddr;
++	int reg = (modrm >> 3) & 7;
++	if (by_reg)
++		allowed = two ? reg >= 5 : op < 0x84 ? reg != 7 : op < 0xf8 ? reg == 2 || reg == 3 : reg < 2;
++	if (!allowed || modrm >= 0xc0)
++		THROW0(EX_UD);
++	return true;
++}
++
++static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount, unsigned long deadline)
++{
+ #ifndef I386_OPT2
+ #define eswitch(b) switch(b)
+ #define ecase(a)   case a
+@@ -4259,7 +4507,7 @@
+ 
+ 	cpu->ip = cpu->next_ip;
+ 	TRY(fetch8pf(cpu, &b1));
+-	cpu->cycle++;
++	CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0));
+ 
+ #ifndef I386_OPT1
+ 	if (verbose) {
+@@ -4270,7 +4518,6 @@
+ 	bool opsz16 = code16;
+ 	bool adsz16 = code16;
+ 	int rep = 0;
+-	/*bool lock = false;*/
+ 	int curr_seg = -1;
+ #ifndef I386_OPT2
+ 	for (;;) {
+@@ -4278,6 +4525,7 @@
+ 		if (b1 == C) { \
+ 			STMT; \
+ 			TRY(fetch8(cpu, &b1)); \
++			CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0)); \
+ 			continue; \
+ 		}
+ 		HANDLE_PREFIX(0x26, curr_seg = SEG_ES)
+@@ -4290,7 +4538,7 @@
+ 		HANDLE_PREFIX(0x67, adsz16 = !code16)
+ 		HANDLE_PREFIX(0xf3, rep = 1) // REP
+ 		HANDLE_PREFIX(0xf2, rep = 2) // REPNE
+-		HANDLE_PREFIX(0xf0, /*lock = true*/)
++		HANDLE_PREFIX(0xf0, TRY(lock_allowed(cpu)))
+ #undef HANDLE_PREFIX
+ 		break;
+ 	}
+@@ -4334,6 +4582,7 @@
+ 		pfx ## C: { \
+ 			STMT; \
+ 			TRY(fetch8(cpu, &b1)); \
++			CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0)); \
+ 			goto *pfxlabel[b1]; \
+ 		}
+ 		HANDLE_PREFIX(26, curr_seg = SEG_ES)
+@@ -4346,7 +4595,7 @@
+ 		HANDLE_PREFIX(67, adsz16 = !code16)
+ 		HANDLE_PREFIX(f3, rep = 1) // REP
+ 		HANDLE_PREFIX(f2, rep = 2) // REPNE
+-		HANDLE_PREFIX(f0, /*lock = true*/)
++		HANDLE_PREFIX(f0, TRY(lock_allowed(cpu)))
+ #undef HANDLE_PREFIX
+ #endif
+ 	eswitch(b1) {
+@@ -4466,6 +4715,8 @@
+ 
+ 	ecase(0x0f): { // two byte
+ 		TRY(fetch8(cpu, &b1));
++		CLK(clk386_0f[b1] + (cpu->cr0 & 1 && !(cpu->flags & VM) && (b1 == 0xa1 || b1 == 0xa9) ? 14 : 0)
++		    + (cpu->cr0 & 1 && !(cpu->flags & VM) && (b1 == 0xb2 || b1 == 0xb4 || b1 == 0xb5) ? 15 : 0));
+ 		switch(b1) {
+ #define I2(_case, _rm, _rwm, _op) _case { _rm(_rwm, _op); ebreak; }
+ #include "i386ins.def"
+@@ -5536,16 +5787,19 @@
+ 	cpu->cpl = 0;
+ 	cpu->code16 = true;
+ 	cpu->sp_mask = 0xffff;
+-	cpu->halt = false;
++	cpu->esc_mask = 0xffffffff;
++	cpu->stop = CPU_RUNNING;
++	cpu->shutdown = false;
++	cpu->repeating = false;
+ 
+ 	for (int i = 0; i < 8; i++) {
+-		cpu->seg[i].sel = 0;
+-		cpu->seg[i].base = 0;
+-		cpu->seg[i].limit = 0;
+-		cpu->seg[i].flags = 0;
++		cpu->seg[i] = (struct I386Segment) { 0 };
++		if (i < SEG_LDT) {
++			cpu->seg[i].limit = 0xffff;
++			cpu->seg[i].flags = 0x93;
++			seg_bounds(cpu, i);
++		}
+ 	}
+-	cpu->seg[2].flags = (1 << 22);
+-	cpu->seg[1].flags = (1 << 22);
+ 
+ 	cpu->ip = 0xfff0;
+ 	cpu->next_ip = cpu->ip;
+@@ -5581,7 +5835,8 @@
+ 	cpu->seg[SEG_CS].sel = 0x8;
+ 	cpu->seg[SEG_CS].base = 0;
+ 	cpu->seg[SEG_CS].limit = 0xffffffff;
+-	cpu->seg[SEG_CS].flags = SEG_D_BIT;
++	cpu->seg[SEG_CS].flags = SEG_D_BIT | 0x9b;
++	seg_bounds(cpu, SEG_CS);
+ 	cpu->next_ip = start_addr;
+ 	cpu->cpl = 0;
+ 	cpu->code16 = false;
+@@ -5589,7 +5844,8 @@
+ 	cpu->seg[SEG_SS].sel = 0x10;
+ 	cpu->seg[SEG_SS].base = 0;
+ 	cpu->seg[SEG_SS].limit = 0xffffffff;
+-	cpu->seg[SEG_SS].flags = SEG_B_BIT;
++	cpu->seg[SEG_SS].flags = SEG_B_BIT | 0x93;
++	seg_bounds(cpu, SEG_SS);
+ 
+ 	cpu->seg[SEG_DS] = cpu->seg[SEG_SS];
+ 	cpu->seg[SEG_ES] = cpu->seg[SEG_SS];
+@@ -5605,6 +5861,17 @@
+ 	sreg32(i, val);
+ }
+ 
++void cpui386_reschedule(CPUI386 *cpu, int clocks)
++{
++	cpu->stop = CPU_RESCHEDULE;
++	cpu->limit = clocks;
++}
++
++const long *cpui386_cycle_counter(const CPUI386 *cpu)
++{
++	return &cpu->cycle;
++}
++
+ long IRAM_ATTR cpui386_get_cycle(CPUI386 *cpu)
+ {
+ 	return cpu->cycle;
+@@ -5620,6 +5887,7 @@
+ 	default: assert(false);
+ 	}
+ 	cpu->gen = gen;
++	cpu->cr0_mask = gen == 3 ? CR0_MASK_386 : -1;
+ 
+ 	cpu->tlb.size = tlb_size;
+ #ifdef BUILD_ESP32
+@@ -5636,6 +5904,7 @@
+ 
+ 	cpu->phys_mem = (u8 *) phys_mem;
+ 	cpu->phys_mem_size = phys_mem_size;
++	cpu->rom_start = cpu->rom_end = 0;
+ 
+ 	cpu->cycle = 0;
+ 
+@@ -5643,7 +5912,7 @@
+ 
+ 	cpu->fpu = NULL;
+ 
+-	cpui386_reset(cpu);
++	cpui386_boot(cpu, 0, 0);
+ 
+ 	memset(&(cpu->cb), 0, sizeof(CPU_CB));
+ 	if (cb)
+@@ -5657,6 +5926,13 @@
+ 		cpu->fpu = fpu_new();
+ }
+ 
++void cpui386_remove_fpu(CPUI386 *cpu)
++{
++	if (cpu->fpu)
++		fpu_delete(cpu->fpu);
++	cpu->fpu = NULL;
++}
++
+ void cpui386_delete(CPUI386 *cpu)
+ {
+ 	if (cpu->fpu)

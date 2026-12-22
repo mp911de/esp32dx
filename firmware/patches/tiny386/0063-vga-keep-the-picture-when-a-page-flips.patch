@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] vga: keep the picture when a page flips
+
+A VBE call that scrolls or shows another page cleared the whole canvas
+before the next picture. The picture keeps its place then, so only the
+pixels that differ need a store.
+
+Gate: check-picture.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -842,7 +842,9 @@
+     s->gr[VGA_GFX_MODE] = (s->gr[VGA_GFX_MODE] & ~0x60) |
+         (shift_control << 5);
+     s->cr[VGA_CRTC_MAX_SCAN] &= ~0x9f; /* no double scan */
+-    s->clear_due = true;
++    if (s->vbe_index != VBE_DISPI_INDEX_X_OFFSET &&
++        s->vbe_index != VBE_DISPI_INDEX_Y_OFFSET)
++        s->clear_due = true;
+ }
+ 
+ typedef struct {

@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] i386: take only the low word of a popped CS
+
+A 32-bit far return pops a full slot but only its low word selects CS.
+Discard the upper half before using the selector.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0042.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -5672,7 +5672,7 @@
+ 			newflags = laddr32(&meml3);
+ 		}
+ 		newip = laddr32(&meml1);
+-		newcs = laddr32(&meml2);
++		newcs = laddr32(&meml2) & 0xffff;
+ 	}
+ 
+ 	if (isiret) {

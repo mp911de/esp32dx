@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 20:00:00 +0100
+Subject: [PATCH] ide: route CD audio mode pages to the player
+
+Expose current, default and changeable stereo controls. Apply the
+selected page only after receiving the parameter block.
+
+Gate: check-build.sh
+
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -361,6 +361,9 @@
+     uint8_t locked;
+     uint8_t media_event;
+     uint16_t cd_profile;
++    IDECDAudioFunc *audio;
++    uint8_t audio_page[16];
++    int select_length;
+     uint8_t raw[ATAPI_PACKET_SIZE];
+     uint32_t raw_left;
+     uint16_t byte_limit;
+@@ -1250,6 +1253,44 @@
+     buf[11] += 4; /* Additional Length */
+ 
+     return 4;
++}
++
++static const uint8_t audio_default[16] = {14,14,4,0,0,0,0,75,1,255,2,255};
++static const uint8_t audio_change[16] = {14,14,2,0,0,0,0,0,3,255,3,255};
++
++static void ide_cd_audio_reset(IDEState *s)
++{
++    if (s->audio) {
++        memcpy(s->audio_page, audio_default, 16);
++        s->audio(NULL);
++    }
++}
++
++static void ide_cd_select(IDEState *s)
++{
++    if (s->data_index < s->select_length) {
++        int n = s->select_length - s->data_index;
++        if (s->byte_limit >= 2 && n > s->byte_limit)
++            n = s->byte_limit & ~1;
++        s->lcyl = n;
++        s->hcyl = 0;
++        s->nsector = 0;
++        s->status = READY_STAT | SEEK_STAT;
++        ide_transfer_start2(s, s->data_index, n, ide_cd_select);
++        ide_set_irq(s);
++        return;
++    }
++    uint8_t *page = s->io_buffer + 8;
++    ide_transfer_stop2(s);
++    if (s->select_length != 24 || !s->audio || ube16_to_cpu(s->io_buffer + 6) ||
++        page[0] != 14 || page[1] != 14 || page[8] > 3 || page[10] > 3) {
++        ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST, 0x26);
++        return;
++    }
++    for (int i = 2; i < 16; ++i)
++        s->audio_page[i] = audio_default[i] ^ ((page[i] ^ audio_default[i]) & audio_change[i]);
++    s->audio(s->audio_page);
++    ide_atapi_cmd_ok(s);
+ }
+ 
+ static void ide_atapi_cmd(IDEState *s)
+@@ -1380,6 +1421,17 @@
+         else
+             ide_atapi_cmd_ok(s);
+         break;
++    case GPCMD_MODE_SELECT_10:
++        s->select_length = ube16_to_cpu(packet + 7);
++        if (!s->select_length) {
++            ide_atapi_cmd_ok(s);
++            break;
++        }
++        if ((packet[1] & 1) || s->select_length != 24 || !s->audio)
++            goto error_cmd;
++        s->data_index = 0;
++        ide_cd_select(s);
++        break;
+     case GPCMD_MODE_SENSE_6:
+     case GPCMD_MODE_SENSE_10:
+         {
+@@ -1400,6 +1452,22 @@
+                 page[1] = 6;
+                 len += 8;
+             }
++            if (code == 0x0d || code == 63) {
++                uint8_t *page = buf + len;
++                memset(page, 0, 8);
++                page[0] = 0x0d;
++                page[1] = 6;
++                if (action != 1) {
++                    page[5] = 60;
++                    page[7] = 75;
++                }
++                len += 8;
++            }
++            if (s->audio && (code == 0x0e || code == 63)) {
++                memcpy(buf + len, action == 1 ? audio_change :
++                       action == 2 ? audio_default : s->audio_page, 16);
++                len += 16;
++            }
+             if (code == 0x2a || code == 63) {
+                 uint8_t *page = buf + len;
+                 memset(page, 0, 20);
+@@ -1409,6 +1477,9 @@
+                     page[2] = 8;
+                     page[4] = s->cd_packet ? 1 : 0;
+                     page[5] = s->cd_packet ? 1 : 0;
++                    page[7] = s->audio ? 3 : 0;
++                    if (s->audio)
++                        cpu_to_ube16(page + 10, 256);
+                     page[6] = 0x29 | (s->locked << 1);
+                 }
+                 len += 20;
+@@ -1710,6 +1781,7 @@
+     switch(val) {
+     case WIN_DEVICE_RESET:
+         ide_transfer_stop2(s);
++        ide_cd_audio_reset(s);
+         s->raw_left = 0;
+         s->sense_key = s->asc = s->ascq = 0;
+         s->error = 1;
+@@ -1901,6 +1973,7 @@
+             if (s) {
+                 if (s->drive_kind == IDE_CD) {
+                     ide_transfer_stop2(s);
++                    ide_cd_audio_reset(s);
+                     s->raw_left = 0;
+                     s->sense_key = s->asc = s->ascq = 0;
+                 }
+@@ -2797,6 +2870,13 @@
+     return 0;
+ }
+ 
++void ide_set_cd_audio(IDEIFState *sif, int drive, IDECDAudioFunc *audio)
++{
++    IDEState *s = sif->drives[drive];
++    s->audio = audio;
++    ide_cd_audio_reset(s);
++}
++
+ void ide_set_cd_profile(IDEIFState *sif, int drive, uint16_t profile)
+ {
+     sif->drives[drive]->cd_profile = profile;
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -51,6 +51,8 @@
+     IDE_CD_EMPTY = -3
+ };
+ typedef int IDECDPacketFunc(void *opaque, const uint8_t *packet, uint8_t *reply);
++typedef void IDECDAudioFunc(const uint8_t *page);
++void ide_set_cd_audio(IDEIFState *sif, int drive, IDECDAudioFunc *audio);
+ void ide_set_cd_profile(IDEIFState *sif, int drive, uint16_t profile);
+ int ide_set_cd_packet(IDEIFState *sif, int drive, IDECDPacketFunc *packet,
+                       void *opaque);

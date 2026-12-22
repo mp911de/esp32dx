@@ -116,11 +116,22 @@ static void uptime(void) {
 							 configTICK_RATE_HZ));
 }
 
-static void reboot(void) {
-	service_console_printf("Device rebooting.");
+static void restart(bool force) {
 	if (configuration.reboot != NULL) {
-		configuration.reboot(configuration.context);
+		xSemaphoreGive(lock);
+		configuration.reboot(configuration.context, force);
+		xSemaphoreTake(lock, portMAX_DELAY);
 	}
+}
+
+static void reboot(void) { restart(false); }
+
+static bool reboot_now(const char* argument) {
+	if (strcmp(argument, "force") != 0) {
+		return false;
+	}
+	restart(true);
+	return true;
 }
 
 static void eject(void) {
@@ -280,7 +291,7 @@ static const Command commands[] = {
 	{"display", .run = display},
 	{"usb", .run = usb},
 	{"uptime", .run = uptime},
-	{"reboot", .run = reboot},
+	{"reboot", "[force]", .run = reboot, .apply = reboot_now},
 	{"eject", .run = eject},
 	{"speed", "default|16mhz|33mhz|40mhz", .apply = speed},
 	{"387", "on|off", .apply = fpu},

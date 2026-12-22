@@ -117,7 +117,8 @@ static void disk_failed(Framebuffer* framebuffer, const char* reason) {
 	framebuffer_draw_end(framebuffer, 0, 0, PREBOOT_WIDTH, PREBOOT_HEIGHT);
 }
 
-static void end_process(void* context) {
+static void end_process(void* context, bool force) {
+	(void)force;
 	(void)context;
 	exit(0);
 }

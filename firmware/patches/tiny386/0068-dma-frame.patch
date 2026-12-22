@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] sb16: retain stereo samples across DMA reload
+
+SND1: A DMA buffer can end between the channels of a stereo frame.
+Carry the unfinished frame into the next grant of the same request.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -130,6 +130,8 @@
+     uint64_t dma_time;
+     unsigned dma_phase;
+     int dma_request;
++    int dma_tail_len;
++    uint8_t dma_tail[3];
+     uint64_t audio_origin, audio_p, audio_q, next_frame;
+     unsigned mix_phase;
+     int16_t pcm[2], audio_buf[MIX_FRAMES][2];
+@@ -253,6 +255,7 @@
+     int dma = s->use_hdma ? s->hdma : s->dma;
+     IsaDma *isa_dma = s->use_hdma ? s->isa_hdma : s->isa_dma;
+     s->dma_request = frames * (s->align + 1);
++    s->dma_tail_len = 0;
+     i8257_dma_hold_DREQ(isa_dma, dma);
+     for (int left = 0; s->dma_running && s->dma_request != left;) {
+         left = s->dma_request;
+@@ -1083,16 +1086,24 @@
+     int stride = s->align + 1;
+     for (int offset = 0; offset < copy;) {
+         uint8_t bytes[128];
++        int prefix = s->dma_tail_len;
+         int n = copy - offset;
+-        if (n > (int)sizeof(bytes))
+-            n = sizeof(bytes);
+-        memset(bytes, 0, n);
+-        i8257_dma_read_memory(dma, nchan, bytes, dma_pos + offset, n);
+-#ifdef SOUND_DATA
+-        SOUND_DATA("grant", bytes, n);
+-#endif
+-        for (int i = 0; i + stride <= n; i += stride)
++        if (n > (int)sizeof(bytes) - prefix)
++            n = sizeof(bytes) - prefix;
++        if (prefix)
++            memcpy(bytes, s->dma_tail, prefix);
++        memset(bytes + prefix, 0, n);
++        i8257_dma_read_memory(dma, nchan, bytes + prefix, dma_pos + offset, n);
++#ifdef SOUND_DATA
++        SOUND_DATA("grant", bytes + prefix, n);
++#endif
++        int total = prefix + n;
++        int complete = total & ~s->align;
++        for (int i = 0; i < complete; i += stride)
+             queue_pcm(s, bytes + i);
++        s->dma_tail_len = total - complete;
++        if (s->dma_tail_len)
++            memcpy(s->dma_tail, bytes + complete, s->dma_tail_len);
+         offset += n;
+     }
+     s->dma_request -= copy;

@@ -304,12 +304,14 @@ static void boot_machine(void) {
 						? path
 						: NULL;
 	}
-	if (machine_boot(guest.machine, boot) != 0) {
+	MachineBootResult result = machine_boot(guest.machine, boot);
+	if (result == MACHINE_BOOT_DISK_ERROR) {
 		service_console_printf(
 			"Disk image %s cannot be opened. The Guest has no hard disk.",
 			boot.disk);
 		boot.disk = NULL;
-		if (machine_boot(guest.machine, boot) != 0) {
+		result = machine_boot(guest.machine, boot);
+		if (result == MACHINE_BOOT_DISK_ERROR) {
 			return;
 		}
 	}
@@ -320,6 +322,13 @@ static void boot_machine(void) {
 		if (!boot.disk) {
 			disk_path[0] = 0;
 		}
+	}
+	if (result == MACHINE_BOOT_CORE_ERROR) {
+		guest_media_unlock();
+		const char* notice = "Guest boot failed. Enter retries.";
+		service_console_printf("%s", notice);
+		preboot_say(&preboot->screen, notice);
+		return;
 	}
 	visible = false;
 	atomic_store(&guest.counting, false);

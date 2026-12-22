@@ -28,6 +28,12 @@ typedef struct {
 	bool fpu;
 } MachineBoot;
 
+typedef enum {
+	MACHINE_BOOT_OK = 0,
+	MACHINE_BOOT_DISK_ERROR = -1,
+	MACHINE_BOOT_CORE_ERROR = -2
+} MachineBootResult;
+
 typedef struct {
 	struct {
 		const char* bios;
@@ -91,7 +97,7 @@ const MachineStop* machine_stop(const Machine* machine);
 typedef void MachineLine(void* context, const char* line);
 void machine_faults(Machine* machine, MachineLine* write, void* context);
 void machine_reset(Machine* machine);
-int machine_boot(Machine* machine, MachineBoot boot);
+MachineBootResult machine_boot(Machine* machine, MachineBoot boot);
 int machine_sound_card(void);
 enum { MACHINE_SOUND_FRAMES = 128 };
 

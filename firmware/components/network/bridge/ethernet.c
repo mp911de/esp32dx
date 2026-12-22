@@ -107,6 +107,7 @@ static void link_event(void* context, esp_event_base_t base, int32_t event,
 	}
 	portENTER_CRITICAL(&status_lock);
 	linked = event == ETHERNET_EVENT_CONNECTED;
+	atomic_store(&network.link, linked);
 	address.addr = 0;
 	portEXIT_CRITICAL(&status_lock);
 	log_ethernet_status();

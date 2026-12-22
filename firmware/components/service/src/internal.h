@@ -82,6 +82,8 @@ esp_err_t service_image_files_register(void);
 esp_err_t service_wifi_register(void);
 esp_err_t service_bluetooth_register(void);
 esp_err_t service_archive_jobs_register(void);
+esp_err_t service_create_image(httpd_req_t* request, const char* path,
+							   int size_mb);
 esp_err_t service_guest_control_register(void);
 esp_err_t service_socket_register(void);
 esp_err_t service_console_attach(httpd_req_t* request);

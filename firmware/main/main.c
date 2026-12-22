@@ -85,8 +85,16 @@ static void user_led(bool lit) {
 						 lit ? USER_LED_LIT_LEVEL : !USER_LED_LIT_LEVEL);
 }
 
-static void reboot(void* context) {
+static void reboot(void* context, bool force) {
 	(void)context;
+	const char* error = force ? NULL : guest_save_floppy();
+	if (error != NULL) {
+		service_console_printf("Drive A is not saved: %s", error);
+		service_console_printf(
+			"\"reboot force\" restarts and loses its changes.");
+		return;
+	}
+	service_console_printf("Device rebooting.");
 	esp_restart();
 }
 

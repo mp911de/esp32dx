@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: count free clusters natively
+
+DOS walks the whole FAT one entry per loop to count the free clusters.
+The LOOP at its end now counts the entries of the buffer in hand at once.
+
+FAST1: the shortcut advances CX, BX and DX for instructions it never charges.
+Leave it to the full-speed configuration. With the clock model active,
+I386_TIMING, the loop runs as ordinary guest instructions.
+
+Gate: check-machine.sh
+---
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -96,6 +96,85 @@
+ 	return (u8 *) (uintptr_t) (lin + delta);
+ }
+ 
++static inline u8 *fat_at(CPUI386 *cpu, uword lin, int size)
++{
++	struct ftlb_entry *e = &ftlb[(lin >> 12) & (FTLB_N - 1)];
++	if (e->rtag == lin >> 12 && (lin & 0xfff) <= 0x1000u - size)
++		return (u8 *) ((uintptr_t) lin + e->delta);
++	return NULL;
++}
++
++static noinline const u8 *fat_code_at(CPUI386 *cpu, uword lin)
++{
++	const u8 *p = fat_at(cpu, lin, 1);
++	if (p)
++		return p;
++	const uword cr2 = cpu->cr2, err = cpu->excerr;
++	const int no = cpu->excno;
++	p = ftlb_miss(cpu, lin, 1, 0);
++	cpu->cr2 = cr2;
++	cpu->excerr = err;
++	cpu->excno = no;
++	return p;
++}
++
++static inline int fat_word(CPUI386 *cpu, uword lin)
++{
++	const u8 *p = fat_at(cpu, lin, 2);
++	return p ? p[0] | p[1] << 8 : -1;
++}
++
++static bool fat_code(CPUI386 *cpu, uword loop)
++{
++	static const struct { s16 at; u16 size; } part[] = {{-11, 11}, {10484, 55}, {10724, 99}, {10878, 19}, {11548, 39}, {11776, 24}};
++	u32 sum = 2166136261u;
++	for (unsigned i = 0; i < sizeof(part) / sizeof(part[0]); i++)
++		for (unsigned k = 0; k < part[i].size; k++) {
++			const u8 *p = fat_code_at(cpu, loop + part[i].at + k);
++			if (!p)
++				return false;
++			sum = (sum ^ *p) * 16777619u;
++		}
++	return sum == 0x328713dcu;
++}
++
++static noinline int fat_count(CPUI386 *cpu, uword ip, int *zeros)
++{
++	const uword es = cpu->seg[SEG_ES].base, ss = cpu->seg[SEG_SS].base;
++	const uword dpb = es + (cpu->gprx[5].r16);
++	const int last = (u16) (cpu->gprx[3].r16 - 1), left = cpu->gprx[1].r16;
++	if (ip < 11 || ip > 0xffff - 11800 || ((cpu->cr0 & 1) && !(cpu->flags & VM)) || left < 4 ||
++	    cpu->gprx[5].r16 > 0xffe0 ||
++	    cpu->seg[SEG_DS].base != ss ||
++	    fat_word(cpu, dpb + 2) != 512 || fat_word(cpu, dpb + 0xd) < 0xff6)
++		return 0;
++	int n = 255 - (last & 255) - 1;
++	if (n > left - 2)
++		n = left - 2;
++	const int room = fat_word(cpu, dpb + 0xd) - last - 1;
++	if (n > room)
++		n = room;
++	const int off = fat_word(cpu, ss + 0x1e), seg = fat_word(cpu, ss + 0x20);
++	if (n < 1 || off < 0 || seg < 0 || off != fat_word(cpu, ss + 0x5e2) ||
++	    seg != fat_word(cpu, ss + 0x5e4) || off > 0xfdeb)
++		return 0;
++	const uword buffer = ((uword) seg << 4) + off;
++	const u8 *drive = fat_at(cpu, buffer + 4, 1), *unit = fat_at(cpu, dpb, 1);
++	if (!drive || !unit || *drive != *unit || fat_word(cpu, buffer + 8) != 0 ||
++	    fat_word(cpu, buffer + 6) != (u16) ((last >> 8) + fat_word(cpu, dpb + 6)) ||
++	    !fat_code(cpu, cpu->seg[SEG_CS].base + ip))
++		return 0;
++	int found = 0;
++	for (int i = 1; i <= n; i++) {
++		const int entry = fat_word(cpu, buffer + 0x14 + ((last + i) & 255) * 2);
++		if (entry < 0)
++			return 0;
++		found += entry == 0;
++	}
++	*zeros = found;
++	return n;
++}
++
+ /* MMIO (VGA memory): physical address of an access within one page, or -1 */
+ static noinline uword fast_mmio_addr(CPUI386 *cpu, uword lin, int size, int write)
+ {
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -432,6 +432,16 @@
+ 	else { u8 *s; STACK_PTR(s, 0, 4, 0); SP_ADD(4 + n); JUMP_ABS(pop32(s)); }
+ 	NEXT; }
+ FL(op_loop): { s8 d = *pc++;
++#ifndef I386_TIMING
++	if (d == -11 && adsz16 && opsz16) {
++		int zeros, n = fat_count(cpu, EIP_OF(pc), &zeros);
++		if (n) {
++			sreg16(1, lreg16(1) - n);
++			sreg16(3, lreg16(3) + n);
++			sreg16(2, lreg16(2) + zeros);
++		}
++	}
++#endif
+ 	if (adsz16) { u16 c = lreg16(1) - 1; sreg16(1, c); if (c) JUMP_REL(d); }
+ 	else { u32 c = lreg32(1) - 1; sreg32(1, c); if (c) JUMP_REL(d); }
+ 	NEXT; }

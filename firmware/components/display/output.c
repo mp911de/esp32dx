@@ -295,6 +295,7 @@ esp_err_t display_output_open(DisplayOutput* screen) {
 	}
 	screen->name = mode->name;
 	screen->frame_count = mode->frames;
+	screen->frame_us = 1000000000U / display_mode_millihertz(mode);
 	screen->has_backlight = attached != NULL;
 	screen->rotation = mode->rotation;
 	screen->size = (DisplaySize){mode->width, mode->height};
@@ -379,13 +380,20 @@ bool display_output_scanning(void) {
 	return (int32_t)(atomic_load(&dma_frames) - reusable) < 0;
 }
 
+void display_output_await_frame(void) {
+	reusable = atomic_load(&dma_frames) + 1U;
+}
+
 void display_output_wait_frame(unsigned int timeout_ms) {
 	xSemaphoreTake(frame_done, pdMS_TO_TICKS(timeout_ms));
 }
 
 esp_err_t display_output_present(uint16_t* frame) {
-	const esp_err_t result = esp_lcd_panel_draw_bitmap(
-		panel, 0, 0, (int)mode->width, (int)mode->height, frame);
+	const esp_err_t result =
+		mode->frames == 1
+			? ESP_OK
+			: esp_lcd_panel_draw_bitmap(panel, 0, 0, (int)mode->width,
+										(int)mode->height, frame);
 	if (result == ESP_OK) {
 		reusable = atomic_load(&dma_frames) + mode->frames;
 	}

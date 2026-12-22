@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: dispatch with less work
+
+Fewer instructions between two handlers.
+
+Gate: check-machine.sh
+---
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -565,7 +565,22 @@
+ 
+ 	unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
+ 	int steps = stepcount;        /* clocks left */
++#ifdef I386_TIMING
+ 	int ins_steps = steps;        /* clocks left before the current instruction */
++#define INS_BEGIN (ins_steps = steps)
++#define REP_DONE(clocks) do { steps -= (clocks); ins_steps -= (clocks); } while (0)
++#define REP_STEPS steps
++#define REP_BEGIN (steps = ins_steps - (cpu->repeating ? 0 : 5))
++#define REP_MARK (ins_steps = steps + (cpu->repeating ? 0 : 5))
++#else
++	int rep_lead;
++#define ins_steps (steps + 1)
++#define INS_BEGIN ((void) 0)
++#define REP_DONE(clocks) (steps -= (clocks))
++#define REP_STEPS (ins_steps - rep_lead)
++#define REP_BEGIN (rep_lead = cpu->repeating ? 0 : 5)
++#define REP_MARK ((void) 0)
++#endif
+ 	const u8 *pc;                 /* next instruction byte (host address) */
+ 	const u8 *ins;                /* current instruction */
+ 	const u8 *win_lo, *win_end;   /* code window: instructions start in [win_lo, win_end) */
+@@ -583,6 +598,7 @@
+ #define FAST_DIRECT 0
+ #define PFX0 pfx0
+ #define FAST_DTAB ops_cur
++#define FAST_PTAB ops_g
+ #define rep ((pfx >> 2) & 3)
+ #define SEG_OVERRIDE (pfx >> 4)
+ #define SEGP(s) (&cpu->seg[s])
+@@ -620,7 +636,7 @@
+ #define COUNT_DONE (cpu->cycle = deadline - steps - PD_STEPS)
+ #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
+ 	/* each handler dispatches the next instruction itself */
+-#define DISPATCH do { ins = pc; pfx = PFX0; ins_steps = steps; OP_CLK(op_clocks[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
++#define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; OP_CLK(op_clocks[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
+ #define NEXT do { \
+ 		FV_END(EIP_OF(pc)); \
+ 		if (unlikely(steps <= 0)) goto out; \
+@@ -643,7 +659,6 @@
+ #endif
+ #define SET_BUDGET(n) do { deadline = deadline - steps + (n); steps = (n); } while (0)
+ 	/* elements of a REP done: tiny386 does not count them again */
+-#define REP_DONE(clocks) do { steps -= (clocks); ins_steps -= (clocks); } while (0)
+ #define JUMP_REL(d) do { \
+ 		if (FAST_CODE16) pc = (const u8 *) (ipd + ((EIP_OF(pc) + (d)) & 0xffff)); \
+ 		else pc += (d); \
+@@ -773,12 +788,14 @@
+ #undef FAST_DIRECT
+ #undef PFX0
+ #undef FAST_DTAB
++#undef FAST_PTAB
+ #define opsz16 0
+ #define adsz16 0
+ #define FAST_CODE16 0
+ #define FAST_DIRECT 0
+ #define PFX0 0u
+-#define FAST_DTAB ops_32
++#define FAST_DTAB ops_cur
++#define FAST_PTAB ops_cur
+ #define FAST_SFX _32
+ #include "fast_ops.h"
+ #undef FAST_SFX
+@@ -788,12 +805,14 @@
+ #undef FAST_DIRECT
+ #undef PFX0
+ #undef FAST_DTAB
++#undef FAST_PTAB
+ #define opsz16 1
+ #define adsz16 1
+ #define FAST_CODE16 1
+ #define FAST_DIRECT 1
+ #define PFX0 3u
+-#define FAST_DTAB ops_16
++#define FAST_DTAB ops_cur
++#define FAST_PTAB ops_cur
+ #define FAST_SFX _16
+ #include "fast_ops.h"
+ #undef FAST_SFX
+@@ -803,12 +822,14 @@
+ #undef FAST_DIRECT
+ #undef PFX0
+ #undef FAST_DTAB
++#undef FAST_PTAB
+ #define opsz16 (pfx & 1)
+ #define adsz16 ((pfx >> 1) & 1)
+ #define FAST_CODE16 code16
+ #define FAST_DIRECT 0
+ #define PFX0 pfx0
+ #define FAST_DTAB ops_cur
++#define FAST_PTAB ops_g
+ 
+ #ifdef FAST_PD
+ #include "fast_pd_ops.h"
+@@ -835,6 +856,7 @@
+ 
+ 	/* ---- leaving */
+ repeat:
++	steps = REP_STEPS;
+ 	FAST_COUNT();
+ 	return rep_yield(cpu, EIP_OF(ins));
+ 
+@@ -908,6 +930,7 @@
+ #undef FAST_DIRECT
+ #undef PFX0
+ #undef FAST_DTAB
++#undef FAST_PTAB
+ #undef FL
+ #undef PD_ENTER
+ #undef PD_JUMPED
+@@ -917,6 +940,11 @@
+ #undef PD_GO_ON
+ #undef JUMP_CLK
+ #undef SET_BUDGET
++#undef INS_BEGIN
++#undef REP_STEPS
++#undef REP_BEGIN
++#undef REP_MARK
++#undef ins_steps
+ #undef REP_DONE
+ }
+ #pragma pop_macro("CLK")
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -3,7 +3,7 @@
+  * prefixes; _32 and _16 have them fixed (a 66/67 prefix there continues in _g). Labels are FL(name).
+  */
+ 	// ---- prefixes
+-#define PFX_NEXT do { CLK(op_clocks[*pc]); goto *FL(ops)[*pc++]; } while (0)
++#define PFX_NEXT do { CLK(op_clocks[*pc]); goto *FAST_PTAB[*pc++]; } while (0)
+ #define SEG_PREFIX(s) pfx = (pfx & 0x0f) | (offsetof(CPUI386, seg[s]) << 4); PFX_NEXT;
+ FL(pfx_es): SEG_PREFIX(SEG_ES)
+ FL(pfx_cs): SEG_PREFIX(SEG_CS)
+@@ -846,9 +846,9 @@
+ 			NEXT;
+ 		}
+ 	}
+-	steps = ins_steps - (cpu->repeating ? 0 : 5);
+-	uword stop_cx = rep_stop(CX_, steps, cpu->mem_clocks.movs);
+-	int left = steps;
++	REP_BEGIN;
++	uword stop_cx = rep_stop(CX_, REP_STEPS, cpu->mem_clocks.movs);
++	int left = REP_STEPS;
+ 	while (CX_ != stop_cx) {
+ 		uword si = SI_, di = DI_;
+ 		uword ls = ss->base + si, ld = cpu->seg[SEG_ES].base + di;
+@@ -897,6 +897,7 @@
+ 		if (misaligned && left <= 0) stop_cx = CX_;
+ 	}
+ 	if (stop_cx) goto repeat;
++	steps = REP_STEPS;
+ 	cpu->repeating = false;
+ 	NEXT; }
+ FL(op_stosb): strn = 1; goto FL(stos);
+@@ -919,8 +920,8 @@
+ 			NEXT;
+ 		}
+ 	}
+-	steps = ins_steps - (cpu->repeating ? 0 : 5);
+-	uword stop_cx = rep_stop(CX_, steps, cpu->mem_clocks.stos);
++	REP_BEGIN;
++	uword stop_cx = rep_stop(CX_, REP_STEPS, cpu->mem_clocks.stos);
+ 	while (CX_ != stop_cx) {
+ 		uword di = DI_;
+ 		uword ld = cpu->seg[SEG_ES].base + di;
+@@ -947,6 +948,7 @@
+ 		REP_DONE(cpu->mem_clocks.stos * (int) cnt);
+ 	}
+ 	if (stop_cx) goto repeat;
++	steps = REP_STEPS;
+ 	cpu->repeating = false;
+ 	NEXT; }
+ FL(op_lodsb): strn = 1; goto FL(lods);
+@@ -975,8 +977,8 @@
+ 	int dir = (cpu->flags & DF) ? -n : n;
+ 	uword stop_cx = 0;
+ 	if (rep) {
+-		steps = ins_steps - (cpu->repeating ? 0 : 5);
+-		stop_cx = rep_stop(CX_, steps, 8);
++		REP_BEGIN;
++		stop_cx = rep_stop(CX_, REP_STEPS, 8);
+ 	}
+ 	do {
+ 		if (rep && CX_ == stop_cx) {
+@@ -991,10 +993,11 @@
+ 		else { u32 a = lreg32(0), b = fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
+ 		if (rep && ((cpu->cc.dst == 0) == (rep == 2))) break;
+ 		if (rep) {
+-			if (steps <= 0 && CX_) goto repeat;
+-			ins_steps = steps + (cpu->repeating ? 0 : 5);
++			if (REP_STEPS <= 0 && CX_) goto repeat;
++			REP_MARK;
+ 		}
+ 	} while (rep);
++	if (rep) steps = REP_STEPS;
+ 	cpu->repeating = false;
+ 	NEXT; }
+ FL(op_cmpsb): strn = 1; goto FL(cmps);
+@@ -1004,8 +1007,8 @@
+ 	struct I386Segment *ss = STR_SEG;
+ 	uword stop_cx = 0;
+ 	if (rep) {
+-		steps = ins_steps - (cpu->repeating ? 0 : 5);
+-		stop_cx = rep_stop(CX_, steps, 9);
++		REP_BEGIN;
++		stop_cx = rep_stop(CX_, REP_STEPS, 9);
+ 		uword mask = adsz16 ? 0xffff : (uword) -1;
+ 		while (CX_ != stop_cx) {
+ 			uword si = SI_, di = DI_;
+@@ -1029,7 +1032,7 @@
+ 				bool differ = a != b;
+ 				done++;
+ 				if (differ == (rep == 1)) { stop = true; break; }
+-				if (steps <= 0) break;
++				if (REP_STEPS <= 0) break;
+ 			}
+ 			SET_SI(si + done * dir);
+ 			SET_DI(di + done * dir);
+@@ -1038,11 +1041,12 @@
+ 			else if (n == 2) { u16 a = raw_fm16(s), b = raw_fm16(d); FCMPw(a, b, limm, 0, limm, 0) }
+ 			else { u32 a = raw_fm32(s), b = raw_fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
+ 			if (stop) {
++				steps = REP_STEPS;
+ 				cpu->repeating = false;
+ 				NEXT;
+ 			}
+-			if (steps <= 0 && CX_) goto repeat;
+-			ins_steps = steps + (cpu->repeating ? 0 : 5);
++			if (REP_STEPS <= 0 && CX_) goto repeat;
++			REP_MARK;
+ 		}
+ 	}
+ 	do {
+@@ -1061,10 +1065,11 @@
+ 		else { u32 a = fm32(s), b = fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
+ 		if (rep && ((cpu->cc.dst == 0) == (rep == 2))) break;
+ 		if (rep) {
+-			if (steps <= 0 && CX_) goto repeat;
+-			ins_steps = steps + (cpu->repeating ? 0 : 5);
++			if (REP_STEPS <= 0 && CX_) goto repeat;
++			REP_MARK;
+ 		}
+ 	} while (rep);
++	if (rep) steps = REP_STEPS;
+ 	cpu->repeating = false;
+ 	NEXT; }
+ 
+--- a/fast/fast_pd_ops.h
++++ b/fast/fast_pd_ops.h
+@@ -371,7 +371,7 @@
+ 	goto *pu->h;
+ pd_slow:   // the uop's instruction to tiny386
+ 	ins = bh + pu->ip;
+-	ins_steps = steps;
++	INS_BEGIN;
+ 	goto slow;
+ 
+ #ifdef PD_X87_ENABLED

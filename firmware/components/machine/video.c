@@ -28,8 +28,6 @@ static void publish_framebuffer(Machine* machine) {
 						 shown.width, shown.height);
 }
 
-enum { FRAME_US = 1000000 / 50 };
-
 bool machine_draw(Machine* machine) {
 #ifndef I386_TIMING
 	if (cpu_is_catching_up(&machine->cpu)) {
@@ -38,7 +36,8 @@ bool machine_draw(Machine* machine) {
 #endif
 	const uint64_t drawing = machine_clock_us();
 	if (!machine->video.redraw_pending ||
-		drawing - machine->video.drawn_us < FRAME_US) {
+		drawing - machine->video.drawn_us <
+			atomic_load(&machine->video.framebuffer->interval_us)) {
 		return false;
 	}
 	PC* pc = machine->pc;

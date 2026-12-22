@@ -1,0 +1,239 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 20:00:00 +0000
+Subject: [PATCH] i8257: preserve page wrap and terminal count
+
+E2 transfers overwrote the same byte and playback could miss terminal
+count. Advance the programmed channel, keep the page latch on wrap, and
+reload or mask the channel at terminal count.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0002.
+
+Gate: check-sound.sh
+---
+diff --git a/i8257.c b/i8257.c
+--- a/i8257.c
++++ b/i8257.c
+@@ -24,6 +24,10 @@
+ #include "i8257.h"
+ #include <stdbool.h>
+ #include <stdio.h>
++
++#ifndef SOUND_EVENT
++#define SOUND_EVENT(...)
++#endif
+ #include <inttypes.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -79,6 +83,7 @@
+         return;
+     }
+     d->regs[ichan].page = data;
++    SOUND_EVENT("dma", d->page_base + nport, data, ichan + 4 * d->dshift, 0);
+ }
+ 
+ void i8257_write_pageh(void *opaque, uint32_t nport, uint32_t data)
+@@ -92,6 +97,7 @@
+         return;
+     }
+     d->regs[ichan].pageh = data;
++    SOUND_EVENT("dma", d->pageh_base + nport, data, ichan + 4 * d->dshift, 0);
+ }
+ 
+ uint32_t i8257_read_page(void *opaque, uint32_t nport)
+@@ -177,6 +183,7 @@
+     } else {
+         r->base[nreg] = (r->base[nreg] & 0xff00) | (data & 0xff);
+     }
++    SOUND_EVENT("dma", d->base + nport, data, ichan + 4 * d->dshift, 0);
+ }
+ 
+ void i8257_write_cont(void *opaque, hwaddr nport, uint64_t data,
+@@ -261,6 +268,8 @@
+         break;
+     }
+ 
++    SOUND_EVENT("dma", d->base + (8 << d->dshift) + nport, data,
++                iport >= 1 && iport <= 3 ? (data & 3) + 4 * d->dshift : 8, 0);
+ #ifdef DEBUG_DMA
+     if (0xc != iport) {
+         linfo ("write_cont: nport %#06x, ichan % 2d, val %#06x\n",
+@@ -318,8 +327,37 @@
+     ichan = nchan & 3;
+     d->status &= ~(1 << (ichan + 4));
+     i8257_dma_run(d);
++}
++
++static int i8257_size(I8257State *d, I8257Regs *r)
++{
++    return (r->base[COUNT] + 1) << d->dshift;
++}
++
++int i8257_remaining(I8257State *d, int channel)
++{
++    int i = channel & 3;
++    I8257Regs *r = &d->regs[i];
++    if (d->mask & (1 << i))
++        return 0;
++    return i8257_size(d, r) - r->now[COUNT];
+ }
+ 
++static void i8257_set_position(I8257State *d, int ichan, int pos)
++{
++    I8257Regs *r = &d->regs[ichan];
++
++    r->now[COUNT] = pos;
++    if (pos == i8257_size(d, r)) {
++        d->status |= 1 << ichan;
++        if (r->mode & 0x10) {
++            i8257_init_chan(d, ichan);
++        } else {
++            d->mask |= 1 << ichan;
++        }
++    }
++}
++
+ static void i8257_channel_run(I8257State *d, int ichan)
+ {
+     int ncont = d->dshift;
+@@ -340,13 +378,8 @@
+ #endif
+ 
+     n = r->transfer_handler (r->opaque, ichan + (ncont << 2),
+-                             r->now[COUNT], (r->base[COUNT] + 1) << ncont);
+-    r->now[COUNT] = n;
+-    ldebug ("dma_pos %d size %d\n", n, (r->base[COUNT] + 1) << ncont);
+-    if (n == (r->base[COUNT] + 1) << ncont) {
+-        ldebug("transfer done\n");
+-        d->status |= (1 << ichan);
+-    }
++                             r->now[COUNT], i8257_size(d, r));
++    i8257_set_position(d, ichan, n);
+ }
+ 
+ void IRAM_ATTR i8257_dma_run(void *opaque)
+@@ -399,6 +432,18 @@
+ static bool i8257_is_verify_transfer(I8257Regs *r)
+ {
+     return (r->mode & 0x0c) == 0;
++}
++
++static hwaddr i8257_address(I8257State *d, I8257Regs *r, hwaddr pos)
++{
++    hwaddr mask = (0x10000u << d->dshift) - 1;
++    hwaddr page = ((r->pageh & 0x7f) << 24) | (r->page << 16);
++
++    if (r->mode & 0x20) {
++        hwaddr lane = pos & ((1u << d->dshift) - 1);
++        pos = lane - (pos - lane);
++    }
++    return (page & ~mask) | ((r->now[ADDR] + pos) & mask);
+ }
+ 
+ int i8257_dma_read_memory(IsaDma *obj, int nchan, void *buf, int pos,
+@@ -406,28 +451,16 @@
+ {
+     I8257State *d = I8257(obj);
+     I8257Regs *r = &d->regs[nchan & 3];
+-    hwaddr addr = ((r->pageh & 0x7f) << 24) | (r->page << 16) | r->now[ADDR];
+ 
+     if (i8257_is_verify_transfer(r)) {
+         return len;
+     }
+ 
+     uint8_t *p = buf;
+-    if (r->mode & 0x20) {
+-        /* decrement mode: the controller fetches from the current address
+-           downwards, so byte i is at addr - pos - i */
+-        for (int i = 0; i < len; i++) {
+-            hwaddr a = addr - pos - i;
+-            if (a < d->phys_mem_size)
+-                p[i] = d->phys_mem[a];
+-        }
+-    } else {
+-        for (hwaddr i = 0;
+-             addr + pos + i < d->phys_mem_size && i < len;
+-             i++) {
+-            p[i] = d->phys_mem[addr + pos + i];
+-        }
+-        //cpu_physical_memory_read (addr + pos, buf, len);
++    for (int i = 0; i < len; i++) {
++        hwaddr addr = i8257_address(d, r, pos + i);
++        if (addr < d->phys_mem_size)
++            p[i] = d->phys_mem[addr];
+     }
+ 
+     return len;
+@@ -436,34 +469,35 @@
+ int i8257_dma_write_memory(IsaDma *obj, int nchan, void *buf, int pos,
+                            int len)
+ {
+-    I8257State *s = I8257(obj);
+-    I8257Regs *r = &s->regs[nchan & 3];
+-    hwaddr addr = ((r->pageh & 0x7f) << 24) | (r->page << 16) | r->now[ADDR];
++    I8257State *d = I8257(obj);
++    I8257Regs *r = &d->regs[nchan & 3];
+ 
+     if (i8257_is_verify_transfer(r)) {
+         return len;
+     }
+ 
+     uint8_t *p = buf;
+-    if (r->mode & 0x20) {
+-        /* decrement mode: byte i goes to addr - pos - i (see the read) */
+-        for (int i = 0; i < len; i++) {
+-            hwaddr a = addr - pos - i;
+-            if (a < s->phys_mem_size)
+-                s->phys_mem[a] = p[i];
+-        }
+-    } else {
+-        for (hwaddr i = 0;
+-             addr + pos + i < s->phys_mem_size && i < len;
+-             i++) {
+-            s->phys_mem[addr + pos + i] = p[i];
+-        }
+-        //cpu_physical_memory_write (addr + pos, buf, len);
++    for (int i = 0; i < len; i++) {
++        hwaddr addr = i8257_address(d, r, pos + i);
++        if (addr < d->phys_mem_size)
++            d->phys_mem[addr] = p[i];
+     }
+ 
+     return len;
+ }
+ 
++void i8257_dma_write_next(IsaDma *obj, int nchan, uint8_t value)
++{
++    I8257State *d = I8257(obj);
++    int ichan = nchan & 3;
++    int pos = d->regs[ichan].now[COUNT];
++
++    if (i8257_remaining(d, ichan) <= 0)
++        return;
++    i8257_dma_write_memory(obj, nchan, &value, pos, 1);
++    i8257_set_position(d, ichan, pos + 1);
++}
++
+ /* request the emulator to transfer a new DMA memory block ASAP (even
+  * if the idle bottom half would not have exited the iothread yet).
+  */
+diff --git a/i8257.h b/i8257.h
+--- a/i8257.h
++++ b/i8257.h
+@@ -43,6 +43,7 @@
+ typedef void IsaDma;
+ 
+ void i8257_dma_run(void *opaque);
++int i8257_remaining(I8257State *d, int channel);
+ 
+ uint32_t i8257_read_page(void *opaque, uint32_t nport);
+ uint32_t i8257_read_pageh(void *opaque, uint32_t nport);
+@@ -66,6 +67,7 @@
+                           int len);
+ int i8257_dma_write_memory(IsaDma *obj, int nchan, void *buf, int pos,
+                            int len);
++void i8257_dma_write_next(IsaDma *obj, int nchan, uint8_t value);
+ 
+ I8257State *i8257_new(
+     char *phys_mem, long phys_mem_size,

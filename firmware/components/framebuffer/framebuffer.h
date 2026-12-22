@@ -26,6 +26,8 @@ typedef struct {
 	uint32_t number;
 } FramebufferView;
 
+enum { FRAMEBUFFER_INTERVAL_US = 20000 };
+
 typedef void FramebufferListener(void* context);
 
 typedef struct {
@@ -34,6 +36,7 @@ typedef struct {
 	atomic_uint lease;
 	atomic_uint drawn;
 	atomic_uint skipped;
+	atomic_uint interval_us;
 	FramebufferView shown;
 	FramebufferListener* listener;
 	void* listener_context;

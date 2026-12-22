@@ -20,6 +20,7 @@ typedef struct {
 void optical_attach(uint8_t address);
 void optical_detach(uint8_t address);
 int optical_locked(void);
+void optical_retry_unlock(void);
 bool optical_eject(void);
 enum { OPTICAL_REPLY = 3072 };
 int optical_query(uint32_t generation, const uint8_t* cdb, uint8_t length,

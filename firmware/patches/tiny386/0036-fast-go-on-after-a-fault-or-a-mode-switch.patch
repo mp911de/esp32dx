@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: go on after a fault or a mode switch
+
+A fault, an interrupt and each switch to or from virtual-8086 mode ended
+the step, and the caller started the next one with most of the clocks
+left. The step now goes on until its clocks are used up, the CPU halts or
+a device moves its timer.
+
+Gate: check-machine.sh
+---
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -506,6 +506,8 @@
+  * sizes fixed, and a generic copy that 66/67 prefixes switch to.
+  * (reorder-blocks-algorithm=simple: GCC's default moves cold paths out of branch range in this big function.)
+  */
++static bool fast_rescheduled;   /* a device moved its timer: the caller's step count is too long */
++
+ /* i386.c's #DE (DIV, IDIV) leaves fast_exec through fault, as the other exceptions */
+ #pragma push_macro("THROW0")
+ #pragma push_macro("CLK")
+@@ -904,6 +906,9 @@
+ /* tiny386's cpui386_step, with fast_exec for cpu_exec1 */
+ void cpui386_step(CPUI386 *cpu, int stepcount)
+ {
++	const unsigned long until = (unsigned long)cpu->cycle + stepcount;
++	fast_rescheduled = false;
++again:
+ 	if (cpu->shutdown)
+ 		return;
+ 	if ((cpu->flags & IF) && cpu->intr) {
+@@ -927,11 +932,16 @@
+ 	if (cpu != ftlb_cpu || cpu->phys_mem != ftlb_mem)
+ 		ftlb_cr0 = -1;   /* another CPU or RAM: flush */
+ 	int ret = fast_exec(cpu, stepcount);
+-	if (cpu->stop == CPU_RESCHEDULE)
++	if (cpu->stop == CPU_RESCHEDULE) {
+ 		cpu->stop = CPU_RUNNING;
++		fast_rescheduled = true;
++	}
+ 	cpu->ifetch.paddr = 0;
+ 	if (!ret) {
+ 		cpu->next_ip = cpu->ip;
+ 		deliver(cpu, cpu->excno, false);
+ 	}
++	stepcount = (int)(until - (unsigned long)cpu->cycle);
++	if (stepcount > 0 && cpu->stop == CPU_RUNNING && !fast_rescheduled)
++		goto again;
+ }
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -1102,6 +1102,7 @@
+ 	else cpu->cb.io_write32(cpu->cb.io, port, lreg32(0));
+ 	if (unlikely(cpu->stop == CPU_RESCHEDULE)) {
+ 		cpu->stop = CPU_RUNNING;
++		fast_rescheduled = true;
+ 		if (cpu->limit < steps)
+ 			SET_BUDGET(cpu->limit);
+ 	}

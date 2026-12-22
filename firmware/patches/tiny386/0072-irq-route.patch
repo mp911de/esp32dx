@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] sb16: move an asserted interrupt when its route changes
+
+SND8: A pending interrupt remained high on the previous PIC input.
+Move the signal to the selected line so a later interrupt on the old
+line still has a rising edge.
+
+Gate: check-sound.sh
+---
+diff --git a/sb16.c b/sb16.c
+--- a/sb16.c
++++ b/sb16.c
+@@ -1023,6 +1023,10 @@
+     } else if (r->effect == MIC) {
+         s->mixer_regs[alias] = data << 5;
+     } else if (irq > 0) {
++        if (s->irq != (unsigned)irq && (s->mixer_regs[0x82] & 3)) {
++            s->set_irq(s->pic, s->irq, 0);
++            s->set_irq(s->pic, irq, 1);
++        }
+         s->irq = irq;
+         s->mixer_regs[reg] = data;
+     } else if (r->effect == STORE) {

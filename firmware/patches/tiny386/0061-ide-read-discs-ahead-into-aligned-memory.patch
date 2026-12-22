@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] ide: read discs ahead into aligned memory
+
+A disc image was read one sector of 2 KB at a time. It now uses the read
+ahead of the hard disk, and a change of the disc drops what was read.
+
+The buffers for the read ahead and for gathered writes were aligned to 16
+bytes at most. The SD card driver moves memory directly only when it is
+aligned to 64 bytes, and copied everything in pieces of 8 KB instead.
+
+IDE2: the read ahead is optional, but the firmware allocator stops the Guest
+when an allocation fails. Let the host supply an allocator that may fail for
+these buffers. Without a buffer the transfers go directly.
+
+Gate: check-exchange.sh
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -624,6 +624,21 @@
+ }
+ 
+ static void bf_expect(BlockDevice *bs, int sectors);
++enum { TRANSFER_ALIGN = 64 };
++
++#ifdef IDE_TRY_MALLOC
++extern void *IDE_TRY_MALLOC(size_t size);
++#else
++#define IDE_TRY_MALLOC malloc
++#endif
++
++static uint8_t *transfer_buffer(size_t size)
++{
++    uint8_t *block = IDE_TRY_MALLOC(size + TRANSFER_ALIGN - 1);
++    return block ? (uint8_t *)(((uintptr_t)block + TRANSFER_ALIGN - 1) &
++                               ~(uintptr_t)(TRANSFER_ALIGN - 1)) : NULL;
++}
++
+ static void bf_forget(BlockDevice *bs);
+ 
+ static void ide_sector_read(IDEState *s)
+@@ -702,7 +717,7 @@
+        the buffer is full): many small writes take an SD card much longer than one
+        big one. The command still completes only once they are written. */
+     if (!s->wbuf)
+-        s->wbuf = malloc(WRITE_GATHER_SECTORS * 512); /* (not pcmalloc: little room there) */
++        s->wbuf = transfer_buffer(WRITE_GATHER_SECTORS * 512); /* (not pcmalloc: little room there) */
+     if (s->wbuf) {
+         gathered = 1;
+         if (!s->wcount)
+@@ -1155,6 +1170,8 @@
+                                     ASC_MEDIUM_NOT_PRESENT);
+                 return;
+             }
++            if (s->cd_sector_size == 2048)
++                bf_expect(s->bs, (s->packet_transfer_size + 2047) / 2048 * 4);
+             ret = cd_read_sector(s->bs, s->lba, s->io_buffer, s->cd_sector_size);
+             if (ret < 0) {
+                 ide_transfer_stop2(s);
+@@ -2308,7 +2325,7 @@
+         if (wanted == n)
+             return bf_transfer(bf, sector, buf, n, 0);
+         if (!bf->ahead)
+-            bf->ahead = malloc(READ_AHEAD_SECTORS * SECTOR_SIZE);
++            bf->ahead = transfer_buffer(READ_AHEAD_SECTORS * SECTOR_SIZE);
+         if (!bf->ahead)
+             return bf_transfer(bf, sector, buf, n, 0);
+         if (bf_transfer(bf, sector, bf->ahead, wanted, 0) != 0)
+@@ -2855,6 +2872,8 @@
+     bf->f = f;
+     bf->cd_read = NULL;
+     bf->cd_opaque = NULL;
++    bf->ahead_count = 0;
++    bf->request = 0;
+     bf->nb_sectors = file_size / SECTOR_SIZE;
+     bf->start_offset = 0;
+     return 0;

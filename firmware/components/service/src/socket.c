@@ -98,6 +98,7 @@ static void publish(size_t length, int panel) {
 								  .len = length};
 		if (httpd_ws_send_frame_async(service_server, client->socket, &frame) !=
 			ESP_OK) {
+			(void)httpd_sess_trigger_close(service_server, client->socket);
 			forget(client);
 		}
 	}

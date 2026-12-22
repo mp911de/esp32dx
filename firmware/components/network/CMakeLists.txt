@@ -1,4 +1,4 @@
-set(sources bridge/guest-port.c bridge/bridge.c bluetooth/pairing.c)
+set(sources bridge/guest-port.c bridge/bridge.c bridge/offline.c bluetooth/pairing.c)
 set(dependencies freertos runtime)
 if(IDF_TARGET STREQUAL "linux")
     set(native ../../native/network)

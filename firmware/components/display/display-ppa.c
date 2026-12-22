@@ -44,12 +44,12 @@ static ppa_srm_rotation_angle_t ppa_angle(DisplayRotation rotation) {
 
 static esp_err_t scale_rotate(const DisplayPlacement* placement,
 							  const uint16_t* rows, unsigned int left,
-							  size_t stride, const DisplayRect* kept,
-							  uint16_t* frame) {
+							  size_t stride, bool clear, const DisplayRect* bar,
+							  bool under, uint16_t* frame) {
 	const DisplaySize output = placement->output;
 	const size_t frame_bytes =
 		(size_t)output.width * output.height * sizeof(*frame);
-	if (kept == NULL) {
+	if (clear) {
 		if (!display_clear_bars_rgb565(placement, frame, output.width)) {
 			return ESP_ERR_INVALID_SIZE;
 		}
@@ -60,7 +60,7 @@ static esp_err_t scale_rotate(const DisplayPlacement* placement,
 		}
 	}
 	DisplayPart parts[DISPLAY_PARTS];
-	const size_t count = display_parts(placement, kept, parts);
+	const size_t count = display_parts(placement, bar, under, parts);
 	for (size_t i = 0; i < count; i++) {
 		const DisplayPart* part = &parts[i];
 		const ppa_srm_oper_config_t operation = {
@@ -130,8 +130,8 @@ static esp_err_t check_converter(const DisplayOutput* screen, size_t stride) {
 					((x & 255U) << 16) | ((y & 255U) << 8) | ((x + y) & 255U));
 			}
 		}
-		esp_err_t result =
-			scale_rotate(&placement, rows, left, stride, NULL, frames[1]);
+		esp_err_t result = scale_rotate(&placement, rows, left, stride, true,
+										NULL, false, frames[1]);
 		if (result != ESP_OK) {
 			return result;
 		}
@@ -186,12 +186,13 @@ static esp_err_t check_converter(const DisplayOutput* screen, size_t stride) {
 
 esp_err_t display_ppa_render(const Framebuffer* source,
 							 const FramebufferView* view,
-							 const DisplayPlacement* placement,
-							 const DisplayRect* kept, uint16_t* frame) {
+							 const DisplayPlacement* placement, bool clear,
+							 const DisplayRect* bar, bool under,
+							 uint16_t* frame) {
 	const unsigned int left =
 		(unsigned int)((size_t)(view->pixels - source->canvas) % view->stride);
 	return scale_rotate(placement, view->pixels - left, left, view->stride,
-						kept, frame);
+						clear, bar, under, frame);
 }
 
 esp_err_t display_ppa_open(const DisplayOutput* screen, size_t stride) {

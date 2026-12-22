@@ -10,6 +10,7 @@ void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 	atomic_init(&framebuffer->lease, 0);
 	atomic_init(&framebuffer->drawn, 0);
 	atomic_init(&framebuffer->skipped, 0);
+	atomic_init(&framebuffer->interval_us, FRAMEBUFFER_INTERVAL_US);
 	framebuffer->listener = NULL;
 	framebuffer->listener_context = NULL;
 }

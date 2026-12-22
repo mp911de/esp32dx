@@ -116,8 +116,8 @@ static Cut cut(unsigned int start, unsigned int length, unsigned int margin,
 	return (Cut){from, to < size ? to : size};
 }
 
-size_t display_parts(const DisplayPlacement* placement, const DisplayRect* kept,
-					 DisplayPart parts[DISPLAY_PARTS]) {
+size_t display_parts(const DisplayPlacement* placement, const DisplayRect* bar,
+					 bool under, DisplayPart parts[DISPLAY_PARTS]) {
 	const DisplaySize picture = placement->picture;
 	const DisplaySize screen = placement->output;
 	const bool turned = placement->rotation != DISPLAY_ROTATION_0;
@@ -126,7 +126,7 @@ size_t display_parts(const DisplayPlacement* placement, const DisplayRect* kept,
 	const unsigned int down = turned ? placement->width : placement->height;
 	Cut columns = {0};
 	Cut rows = {0};
-	if (kept != NULL) {
+	if (bar != NULL) {
 		const unsigned int left =
 			!turned     ? placement->x
 			: clockwise ? placement->y
@@ -135,9 +135,9 @@ size_t display_parts(const DisplayPlacement* placement, const DisplayRect* kept,
 			!turned     ? placement->y
 			: clockwise ? screen.width - placement->x - placement->width
 						: placement->x;
-		columns = cut(kept->x, kept->width, left, across, placement->scale_x,
+		columns = cut(bar->x, bar->width, left, across, placement->scale_x,
 					  picture.width);
-		rows = cut(kept->y, kept->height, top, down, placement->scale_y,
+		rows = cut(bar->y, bar->height, top, down, placement->scale_y,
 				   picture.height);
 	}
 	if (columns.from == columns.to || rows.from == rows.to) {
@@ -145,14 +145,16 @@ size_t display_parts(const DisplayPlacement* placement, const DisplayRect* kept,
 		rows = (Cut){0};
 	}
 	const unsigned int middle = rows.to - rows.from;
+	const DisplayRect below = {columns.from, rows.from,
+							   columns.to - columns.from, middle};
 	const DisplayRect around[DISPLAY_PARTS] = {
 		{0, 0, picture.width, rows.from},
 		{0, rows.from, columns.from, middle},
 		{columns.to, rows.from, picture.width - columns.to, middle},
 		{0, rows.to, picture.width, picture.height - rows.to}};
 	size_t count = 0;
-	for (size_t i = 0; i < DISPLAY_PARTS; i++) {
-		const DisplayRect part = around[i];
+	for (size_t i = 0; i < (under ? 1U : DISPLAY_PARTS); i++) {
+		const DisplayRect part = under ? below : around[i];
 		if (part.width == 0 || part.height == 0) {
 			continue;
 		}

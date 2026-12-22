@@ -85,7 +85,8 @@ static void single(InputTouch* touch, TouchContact contact, uint64_t now_us) {
 			click(touch, TOUCH_LEFT, now_us);
 		}
 		tapped(touch, now_us);
-	} else if (!held && contact.fingers > 1) {
+	} else if (contact.fingers > 1) {
+		press(touch, 0);
 		touch->gesture = GESTURE_TWO_FINGERS;
 	} else if (!near(contact, touch->start, TOUCH_STILL)) {
 		press(touch, TOUCH_LEFT);

@@ -188,14 +188,18 @@ OverlaySpan controls_overlay_draw(const ControlsOverlay* bar, uint16_t* frame,
 												   : &speaker;
 	size_t first = SIZE_MAX;
 	size_t last = 0;
-	for (unsigned int y = 0; y < place.height; y++) {
-		for (unsigned int x = 0; x < place.width; x++) {
-			const size_t at =
-				display_pixel(output, rotation, place.x + x, place.y + y);
-			frame[at] =
+	for (unsigned int x = 0; x < place.width; x += scale) {
+		for (unsigned int y = 0; y < place.height; y += scale) {
+			const uint16_t colour =
 				framebuffer_rgb565(bar_colour(bar, icon, x / scale, y / scale));
-			first = at < first ? at : first;
-			last = at > last ? at : last;
+			for (unsigned int part = 0; part < scale * scale; part++) {
+				const size_t at =
+					display_pixel(output, rotation, place.x + x + part / scale,
+								  place.y + y + part % scale);
+				frame[at] = colour;
+				first = at < first ? at : first;
+				last = at > last ? at : last;
+			}
 		}
 	}
 	return (OverlaySpan){first, last - first + 1U};

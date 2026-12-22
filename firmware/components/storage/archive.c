@@ -59,8 +59,7 @@ typedef struct {
 	mz_zip_archive zip;
 	char* error;
 	size_t error_size;
-	dev_t output_device;
-	ino_t output_inode;
+	const char* output;
 	size_t name_start;
 	size_t root_length;
 	uint8_t* copy;
@@ -220,7 +219,8 @@ static int add_entry(job* j, Walk* walk) {
 		return FAIL(j, "Cannot read %s: %s.", j->path + j->name_start,
 					strerror(errno));
 	}
-	if (status.st_dev == j->output_device && status.st_ino == j->output_inode) {
+	if (storage_same_name(j->path, j->output) &&
+		storage_same_path(j->path, j->output)) {
 		return 0;
 	}
 	if (S_ISDIR(status.st_mode)) {
@@ -290,16 +290,8 @@ static int zip(job* j, const char* source, const char* zip_path) {
 		return FAIL(j, "Cannot create the archive %s: %s.", zip_path,
 					reason(j));
 	}
-	struct stat status;
-	int result = stat(zip_path, &status);
-	if (result != 0) {
-		result = FAIL(j, "Cannot create the archive %s: %s.", zip_path,
-					  strerror(errno));
-	} else {
-		j->output_device = status.st_dev;
-		j->output_inode = status.st_ino;
-		result = add_tree(j);
-	}
+	j->output = zip_path;
+	int result = add_tree(j);
 	if (result == 0 && !mz_zip_writer_finalize_archive(&j->zip)) {
 		result =
 			FAIL(j, "Cannot write the archive %s: %s.", zip_path, reason(j));

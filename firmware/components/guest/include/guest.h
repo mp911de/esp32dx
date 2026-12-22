@@ -51,3 +51,4 @@ typedef struct {
 
 const char* guest_start_error(void);
 bool guest_start(const GuestConfig* config);
+const char* guest_save_floppy(void);

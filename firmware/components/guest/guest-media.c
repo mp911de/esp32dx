@@ -13,7 +13,7 @@
 #include "storage-io.h"
 #include "storage.h"
 
-enum { FLOPPY_DRAIN_MS = 1000 };
+enum { FLOPPY_DRAIN_MS = 1000, FLOPPY_SAVE_MS = 20000, FLOPPY_POLL_MS = 10 };
 
 enum { FLOPPY, CDROM, DRIVES };
 
@@ -222,6 +222,32 @@ bool guest_request_floppy(const char* file, const char* expected,
 	guest_media_unlock();
 	const Event event = {.kind = EVENT_FLOPPY};
 	return xQueueSend(guest.events, &event, portMAX_DELAY) == pdTRUE;
+}
+
+const char* guest_save_floppy(void) {
+	if (media_lock == NULL) {
+		return NULL;
+	}
+	bool asked = false;
+	for (unsigned waited = 0; waited < FLOPPY_SAVE_MS;
+		 waited += FLOPPY_POLL_MS) {
+		guest_media_lock();
+		const bool saving = pending[FLOPPY];
+		const bool unsaved = floppy.owner != NULL;
+		const char* error = floppy_error;
+		guest_media_unlock();
+		if (!saving) {
+			if (!unsaved) {
+				return NULL;
+			}
+			if (asked) {
+				return error[0] ? error : "The save failed.";
+			}
+			asked = guest_request_floppy(NULL, NULL, false, false, NULL);
+		}
+		vTaskDelay(pdMS_TO_TICKS(FLOPPY_POLL_MS));
+	}
+	return "The save takes too long.";
 }
 
 bool guest_request_cdrom(const char* file, const char* expected) {

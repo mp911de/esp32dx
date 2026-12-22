@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] ide: replace the complete sense on a media change
+
+IDE1. A direct REQUEST SENSE consumes a pending change before another command clears the previous qualifier. Return the complete medium-change triplet.
+
+Gate: check-exchange.sh
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -1525,6 +1525,7 @@
+             s->cdrom_changed = 0;
+             s->sense_key = SENSE_UNIT_ATTENTION;
+             s->asc = ASC_MEDIUM_MAY_HAVE_CHANGED;
++            s->ascq = 0;
+         }
+         max_len = packet[4];
+         memset(buf, 0, 18);

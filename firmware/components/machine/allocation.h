@@ -5,6 +5,7 @@
 void machine_allocations_begin(void);
 void machine_allocations_commit(void);
 void machine_allocations_rollback(void);
+void* machine_try_malloc(size_t size);
 void* machine_malloc(size_t size);
 void* machine_calloc(size_t number, size_t size);
 void* machine_realloc(void* ptr, size_t size);

@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -13,12 +14,12 @@
 #include "psram.h"
 #include "task-stacks.h"
 
-enum { ERROR = 192, FOLDER_MODE = 0775 };
+enum { ERROR = 192, FOLDER_MODE = 0775, CREATE_CHUNK = 16384 };
 
-typedef enum { ZIP, UNZIP } Action;
+typedef enum { ZIP, UNZIP, CREATE } Action;
 typedef enum { IDLE, RUNNING, DONE, FAILED } State;
 
-static const char* const ACTIONS[] = {"zip", "unzip"};
+static const char* const ACTIONS[] = {"zip", "unzip", "create"};
 static const char* const STATES[] = {"idle", "running", "done", "failed"};
 
 static SemaphoreHandle_t lock;
@@ -28,18 +29,50 @@ static unsigned serial;
 static char source[SERVICE_PATH];
 static char target[SERVICE_PATH];
 static char error[ERROR];
+static int megabytes;
 
 #ifndef CONFIG_IDF_TARGET_LINUX
 static TaskHandle_t worker;
 static StackType_t* worker_stack;
 #endif
 
+static int create(char* problem, size_t capacity) {
+	storage_lock();
+	const int file = open(target, O_WRONLY);
+	storage_unlock();
+	EXT_RAM_BSS_ATTR static char zeros[CREATE_CHUNK];
+	const long long size = (long long)megabytes * 1024 * 1024;
+	bool complete = file >= 0;
+	for (long long done = 0; complete && done < size; done += CREATE_CHUNK) {
+		storage_lock();
+		complete = write(file, zeros, CREATE_CHUNK) == CREATE_CHUNK;
+		storage_unlock();
+		vTaskDelay(1);
+	}
+	if (file >= 0) {
+		storage_lock();
+		complete = close(file) == 0 && complete;
+		storage_unlock();
+	}
+	if (!complete) {
+		storage_lock();
+		(void)unlink(target);
+		storage_unlock();
+		(void)snprintf(problem, capacity,
+					   "The Disk image could not be written in full. It was "
+					   "removed.");
+	}
+	return complete ? 0 : -1;
+}
+
 static void archive_worker(void* unused) {
 	(void)unused;
 	char problem[ERROR] = "";
 	const int failed =
-		action == ZIP ? archive_zip(source, target, problem, sizeof(problem))
-					  : archive_unzip(source, target, problem, sizeof(problem));
+		action == CREATE ? create(problem, sizeof(problem))
+		: action == ZIP
+			? archive_zip(source, target, problem, sizeof(problem))
+			: archive_unzip(source, target, problem, sizeof(problem));
 	xSemaphoreTake(lock, portMAX_DELAY);
 	(void)snprintf(error, sizeof(error), "%s", problem);
 	state = failed ? FAILED : DONE;
@@ -188,6 +221,41 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 			"The result already exists. Rename or delete it first.");
 	}
 	return send_job_status(request);
+}
+
+esp_err_t service_create_image(httpd_req_t* request, const char* path,
+							   int size_mb) {
+	xSemaphoreTake(lock, portMAX_DELAY);
+	const bool busy = state == RUNNING;
+	bool begun = false;
+	if (!busy) {
+#ifndef CONFIG_IDF_TARGET_LINUX
+		release_worker();
+#endif
+		(void)snprintf(source, sizeof(source), "%s", path);
+		(void)snprintf(target, sizeof(target), "%s", path);
+		megabytes = size_mb;
+		error[0] = '\0';
+		action = CREATE;
+		state = RUNNING;
+		serial++;
+		begun = start_worker();
+		if (!begun) {
+			state = FAILED;
+			(void)snprintf(error, sizeof(error), "No memory for the worker.");
+		}
+	}
+	xSemaphoreGive(lock);
+	if (begun) {
+		return send_job_status(request);
+	}
+	storage_lock();
+	(void)unlink(path);
+	storage_unlock();
+	return httpd_resp_send_custom_err(
+		request, busy ? "409 Conflict" : "503 Service Unavailable",
+		busy ? "Another file job is running. Wait until it is done."
+			 : "No memory for the worker.");
 }
 
 static esp_err_t zip(httpd_req_t* request) { return start(request, ZIP); }

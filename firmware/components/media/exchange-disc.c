@@ -79,8 +79,9 @@ struct ExchangeDisc {
 	int capacity;
 	int directories;
 	size_t name_bytes;
-	dev_t output_device;
-	ino_t output_inode;
+	const char* output;
+	int input;
+	int input_entry;
 	size_t root_length;
 	size_t used;
 	uint8_t* metadata;
@@ -309,8 +310,17 @@ static int scan_directory(ExchangeDisc* disc, int index) {
 	}
 	const int first = disc->count;
 	int result = 0;
-	for (const struct dirent* item = readdir(directory);
-		 item != NULL && result == 0; item = readdir(directory)) {
+	while (result == 0) {
+		errno = 0;
+		const struct dirent* item = readdir(directory);
+		if (item == NULL) {
+			if (errno != 0) {
+				disc->path[length] = '\0';
+				result = FAIL(disc, "Cannot read the folder %s: %s.",
+							  relative_path(disc), strerror(errno));
+			}
+			break;
+		}
 		if (item->d_name[0] == '.') {
 			continue;
 		}
@@ -321,8 +331,9 @@ static int scan_directory(ExchangeDisc* disc, int index) {
 			result = FAIL(disc, "Cannot read %s: %s.", relative_path(disc),
 						  strerror(errno));
 		}
-		if (result == 0 && (status.st_dev != disc->output_device ||
-							status.st_ino != disc->output_inode)) {
+		if (result == 0 && (disc->output == NULL ||
+							!storage_same_name(disc->path, disc->output) ||
+							!storage_same_path(disc->path, disc->output))) {
 			result = add_entry(disc, index, item->d_name, &status);
 		}
 	}
@@ -647,6 +658,27 @@ static int scan_source_tree(ExchangeDisc* disc, const char* folder) {
 	return 0;
 }
 
+static void close_input(ExchangeDisc* disc) {
+	if (disc->input >= 0) {
+		(void)close(disc->input);
+		disc->input = -1;
+	}
+}
+
+static int open_input(ExchangeDisc* disc, int index) {
+	if (disc->input >= 0 && disc->input_entry == index) {
+		return 0;
+	}
+	close_input(disc);
+	if (resolve_entry_path(disc, index) != 0) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+	disc->input = open(disc->path, O_RDONLY);
+	disc->input_entry = index;
+	return disc->input >= 0 ? 0 : -1;
+}
+
 void exchange_disc_close(ExchangeDisc* disc) {
 	if (disc == NULL) {
 		return;
@@ -656,12 +688,13 @@ void exchange_disc_close(ExchangeDisc* disc) {
 	}
 	free_disc_memory(disc->entries);
 	free_disc_memory(disc->metadata);
+	close_input(disc);
 	storage_release(disc->hold);
 	free(disc);
 }
 
-static ExchangeDisc* open_disc(const char* folder, int output, char* error,
-							   size_t error_size) {
+static ExchangeDisc* open_disc(const char* folder, const char* output,
+							   char* error, size_t error_size) {
 	if (error != NULL && error_size > 0) {
 		error[0] = '\0';
 	}
@@ -673,6 +706,7 @@ static ExchangeDisc* open_disc(const char* folder, int output, char* error,
 		}
 		return NULL;
 	}
+	disc->input = -1;
 	disc->error = error;
 	disc->error_size = error != NULL ? error_size : 0;
 	if (folder == NULL || strlen(folder) >= PATH_LENGTH) {
@@ -690,14 +724,8 @@ static ExchangeDisc* open_disc(const char* folder, int output, char* error,
 	int result = 0;
 	if (stat(folder, &status) != 0 || !S_ISDIR(status.st_mode)) {
 		result = FAIL(disc, "%s is not a folder.", folder);
-	} else if (output >= 0) {
-		if (fstat(output, &status) != 0) {
-			result = FAIL(disc, "Cannot inspect the disc image: %s.",
-						  strerror(errno));
-		} else {
-			disc->output_device = status.st_dev;
-			disc->output_inode = status.st_ino;
-		}
+	} else if (output != NULL) {
+		disc->output = output;
 	} else {
 		disc->hold = storage_hold(folder);
 		if (disc->hold == NULL) {
@@ -722,7 +750,7 @@ static ExchangeDisc* open_disc(const char* folder, int output, char* error,
 
 ExchangeDisc* exchange_disc_open(const char* folder, char* error,
 								 size_t error_size) {
-	return open_disc(folder, -1, error, error_size);
+	return open_disc(folder, NULL, error, error_size);
 }
 
 uint32_t exchange_disc_sectors(const ExchangeDisc* disc) {
@@ -745,14 +773,10 @@ static int read_sector(ExchangeDisc* disc, uint32_t sector, uint8_t* data) {
 			sector - entry->extent >= (entry->size + SECTOR - 1) / SECTOR) {
 			continue;
 		}
-		if (resolve_entry_path(disc, i) != 0) {
-			errno = ENAMETOOLONG;
+		if (open_input(disc, i) != 0) {
 			return -1;
 		}
-		const int input = open(disc->path, O_RDONLY);
-		if (input < 0) {
-			return -1;
-		}
+		const int input = disc->input;
 		const uint32_t offset = (sector - entry->extent) * SECTOR;
 		const uint32_t remaining = entry->size - offset;
 		const size_t wanted = remaining < SECTOR ? remaining : SECTOR;
@@ -772,11 +796,11 @@ static int read_sector(ExchangeDisc* disc, uint32_t sector, uint8_t* data) {
 				done += (size_t)got;
 			}
 		}
-		const int saved = errno;
-		if (close(input) != 0 && result == 0) {
-			return -1;
+		if (result != 0) {
+			const int saved = errno;
+			close_input(disc);
+			errno = saved;
 		}
-		errno = saved;
 		return result;
 	}
 	return 0;
@@ -809,7 +833,7 @@ int exchange_iso_build(const char* folder, const char* iso_path, char* error,
 		}
 		return -1;
 	}
-	ExchangeDisc* disc = open_disc(folder, output, error, error_size);
+	ExchangeDisc* disc = open_disc(folder, iso_path, error, error_size);
 	int result = disc != NULL ? 0 : -1;
 	for (uint32_t sector = 0;
 		 disc != NULL && sector < disc->sectors && result == 0; sector++) {

@@ -1,0 +1,1432 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 9 Dec 2026 20:00:00 +0000
+Subject: [PATCH] i386: validate protected transfers and deliver nested faults
+
+A fault during delivery could abort the machine. Validate descriptor
+privileges and stack frames before committing a transfer, handle both
+TSS layouts, and escalate through double fault before shutdown. Reject
+code descriptors in VERW.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0002, 0014.
+
+Gate: check-cpu.sh
+---
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -1286,23 +1286,47 @@
+ 		dolog("read_desc: sel %04x base %x limit %x off %x\n", sel, base, limit, off);
+ 		THROW(EX_GP, sel & ~0x3);
+ 	}
+-	if (w1) {
+-		TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
++	TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
++	if (w1)
+ 		*w1 = load32(cpu, &meml);
+-	}
+ 	TRY(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
+ 	*w2 = load32(cpu, &meml);
+ 	return true;
+ }
+ 
+-static bool set_seg(CPUI386 *cpu, int seg, int sel)
++static struct I386Segment decode_segment(int sel, uword w1, uword w2)
++{
++	struct I386Segment desc = { 0 };
++	desc.sel = sel;
++	desc.base = (w1 >> 16) | ((w2 & 0xff) << 16) | (w2 & 0xff000000);
++	desc.limit = (w2 & 0xf0000) | (w1 & 0xffff);
++	if (w2 & 0x00800000)
++		desc.limit = (desc.limit << 12) | 0xfff;
++	desc.flags = (w2 >> 8) & 0xffff;
++	return desc;
++}
++
++static inline void real_seg(CPUI386 *cpu, int seg, int sel)
++{
++	struct I386Segment *s = &cpu->seg[seg];
++	uword limit = (cpu->flags & VM) || seg == SEG_CS ? 0xffff : s->limit;
++	uword flags = cpu->flags & VM ? 0xf3 : 0x93;
++	s->sel = sel;
++	s->base = sel << 4;
++	if (unlikely(s->limit != limit || s->flags != flags)) {
++		s->limit = limit;
++		s->flags = flags;
++		seg_bounds(cpu, seg);
++	}
++}
++
++static bool load_desc(CPUI386 *cpu, int seg, int sel, uword w1, uword w2);
++
++static bool load_seg(CPUI386 *cpu, int seg, int sel, bool checked)
+ {
+ 	sel = sel & 0xffff;
+ 	if (!(cpu->cr0 & 1) || (cpu->flags & VM)) {
+-		cpu->seg[seg].sel = sel;
+-		cpu->seg[seg].base = sel << 4;
+-		cpu->seg[seg].limit = 0xffff;
+-		cpu->seg[seg].flags = 0; // D_BIT is not set
++		real_seg(cpu, seg, sel);
+ 		if (seg == SEG_CS) {
+ 			cpu->cpl = cpu->flags & VM ? 3 : 0;
+ 			cpu->code16 = true;
+@@ -1313,30 +1337,47 @@
+ 		return true;
+ 	}
+ 
+-	uword w1, w2;
+-	TRY(read_desc(cpu, sel, &w1, &w2));
+-
+-	// TODO: various permission checks
+-	bool s = (w2 >> 12) & 1;
+-	bool p = (w2 >> 15) & 1;
++	uword w1 = 0, w2 = 0;
+ 	if (sel & ~0x3) {
++		TRY(read_desc(cpu, sel, &w1, &w2));
++		bool s = (w2 >> 12) & 1;
++		bool p = (w2 >> 15) & 1;
++		bool code = (w2 >> 11) & 1;
++		bool rw = (w2 >> 9) & 1;
++		bool conforming = (w2 >> 10) & 1;
++		int dpl = (w2 >> 13) & 0x3;
++		int rpl = sel & 0x3;
+ 		switch(seg) {
+ 		case SEG_DS: case SEG_ES: case SEG_FS: case SEG_GS:
+ 			if (!s) {
+ 				// to avoid win95 BSOD...
+ 				THROW(EX_GP, sel & ~0x3);
+ 			}
++			if (checked && ((code && !rw) ||
++					((!code || !conforming) && (rpl > dpl || cpu->cpl > dpl))))
++				THROW(EX_GP, sel & ~0x3);
++			break;
++		case SEG_SS:
++			if (checked && (!s || code || !rw || rpl != cpu->cpl || dpl != cpu->cpl))
++				THROW(EX_GP, sel & ~0x3);
+ 		}
+ 
+ 		if (!p) THROW((seg == SEG_SS ? EX_SS : EX_NP), sel & ~0x3);
++	} else if (checked && seg == SEG_SS) {
++		THROW(EX_GP, 0);
+ 	}
++	return load_desc(cpu, seg, sel, w1, w2);
++}
+ 
+-	cpu->seg[seg].sel = sel;
+-	cpu->seg[seg].base = (w1 >> 16) | ((w2 & 0xff) << 16) | (w2 & 0xff000000);
+-	cpu->seg[seg].limit = (w2 & 0xf0000) | (w1 & 0xffff);
+-	if (w2 & 0x00800000)
+-		cpu->seg[seg].limit = (cpu->seg[seg].limit << 12) | 0xfff;
+-	cpu->seg[seg].flags = (w2 >> 8) & 0xffff; // (w2 >> 20) & 0xf;
++static bool load_desc(CPUI386 *cpu, int seg, int sel, uword w1, uword w2)
++{
++	if ((sel & ~0x3) || seg >= SEG_LDT)
++		cpu->seg[seg] = decode_segment(sel, w1, w2);
++	else {
++		cpu->seg[seg].sel = sel;
++		cpu->seg[seg].flags = 0;
++	}
++	seg_bounds(cpu, seg);
+ 	if (seg == SEG_CS) {
+ //		if ((sel & 3) != cpu->cpl)
+ //			dolog("set_seg: PVL %d => %d\n", cpu->cpl, sel & 3);
+@@ -1355,6 +1396,11 @@
+ 	return true;
+ }
+ 
++static bool set_seg(CPUI386 *cpu, int seg, int sel)
++{
++	return load_seg(cpu, seg, sel, false);
++}
++
+ static inline void clear_segs(CPUI386 *cpu)
+ {
+ 	int segs[] = { SEG_DS, SEG_ES, SEG_FS, SEG_GS };
+@@ -1364,12 +1410,8 @@
+ 		int dpl = (w2 >> 13) & 0x3;
+ 		bool conforming = (w2 >> 8) & 0x4;
+ 		if (is_dataseg || !conforming) {
+-			if (dpl < cpu->cpl) {
+-				cpu->seg[segs[i]].sel = 0;
+-				cpu->seg[segs[i]].base = 0;
+-				cpu->seg[segs[i]].limit = 0;
+-				cpu->seg[segs[i]].flags = 0;
+-			}
++			if (dpl < cpu->cpl)
++				set_seg(cpu, segs[i], 0);
+ 		}
+ 	}
+ }
+@@ -2414,7 +2456,7 @@
+ #define MOVSeg(a, b, la, sa, lb, sb) \
+ 	if (a == SEG_CS) THROW0(EX_UD); \
+ 	if (a == SEG_SS) stepcount++; \
+-	TRY(set_seg(cpu, a, lb(b)));
++	TRY(load_seg(cpu, a, lb(b), true));
+ #define MOVZXdb(a, b, la, sa, lb, sb) sa(a, lb(b));
+ #define MOVZXwb(a, b, la, sa, lb, sb) sa(a, lb(b));
+ #define MOVZXww(a, b, la, sa, lb, sb) sa(a, lb(b));
+@@ -2502,7 +2544,7 @@
+ 		THROW0(EX_OF); \
+ 	}
+ 
+-static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
++static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext, bool *committed);
+ 
+ #define INT(i, li, _) \
+ 	/*dolog("int %02x %08x %04x:%08x\n", li(i), REGi[0], SEGi(SEG_CS), cpu->ip);*/ \
+@@ -2510,15 +2552,22 @@
+ 		if(get_IOPL(cpu) < 3) THROW(EX_GP, 0); \
+ 	} \
+ 	uword oldip = cpu->ip; \
++	bool committed = false; \
+ 	cpu->ip = cpu->next_ip; \
+-	if (!call_isr(cpu, li(i), false, 0)) { \
+-		cpu->ip = oldip; \
++	int cpl0 = cpu->cpl; \
++	uword flags0 = cpu->flags; \
++	if (!call_isr(cpu, li(i), false, 0, &committed)) { \
++		if (!committed) cpu->ip = oldip; \
+ 		return false; \
+-	}
++	} \
++	if (cpu->cr0 & 1) CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
+ 
+ #define IRET() \
+ 	if ((cpu->cr0 & 1) && (!(cpu->flags & VM) || get_IOPL(cpu) < 3)) { \
++		int cpl0 = cpu->cpl; \
++		uword flags0 = cpu->flags; \
+ 		TRY(pmret(cpu, opsz16, 0, true)); \
++		CLK(clk386_transfer(cpu, CLK386_IRET, cpl0, flags0)); \
+ 	} else if (!opsz16) { \
+ 		TRY(__IRETD_real_mode_helper(cpu)); \
+ 	} else { \
+@@ -2543,7 +2592,9 @@
+ 
+ #define RETFARw(i, li, _) \
+ 	if ((cpu->cr0 & 1) && !(cpu->flags & VM)) { \
++		int cpl0 = cpu->cpl; \
+ 		TRY(pmret(cpu, opsz16, li(i), false)); \
++		CLK(clk386_transfer(cpu, CLK386_RETF, cpl0, cpu->flags)); \
+ 	} else { \
+ 		if (opsz16) { \
+ 			OptAddr meml1, meml2; \
+@@ -2752,12 +2803,12 @@
+ 	if (opsz16) { \
+ 		uword sp = lreg32(4); \
+ 		TRY(translate16(cpu, &meml, 1, SEG_SS, sp & sp_mask)); \
+-		TRY(set_seg(cpu, seg, laddr16(&meml))); \
++		TRY(load_seg(cpu, seg, laddr16(&meml), true)); \
+ 		set_sp(sp + 2, sp_mask); \
+ 	} else { \
+ 		uword sp = lreg32(4); \
+ 		TRY(translate16(cpu, &meml, 1, SEG_SS, sp & sp_mask)); \
+-		TRY(set_seg(cpu, seg, laddr16(&meml))); \
++		TRY(load_seg(cpu, seg, laddr16(&meml), true)); \
+ 		set_sp(sp + 4, sp_mask); \
+ 	}
+ #define POP_ES() POPSeg(SEG_ES)
+@@ -2792,10 +2843,11 @@
+ #define POPA_helper(BIT, BYTE) \
+ 	uword sp = lreg32(4); \
+ 	OptAddr meml1, meml2, meml3, meml4; \
+-	OptAddr meml5, meml6, meml7; \
++	OptAddr meml5, meml6, meml7, meml8; \
+ 	TRY(translate ## BIT(cpu, &meml1, 1, SEG_SS, (sp + BYTE * 0) & sp_mask)); \
+ 	TRY(translate ## BIT(cpu, &meml2, 1, SEG_SS, (sp + BYTE * 1) & sp_mask)); \
+ 	TRY(translate ## BIT(cpu, &meml3, 1, SEG_SS, (sp + BYTE * 2) & sp_mask)); \
++	TRY(translate ## BIT(cpu, &meml8, 1, SEG_SS, (sp + BYTE * 3) & sp_mask)); \
+ 	TRY(translate ## BIT(cpu, &meml4, 1, SEG_SS, (sp + BYTE * 4) & sp_mask)); \
+ 	TRY(translate ## BIT(cpu, &meml5, 1, SEG_SS, (sp + BYTE * 5) & sp_mask)); \
+ 	TRY(translate ## BIT(cpu, &meml6, 1, SEG_SS, (sp + BYTE * 6) & sp_mask)); \
+@@ -3368,78 +3420,39 @@
+ static bool enter_helper(CPUI386 *cpu, bool opsz16, uword sp_mask,
+ 			 int level, int allocsz)
+ {
+-	assert(level != 0);
+-	uword temp;
+-	OptAddr meml1;
+-
++	int width = opsz16 ? 2 : 4;
+ 	uword sp = lreg32(4);
+-	if (opsz16) {
+-		TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask));
+-		set_sp(sp - 2, sp_mask);
+-		saddr16(&meml1, lreg16(5));
+-		temp = lreg16(4);
+-	} else {
+-		TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask));
+-		set_sp(sp - 4, sp_mask);
+-		saddr32(&meml1, lreg32(5));
+-		temp = lreg32(4);
+-	}
+-
+-	for (int i = 0; i < level - 1; i++) {
++	uword frame = ((sp - width) & sp_mask) | (sp & ~sp_mask);
++	uword bp = lreg32(5);
++	for (int i = 0; i <= level; i++) {
++		OptAddr slot;
++		uword value = i && i == level ? frame : bp;
++		if (i && i < level) {
++			TRY(translate(cpu, &slot, 1, SEG_SS, (bp - i * width) & sp_mask, width, cpu->cpl));
++			value = opsz16 ? laddr16(&slot) : laddr32(&slot);
++		}
++		sp -= width;
++		TRY(translate(cpu, &slot, 2, SEG_SS, sp & sp_mask, width, cpu->cpl));
+ 		if (opsz16) {
+-			if (sp_mask == 0xffff) {
+-				sreg16(5, lreg16(5) - 2);
+-			} else {
+-				sreg32(5, lreg32(5) - 2);
+-			}
+-			TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask));
+-			set_sp(sp - 2, sp_mask);
+-			saddr16(&meml1, lreg16(5));
++			saddr16(&slot, value);
+ 		} else {
+-			if (sp_mask == 0xffff) {
+-				sreg16(5, lreg16(5) - 4);
+-			} else {
+-				sreg32(5, lreg32(5) - 4);
+-			}
+-			TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask));
+-			set_sp(sp - 4, sp_mask);
+-			saddr32(&meml1, lreg32(5));
++			saddr32(&slot, value);
+ 		}
+ 	}
+-
++	uword final_sp = (sp - allocsz) & sp_mask;
++	OptAddr last;
++	TRY(translate8(cpu, &last, 2, SEG_SS, final_sp));
++	set_sp(final_sp, sp_mask);
+ 	if (opsz16) {
+-		TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask));
+-		set_sp(sp - 2 - allocsz, sp_mask);
+-		saddr16(&meml1, temp);
+-		sreg16(5, temp);
++		sreg16(5, frame);
+ 	} else {
+-		TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask));
+-		set_sp(sp - 4 - allocsz, sp_mask);
+-		saddr32(&meml1, temp);
+-		sreg32(5, temp);
++		sreg32(5, frame);
+ 	}
+ 	return true;
+ }
+ 
+ #define ENTER(i16, i8, l16, s16, l8, s8) \
+-	OptAddr meml1; \
+-	int level = l8(i8) % 32; \
+-	if (level == 0) { \
+-	uword sp = lreg32(4); \
+-	if (opsz16) { \
+-		TRY(translate16(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask)); \
+-		set_sp(sp - 2 - l16(i16), sp_mask); \
+-		saddr16(&meml1, lreg16(5)); \
+-		sreg16(5, (sp - 2) & sp_mask); \
+-	} else { \
+-		TRY(translate32(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask)); \
+-		set_sp(sp - 4 - l16(i16), sp_mask); \
+-		saddr32(&meml1, lreg32(5)); \
+-		sreg32(5, (sp - 4) & sp_mask); \
+-	} \
+-	} else { \
+-		TRY(enter_helper(cpu, opsz16, sp_mask, level, l16(i16))); \
+-	}
++	TRY(enter_helper(cpu, opsz16, sp_mask, l8(i8) % 32, l16(i16)));
+ 
+ #define LEAVE() \
+ 	uword sp = lreg32(5); \
+@@ -3495,10 +3508,44 @@
+ 
+ #define SLDT(a, la, sa) \
+ 	sa(a, cpu->seg[SEG_LDT].sel);
++
++static bool read_tss(CPUI386 *cpu, int sel, bool busy, int fault, struct I386Segment *tr)
++{
++	uword w1, w2;
++	if (!(sel & ~3) || (sel & 4) || (sel & ~7) + 7 > cpu->gdt.limit)
++		THROW(fault, sel & ~3);
++	TRY(read_desc(cpu, sel, &w1, &w2));
++	*tr = decode_segment(sel, w1, w2);
++	if ((tr->flags & 0x17) != (busy ? 3 : 1))
++		THROW(fault, sel & ~3);
++	if (!(tr->flags & 0x80))
++		THROW(EX_NP, sel & ~3);
++	return true;
++}
++
++static bool tss_busy(CPUI386 *cpu, int sel, bool busy)
++{
++	OptAddr mem;
++	TRY(translate_laddr(cpu, &mem, 3, cpu->gdt.base + (sel & ~7) + 5, 1, 0));
++	u8 access = load8(cpu, &mem);
++	store8(cpu, &mem, busy ? access | 2 : access & ~2);
++	return true;
++}
++
++static bool load_tr(CPUI386 *cpu, u16 sel)
++{
++	struct I386Segment tr;
++	TRY(read_tss(cpu, sel, false, EX_GP, &tr));
++	TRY(tss_busy(cpu, sel, true));
++	tr.flags |= 2;
++	cpu->seg[SEG_TR] = tr;
++	return true;
++}
+ 
+ #define LTR(a, la, sa) \
++	if (!(cpu->cr0 & 1) || (cpu->flags & VM)) THROW0(EX_UD); \
+ 	if (cpu->cpl != 0) THROW(EX_GP, 0); \
+-	TRY(set_seg(cpu, SEG_TR, la(a)));
++	TRY(load_tr(cpu, la(a)));
+ 
+ #define STR(a, la, sa) \
+ 	sa(a, cpu->seg[SEG_TR].sel);
+@@ -3531,11 +3578,12 @@
+ {
+ 	OptAddr meml1, meml2; \
+ 	if (adsz16) addr = addr & 0xffff; \
++	TRY(segcheck(cpu, 1, curr_seg, addr, 6)); \
+ 	TRY(translate32(cpu, &meml1, 1, curr_seg, addr)); \
+ 	TRY(translate16(cpu, &meml2, 1, curr_seg, addr + 4)); \
+ 	u32 r = load32(cpu, &meml1); \
+ 	u32 s = load16(cpu, &meml2); \
+-	TRY(set_seg(cpu, seg, s)); \
++	TRY(load_seg(cpu, seg, s, true)); \
+ 	sreg32(reg, r);
+ 	return true;
+ }
+@@ -3544,11 +3592,12 @@
+ {
+ 	OptAddr meml1, meml2; \
+ 	if (adsz16) addr = addr & 0xffff; \
++	TRY(segcheck(cpu, 1, curr_seg, addr, 4)); \
+ 	TRY(translate16(cpu, &meml1, 1, curr_seg, addr)); \
+ 	TRY(translate16(cpu, &meml2, 1, curr_seg, addr + 2)); \
+ 	u32 r = load16(cpu, &meml1); \
+ 	u32 s = load16(cpu, &meml2); \
+-	TRY(set_seg(cpu, seg, s)); \
++	TRY(load_seg(cpu, seg, s, true)); \
+ 	sreg16(reg, r);
+ 	return true;
+ }
+@@ -3863,7 +3912,7 @@
+ 		}
+ 	} else {
+ 		/* code */
+-		if (!wr && ((w2 >> 9) & 0x1) == 0) {
++		if (wr || ((w2 >> 9) & 0x1) == 0) {
+ 			*zf = 0;
+ 			return true;
+ 		}
+@@ -4103,14 +4152,16 @@
+ 	cpu->seg[SEG_CS].sel = (cs & 0xfffc) | pl;
+ 	cpu->seg[SEG_CS].base = 0;
+ 	cpu->seg[SEG_CS].limit = 0xffffffff;
+-	cpu->seg[SEG_CS].flags = SEG_D_BIT | 0x5b | (pl << 5);
++	cpu->seg[SEG_CS].flags = SEG_D_BIT | SEG_VALID | 0x5b | (pl << 5);
+ 	cpu->cpl = pl;
+ 	cpu->code16 = false;
+ 	cpu->sp_mask = 0xffffffff;
+ 	cpu->seg[SEG_SS].sel = ((cs + 8) & 0xfffc) | pl;
+ 	cpu->seg[SEG_SS].base = 0;
+ 	cpu->seg[SEG_SS].limit = 0xffffffff;
+-	cpu->seg[SEG_SS].flags = SEG_B_BIT | 0x53 | (pl << 5);
++	cpu->seg[SEG_SS].flags = SEG_B_BIT | SEG_VALID | 0x53 | (pl << 5);
++	seg_bounds(cpu, SEG_CS);
++	seg_bounds(cpu, SEG_SS);
+ }
+ 
+ #define SYSENTER() \
+@@ -4133,6 +4184,24 @@
+ #endif
+ 
+ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp);
++static bool inner_stack(CPUI386 *cpu, uword ss, uword sp, int pl, int width, int count, OptAddr *slots, int ext);
++
++static bool tss_stack(CPUI386 *cpu, int pl, uword *ss, uword *sp)
++{
++	OptAddr msp, mss;
++	if (cpu->seg[SEG_TR].flags & 0x8) {
++		TRY(translate(cpu, &msp, 1, SEG_TR, 4 + 8 * pl, 4, 0));
++		TRY(translate(cpu, &mss, 1, SEG_TR, 8 + 8 * pl, 4, 0));
++		*sp = load32(cpu, &msp);
++		*ss = load32(cpu, &mss) & 0xffff;
++	} else {
++		TRY(translate(cpu, &msp, 1, SEG_TR, 2 + 4 * pl, 2, 0));
++		TRY(translate(cpu, &mss, 1, SEG_TR, 4 + 4 * pl, 2, 0));
++		*sp = load16(cpu, &msp);
++		*ss = load16(cpu, &mss);
++	}
++	return true;
++}
+ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret);
+ noinline static bool __IRETD_real_mode_helper(CPUI386 *cpu);
+ 
+@@ -4465,87 +4534,160 @@
+ 	return true;
+ }
+ 
+-// XXX: incomplete
+-enum { TS_JMP, TS_CALL, TS_IRET };
+-static bool task_switch(CPUI386 *cpu, int tss, int sw_type)
+-{
+-	OptAddr meml;
+-	int oldtss = cpu->seg[SEG_TR].sel;
+-	int tr_type = cpu->seg[SEG_TR].flags & 0xf;
+-	assert (tr_type == 9 || tr_type == 11);
++enum { TS_JMP, TS_CALL, TS_INT, TS_IRET };
++enum { TASK_IP, TASK_FLAGS, TASK_GPR, TASK_SEG = TASK_GPR + 8 };
+ 
+-	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x20, 4, 0));
+-	store32(cpu, &meml, cpu->next_ip);
+-
++static bool save_task(CPUI386 *cpu, int sw_type)
++{
++	struct I386Segment *tr = &cpu->seg[SEG_TR];
++	bool wide = tr->flags & 8;
++	if ((tr->flags & 0x17) != 3 || tr->limit < (wide ? 0x67 : 0x2b))
++		THROW(EX_TS, tr->sel & ~3);
+ 	refresh_flags(cpu);
+-	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x24, 4, 0));
+-	if (sw_type == TS_IRET)
+-		store32(cpu, &meml, cpu->flags & ~NT);
+-	else
+-		store32(cpu, &meml, cpu->flags);
+-
+-	for (int i = 0; i < 8; i++) {
+-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x28 + 4 * i, 4, 0));
+-		store32(cpu, &meml, REGi(i));
+-	}
+-
+-	for (int i = 0; i < 6; i++) {
+-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x48 + 4 * i, 4, 0));
+-		store32(cpu, &meml, cpu->seg[i].sel);
++	uword addr = tr->base + (wide ? 0x20 : 0x0e);
++	int size = wide ? 4 : 2;
++	int count = TASK_SEG + (wide ? SEG_LDT : SEG_FS);
++	for (int i = 0; i < count; i++, addr += size) {
++		OptAddr mem;
++		uword value;
++		if (i == TASK_IP) value = cpu->next_ip;
++		else if (i == TASK_FLAGS) value = sw_type == TS_IRET ? cpu->flags & ~NT : cpu->flags;
++		else if (i < TASK_SEG) value = REGi(i - TASK_GPR);
++		else value = cpu->seg[i - TASK_SEG].sel;
++		if (wide && i < TASK_SEG) {
++			TRY(translate_laddr(cpu, &mem, 2, addr, 4, 0));
++			store32(cpu, &mem, value);
++		} else {
++			TRY(translate_laddr(cpu, &mem, 2, addr, 2, 0));
++			store16(cpu, &mem, value);
++		}
+ 	}
++	return true;
++}
+ 
+-	// clear busy bit
+-	if (sw_type == TS_JMP || sw_type == TS_IRET) {
+-		uword addr = cpu->gdt.base + (cpu->seg[SEG_TR].sel & ~0x7);
+-		TRY1(translate_laddr(cpu, &meml, 3, addr + 4, 4, 0));
+-		store32(cpu, &meml, load32(cpu, &meml) & ~(1 << 9));
++static bool read_task_segment(CPUI386 *cpu, int seg)
++{
++	int sel = cpu->seg[seg].sel;
++	if (!(sel & ~3)) return true;
++	uword w1, w2;
++	if (!read_desc(cpu, sel, &w1, &w2)) {
++		if (cpu->excno == EX_GP) cpu->excno = EX_TS;
++		return false;
+ 	}
++	cpu->seg[seg] = decode_segment(sel, w1, w2);
++	seg_bounds(cpu, seg);
++	return true;
++}
+ 
+-	TRY1(set_seg(cpu, SEG_TR, tss));
+-	int new_tr_type = cpu->seg[SEG_TR].flags & 0xf;
+-	assert(new_tr_type == 9 || new_tr_type == 11);
+-
+-	// set busy bit
+-	if (sw_type == TS_JMP || sw_type == TS_CALL) {
+-		uword addr = cpu->gdt.base + (tss & ~0x7);
+-		TRY1(translate_laddr(cpu, &meml, 3, addr + 4, 4, 0));
+-		store32(cpu, &meml, load32(cpu, &meml) | (1 << 9));
+-		cpu->seg[SEG_TR].flags |= 2;
++static bool load_task_segments(CPUI386 *cpu)
++{
++	struct I386Segment *ldt = &cpu->seg[SEG_LDT];
++	struct I386Segment *cs = &cpu->seg[SEG_CS];
++	struct I386Segment *ss = &cpu->seg[SEG_SS];
++	bool has_ldt = ldt->sel & ~3;
++	if (ldt->sel & 4) THROW(EX_TS, ldt->sel & ~3);
++	TRY(read_task_segment(cpu, SEG_LDT));
++	if (has_ldt && (ldt->flags & 0x1f) != 2) THROW(EX_TS, ldt->sel & ~3);
++	if (cpu->flags & VM) {
++		if (has_ldt && !(ldt->flags & 0x80)) THROW(EX_TS, ldt->sel & ~3);
++		for (int i = SEG_ES; i <= SEG_GS; i++) {
++			TRY(set_seg(cpu, i, cpu->seg[i].sel));
++		}
++		return true;
+ 	}
+ 
+-	cpu->cr0 |= 1 << 3; // set TS bit
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x60, 4, 0));
+-	TRY1(set_seg(cpu, SEG_LDT, load32(cpu, &meml)));
+-
+-	for (int i = 0; i < 8; i++) {
+-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x28 + 4 * i, 4, 0));
+-		REGi(i) = load32(cpu, &meml);
+-	}
++	TRY(read_task_segment(cpu, SEG_CS));
++	int dpl = (cs->flags >> 5) & 3;
++	if ((cs->flags & 4) ? dpl > cpu->cpl : dpl != cpu->cpl)
++		THROW(EX_TS, cs->sel & ~3);
++	TRY(read_task_segment(cpu, SEG_SS));
++	if ((ss->flags & 0x1a) != 0x12) THROW(EX_TS, ss->sel & ~3);
++	if (!(ss->flags & 0x80)) THROW(EX_SS, ss->sel & ~3);
++	if (((ss->flags >> 5) & 3) != cpu->cpl) THROW(EX_TS, ss->sel & ~3);
++	if (has_ldt && !(ldt->flags & 0x80)) THROW(EX_TS, ldt->sel & ~3);
++	if ((cs->flags & 0x18) != 0x18) THROW(EX_TS, cs->sel & ~3);
++	if (!(cs->flags & 0x80)) THROW(EX_NP, cs->sel & ~3);
++	if ((ss->sel & 3) != cpu->cpl) THROW(EX_TS, ss->sel & ~3);
++	cpu->code16 = !(cs->flags & SEG_D_BIT);
++	cpu->sp_mask = ss->flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+ 
+-	for (int i = 0; i < 6; i++) {
+-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x48 + 4 * i, 4, 0));
+-		TRY1(set_seg(cpu, i, load32(cpu, &meml)));
++	static const int data[] = { SEG_DS, SEG_ES, SEG_FS, SEG_GS };
++	for (int i = 0; i < 4; i++) {
++		struct I386Segment *desc = &cpu->seg[data[i]];
++		int error = desc->sel & ~3;
++		if (!error) continue;
++		TRY(read_task_segment(cpu, data[i]));
++		int type = desc->flags & 0x1f;
++		if (!(type & 0x10) || (type & 0xa) == 8) THROW(EX_TS, error);
++		if (!(desc->flags & 0x80)) THROW(EX_NP, error);
++		dpl = (desc->flags >> 5) & 3;
++		if ((type & 0xc) != 0xc && (dpl < cpu->cpl || dpl < (desc->sel & 3)))
++			THROW(EX_TS, error);
+ 	}
++	return true;
++}
+ 
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x20, 4, 0));
+-	cpu->next_ip = load32(cpu, &meml);
++static bool task_switch(CPUI386 *cpu, int tss, int sw_type, bool *committed)
++{
++	struct I386Segment tr;
++	int oldtss = cpu->seg[SEG_TR].sel;
++	bool nested = sw_type == TS_CALL || sw_type == TS_INT;
++	int fault = sw_type == TS_IRET || sw_type == TS_INT ? EX_TS : EX_GP;
++	TRY(read_tss(cpu, tss, sw_type == TS_IRET, fault, &tr));
++	bool wide = tr.flags & 8;
++	if (tr.limit < (wide ? 0x67 : 0x2b)) THROW(EX_TS, tss & ~3);
+ 
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x24, 4, 0));
+-	cpu->flags = load32(cpu, &meml);
+-	cpu->flags &= EFLAGS_MASK;
+-	cpu->flags |= 0x2;
+-	cpu->cc.mask = 0;	/* the new task's flags, not the old one's last operation's */
+-	if (sw_type == TS_CALL) {
+-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0, 4, 0));
+-		store32(cpu, &meml, oldtss);
+-		cpu->flags |= NT;
++	TRY(save_task(cpu, sw_type));
++	OptAddr mem;
++	if (nested) {
++		TRY(translate_laddr(cpu, &mem, 2, tr.base, 2, 0));
++		store16(cpu, &mem, oldtss);
++	} else {
++		TRY(tss_busy(cpu, oldtss, false));
+ 	}
++	if (sw_type != TS_IRET) TRY(tss_busy(cpu, tss, true));
++	tr.flags |= 2;
++	cpu->seg[SEG_TR] = tr;
++	if (committed) *committed = true;
++	cpu->cr0 |= 8;
++	cpu->dr[7] &= ~0x155;
+ 
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x1c, 4, 0));
+-	cpu->cr3 = load32(cpu, &meml);
+-	tlb_clear(cpu);
+-
++	uword addr = tr.base + (wide ? 0x20 : 0x0e);
++	int size = wide ? 4 : 2;
++	int count = TASK_SEG + (wide ? SEG_LDT : SEG_FS);
++	for (int i = 0; i <= count; i++, addr += size) {
++		TRY(translate_laddr(cpu, &mem, 1, addr, i < TASK_SEG ? size : 2, 0));
++		uword value = wide && i < TASK_SEG ? load32(cpu, &mem) : load16(cpu, &mem);
++		if (i == TASK_IP) cpu->ip = cpu->next_ip = value;
++		else if (i == TASK_FLAGS) {
++			cpu->flags = (value & EFLAGS_MASK) | 2 | (nested ? NT : 0);
++			cpu->cc.mask = 0;
++		} else if (i < TASK_SEG) REGi(i - TASK_GPR) = wide ? value : value | 0xffff0000;
++		else {
++			int seg = i == count ? SEG_LDT : i - TASK_SEG;
++			cpu->seg[seg] = (struct I386Segment){ .sel = value };
++		}
++	}
++	bool trap = false;
++	if (wide) {
++		TRY(translate_laddr(cpu, &mem, 1, tr.base + 0x64, 2, 0));
++		trap = load16(cpu, &mem) & 1;
++		TRY(translate_laddr(cpu, &mem, 1, tr.base + 0x1c, 4, 0));
++		uword cr3 = load32(cpu, &mem);
++		if (cpu->cr3 != cr3) {
++			cpu->cr3 = cr3;
++			tlb_clear(cpu);
++		}
++	} else {
++		cpu->seg[SEG_FS] = cpu->seg[SEG_GS] = (struct I386Segment){ 0 };
++	}
++	cpu->cpl = cpu->flags & VM ? 3 : cpu->seg[SEG_CS].sel & 3;
++	TRY(load_task_segments(cpu));
++	if (cpu->next_ip > cpu->seg[SEG_CS].limit) THROW(EX_GP, 0);
++	if (trap) {
++		cpu->dr[6] |= 1 << 15;
++		THROW0(EX_DB);
++	}
+ 	return true;
+ }
+ 
+@@ -4562,6 +4704,13 @@
+ 	int s = (w2 >> 12) & 1;
+ 	int dpl = (w2 >> 13) & 0x3;
+ 	int p = (w2 >> 15) & 1;
++	int gt = (w2 >> 8) & 0xf;
++	if (!s && gt != 1 && gt != 4 && gt != 5 && gt != 9 && gt != 12)
++		THROW(EX_GP, sel & ~0x3);
++	if (!s && (dpl < cpu->cpl || dpl < (sel & 3)))
++		THROW(EX_GP, sel & ~3);
++	if (!s && (gt == 1 || gt == 9))
++		return task_switch(cpu, sel, isjmp ? TS_JMP : TS_CALL, NULL);
+ 	if (!p) {
+ //		dolog("pmcall: seg not present %04x\n", sel);
+ 		THROW(EX_NP, sel & ~0x3);
+@@ -4601,7 +4750,7 @@
+ 		}
+ //		if ((sel & 3) != cpu->cpl)
+ //			dolog("pmcall PVL %d => %d\n", cpu->cpl, sel & 3);
+-		if (!set_seg(cpu, SEG_CS, sel)) {
++		if (!load_desc(cpu, SEG_CS, sel, w1, w2)) {
+ #ifdef AMD64_ENABLE_LEG32
+ 			if (cpu->excno == 0x8664) {
+ 				cpu->ip = addr;
+@@ -4614,38 +4763,16 @@
+ 	} else {
+ 		int newcs = w1 >> 16;
+ 		uword newip = (w1 & 0xffff) | (w2 & 0xffff0000);
+-		int gt = (w2 >> 8) & 0xf;
+ 		int wc = w2 & 31;
+ 
+-		if (dpl < cpu->cpl || dpl < (sel & 3))
+-			THROW(EX_GP, sel & ~0x3);
++		if (gt == 5)
++			return task_switch(cpu, newcs, isjmp ? TS_JMP : TS_CALL, NULL);
+ 
+-		// only 32bit TSS is supported now
+-		int tr_type = cpu->seg[SEG_TR].flags & 0xf;
+-		if (tr_type == 9 || tr_type == 11) {
+-			if (gt == 9) {
+-				// 32 bit TSS avail segs
+-				return task_switch(cpu, sel,
+-						   isjmp ? TS_JMP : TS_CALL);
+-			}
+-
+-			if (gt == 5) {
+-				// task gates
+-				return task_switch(cpu, newcs,
+-						   isjmp ? TS_JMP : TS_CALL);
+-			}
+-		}
+-
+-		if (gt != 4 && gt != 12) {
+-			fprintf(stderr, "gate type = %d\n", gt);
+-			cpu_abort(cpu, -203);
+-		}
+-
+ 		// call gates
+ 		// examine code segment selector in call gate descriptor
+ 		if ((newcs & ~0x3) == 0) THROW(EX_GP, 0);
+-		uword neww2;
+-		TRY(read_desc(cpu, newcs, NULL, &neww2));
++		uword neww1, neww2;
++		TRY(read_desc(cpu, newcs, &neww1, &neww2));
+ 
+ 		// if not code segment
+ 		if (((neww2 >> 11) & 0x3) != 0x3)
+@@ -4653,20 +4780,38 @@
+ 
+ 		int newdpl = (neww2 >> 13) & 0x3;
+ 		int newp = (neww2 >> 15) & 1;
++		bool conforming = (neww2 >> 8) & 0x4;
++		if (newdpl > cpu->cpl || (isjmp && !conforming && newdpl != cpu->cpl))
++			THROW(EX_GP, newcs & ~0x3);
+ 		if (!newp) THROW(EX_NP, newcs & ~0x3);
+-		if (newdpl > cpu->cpl) THROW(EX_GP, newcs & ~0x3);
+ 
+-		bool conforming = (neww2 >> 8) & 0x4;
+ 		bool gate16 = (gt == 4);
+ 		if (gate16) newip &= 0xffff;
+ 		if (!conforming && newdpl < cpu->cpl) {
+ 			// more privilege
+-			OptAddr msp0, mss0;
+ 			uword oldss = cpu->seg[SEG_SS].sel;
+ 			uword oldsp = REGi(4);
+ 			uword params[31];
+ 			uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
++			struct I386Segment oldseg = cpu->seg[SEG_SS];
++			uword oldmask = cpu->sp_mask;
+ 
++			uword newss, newsp;
++			TRY(tss_stack(cpu, newdpl, &newss, &newsp));
++
++			int width = gate16 ? 2 : 4;
++			int count = 4 + wc;
++			OptAddr slots[35];
++			if (!inner_stack(cpu, newss, newsp, newdpl, width, count, slots, 0)) {
++				if (cpu->excno == EX_SS)
++					cpu->excerr = newss & ~0x3;
++				return false;
++			}
++			struct I386Segment newseg = cpu->seg[SEG_SS];
++			uword newmask = cpu->sp_mask;
++			cpu->seg[SEG_SS] = oldseg;
++			cpu->sp_mask = oldmask;
++			REGi(4) = oldsp;
+ 			if (!gate16) {
+ 				for (int i = 0; i < wc; i++) {
+ 					OptAddr meml;
+@@ -4680,63 +4825,21 @@
+ 					params[i] = laddr16(&meml);
+ 				}
+ 			}
+-
+-			if (!(cpu->seg[SEG_TR].flags & 0x8)) {
+-				TRY(translate(cpu, &msp0, 1, SEG_TR, 2 + 4 * newdpl, 2, 0));
+-				TRY(translate(cpu, &mss0, 1, SEG_TR, 4 + 4 * newdpl, 2, 0));
+-				// TODO: Check SS...
+-				REGi(4) = load16(cpu, &msp0);
+-				TRY(set_seg(cpu, SEG_SS, load16(cpu, &mss0)));
+-			} else {
+-				TRY(translate(cpu, &msp0, 1, SEG_TR, 4 + 8 * newdpl, 4, 0));
+-				TRY(translate(cpu, &mss0, 1, SEG_TR, 8 + 8 * newdpl, 4, 0));
+-				// TODO: Check SS...
+-				REGi(4) = load32(cpu, &msp0);
+-				TRY(set_seg(cpu, SEG_SS, load32(cpu, &mss0)));
+-			}
+-			sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-
+-			if (!isjmp) {
+-			if (!gate16) {
+-				OptAddr meml1, meml2, meml3, meml4;
+-				uword sp = lreg32(4);
+-				TRY1(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
+-				TRY1(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
+-				TRY1(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * (3 + wc)) & sp_mask, 4, 0));
+-				TRY1(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * (4 + wc)) & sp_mask, 4, 0));
+-
+-				for (int i = 0; i < wc; i++) {
+-					OptAddr meml;
+-					TRY1(translate(cpu, &meml, 2, SEG_SS, (sp - 4 * (2 + wc - i)) & sp_mask, 4, 0));
+-					saddr32(&meml, params[i]);
+-				}
+-
+-				saddr32(&meml1, oldss);
+-				saddr32(&meml2, oldsp);
+-				saddr32(&meml3, cpu->seg[SEG_CS].sel);
+-				saddr32(&meml4, cpu->next_ip);
+-				set_sp(sp - 4 * (4 + wc), sp_mask);
+-			} else {
+-				OptAddr meml1, meml2, meml3, meml4;
+-				uword sp = lreg32(4);
+-				TRY1(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
+-				TRY1(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
+-				TRY1(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * (3 + wc)) & sp_mask, 2, 0));
+-				TRY1(translate(cpu, &meml4, 2, SEG_SS, (sp - 2 * (4 + wc)) & sp_mask, 2, 0));
+-
+-				for (int i = 0; i < wc; i++) {
+-					OptAddr meml;
+-					TRY1(translate(cpu, &meml, 2, SEG_SS, (sp - 2 * (2 + wc - i)) & sp_mask, 2, 0));
+-					saddr16(&meml, params[i]);
+-				}
+-
+-				saddr16(&meml1, oldss);
+-				saddr16(&meml2, oldsp);
+-				saddr16(&meml3, cpu->seg[SEG_CS].sel);
+-				saddr16(&meml4, cpu->next_ip);
+-				set_sp(sp - 2 * (4 + wc), sp_mask);
+-			}
++			cpu->seg[SEG_SS] = newseg;
++			cpu->sp_mask = newmask;
++			REGi(4) = newsp;
++			uword frame[35];
++			frame[0] = oldss;
++			frame[1] = oldsp;
++			for (int i = 0; i < wc; i++)
++				frame[1 + wc - i] = params[i];
++			frame[2 + wc] = cpu->seg[SEG_CS].sel;
++			frame[3 + wc] = cpu->next_ip;
++			for (int i = 0; i < count; i++) {
++				if (gate16) saddr16(&slots[i], frame[i]);
++				else saddr32(&slots[i], frame[i]);
+ 			}
++			set_sp(newsp - width * count, cpu->sp_mask);
+ 			newcs = (newcs & 0xfffc) | newdpl;
+ 		} else {
+ 			// same privilege
+@@ -4761,7 +4864,7 @@
+ 			newcs = (newcs & 0xfffc) | cpu->cpl;
+ 		}
+ 
+-		TRY1(set_seg(cpu, SEG_CS, newcs));
++		TRY(load_desc(cpu, SEG_CS, newcs, neww1, neww2));
+ 
+ 		cpu->next_ip = newip;
+ 	}
+@@ -4772,30 +4875,20 @@
+ // 1: intra PVL
+ // 2: inter PVL
+ // 3: from v8086
+-static int __call_isr_check_cs(CPUI386 *cpu, int sel, int ext, int *csdpl)
++static int __call_isr_check_cs(CPUI386 *cpu, int sel, int ext, int *csdpl, uword *w1, uword *w2)
+ {
+ 	sel = sel & 0xffff;
+-	OptAddr meml;
+ 	uword off = sel & ~0x7;
+-	uword base;
+-	uword limit;
+-	if (sel & 0x4) {
+-		base = cpu->seg[SEG_LDT].base;
+-		limit = cpu->seg[SEG_LDT].limit;
+-	} else {
+-		base = cpu->gdt.base;
+-		limit = cpu->gdt.limit;
+-	}
++	uword limit = sel & 0x4 ? cpu->seg[SEG_LDT].limit : cpu->gdt.limit;
+ 	if ((sel & ~0x3) == 0 || off + 7 > limit)
+ 		THROW(EX_GP, ext);
+ 
+-	TRY1(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
+-	uword w2 = load32(cpu, &meml);
+-	int s = (w2 >> 12) & 1;
+-	bool code = (w2 >> 8) & 0x8;
+-	bool conforming = (w2 >> 8) & 0x4;
+-	int dpl = (w2 >> 13) & 0x3;
+-	int p = (w2 >> 15) & 1;
++	TRY(read_desc(cpu, sel, w1, w2));
++	int s = (*w2 >> 12) & 1;
++	bool code = (*w2 >> 8) & 0x8;
++	bool conforming = (*w2 >> 8) & 0x4;
++	int dpl = (*w2 >> 13) & 0x3;
++	int p = (*w2 >> 15) & 1;
+ 	*csdpl = dpl;
+ 	if (!s || !code || dpl > cpu->cpl)
+ 		THROW(EX_GP, (sel & ~0x3) | ext);
+@@ -4827,24 +4920,60 @@
+ 	}
+ }
+ 
+-static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
++static bool stack_seg(CPUI386 *cpu, int sel, int pl, int ex)
+ {
++	int cpl = cpu->cpl;
++	cpu->cpl = pl;
++	bool ok = load_seg(cpu, SEG_SS, sel, true);
++	cpu->cpl = cpl;
++	if (!ok && cpu->excno == EX_GP)
++		cpu->excno = ex;
++	return ok;
++}
++
++static bool inner_stack(CPUI386 *cpu, uword ss, uword sp, int pl, int width, int count, OptAddr *slots, int ext)
++{
++	struct I386Segment oldss = cpu->seg[SEG_SS];
++	uword oldmask = cpu->sp_mask, oldflags = cpu->flags;
++	cpu->flags &= ~VM;
++	if (!stack_seg(cpu, ss, pl, EX_TS)) {
++		if (cpu->excno != EX_PF)
++			cpu->excerr |= ext;
++		cpu->flags = oldflags;
++		return false;
++	}
++	for (int i = 0; i < count; i++) {
++		uword addr = (sp - width * (i + 1)) & cpu->sp_mask;
++		if (!translate(cpu, &slots[i], 2, SEG_SS, addr, width, 0)) {
++			cpu->seg[SEG_SS] = oldss;
++			cpu->sp_mask = oldmask;
++			cpu->flags = oldflags;
++			return false;
++		}
++	}
++	REGi(4) = sp;
++	return true;
++}
++
++static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext, bool *committed)
++{
++	cpu->repeating = false;
+ 	if (!(cpu->cr0 & 1)) {
+ 		/* REAL-ADDRESS-MODE */
+ 		uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+ 		OptAddr meml;
+ 		uword base = cpu->idt.base;
+ 		int off = no * 4;
+-		TRY1(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
++		TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
+ 		uword w1 = load32(cpu, &meml);
+ 		int newcs = w1 >> 16;
+ 		uword newip = w1 & 0xffff;
+ 
+ 		OptAddr meml1, meml2, meml3;
+ 		uword sp = lreg32(4);
+-		TRY1(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
+-		TRY1(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
+-		TRY1(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, 0));
++		TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
++		TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
++		TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, 0));
+ 		refresh_flags(cpu);
+ 		cpu->cc.mask = 0;
+ 		saddr16(&meml1, cpu->flags);
+@@ -4868,9 +4997,9 @@
+ 		THROW(EX_GP, off | 2 | ext);
+ 	}
+ 
+-	TRY1(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
++	TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
+ 	uword w1 = load32(cpu, &meml);
+-	TRY1(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
++	TRY(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
+ 	uword w2 = load32(cpu, &meml);
+ 
+ 	int gt = (w2 >> 8) & 0xf;
+@@ -4890,15 +5019,17 @@
+ 
+ 	/* task gate */
+ 	if (gt == 5) {
+-		TRY(task_switch(cpu, w1 >> 16, TS_CALL));
+-		/* an exception's error code goes onto the new task's stack (a 32-bit TSS's: 4 bytes) */
++		if (!task_switch(cpu, w1 >> 16, TS_INT, committed)) {
++			if (cpu->excno >= EX_TS && cpu->excno <= EX_GP) cpu->excerr |= ext;
++			return false;
++		}
+ 		if (pusherr) {
+-			OptAddr meml1;
+-			uword sp = lreg32(4);
+-			uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask, 4, cpu->cpl));
+-			saddr32(&meml1, cpu->excerr);
+-			set_sp(sp - 4, sp_mask);
++			int size = cpu->seg[SEG_TR].flags & 8 ? 4 : 2;
++			uword sp = (lreg32(4) - size) & cpu->sp_mask;
++			TRY(translate(cpu, &meml, 2, SEG_SS, sp, size, cpu->cpl));
++			if (size == 4) saddr32(&meml, cpu->excerr);
++			else saddr16(&meml, cpu->excerr);
++			set_sp(sp, cpu->sp_mask);
+ 		}
+ 		return true;
+ 	}
+@@ -4910,7 +5041,8 @@
+ 	if (gate16) newip &= 0xffff;
+ 
+ 	int csdpl;
+-	switch(__call_isr_check_cs(cpu, newcs, ext, &csdpl)) {
++	uword csw1, csw2;
++	switch(__call_isr_check_cs(cpu, newcs, ext, &csdpl, &csw1, &csw2)) {
+ 	case 0: {
+ 		return false;
+ 	}
+@@ -4964,72 +5096,44 @@
+ 	}
+ 	case 2: /* inter PVL */ {
+ //		dolog("call_isr %d %x PVL %d => %d\n", no, no, cpu->cpl, csdpl);
+-		OptAddr msp0, mss0;
+ 		int newpl = csdpl;
+ 		uword oldss = cpu->seg[SEG_SS].sel;
+ 		uword oldsp = REGi(4);
+ 		uword newss, newsp;
+-		if (cpu->seg[SEG_TR].flags & 0x8) {
+-			TRY(translate(cpu, &msp0, 1, SEG_TR, 4 + 8 * newpl, 4, 0));
+-			TRY(translate(cpu, &mss0, 1, SEG_TR, 8 + 8 * newpl, 4, 0));
+-			newsp = load32(cpu, &msp0);
+-			newss = load32(cpu, &mss0) & 0xffff;
+-		} else {
+-			TRY(translate(cpu, &msp0, 1, SEG_TR, 2 + 4 * newpl, 2, 0));
+-			TRY(translate(cpu, &mss0, 1, SEG_TR, 4 + 4 * newpl, 2, 0));
+-			newsp = load16(cpu, &msp0);
+-			newss = load16(cpu, &mss0);
+-		}
++		TRY(tss_stack(cpu, newpl, &newss, &newsp));
+ 
+-		REGi(4) = newsp;
+-		TRY(set_seg(cpu, SEG_SS, newss));
+-		uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-		OptAddr meml1, meml2, meml3, meml4, meml5, meml6;
+-		uword sp = lreg32(4);
++		OptAddr slots[6];
++		TRY(inner_stack(cpu, newss, newsp, newpl, gate16 ? 2 : 4, 5 + pusherr, slots, ext));
++		uword sp_mask = cpu->sp_mask;
++		uword sp = newsp;
+ 		if (gate16) {
+-			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 2 * 4) & sp_mask, 2, 0));
+-			TRY(translate(cpu, &meml5, 2, SEG_SS, (sp - 2 * 5) & sp_mask, 2, 0));
+-			if (pusherr) {
+-				TRY(translate(cpu, &meml6, 2, SEG_SS, (sp - 2 * 6) & sp_mask, 2, 0));
+-			}
+-			saddr16(&meml1, oldss);
+-			saddr16(&meml2, oldsp);
++			saddr16(&slots[0], oldss);
++			saddr16(&slots[1], oldsp);
+ 
+ 			refresh_flags(cpu);
+ 			cpu->cc.mask = 0;
+-			saddr16(&meml3, cpu->flags);
++			saddr16(&slots[2], cpu->flags);
+ 
+-			saddr16(&meml4, cpu->seg[SEG_CS].sel);
+-			saddr16(&meml5, cpu->ip);
++			saddr16(&slots[3], cpu->seg[SEG_CS].sel);
++			saddr16(&slots[4], cpu->ip);
+ 			if (pusherr) {
+-				saddr16(&meml6, cpu->excerr);
++				saddr16(&slots[5], cpu->excerr);
+ 				set_sp(sp - 2 * 6, sp_mask);
+ 			} else {
+ 				set_sp(sp - 2 * 5, sp_mask);
+ 			}
+ 		} else {
+-			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * 3) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * 4) & sp_mask, 4, 0));
+-			TRY(translate(cpu, &meml5, 2, SEG_SS, (sp - 4 * 5) & sp_mask, 4, 0));
+-			if (pusherr) {
+-				TRY(translate(cpu, &meml6, 2, SEG_SS, (sp - 4 * 6) & sp_mask, 4, 0));
+-			}
+-			saddr32(&meml1, oldss);
+-			saddr32(&meml2, oldsp);
++			saddr32(&slots[0], oldss);
++			saddr32(&slots[1], oldsp);
+ 
+ 			refresh_flags(cpu);
+ 			cpu->cc.mask = 0;
+-			saddr32(&meml3, cpu->flags);
++			saddr32(&slots[2], cpu->flags);
+ 
+-			saddr32(&meml4, cpu->seg[SEG_CS].sel);
+-			saddr32(&meml5, cpu->ip);
++			saddr32(&slots[3], cpu->seg[SEG_CS].sel);
++			saddr32(&slots[4], cpu->ip);
+ 			if (pusherr) {
+-				saddr32(&meml6, cpu->excerr);
++				saddr32(&slots[5], cpu->excerr);
+ 				sreg32(4, sp - 4 * 6);
+ 			} else {
+ 				sreg32(4, sp - 4 * 5);
+@@ -5041,62 +5145,32 @@
+ 	case 3: /* from v8086 */ {
+ //		dolog("int from v8086\n");
+ 		if (csdpl != 0) cpu_abort(cpu, -205);
+-		if (gate16) cpu_abort(cpu, -206);
+ //		dolog("call_isr %d %x PVL %d => 0\n", no, no, cpu->cpl, csdpl);
+-		OptAddr msp0, mss0;
+ 		int newpl = 0;
+ 		uword oldss = cpu->seg[SEG_SS].sel;
+ 		uword oldsp = REGi(4);
+ 		uword newss, newsp;
+-		if (!(cpu->seg[SEG_TR].flags & 0x8)) cpu_abort(cpu, -207);
+-		TRY(translate(cpu, &msp0, 1, SEG_TR, 4 + 8 * newpl, 4, 0));
+-		TRY(translate(cpu, &mss0, 1, SEG_TR, 8 + 8 * newpl, 4, 0));
+-		newsp = load32(cpu, &msp0);
+-		newss = load32(cpu, &mss0) & 0xffff;
+-		uword oldflags = cpu->flags;
+-		cpu->flags &= ~VM;
+-		REGi(4) = newsp;
+-		if (!set_seg(cpu, SEG_SS, newss)) {
+-			cpu->flags = oldflags;
+-			REGi(4) = oldsp;
+-			return false;
+-		}
+-
+-		uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-		OptAddr memlg, memlf, memld, memle;
+-		OptAddr meml1, meml2, meml3, meml4, meml5, meml6;
+-		uword sp = lreg32(4);
+-		TRY1(translate(cpu, &memlg, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &memlf, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &memld, 2, SEG_SS, (sp - 4 * 3) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &memle, 2, SEG_SS, (sp - 4 * 4) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 5) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 6) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * 7) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * 8) & sp_mask, 4, 0));
+-		TRY1(translate(cpu, &meml5, 2, SEG_SS, (sp - 4 * 9) & sp_mask, 4, 0));
+-		if (pusherr) {
+-			TRY(translate(cpu, &meml6, 2, SEG_SS, (sp - 4 * 10) & sp_mask, 4, 0));
+-		}
+-		saddr32(&memlg, cpu->seg[SEG_GS].sel);
+-		saddr32(&memlf, cpu->seg[SEG_FS].sel);
+-		saddr32(&memld, cpu->seg[SEG_DS].sel);
+-		saddr32(&memle, cpu->seg[SEG_ES].sel);
+-		saddr32(&meml1, oldss);
+-		saddr32(&meml2, oldsp);
+-
++		TRY(tss_stack(cpu, newpl, &newss, &newsp));
++		OptAddr slots[10];
++		int width = gate16 ? 2 : 4;
++		int count = 9 + pusherr;
++		TRY(inner_stack(cpu, newss, newsp, newpl, width, count, slots, ext));
+ 		refresh_flags(cpu);
+ 		cpu->cc.mask = 0;
+-		saddr32(&meml3, cpu->flags | VM);
+-
+-		saddr32(&meml4, cpu->seg[SEG_CS].sel);
+-		saddr32(&meml5, cpu->ip);
+-		if (pusherr) {
+-			saddr32(&meml6, cpu->excerr);
+-			set_sp(sp - 4 * 10, sp_mask);
+-		} else {
+-			set_sp(sp - 4 * 9, sp_mask);
++		uword frame[] = {
++			cpu->seg[SEG_GS].sel, cpu->seg[SEG_FS].sel,
++			cpu->seg[SEG_DS].sel, cpu->seg[SEG_ES].sel,
++			oldss, oldsp, cpu->flags | VM, cpu->seg[SEG_CS].sel,
++			cpu->ip, cpu->excerr
++		};
++		for (int i = 0; i < count; i++) {
++			if (gate16) {
++				saddr16(&slots[i], frame[i]);
++			} else {
++				saddr32(&slots[i], frame[i]);
++			}
+ 		}
++		set_sp(newsp - width * count, cpu->sp_mask);
+ 
+ 		newcs = (newcs & (~3)) | newpl;
+ 		TRY1(set_seg(cpu, SEG_DS, 0));
+@@ -5104,7 +5178,7 @@
+ 		TRY1(set_seg(cpu, SEG_FS, 0));
+ 		TRY1(set_seg(cpu, SEG_GS, 0));
+ 		cpu->flags &= ~(TF | RF | NT);
+-		TRY1(set_seg(cpu, SEG_CS, newcs));
++		TRY(load_desc(cpu, SEG_CS, newcs, csw1, csw2));
+ 		cpu->next_ip = newip;
+ 		cpu->ip = newip;
+ 		if (gt == 0x6 || gt == 0xe)
+@@ -5113,7 +5187,7 @@
+ 	}
+ 	default: assert(false);
+ 	}
+-	TRY1(set_seg(cpu, SEG_CS, newcs));
++	TRY(load_desc(cpu, SEG_CS, newcs, csw1, csw2));
+ 	cpu->next_ip = newip;
+ 	cpu->ip = newip;
+ 	cpu->flags &= ~(TF | RF | NT);
+@@ -5122,15 +5196,15 @@
+ 	return true;
+ }
+ 
+-static bool __pmiret_check_cs_same(CPUI386 *cpu, int sel)
++static bool __pmiret_check_cs_same(CPUI386 *cpu, int sel, uword *cw1, uword *cw2)
+ {
+ 	sel = sel & 0xffff;
+ 	if ((sel & ~0x3) == 0) {
+ 		dolog("__pmiret_check_cs_same: sel %04x\n", sel);
+ 		THROW(EX_GP, sel & ~0x3);
+ 	}
+-	uword w2;
+-	TRY(read_desc(cpu, sel, NULL, &w2));
++	TRY(read_desc(cpu, sel, cw1, cw2));
++	uword w2 = *cw2;
+ 
+ 	int s = (w2 >> 12) & 1;
+ 	bool code = (w2 >> 8) & 0x8;
+@@ -5153,15 +5227,15 @@
+ 	return true;
+ }
+ 
+-static bool __pmiret_check_cs_outer(CPUI386 *cpu, int sel)
++static bool __pmiret_check_cs_outer(CPUI386 *cpu, int sel, uword *cw1, uword *cw2)
+ {
+ 	sel = sel & 0xffff;
+ 	if ((sel & ~0x3) == 0) {
+ 		dolog("__pmiret_check_cs_outer: sel %04x\n", sel);
+ 		THROW(EX_GP, sel & ~0x3);
+ 	}
+-	uword w2;
+-	TRY(read_desc(cpu, sel, NULL, &w2));
++	TRY(read_desc(cpu, sel, cw1, cw2));
++	uword w2 = *cw2;
+ 
+ 	int s = (w2 >> 12) & 1;
+ 	bool code = (w2 >> 8) & 0x8;
+@@ -5218,11 +5292,7 @@
+ 			OptAddr meml;
+ 			TRY(translate(cpu, &meml, 1, SEG_TR, 0, 2, 0));
+ 			int tssback = laddr16(&meml);
+-			dolog("IRET NT: tss curr: %04x back: %04x\n",
+-			      cpu->seg[SEG_TR].sel, tssback);
+-			// win2000 needs it...
+-			if (tssback == 0) THROW(EX_TS, 0);
+-			return task_switch(cpu, tssback, TS_IRET);
++			return task_switch(cpu, tssback, TS_IRET, NULL);
+ 		}
+ 		if (opsz16)
+ 			off += 2;
+@@ -5259,7 +5329,7 @@
+ 
+ 	if (isiret) {
+ 		uword mask = 0;
+-		if (cpu->cpl > 0) mask |= IOPL;
++		if (cpu->cpl > 0) mask |= IOPL | VM;
+ 		if (get_IOPL(cpu) < cpu->cpl) mask |= IF;
+ 		newflags = (oldflags & mask) | (newflags & ~mask);
+ 		newflags &= EFLAGS_MASK;
+@@ -5267,7 +5337,6 @@
+ 	}
+ 
+ 	if (isiret && (newflags & VM)) {
+-		if (cpu->cpl != 0) cpu_abort(cpu, -208);
+ 		// return to v8086
+ //		dolog("pmiret PVL %d => %d (vm) %04x:%08x\n", cpu->cpl, 3, newcs, newip);
+ 		OptAddr meml_vmes, meml_vmds, meml_vmfs, meml_vmgs;
+@@ -5290,14 +5359,15 @@
+ 		set_sp(laddr32(&meml4), 0xffffffff);
+ 	} else {
+ 		int rpl = newcs & 3;
++		uword rw1, rw2;
+ 		if (rpl < cpu->cpl) THROW(EX_GP, newcs & ~0x3);
+ 		if (rpl == cpu->cpl) {
+ 			// return to same level
+-			TRY(__pmiret_check_cs_same(cpu, newcs));
++			TRY(__pmiret_check_cs_same(cpu, newcs, &rw1, &rw2));
+ //			dolog("pmiret PVL %d => %d %04x:%08x\n", cpu->cpl, newcs & 3, newcs, newip);
+ 			if (isiret)
+ 				cpu->flags = newflags;
+-			if (!set_seg(cpu, SEG_CS, newcs)) {
++			if (!load_desc(cpu, SEG_CS, newcs, rw1, rw2)) {
+ #ifdef AMD64_ENABLE_LEG32
+ 				if (cpu->excno == 0x8664) {
+ 					cpu->ip = newip;
+@@ -5318,7 +5388,7 @@
+ 			cpu->next_ip = newip;
+ 		} else {
+ 			// return to outer level
+-			TRY(__pmiret_check_cs_outer(cpu, newcs));
++			TRY(__pmiret_check_cs_outer(cpu, newcs, &rw1, &rw2));
+ 			uword newsp;
+ 			uword newss;
+ //			dolog("pmiret PVL %d => %d %04x:%08x\n", cpu->cpl, newcs & 3, newcs, newip);
+@@ -5336,10 +5406,10 @@
+ 			if (!isiret)
+ 				newsp += off;
+ 
++			TRY(stack_seg(cpu, newss, rpl, EX_GP));
+ 			if (isiret)
+ 				cpu->flags = newflags;
+-			TRY1(set_seg(cpu, SEG_CS, newcs));
+-			TRY1(set_seg(cpu, SEG_SS, newss));
++			TRY(load_desc(cpu, SEG_CS, newcs, rw1, rw2));
+ 			uword newsp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+ 			set_sp(newsp, newsp_mask);
+ 			cpu->next_ip = newip;
+@@ -5351,40 +5421,76 @@
+ 	return true;
+ }
+ 
++static bool contributory(int no)
++{
++	return no == EX_DE || (no >= EX_INT9 && no <= EX_GP);
++}
++
++static bool deliver(CPUI386 *cpu, int no, bool irq)
++{
++	for (;;) {
++		bool pusherr = !irq && (no == EX_DF || (no >= EX_TS && no <= EX_PF));
++#ifdef USE_FAST
++		int cpl0 = cpu->cpl;
++		uword flags0 = cpu->flags;
++		CLK(clk386[0xcd]);
++#endif
++		if (call_isr(cpu, no, pusherr, 1, NULL)) {
++#ifdef USE_FAST
++			if (cpu->cr0 & 1)
++				CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
++#endif
++			return true;
++		}
++		if (!irq && no == EX_DF) {
++			cpu->shutdown = true;
++			return false;
++		}
++		if (!irq && (((contributory(no) || no == EX_PF) && contributory(cpu->excno)) ||
++			     (no == EX_PF && cpu->excno == EX_PF))) {
++			cpu->excno = EX_DF;
++			cpu->excerr = 0;
++		}
++		irq = false;
++		no = cpu->excno;
++	}
++}
++
+ void cpui386_step(CPUI386 *cpu, int stepcount)
+ {
++	if (cpu->shutdown)
++		return;
+ 	if ((cpu->flags & IF) && cpu->intr) {
+ 		cpu->intr = false;
+-		cpu->halt = false;
++		cpu->stop = CPU_RUNNING;
+ 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
+ 		cpu->ip = cpu->next_ip;
+-		TRY1(call_isr(cpu, no, false, 1));
++		if (!deliver(cpu, no, true))
++			return;
+ 	}
+ 
+-	if (cpu->halt) {
++	if (cpu->stop == CPU_HALTED) {
+ 		usleep(1);
+ 		return;
+ 	}
+ 
+-	int ret = cpu_exec1(cpu, stepcount);
++	int ret = cpu_exec1(cpu, stepcount, (unsigned long)cpu->cycle + stepcount);
+ 	cpu->ifetch.paddr = 0;
+ 	if (!ret) {
+ #ifdef AMD64_ENABLE_LEG32
+ 		if (cpu->excno == 0x8664)
+ 			return;
+ #endif
+-		bool pusherr = false;
+-		switch (cpu->excno) {
+-		case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
+-		case EX_PF:
+-			pusherr = true;
+-		}
+ 		cpu->next_ip = cpu->ip;
+-
+-		TRY1(call_isr(cpu, cpu->excno, pusherr, 1));
++		deliver(cpu, cpu->excno, false);
+ 	}
+ }
+ 
++bool cpui386_shutdown(CPUI386 *cpu)
++{
++	return cpu->shutdown;
++}
++
+ void cpu_setax(CPUI386 *cpu, u16 ax)
+ {
+ 	sreg16(0, ax);

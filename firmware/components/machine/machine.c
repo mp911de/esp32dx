@@ -175,13 +175,10 @@ uint64_t machine_clocks(const Machine* machine) { return machine->cpu.cycles; }
 
 bool machine_halted(const Machine* machine) { return machine->cpu.halted; }
 
-int machine_boot(Machine* machine, MachineBoot boot) {
-	if (boot.disk != machine->boot.disk &&
-		(!boot.disk || !machine->boot.disk ||
-		 strcmp(boot.disk, machine->boot.disk)) &&
-		machine_disk(machine, boot.disk) != 0) {
-		return -1;
-	}
+static void start_boot(void* argument) {
+	Machine* machine = argument;
+	MachineBoot boot = machine->boot;
+	machine->state = MACHINE_RESET;
 	if (!boot.clock) {
 		boot.clock = &speeds[0];
 	}
@@ -210,11 +207,20 @@ int machine_boot(Machine* machine, MachineBoot boot) {
 	machine->video.redraw_pending = true;
 	machine->state = MACHINE_RUNNING;
 	trace_send(TRACE_BIOS_START, 0);
-	return 0;
 }
 
-void machine_reset(Machine* machine) {
-	(void)machine_boot(machine, machine->boot);
+MachineBootResult machine_boot(Machine* machine, MachineBoot boot) {
+	if (boot.disk != machine->boot.disk &&
+		(!boot.disk || !machine->boot.disk ||
+		 strcmp(boot.disk, machine->boot.disk)) &&
+		machine_disk(machine, boot.disk) != 0) {
+		return MACHINE_BOOT_DISK_ERROR;
+	}
+	machine->boot = boot;
+	return machine_guard(start_boot, machine) ? MACHINE_BOOT_CORE_ERROR
+											  : MACHINE_BOOT_OK;
 }
+
+void machine_reset(Machine* machine) { start_boot(machine); }
 
 PC* machine_pc(const Machine* machine) { return machine->pc; }

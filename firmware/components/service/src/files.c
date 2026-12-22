@@ -13,7 +13,6 @@
 enum {
 	PATH = SERVICE_PATH,
 	QUERY = SERVICE_QUERY,
-	CHUNK = 16384,
 	NAME = 256,
 	IMAGE_NAME = 64,
 	IMAGE_MB_MAX = 2047,
@@ -200,20 +199,6 @@ void service_disposition(const char* path, char* header, size_t capacity) {
 		}
 	}
 	header[used] = '\0';
-}
-
-static bool write_all(int file, const char* bytes, size_t length) {
-	while (length > 0) {
-		storage_lock();
-		const ssize_t written = write(file, bytes, length);
-		storage_unlock();
-		if (written <= 0) {
-			return false;
-		}
-		bytes += written;
-		length -= (size_t)written;
-	}
-	return true;
 }
 
 static void kept_path(char* path, const char* resolved) {
@@ -437,29 +422,10 @@ static esp_err_t create_image(httpd_req_t* request) {
 				   : httpd_resp_send_custom_err(
 						 request, FAILED, "The Disk image cannot be created.");
 	}
-	char* zeros = calloc(1, CHUNK);
-	bool complete = zeros != NULL;
-	for (long long remaining = (long long)megabytes * 1024 * 1024;
-		 complete && remaining > 0; remaining -= CHUNK) {
-		complete = write_all(file, zeros, CHUNK);
-	}
-	free(zeros);
 	storage_lock();
-	complete = close(file) == 0 && complete;
-	if (!complete) {
-		(void)unlink(resolved);
-	}
+	(void)close(file);
 	storage_unlock();
-	if (!complete) {
-		return httpd_resp_send_custom_err(
-			request, FAILED,
-			"The Disk image could not be written in full. It was removed.");
-	}
-	char json[IMAGE_NAME + 64];
-	(void)snprintf(json, sizeof(json),
-				   "{\"ok\":true,\"name\":\"%s\",\"size\":%lld}", name,
-				   (long long)megabytes * 1024 * 1024);
-	return service_reply_json(request, json);
+	return service_create_image(request, resolved, megabytes);
 }
 
 static esp_err_t select_image(httpd_req_t* request) {

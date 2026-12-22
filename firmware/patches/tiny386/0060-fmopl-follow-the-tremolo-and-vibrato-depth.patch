@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 22:00:00 +0100
+Subject: [PATCH] fmopl: follow the tremolo and vibrato depth
+
+Register BDh selects the depth tables of the chip. The renderer copied them
+only when the chip changed, so with one chip the depth never changed after
+the first sound. It now takes them at every call.
+
+Gate: check-sound.sh
+---
+diff --git a/fmopl.c b/fmopl.c
+--- a/fmopl.c
++++ b/fmopl.c
+@@ -1037,9 +1037,9 @@
+ 		/* LFO state */
+ 		amsIncr = OPL->amsIncr;
+ 		vibIncr = OPL->vibIncr;
+-		ams_table = OPL->ams_table;
+-		vib_table = OPL->vib_table;
+ 	}
++	ams_table = OPL->ams_table;
++	vib_table = OPL->vib_table;
+ 	R_CH = rhythm ? &S_CH[6] : E_CH;
+ 	for(CH=S_CH ; CH < R_CH ; CH++)
+ 	{

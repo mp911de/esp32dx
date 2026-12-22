@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 23:00:00 +0100
+Subject: [PATCH] fast: limit REP video stores by their full bus cost
+
+FAST5: the REP count was chosen at RAM speed even for slow video stores.
+Recompute the affordable count for each span. Debit the video delta from
+both remaining and restart credit before handling the next span.
+
+Gate: check-timing.sh
+---
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -932,12 +932,12 @@
+ 		}
+ 	}
+ 	REP_BEGIN;
+-	uword stop_cx = rep_stop(CX_, REP_STEPS, cpu->mem_clocks.stos);
+-	while (CX_ != stop_cx) {
++	while (CX_) {
+ 		uword di = DI_;
+ 		uword ld = cpu->seg[SEG_ES].base + di;
+ 		if (ld & (n - 1)) goto slow;
+-		uword cnt = CX_ - stop_cx, c2 = IN_PAGE(ld, n, dir);
++		uword cnt = CX_ - rep_stop(CX_, REP_STEPS, cpu->mem_clocks.stos);
++		uword c2 = IN_PAGE(ld, n, dir);
+ 		if (c2 < cnt) cnt = c2;
+ 		if (rep_room(cpu, SEG_ES, 1, di, n, dir, adsz16 ? 0xffff : (uword) -1) < cnt)
+ 			goto slow;
+@@ -951,17 +951,24 @@
+ 		uword pa = fast_mmio_addr(cpu, mlin, n, 1);
+ 		if (pa == (uword) -1) goto slow;
+ 		FV_SKIP;
+-		if ((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
+-		    cpu->cb.iomem_fill && cpu->cb.iomem_fill(cpu->cb.iomem, dir > 0 ? pa : pa + (cnt - 1) * dir, v, cnt * n))
+-			CLK((int) cnt * vram_clocks(cpu, pa, n == 4 ? 2 : 1, cpu->mem_clocks.write));
+-		else for (uword i = 0; i < cnt; i++) fast_io_write(cpu, pa + i * dir, n, v);
++#ifdef I386_TIMING
++		int extra = vram_clocks(cpu, pa, n == 4 ? 2 : 1, cpu->mem_clocks.write);
++		cnt -= rep_stop(cnt, REP_STEPS, cpu->mem_clocks.stos + extra);
++#endif
++		if (!((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
++		      cpu->cb.iomem_fill && cpu->cb.iomem_fill(cpu->cb.iomem, dir > 0 ? pa : pa + (cnt - 1) * dir, v, cnt * n))) {
++			for (uword i = 0; i < cnt; i++) fast_io_store(cpu, pa + i * dir, n, v);
++		}
++#ifdef I386_TIMING
++		REP_DONE((int) cnt * extra);
++#endif
+ 	}
+ FL(stos_rep_next):
+ 		SET_DI(di + cnt * dir);
+ 		SET_CX(CX_ - cnt);
+ 		REP_DONE(cpu->mem_clocks.stos * (int) cnt);
++		if (REP_STEPS <= 0 && CX_) goto repeat;
+ 	}
+-	if (stop_cx) goto repeat;
+ 	steps = REP_STEPS;
+ 	cpu->repeating = false;
+ 	NEXT; }

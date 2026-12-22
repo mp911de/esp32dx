@@ -21,12 +21,18 @@ enum {
 	ENTRY = 32,
 	CLUSTERS = SECTORS - ROOT - FILES * ENTRY / SECTOR,
 	NAME = 13,
+	HEAD = (ROOT + FILES * ENTRY / SECTOR) * SECTOR,
 };
 
 typedef struct {
 	char names[FILES][NAME];
 	size_t count;
 } FloppyFolder;
+
+typedef struct {
+	int fd;
+	uint8_t head[HEAD];
+} FloppyImage;
 
 static const uint8_t layout[25] = {
 	0,    2,           1, 1,  0, 2, FILES, 0, SECTORS & 255, SECTORS >> 8,
@@ -114,16 +120,41 @@ static int create_new_file(const char* path) {
 }
 
 static int read_at(void* context, uint64_t offset, void* data, size_t length) {
-	int fd = *(int*)context;
+	const int fd = *(int*)context;
 	return lseek(fd, (off_t)offset, SEEK_SET) != (off_t)offset ||
 		   read(fd, data, length) != (ssize_t)length;
 }
 
-static int write_at(void* context, uint64_t offset, const void* data,
-					size_t length) {
-	int fd = *(int*)context;
-	return lseek(fd, (off_t)offset, SEEK_SET) != (off_t)offset ||
-		   write(fd, data, length) != (ssize_t)length;
+static int read_image(void* context, uint64_t offset, void* data,
+					  size_t length) {
+	const FloppyImage* image = context;
+	if (offset < HEAD) {
+		const size_t kept = (size_t)(HEAD - offset);
+		const size_t part = length < kept ? length : kept;
+		memcpy(data, image->head + offset, part);
+		data = (uint8_t*)data + part;
+		offset += part;
+		length -= part;
+	}
+	return length != 0 &&
+		   (lseek(image->fd, (off_t)offset, SEEK_SET) != (off_t)offset ||
+			read(image->fd, data, length) != (ssize_t)length);
+}
+
+static int write_image(void* context, uint64_t offset, const void* data,
+					   size_t length) {
+	FloppyImage* image = context;
+	if (offset < HEAD) {
+		const size_t kept = (size_t)(HEAD - offset);
+		const size_t part = length < kept ? length : kept;
+		memcpy(image->head + offset, data, part);
+		data = (const uint8_t*)data + part;
+		offset += part;
+		length -= part;
+	}
+	return length != 0 &&
+		   (lseek(image->fd, (off_t)offset, SEEK_SET) != (off_t)offset ||
+			write(image->fd, data, length) != (ssize_t)length);
 }
 
 static int write_file_chunk(void* context, const void* data, size_t length) {
@@ -140,7 +171,23 @@ static int read_file_chunk(void* context, void* data, size_t length,
 	return 0;
 }
 
-static bool format_fat12(int fd) {
+static bool write_head(const FloppyImage* image) {
+	if (lseek(image->fd, 0, SEEK_SET) != 0) {
+		return false;
+	}
+	size_t done = 0;
+	while (done < HEAD) {
+		const ssize_t written =
+			write(image->fd, image->head + done, HEAD - done);
+		if (written <= 0) {
+			return false;
+		}
+		done += (size_t)written;
+	}
+	return true;
+}
+
+static bool format_fat12(FloppyImage* image) {
 	static const uint8_t blank[4096];
 	uint8_t boot[SECTOR] =
 		"\xeb\x3c\x90"
@@ -151,14 +198,14 @@ static bool format_fat12(int fd) {
 	boot[510] = 0x55;
 	boot[511] = 0xaa;
 	for (size_t offset = 0; offset < BYTES; offset += sizeof(blank)) {
-		if (write(fd, blank, sizeof(blank)) != sizeof(blank)) {
+		if (write(image->fd, blank, sizeof(blank)) != sizeof(blank)) {
 			return false;
 		}
 	}
-	return !write_at(&fd, 0, boot, SECTOR) &&
-		   !write_at(&fd, SECTOR, signature, sizeof(signature)) &&
-		   !write_at(&fd, (1ULL + FAT_SECTORS) * SECTOR, signature,
-					 sizeof(signature));
+	return !write_image(image, 0, boot, SECTOR) &&
+		   !write_image(image, SECTOR, signature, sizeof(signature)) &&
+		   !write_image(image, (1ULL + FAT_SECTORS) * SECTOR, signature,
+						sizeof(signature));
 }
 
 static const char* pack_file(diskview* view, const char* path, const char* name,
@@ -251,16 +298,24 @@ const char* floppy_pack(const char* folder, const char* image,
 	}
 	const char* error = scan_floppy_folder(folder, files, detail);
 	if (!error) {
-		int fd = create_new_file(image);
-		if (fd < 0 || !format_fat12(fd)) {
+		FloppyImage* made = calloc(1, sizeof(*made));
+		int fd = made ? create_new_file(image) : -1;
+		if (made) {
+			made->fd = fd;
+		}
+		if (fd < 0 || !format_fat12(made)) {
 			error = "Cannot create a FAT12 floppy.";
 		} else {
-			diskview* view = diskview_open(read_at, write_at, &fd, BYTES,
+			diskview* view = diskview_open(read_image, write_image, made, BYTES,
 										   detail->text, sizeof(detail->text));
 			error = view ? populate(folder, NULL, files, view, detail)
 						 : detail->text;
 			diskview_close(view);
+			if (!error && !write_head(made)) {
+				error = "Cannot write the FAT12 floppy.";
+			}
 		}
+		free(made);
 		if (fd >= 0) {
 			if (close(fd) && !error) {
 				error = "Cannot close the FAT12 floppy.";

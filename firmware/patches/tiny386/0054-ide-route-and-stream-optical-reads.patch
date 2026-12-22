@@ -1,0 +1,446 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 21 Dec 2026 20:00:00 +0100
+Subject: [PATCH] ide: route optical reads and stream selected sectors
+
+Single-buffer packet replies could not stream selected optical sectors.
+Route raw and flagged reads to the backend, respect packet byte limits
+and retain sense details. Validate image reads, header and capacity
+requests.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0053, 0056.
+
+Gate: check-build.sh
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -357,8 +357,14 @@
+     /* ATAPI specific */
+     uint8_t sense_key;
+     uint8_t asc;
++    uint8_t ascq;
++    uint8_t locked;
++    uint8_t media_event;
++    uint8_t raw[ATAPI_PACKET_SIZE];
++    uint32_t raw_left;
++    uint16_t byte_limit;
+     uint8_t cdrom_changed;
+-    int packet_transfer_size;
++    int64_t packet_transfer_size;
+     int io_buffer_index;
+     int lba;
+     int cd_sector_size;
+@@ -375,7 +381,7 @@
+     
+     int data_index;
+     int data_end;
+-    uint8_t io_buffer[MAX_MULT_SECTORS*512 + 4];
++    uint8_t io_buffer[IDE_CD_REPLY_SIZE + 4];
+ #ifdef IDE_ENABLE_WRITE_GATHER
+     uint8_t *wbuf; /* WRITE_GATHER_SECTORS, allocated on the first write */
+     int wcount; /* sectors gathered in it, from wsector on */
+@@ -1025,6 +1031,7 @@
+     s->nsector = (s->nsector & ~7) | ATAPI_INT_REASON_IO | ATAPI_INT_REASON_CD;
+     s->sense_key = sense_key;
+     s->asc = asc;
++    s->ascq = 0;
+     ide_set_irq(s);
+ }
+ 
+@@ -1034,8 +1041,8 @@
+     printf("atapi_cmd_check_status\n");
+ #endif
+     s->error = MC_ERR | (SENSE_UNIT_ATTENTION << 4);
+-    s->status = ERR_STAT;
+-    s->nsector = 0;
++    s->status = READY_STAT | ERR_STAT;
++    s->nsector = ATAPI_INT_REASON_IO | ATAPI_INT_REASON_CD;
+     ide_set_irq(s);
+ }
+ 
+@@ -1060,7 +1067,7 @@
+ 
+ static inline int ube32_to_cpu(const uint8_t *buf)
+ {
+-    return (buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3];
++    return ((uint32_t)buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3];
+ }
+ 
+ static int cd_read_sector(BlockDevice *bs, int lba, uint8_t *buf,
+@@ -1082,20 +1089,49 @@
+ 
+ static void ide_atapi_io_error(IDEState *s, int ret)
+ {
+-    /* XXX: handle more errors */
+-    ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST,
+-                        ASC_LOGICAL_BLOCK_OOR);
++    if (ret <= -0x10000) {
++        unsigned sense = -(unsigned)ret;
++        ide_atapi_cmd_error(s, sense >> 16, (sense >> 8) & 255);
++        s->ascq = sense & 255;
++    } else {
++        ide_atapi_cmd_error(s, 3, 0x11);
++    }
+ }
+ 
++static int ide_cd_next(IDEState *s)
++{
++    if (s->cdrom_changed)
++        return IDE_CD_EMPTY;
++    int n = s->cd_packet(s->cd_packet_opaque, s->raw, s->io_buffer);
++    if (n <= 0 || n > IDE_CD_REPLY_SIZE)
++        return n < 0 ? n : IDE_CD_INVALID;
++    s->raw_left--;
++    cpu_to_ube32(s->raw + 2, (uint32_t)ube32_to_cpu(s->raw + 2) + 1);
++    return n;
++}
++
+ /* The whole ATAPI transfer logic is handled in this function */
+ static void ide_atapi_cmd_reply_end(IDEState *s)
+ {
+     int byte_count_limit, size, ret;
+ #ifdef DEBUG_IDE_ATAPI
+     printf("reply: tx_size=%d index=%d\n",
+-           s->packet_transfer_size,
++           (int)s->packet_transfer_size,
+            s->io_buffer_index);
+ #endif
++    if (s->packet_transfer_size == 0 && s->raw_left) {
++        ret = ide_cd_next(s);
++        if (ret < 0) {
++            ide_transfer_stop2(s);
++            if (ret == IDE_CD_EMPTY)
++                ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
++            else
++                ide_atapi_io_error(s, ret);
++            return;
++        }
++        s->packet_transfer_size = ret;
++        s->io_buffer_index = 0;
++    }
+     if (s->packet_transfer_size <= 0) {
+         /* end of transfer */
+         ide_transfer_stop2(s);
+@@ -1127,15 +1163,17 @@
+                             s->read_sectors, s->lba - 1);
+         }
+         s->nsector = (s->nsector & ~7) | ATAPI_INT_REASON_IO;
+-        byte_count_limit = s->lcyl | (s->hcyl << 8);
++        byte_count_limit = s->byte_limit;
+ #ifdef DEBUG_IDE_ATAPI
+         printf("byte_count_limit=%d\n", byte_count_limit);
+         printf("status=0x%x\n", s->status);
+ #endif
+-        if (byte_count_limit == 0xffff)
+-            byte_count_limit--;
+-        size = s->packet_transfer_size;
+-        if (size > byte_count_limit) {
++        if (byte_count_limit < 2 || byte_count_limit == 0xffff)
++            byte_count_limit = 0xfffe;
++        size = byte_count_limit;
++        if (s->packet_transfer_size <= byte_count_limit) {
++            size = s->packet_transfer_size;
++        } else {
+             /* byte count limit must be even if this case */
+             if (byte_count_limit & 1)
+                 byte_count_limit--;
+@@ -1145,8 +1183,10 @@
+             size = s->cd_sector_size - s->io_buffer_index;
+         s->lcyl = size;
+         s->hcyl = size >> 8;
++        if (size & 1)
++            s->io_buffer[s->io_buffer_index + size] = 0;
+         ide_transfer_start2(s, s->io_buffer_index,
+-                           size, ide_atapi_cmd_reply_end);
++                            (size + 1) & ~1, ide_atapi_cmd_reply_end);
+         s->packet_transfer_size -= size;
+         s->io_buffer_index += size;
+         ide_set_irq(s);
+@@ -1174,7 +1214,7 @@
+     s->lba = lba;
+     s->read_lba = lba;
+     s->read_sectors = nb_sectors;
+-    s->packet_transfer_size = nb_sectors * sector_size;
++    s->packet_transfer_size = (int64_t)nb_sectors * sector_size;
+     s->io_buffer_index = sector_size;
+     s->cd_sector_size = sector_size;
+ 
+@@ -1189,7 +1229,13 @@
+     printf("read %s: LBA=%d nb_sectors=%d\n", 0 ? "dma" : "pio",
+            lba, nb_sectors);
+ #endif
+-    ide_atapi_cmd_read_pio(s, lba, nb_sectors, sector_size);
++    uint64_t blocks = s->bs->get_sector_count(s->bs) >> 2;
++    if (!blocks)
++        ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
++    else if (lba < 0 || nb_sectors < 0 || (uint64_t)lba + nb_sectors > blocks)
++        ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST, ASC_LOGICAL_BLOCK_OOR);
++    else
++        ide_atapi_cmd_read_pio(s, lba, nb_sectors, sector_size);
+ }
+ 
+ static inline uint8_t ide_atapi_set_profile(uint8_t *buf, uint8_t *index,
+@@ -1226,8 +1272,8 @@
+         printf("\n");
+     }
+ #endif
+-    if (s->sense_key == SENSE_UNIT_ATTENTION &&
+-        s->io_buffer[0] != GPCMD_REQUEST_SENSE) {
++    if (packet[0] != GPCMD_REQUEST_SENSE && packet[0] != GPCMD_INQUIRY) {
++        s->ascq = 0;
+         s->sense_key = SENSE_NONE;
+         s->asc = 0;
+     }
+@@ -1238,6 +1284,73 @@
+         s->sense_key = SENSE_UNIT_ATTENTION;
+         s->asc = ASC_MEDIUM_MAY_HAVE_CHANGED;
+         ide_atapi_cmd_check_status(s);
++        return;
++    }
++    int cooked = (packet[0] == GPCMD_READ_10 || packet[0] == GPCMD_READ_12);
++    if (packet[0] == GPCMD_READ_CD || packet[0] == GPCMD_READ_CD_MSF ||
++        (cooked && s->cd_packet && ((packet[1] & 0x18) ||
++         (packet[0] == GPCMD_READ_12 && (packet[10] & 0x80))))) {
++        uint32_t start = ube32_to_cpu(packet + 2);
++        uint32_t count;
++        memcpy(s->raw, packet, sizeof(s->raw));
++        if (cooked) {
++            if (packet[0] == GPCMD_READ_10) {
++                count = ube16_to_cpu(packet + 7);
++                cpu_to_ube16(s->raw + 7, 1);
++                s->raw[9] = 0;
++            } else {
++                count = ube32_to_cpu(packet + 6);
++                cpu_to_ube32(s->raw + 6, 1);
++                s->raw[11] = 0;
++            }
++        } else {
++            if (packet[0] == GPCMD_READ_CD_MSF) {
++                start = (packet[3] * 60 + packet[4]) * 75 + packet[5];
++                uint32_t end = (packet[6] * 60 + packet[7]) * 75 + packet[8];
++                if (packet[4] >= 60 || packet[5] >= 75 || packet[7] >= 60 ||
++                    packet[8] >= 75 || start < 150 || end < start)
++                    goto error_cmd;
++                count = end - start;
++                start -= 150;
++            } else {
++                count = (packet[6] << 16) | (packet[7] << 8) | packet[8];
++            }
++            if (!(packet[9] & 0xfe) && !(packet[10] & 7))
++                count = 0;
++            s->raw[0] = GPCMD_READ_CD;
++            cpu_to_ube32(s->raw + 2, start);
++            s->raw[6] = s->raw[7] = 0;
++            s->raw[8] = 1;
++        }
++        if (!count) {
++            ide_atapi_cmd_ok(s);
++            return;
++        }
++        if (!media_present(s)) {
++            ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
++            return;
++        }
++        if ((uint64_t)start + count > (uint64_t)s->nb_sectors / 4) {
++            ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST, ASC_LOGICAL_BLOCK_OOR);
++            return;
++        }
++        if (!s->cd_packet) {
++            if (media_is_dvd(s) || packet[9] != 0x10 || (packet[10] & 7))
++                goto error_cmd;
++            if ((packet[1] & 0x1c) && (packet[1] & 0x1c) != 8)
++                ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST, 0x64);
++            else
++                ide_atapi_cmd_read(s, start, count, 2048);
++            return;
++        }
++        s->raw_left = count;
++        int n = ide_cd_next(s);
++        if (n == IDE_CD_EMPTY)
++            ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
++        else if (n < 0)
++            ide_atapi_io_error(s, n);
++        else
++            ide_atapi_cmd_reply(s, n, n);
+         return;
+     }
+     if (s->cd_packet) {
+@@ -1247,11 +1360,16 @@
+         if (size != IDE_CD_DEFAULT) {
+             if (size == IDE_CD_EMPTY)
+                 ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
+-            else if (size < 0 || size > (int)sizeof(s->io_buffer))
++            else if (size <= -0x10000)
++                ide_atapi_io_error(s, size);
++            else if (size < 0 || size > IDE_CD_REPLY_SIZE)
+                 ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST,
+                                     ASC_INV_FIELD_IN_CMD_PACKET);
+-            else if (size == 0)
++            else if (size == 0) {
++                if (command[0] == GPCMD_PREVENT_ALLOW_MEDIUM_REMOVAL)
++                    s->locked = command[4] & 1;
+                 ide_atapi_cmd_ok(s);
++            }
+             else
+                 ide_atapi_cmd_reply(s, size, size);
+             return;
+@@ -1293,7 +1411,7 @@
+                     page[2] = 8;
+                     page[4] = s->cd_packet ? 1 : 0;
+                     page[5] = s->cd_packet ? 1 : 0;
+-                    page[6] = 0x29;
++                    page[6] = 0x29 | (s->locked << 1);
+                 }
+                 len += 20;
+             }
+@@ -1314,17 +1432,19 @@
+         }
+         max_len = packet[4];
+         memset(buf, 0, 18);
+-        buf[0] = 0x70 | (1 << 7);
++        buf[0] = 0x70;
+         buf[2] = s->sense_key;
+         buf[7] = 10;
+         buf[12] = s->asc;
+-        if (s->sense_key == SENSE_UNIT_ATTENTION) {
+-            s->sense_key = SENSE_NONE;
+-            s->asc = 0;
+-        }
++        buf[13] = s->ascq;
++        s->sense_key = SENSE_NONE;
++        s->asc = s->ascq = 0;
+         ide_atapi_cmd_reply(s, 18, max_len);
+         break;
+     case GPCMD_PREVENT_ALLOW_MEDIUM_REMOVAL:
++        if (packet[4] > 1)
++            goto error_cmd;
++        s->locked = packet[4];
+         ide_atapi_cmd_ok(s);
+         break;
+     case GPCMD_READ_10:
+@@ -1344,34 +1464,25 @@
+             ide_atapi_cmd_read(s, lba, nb_sectors, 2048);
+         }
+         break;
+-    case GPCMD_READ_CD:
++    case GPCMD_READ_HEADER:
+         {
+-            int nb_sectors, lba, transfer_request;
+-
+-            nb_sectors = (packet[6] << 16) | (packet[7] << 8) | packet[8];
+-            lba = ube32_to_cpu(packet + 2);
+-            if (nb_sectors == 0) {
+-                ide_atapi_cmd_ok(s);
+-                break;
+-            }
+-            transfer_request = packet[9];
+-            switch(transfer_request & 0xf8) {
+-            case 0x00:
+-                /* nothing */
+-                ide_atapi_cmd_ok(s);
+-                break;
+-            case 0x10:
+-                /* normal read */
+-                ide_atapi_cmd_read(s, lba, nb_sectors, 2048);
+-                break;
+-            case 0xf8:
+-                /* read all data */
+-                ide_atapi_cmd_read(s, lba, nb_sectors, 2352);
+-                break;
+-            default:
+-                ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST,
+-                                    ASC_INV_FIELD_IN_CMD_PACKET);
+-                break;
++            uint32_t lba = ube32_to_cpu(packet + 2);
++            int msf = packet[1] & 2;
++            max_len = ube16_to_cpu(packet + 7);
++            if (!media_present(s))
++                ide_atapi_cmd_error(s, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
++            else if (media_is_dvd(s))
++                goto error_cmd;
++            else if (lba >= s->nb_sectors / 4)
++                ide_atapi_cmd_error(s, SENSE_ILLEGAL_REQUEST, ASC_LOGICAL_BLOCK_OOR);
++            else {
++                memset(buf, 0, 8);
++                buf[0] = 1;
++                if (msf)
++                    lba_to_msf(buf + 5, lba);
++                else
++                    cpu_to_ube32(buf + 4, lba);
++                ide_atapi_cmd_reply(s, 8, max_len);
+             }
+         }
+         break;
+@@ -1469,6 +1580,8 @@
+         break;
+     case GPCMD_READ_CDVD_CAPACITY:
+         {
++            if (packet[8] || ube32_to_cpu(packet + 2))
++                goto error_cmd;
+             uint64_t total_sectors;
+ 
+             total_sectors = s->bs->get_sector_count(s->bs);
+@@ -1560,13 +1673,17 @@
+ #endif
+     switch(val) {
+     case WIN_DEVICE_RESET:
+-        //ide_transfer_halt(s);
+-        //ide_cancel_dma_sync(s);
+-        //ide_reset(s);
++        ide_transfer_stop2(s);
++        s->raw_left = 0;
++        s->sense_key = s->asc = s->ascq = 0;
++        s->error = 1;
+         ide_set_signature(s);
+         s->status = 0x00;
+         break;
+     case WIN_PACKETCMD:
++        s->raw_left = 0;
++        s->byte_limit = s->lcyl | (s->hcyl << 8);
++        s->error = 0;
+         s->status = READY_STAT | SEEK_STAT;
+         s->nsector = 1;
+         ide_transfer_start2(s, 0, ATAPI_PACKET_SIZE, ide_atapi_cmd);
+@@ -1720,6 +1837,11 @@
+         for(i = 0; i < 2; i++) {
+             s = s1->drives[i];
+             if (s) {
++                if (s->drive_kind == IDE_CD) {
++                    ide_transfer_stop2(s);
++                    s->raw_left = 0;
++                    s->sense_key = s->asc = s->ascq = 0;
++                }
+                 s->status = BUSY_STAT | SEEK_STAT;
+                 s->error = 0x01;
+             }
+@@ -2584,7 +2706,7 @@
+     if (drive < 0 || drive > 1 || !read || !sectors)
+         return -1;
+     IDEState *s = sif->drives[drive];
+-    if (!s || s->drive_kind != IDE_CD ||
++    if (!s || s->drive_kind != IDE_CD || (s->locked && !s->cd_packet && media_present(s)) ||
+         s->bs->get_sector_count != bf_get_sector_count ||
+         block_device_reinit(s->bs, NULL))
+         return -1;
+@@ -2603,7 +2725,7 @@
+     if (drive < 0 || drive > 1)
+         return -1;
+     IDEState *s = sif->drives[drive];
+-    if (!s || s->drive_kind != IDE_CD || block_device_reinit(s->bs, filename))
++    if (!s || s->drive_kind != IDE_CD || (s->locked && !s->cd_packet && media_present(s)) || block_device_reinit(s->bs, filename))
+         return -1;
+     s->nb_sectors = s->bs->get_sector_count(s->bs);
+     s->cdrom_changed = 1;
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -45,6 +45,7 @@
+                          void *opaque, uint32_t sectors);
+ 
+ enum {
++    IDE_CD_REPLY_SIZE = 3072,
+     IDE_CD_DEFAULT = -1,
+     IDE_CD_INVALID = -2,
+     IDE_CD_EMPTY = -3
