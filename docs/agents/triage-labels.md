@@ -1,13 +1,13 @@
 # Triage Labels
 
-The skills speak in terms of five canonical triage roles. This file maps those roles to the label strings used on the `Labels:` line of an issue file in `issues/`.
+Use these Backlog.md labels with the lane specified in [the factory workflow](../factory.md).
 
 | Label in mattpocock/skills | Label in our tracker | Meaning                                  |
 | -------------------------- | -------------------- | ---------------------------------------- |
-| `needs-triage`             | `needs-triage`       | Maintainer needs to evaluate this issue  |
-| `needs-info`               | `needs-info`         | Waiting on reporter for more information |
-| `ready-for-agent`          | `ready-for-agent`    | Fully specified, ready for an AFK agent  |
-| `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
-| `wontfix`                  | `wontfix`            | Will not be actioned                     |
+| `needs-triage` | `status: needs-triage` | Evaluate the issue. |
+| `needs-info` | `status: needs-info` | Wait for an answer. |
+| `ready-for-agent` | `status: ready-for-agent` | Start, resume or validate findings according to the lane. |
+| `ready-for-human` | `status: ready-for-human` | In review, wait for Mark's decision. |
+| `wontfix` | `status: declined` | Close after an explicit decline. |
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.

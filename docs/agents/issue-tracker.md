@@ -1,8 +1,17 @@
-# Issue tracker: Local Markdown
+# Issue tracker
 
-Issues and specs for this repo live as markdown files in `issues/`.
+Follow [the factory workflow](../factory.md) for all active work. When a skill asks
+an agent to publish an issue, return the title, type, area labels and
+`status: needs-triage` to RossumWorks. Only RossumWorks writes to the board
+on behalf of agents. Read a ticket with `backlog task view TASK-0042 --json`.
+Use [the triage mapping](triage-labels.md) for skill labels.
 
-## Conventions
+## Historical Markdown format
+
+The conventions below describe old files in `issues/` and `x86bart/docs/issues/`.
+Use them only to interpret existing references. Do not create, claim or update tasks there.
+
+### Conventions
 
 - One file per issue: `issues/<NNNN>-<slug>.md`, four digits, numbered from `0001`. Never a single combined file.
 - A spec is an issue file too. Its tickets are separate issue files that name it on a `Spec: NNNN` line.
@@ -12,15 +21,7 @@ Issues and specs for this repo live as markdown files in `issues/`.
   - `Labels:` the triage label (see `triage-labels.md`)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading.
 
-## When a skill says "publish to the issue tracker"
-
-Create a new file in `issues/` with the next free number, creating the directory if needed.
-
-## When a skill says "fetch the relevant ticket"
-
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
-
-## Wayfinding operations
+### Historical wayfinding operations
 
 Used by `/wayfinder`. The **map** is an issue file with one **child** issue file per ticket.
 

@@ -3,3 +3,7 @@ claude-win311/build/
 software/
 /storage/
 managed_components/
+backlog/
+case/
+.crit.config.json
+.factory

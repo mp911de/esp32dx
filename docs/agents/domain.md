@@ -24,7 +24,7 @@ Single-context repo:
 │   ├── requirements.adoc
 │   ├── definition-of-done.adoc
 │   └── way-of-working.adoc
-└── issues/
+└── backlog/tasks/
 ```
 
 ## Use the glossary's vocabulary

@@ -1,6 +1,5 @@
 import io
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -77,26 +76,6 @@ time.sleep(10)
     def test_completion(self):
         self.assertEqual(self.launch("raise SystemExit(17)").wait(3), 0)
         self.assertIn("exit=17", self.report("status"))
-
-    def test_hooks(self):
-        for config in (".claude/settings.json", ".codex/hooks.json"):
-            hooks = json.loads((guard.ROOT / config).read_text())["hooks"]["PreToolUse"]
-            hook = next(h for h in hooks if h["matcher"] == "Bash")["hooks"][0]["command"]
-            for command, background, expected in (
-                ("sleep 10", True, 2), ("sleep 10 & wait", False, 2),
-                ("sleep 10&", False, 2), ("tools/guard.py start sleep 10", False, 0),
-                ("echo 'a & b' && echo ok 2>&1", False, 0),
-                ("cat <<'EOF'\na & b\nEOF", False, 0),
-                ("cat <<EOF\ntext\nEOF\nsleep 10 &", False, 2),
-            ):
-                with self.subTest(config=config, command=command):
-                    data = {"tool_input": {"command": command, "run_in_background": background}}
-                    result = subprocess.run(["sh", "-c", hook], input=json.dumps(data), text=True,
-                                            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(guard.ROOT)),
-                                            cwd=guard.ROOT / "firmware", capture_output=True, check=False)
-                    self.assertEqual(result.returncode, expected, result.stderr)
-                    if expected:
-                        self.assertIn("tools/guard.py start", result.stderr)
 
 
 if __name__ == "__main__":

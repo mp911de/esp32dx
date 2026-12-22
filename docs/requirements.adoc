@@ -36,6 +36,7 @@ All sources feed the PS/2 bridge.
 * A Bluetooth keyboard and a Bluetooth mouse, as an alternative to USB.
 * Keyboard and mouse input submitted through the Service interface.
 * Brightness, volume and mute keys of a keyboard act on the Device and never reach the Guest. Apple keyboards need Fn held.
+* Eject requests one physical eject per press without Fn. The Device shows the disc and eject symbol in the same position as the volume bar.
 * Each keyboard is detected when it connects. An Apple ID with an Fn key in the descriptor gives Apple keys, other media keys in the descriptor come next, otherwise the keyboard only types.
 * Brightness has 16 levels and is never off. It acts on a panel only, HDMI has no control. Volume has 16 levels and 0 is mute. Unmute restores the volume. No level is stored. Debug and trace builds start at brightness 3 and volume 2, about 10%.
 * Each brightness key and each volume or mute key plays its own short feedback sound on the Device. It follows the volume and is not part of the remote desktop sound or of recordings.
@@ -88,7 +89,9 @@ All sources feed the PS/2 bridge.
 
 * The File explorer writes into a Disk image only while the Guest is stopped, or when the image is not the Active image.
 * While the Guest runs, the File explorer reads the Active image and never writes to it. A file the Guest has just written may lag or be incomplete until DOS has flushed it.
-* The Guest has a CD-ROM drive.
+* The Guest keeps its virtual CD-ROM. On the Device a second CD-ROM serves one USB optical drive. The Guest assigns the drive letters.
+* The USB drive reads data CDs and data DVDs. Audio CD playback follows Guest play, pause, resume and stop commands and feeds the Guest sound mix.
+* The Service interface lists the connected USB drive by name. Its Eject button sends `POST /api/v1/optical/eject`. The virtual drive ejects independently.
 * Files reach a running Guest on an Exchange disc. The File explorer builds it from a folder as an ISO 9660 image and inserts it. The Guest sees a disc change and reads the disc again.
 * An uploaded ISO image is inserted the same way.
 * Files leave a running Guest through the read-only view of the Active image.
@@ -97,6 +100,7 @@ All sources feed the PS/2 bridge.
 
 * The Guest network runs over the onboard Ethernet port with its own MAC address.
 * The MAC address of the Guest network is derived from the base MAC address in the eFuse. It is a locally administered address, so it cannot conflict with the Ethernet port, which uses the base MAC address itself.
+* Without an Ethernet link the Device answers the DHCP request of the Guest with a ten minute lease of 192.0.2.15, so the Guest starts without waiting. With a link it refuses that lease, and the Guest gets an address from the network.
 * Wi-Fi carries the Service interface only.
 
 == Service interface
@@ -142,6 +146,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 * The Debug console uses linenoise, as in the airgrep firmware.
 * Service commands are always present: `reboot`, `uptime`, `status`.
 * `usb` prints the tree of USB devices. It prints only when a person runs it.
+* `eject` requests eject on the USB optical drive.
 * Commands exist to un-brick the Device.
 * Device tests run directly from the Debug console while their task is open.
 * The Debug console stays clean and tidy.
@@ -209,7 +214,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 |Holds with the patches in `firmware/patches/tiny386`. Each patch message says what it fixes. It compiles for the P4 on stock ESP-IDF 6.1. On the native Mac build MS-DOS 6.22 and Windows for Workgroups 3.11 install from the original floppies and run, and Alley Cat plays. Known and left alone: the CMOS checksum is not updated, and the tested-memory bytes stay zero above 64 MiB. The sound mixer adds onto the buffer it gets, so its caller has to pass silence: the Device's audio task must clear each buffer first. Open for stage 3: its ESP build mode hard-wires the Wi-Fi MAC address and a patched Wi-Fi receive hook for the network card, UART0 for serial input and a raw SD card for disks. Our own firmware has to supply these instead.
 
 |CD-ROM disc change
-|Works on the native build through the patch `firmware/patches/tiny386/0001-ide-report-a-cd-rom-media-change-once.patch`, with FreeDOS (UDVD2 and SHSUCDX) and with MS-DOS 6.22 (UDVD2 and MSCDEX). Upstream tiny386 keeps the "disc changed" condition pending until a REQUEST SENSE command arrives, and the free DOS drivers that were read never send one. The Gate `check-cdrom.sh` fails without the patch. With SHSUCDX a DIR typed right after the change still lists the old disc, because that redirector answers from its cache for about one second. With MSCDEX the first DIR already lists the new disc. A change in the middle of a read is a known upstream defect: tiny386 swaps the image at once, so the Guest gets sectors of both discs. It needs its own patch or a host that waits for the drive to be idle. The Device is unverified.
+|Works on the native build through the patch `firmware/patches/tiny386/0001-ide-report-a-cd-rom-media-change-once.patch`, with FreeDOS (UDVD2 and SHSUCDX) and with MS-DOS 6.22 (UDVD2 and MSCDEX). Upstream tiny386 keeps the "disc changed" condition pending until a REQUEST SENSE command arrives, and the free DOS drivers that were read never send one. The Gate `check-cdrom.sh` fails without the patch. With SHSUCDX a DIR typed right after the change still lists the old disc, because that redirector answers from its cache for about one second. With MSCDEX the first DIR already lists the new disc. For a mid-read change, patch 0007 finishes the buffered sector and stops the transfer before fetching data from the new disc. This case remains unverified on the Device.
 
 |CPU test suite
 |The suite does not pass. Every test block was reached, with the failing part of a block skipped in turn. The checks of undefined flags are off, and only the 128 KiB ROM runs. The interpreter and the fast path behave the same, and they share most of their code. Arithmetic matches the reference file of the suite: 44926 rows in 96 instruction groups, no difference. The suite does not state where that reference comes from, and it was never run on real hardware. 24 test blocks pass. 7 fail: an interrupt from Virtual-8086 mode through a 16-bit gate, task switching, privilege checks on segment register loads, page faults and page table bits, segment limit and write faults, ENTER with a nested frame, and VERR/VERW. MS-DOS 6.22 with EMM386, Windows for Workgroups 3.11 in 386 enhanced mode with a DOS box, and Alley Cat run without hitting a visible fault from these on the native build. That covers the paths those runs took, not all of them. The 64 KiB ROM of the suite was dropped because it gave the same coverage and output as the 128 KiB ROM. The Gate `check-cpu.sh` is pinned to this known state and fails when it changes.

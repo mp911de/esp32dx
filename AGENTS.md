@@ -5,6 +5,7 @@ gh and git commands are blocked. Random tries are forbidden. Only work grounded 
 | Open | When |
 |---|---|
 | [README.adoc](README.adoc) | First. |
+| [docs/factory.md](docs/factory.md) | Before creating, claiming, reviewing or handing off a Backlog.md task. |
 | [docs/requirements.adoc](docs/requirements.adoc) | Before you design or change behaviour. Unsettled items are under "Open points". |
 | [docs/definition-of-done.adoc](docs/definition-of-done.adoc) | Before you call work done. |
 | [docs/way-of-working.adoc](docs/way-of-working.adoc) | Before you plan or delegate. It names the roles and the stages. Before you change external code: it says how patches are kept. |
@@ -38,7 +39,6 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | A Gate script gets no new step at a fixed time. It waits on what the Guest shows. | Host check lint.gates, by count |
 | A fix shows its check failing on the base and passing with the fix. | Review, from the builder's report |
 | Before a fix, write "Root cause: X because Y" from evidence, with file and line. A workaround that hides the problem does not count. | Review |
-| A panel test that shows nothing rules nothing out until a fast packet is proven to arrive. | `panel-lab/bench.py` checks the link before the first video and records what a black result rules out. Host checks panel-lab.bench and panel-lab.verdict. A script outside the bench skips this |
 | A goal ends with its result, or with a stop request that Mark accepts. See Finishing in `~/.claude/skills/investigate/SKILL.md`. | Claude and Codex Stop hooks run `tools/hook-stop.py`, which rejects a stop request without a valid ledger. Host check hook-stop.unit. Giving up without the marker is a judgment call |
 | Status is reported against the stage table in `docs/way-of-working.adoc`, in the owner's stages. | Nothing yet |
 | Launch agent background jobs with `tools/guard.py start COMMAND ...`. After five minutes only manual `tools/guard.py ping ID` renewals keep them alive. Check progress before each ping, less than 60 seconds apart. | Claude and Codex PreToolUse hooks reject direct background launches. The guard owns the process group and deadline. Host check guard.unit |
@@ -46,6 +46,10 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | Call a trial Variant 3 only when all five programs use in-place RAM access and the translated-byte lookup. Measure oversized candidates on the Mac and report slot overflow separately. | Check the linked RAM loads and stores, map and absence of shared access calls before interpreting `check.py limit`. |
 | Size and speed of a Translation are measured by the ratio Gate only. Nobody builds another comparison. The question whether QEMU or our pipeline causes the growth is closed: QGen adds no operation, our runtime adds the rest. Wrong: a new study folder under `firmware/build` that counts instructions its own way. | Review. The figures and the one command are in `x86bart/SUITE.md` |
 | Agents share one 2 GiB scratch budget for x86bart optimization experiments. Reuse the Mac build and original inputs. Keep only a compact decision record. Never accumulate trial recordings, disk copies or build trees. Ask Mark before removing existing artifacts. | Use [experiment.py](x86bart/tests/ratio/experiment.py) for trials. Check peak and retained bytes after every run, including failures. Stop before exceeding the budget. No disk images for enforcing the budget. |
+| No Mac builds. Build the firmware and test on the board. | Nothing yet |
+| `baseline.img` on the card changes only when Mark approves that change. | Nothing yet |
+| A change to the emulator, the display or an image is measured on the board before and after, with the same work. A slower result is not delivered. | Review. Mark wants no speed check files |
+| A cause is stated as fact only with the file, log or measurement that shows it. Look through your own earlier evidence first. Anything else is called a guess. | Review. No check can tell a true claim from a false one |
 | No explanatory comments in our code. | Nothing automatic. The last comment pass found none |
 | A check you repeat while working rebuilds only what its changed inputs affect. A full rebuild runs once, before the work is called done. | Review |
 
@@ -53,13 +57,11 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 
 ### Issue tracker
 
-Issues are local markdown files, one file per issue. See `docs/agents/issue-tracker.md`.
-
-Open BART issues are in `x86bart/docs/issues/`.
+Use Backlog.md for ESP386DX and BART. See [the tracker guide](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
-The five default labels, recorded on the `Labels:` line of an issue. See `docs/agents/triage-labels.md`.
+Map skill labels with [the triage guide](docs/agents/triage-labels.md).
 
 ### Domain docs
 
