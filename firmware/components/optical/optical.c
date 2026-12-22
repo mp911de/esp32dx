@@ -90,6 +90,12 @@ void optical_media(OpticalMedia* target) {
 
 void optical_on_eject(void (*callback)(void)) { on_eject = callback; }
 
+static void show_eject(void) {
+	if (on_eject) {
+		on_eject();
+	}
+}
+
 int optical_locked(void) { return atomic_load(&locked); }
 
 void optical_retry_unlock(void) {
@@ -105,6 +111,7 @@ bool optical_eject(void) {
 	}
 	portEXIT_CRITICAL(&lock);
 	if (present) {
+		show_eject();
 		optical_wake();
 	}
 	return present;
@@ -347,9 +354,6 @@ static int unload_disc(bool immediate) {
 		return failure;
 	}
 	clear_disc();
-	if (on_eject) {
-		on_eject();
-	}
 	return 0;
 }
 
@@ -362,6 +366,9 @@ static void service_guest(unsigned* handled_unlock) {
 		!atomic_load(&expired)) {
 		const uint8_t* cdb = request.cdb;
 		if (cdb[0] == 0x1b && (cdb[4] & 3) == 2) {
+			if (!atomic_load(&locked)) {
+				show_eject();
+			}
 			request.result = unload_disc(cdb[1] & 1);
 		} else if (!command(cdb, request.length, request.size)) {
 			request.result = failure;
