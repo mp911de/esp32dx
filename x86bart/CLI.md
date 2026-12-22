@@ -1,0 +1,193 @@
+# BART command line
+
+The contract for every BART tool. The last section says what is built.
+
+## From a program to its Bartfile
+
+```sh
+clets WOLF3D.EXE
+qgen WOLF3D.EXE.cle
+frinc WOLF3D.EXE.cle WOLF3D.EXE.ir
+```
+
+This writes `WOLF3D.EXE.bart`. With a Tier applied first:
+
+```sh
+lisa --tier 1 WOLF3D.EXE.ir
+frinc WOLF3D.EXE.cle WOLF3D.EXE.t1.ir
+```
+
+`frinc-dump WOLF3D.EXE.bart` prints what is in the result.
+
+## Tools
+
+| Tool | In | Out |
+|---|---|---|
+| `clets` | Guest program | CLE file: what the program is |
+| `qgen` | CLE file | Translation IR: what its code does |
+| `lisa` | Translation IR | Translation IR, with a Tier applied |
+| `frinc` | CLE file and Translation IR | Bartfile |
+| `frinc-dump` | CLE file or Bartfile | text |
+
+`frinc` does everything after the Translation IR: it writes the code, compiles, links and packs. These steps have no tools of their own. Their files go to the working folder.
+
+The CLE file and the Translation IR are two files on purpose. One CLE file can have several Translation IR files, one for each Tier. The Translation IR names the CLE file it was made from, by its CRC. `frinc` refuses a pair that does not match.
+
+## Rules for every tool
+
+| Rule | Detail |
+|---|---|
+| Output | `-o FILE` names it. Without `-o` the name comes from the input, in the current folder. An existing file is replaced. |
+| Options | In any position, before or after the input. One parser for all tools. |
+| Success | Prints nothing. Exit status 0. |
+| `-v` | Names each file written, on standard error. |
+| Failure | One line on standard error: `tool: file: reason`. Exit status 1. The output is not written. |
+| No arguments | The usage line and `Try 'tool --help'.` on standard error. Exit status 1. |
+| `--help` | The full help on standard output. Exit status 0. |
+| `-` | Standard input as the input, standard output with `-o -`. Not for a folder. |
+| Environment | No tool reads its inputs from environment variables. |
+
+## Output names
+
+`clets` adds `.cle` to the whole name. `qgen` and `frinc` replace the last suffix.
+
+| Input | Tool | Output |
+|---|---|---|
+| `WOLF3D.EXE` | `clets` | `WOLF3D.EXE.cle` |
+| `WOLF3D.EXE.cle` | `qgen` | `WOLF3D.EXE.ir` |
+| `WOLF3D.EXE.ir` | `lisa --tier 1` | `WOLF3D.EXE.t1.ir` |
+| `WOLF3D.EXE.cle` and any of its IR files | `frinc` | `WOLF3D.EXE.bart` |
+
+## frinc
+
+```text
+$ frinc
+Usage: frinc [options] FILE.cle FILE.ir
+Try 'frinc --help'.
+```
+
+```text
+$ frinc --help
+Usage: frinc [options] FILE.cle FILE.ir
+
+Build the Bartfile of a Guest program from its CLE file and its
+Translation IR. The two files must belong together.
+
+  -o FILE          write the Bartfile to FILE
+  -d DIR           write the Bartfile into the Disk image folder DIR,
+                   under bart/cache and the Guest path of the program
+  -w DIR           working folder for the files in between,
+                   default the current folder. It must exist.
+  --backend=NAME   c (default, the cross compiler) or direct
+  -j N             run N compile jobs
+  -n               print the steps and run nothing
+  -v               print each step and each file written
+  --help           print this help
+```
+
+## clets
+
+```text
+$ clets
+Usage: clets [options] FILE
+Try 'clets --help'.
+```
+
+```text
+$ clets --help
+Usage: clets [options] FILE
+
+Read a Guest program and write its CLE file.
+Unpacks LZEXE, PKLITE, EXEPACK and SLR.
+
+  -o FILE          write the CLE file to FILE
+  --format KIND    take FILE as com or exe, whatever its name
+  -v               name the file written
+  --help           print this help
+```
+
+## qgen
+
+```text
+$ qgen
+Usage: qgen [options] FILE.cle
+Try 'qgen --help'.
+```
+
+```text
+$ qgen --help
+Usage: qgen [options] FILE.cle
+
+Translate the code of a CLE file into Translation IR.
+
+  -o FILE          write the Translation IR to FILE
+  --starts LIST    start at the entries in LIST and not at those of the CLE file
+  -v               name the file written
+  --help           print this help
+```
+
+A start list has one line for each start: `proc` or `entry`, then segment and offset. The segment counts from the load segment.
+
+## lisa
+
+```text
+$ lisa
+Usage: lisa [options] FILE.ir
+Try 'lisa --help'.
+```
+
+```text
+$ lisa --help
+Usage: lisa [options] FILE.ir
+
+Apply a Tier to Translation IR.
+
+  -o FILE          write the Translation IR to FILE
+  --tier N         Tier, default 0
+  -v               name the file written
+  --help           print this help
+```
+
+## frinc-dump
+
+```text
+$ frinc-dump
+Usage: frinc-dump [options] FILE
+Try 'frinc-dump --help'.
+```
+
+```text
+$ frinc-dump --help
+Usage: frinc-dump [options] FILE
+
+Print what is in a CLE file or a Bartfile.
+
+  --verbose        print the bytes as well
+  --help           print this help
+```
+
+## Where we depart from GCC
+
+| GCC | BART | Why |
+|---|---|---|
+| `gcc -c x.c` replaces the suffix | `clets` adds `.cle` to the whole name | `X.COM` and `X.EXE` in one folder stay apart. |
+| `gcc` with no arguments prints an error | The usage line | A person who types the name wants to know how to call it. |
+| `gcc` creates what it writes | `frinc` needs an existing working folder | A tool does not create folders. |
+| `gcc` takes one input for one output | `frinc` takes two | The CLE file holds the facts of the program, the Translation IR its code. |
+
+## State
+
+| Part of this page | State |
+|---|---|
+| `clets` reads a program and writes the CLE file | Built |
+| `qgen` reads the CLE file and writes the Translation IR | Built |
+| `lisa` applies a Tier | Built. It also takes `--base SEGMENT`, which this page does not have |
+| Output name from the input, `-o` optional | Not built. `clets` and `qgen` require `-o`, `lisa` takes the output as second name |
+| Options in any position, one parser | Not built |
+| `--help`, exit status 1 for wrong use | Not built. `--help` prints the usage line, wrong use exits with 2 |
+| `qgen` takes its input only from the command line | Not built. A second form reads `AOT_MEM`, `AOT_LIST`, `AOT_OUT` |
+| CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Not built |
+| `frinc` builds the Bartfile | Not built. The steps are `qgen-emit` and Python: `tests/ratio/modules.py`, `tools/dosblocks.py`, `modules/pack.py`, `tools/dosbanks.py`. The program named `frinc` reads files, which is the job of `clets` |
+| `--backend=c` | The steps exist, see the row above |
+| `--backend=direct` | Not built |
+| `frinc-dump` | Not built |

@@ -62,9 +62,9 @@ done
 
 | Profile | Historical inputs | Source verification |
 |---|---|---|
-| topbench-trace | Production 0001–0025, archived native-dispatch 0026 from aot/fw, then topbench-trace.diff. | All source files match aot/t386. With AOT_TRACE the tracer writes three fields per row in trace.txt. The emulator needs the explicit memory dump option for mem.bin. |
-| wolf-trace | Production 0001–0026, archived 0027–0033, native-dispatch 0034 with the VM exit counter, then wolf-trace.diff. | All source files match wolfaot/t386. With AOT_TRACE the exit hook writes trace.txt, mem.bin, cpu.txt and emm.txt. Each trace row has four fields including the count of visits before execution. |
-| firmware | Production 0001–0026, archived 0027–0033, local 0034–0037. | All source files match night/wfw-wolftime/build/wolftime/_deps/tiny386-src. The machine-translated-sources.diff applies with zero offset to the current firmware CMake source. |
+| topbench-trace | Production 0001–0024, archived native-dispatch 0026 from aot/fw, then topbench-trace.diff. | All source files match aot/t386. With AOT_TRACE the tracer writes three fields per row in trace.txt. The emulator needs the explicit memory dump option for mem.bin. |
+| wolf-trace | Production 0001–0025, archived 0027–0033, native-dispatch 0034 with the VM exit counter, then wolf-trace.diff. | All source files match wolfaot/t386. With AOT_TRACE the exit hook writes trace.txt, mem.bin, cpu.txt and emm.txt. Each trace row has four fields including the count of visits before execution. |
+| firmware | Production 0001–0025, archived 0027–0033, local 0034–0037. | All source files match night/wfw-wolftime/build/wolftime/_deps/tiny386-src. The machine-translated-sources.diff applies with zero offset to the current firmware CMake source. |
 
 The archive is tiny386 revision d74b3a708d84f8598ad92615762168eeb56cd6cc. Source comparisons excluded Finder metadata. The historical directory names above are relative to the scratch root identified in [the SD investigation](SD-MODULES.md). The optional overlays leave the normal firmware build separate.
 

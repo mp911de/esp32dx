@@ -44,7 +44,7 @@ Measured on 2026-12-18 with `wfw311.img`, a smaller and simpler guest disk, with
 
 TopBench repeats a few hot loops, so translation speeds up nearly all of it. Windows startup runs varied code once and reads the disk.
 
-The one-sector reads come from upstream `ide.c`. None of our patches cause them. [0033](../firmware/patches/tiny386/0033-ide-read-a-request-at-once.patch) reads a request at once: 5,740 reads became 407 over a 36 s run, with identical RAM, screen and disk image.
+The one-sector reads come from upstream `ide.c`. None of our patches cause them. [0032](../firmware/patches/tiny386/0032-ide-read-a-request-at-once.patch) reads a request at once: 5,740 reads became 407 over a 36 s run, with identical RAM, screen and disk image.
 
 Still to challenge on the Device: each patch that touches `fast/` and the clock, by startup time with and without it.
 
