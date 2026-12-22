@@ -44,7 +44,7 @@ typedef struct {
 
 typedef enum { DISPLAY_KEEP, DISPLAY_BLACK, DISPLAY_RENDER } DisplayStep;
 
-enum { DISPLAY_LEVELS = 16, DISPLAY_PARTS = 4 };
+enum { DISPLAY_LEVELS = 16 };
 
 uint8_t display_backlight_percent(unsigned int level);
 size_t display_pixel(DisplaySize output, DisplayRotation rotation,
@@ -57,8 +57,8 @@ DisplayStep display_step(const FramebufferView* view, uint32_t shown,
 const char* display_path(DisplayStep step);
 bool display_place(DisplaySize picture, DisplaySize output,
 				   DisplayRotation rotation, DisplayPlacement* placement);
-size_t display_parts(const DisplayPlacement* placement, const DisplayRect* bar,
-					 bool under, DisplayPart parts[DISPLAY_PARTS]);
+bool display_part(const DisplayPlacement* placement,
+				  const DisplayRect* uncovered, DisplayPart* part);
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 							   uint16_t* destination,
 							   size_t destination_stride);

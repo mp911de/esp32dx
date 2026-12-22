@@ -45,6 +45,7 @@ typedef struct {
 		long vga_mem_size;
 		int width;
 		int height;
+		uint8_t text_rows;
 		int cpu_gen;
 		bool fill_cmos;
 		int sound;

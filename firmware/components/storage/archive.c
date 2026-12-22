@@ -23,13 +23,12 @@
 #include "psram.h"
 
 static void* take(size_t size, bool* over_limit) {
-	void* memory = psram_take(PSRAM_ARCHIVE, size);
-	*over_limit =
-		memory == NULL && psram_room(PSRAM_ARCHIVE) < size + PSRAM_HEADER;
+	void* memory = psram_take(PSRAM_JOB, size);
+	*over_limit = memory == NULL && psram_room(PSRAM_JOB) < size + PSRAM_HEADER;
 	return memory;
 }
 
-static void give(void* memory) { psram_give(PSRAM_ARCHIVE, memory); }
+static void give(void* memory) { psram_give(PSRAM_JOB, memory); }
 #else
 static void* take(size_t size, bool* over_limit) {
 	*over_limit = false;

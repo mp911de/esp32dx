@@ -1,0 +1,383 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 22 Dec 2026 18:00:00 +0100
+Subject: [PATCH] fast: keep rare exits near their handler
+
+The shared exits of fast_exec are out of reach of a short conditional branch.
+GCC therefore inverts the test and places a long jump in the path of every
+handler. An empty asm statement before each rare goto gives the handler its
+own exit, which GCC moves out of the hot path.
+
+Gate: check-windows.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -775,10 +775,11 @@
+ #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
+ 	/* each handler dispatches the next instruction itself */
+ #define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; OP_CLK(op_clocks[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
++#define FAR(label) do { __asm__ volatile("" : : "i"(__COUNTER__)); goto label; } while (0)
+ #define NEXT do { \
+ 		FV_END(EIP_OF(pc)); \
+-		if (unlikely(steps <= 0)) goto out; \
+-		if (unlikely((uintptr_t) pc >= (uintptr_t) win_end)) goto refill; \
++		if (unlikely(steps <= 0)) FAR(out); \
++		if (unlikely((uintptr_t) pc >= (uintptr_t) win_end)) FAR(refill); \
+ 		DISPATCH; \
+ 	} while (0)
+ #ifdef I386_TIMING
+@@ -787,12 +788,12 @@
+ 		if (likely((uintptr_t) pc >= (uintptr_t) win_lo && (uintptr_t) pc < (uintptr_t) win_end)) \
+ 			CLK(fast_m(pc, FAST_CODE16)); \
+ 		else \
+-			goto jump_window; \
++			FAR(jump_window); \
+ 	} while (0)
+ #else
+ #define JUMP_CLK do { \
+ 		if (unlikely((uintptr_t) pc < (uintptr_t) win_lo || (uintptr_t) pc >= (uintptr_t) win_end)) \
+-			goto jump_window; \
++			FAR(jump_window); \
+ 	} while (0)
+ #endif
+ #define SET_BUDGET(n) do { deadline = deadline - steps + (n); steps = (n); } while (0)
+@@ -813,14 +814,14 @@
+ 			p = (sg)->host + (off); \
+ 			break; \
+ 		} \
+-		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
++		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
+ 		uword _lin = (sg)->base + (off); \
+ 		uword _pg = _lin >> 12; \
+ 		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
+ 		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
+ 			p = (u8 *) (uintptr_t) (_lin + _e->delta); \
+ 		else if (!(p = ftlb_miss(cpu, _lin, (size), (wr)))) \
+-			goto slow; \
++			FAR(slow); \
+ 	} while (0)
+ 	/* as FPTR, but an access that isn't to RAM goes to LABEL (mlin, msize set) to try MMIO */
+ #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
+@@ -828,7 +829,7 @@
+ 			p = (sg)->host + (off); \
+ 			break; \
+ 		} \
+-		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
++		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
+ 		uword _lin = (sg)->base + (off); \
+ 		uword _pg = _lin >> 12; \
+ 		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
+@@ -837,7 +838,7 @@
+ 		else if (!(p = ftlb_miss(cpu, _lin, (size), (wr)))) { \
+ 			mlin = _lin; \
+ 			msize = (size); \
+-			goto LABEL; \
++			FAR(LABEL); \
+ 		} \
+ 	} while (0)
+ #define EA_OFF(off, m) \
+@@ -854,7 +855,7 @@
+ 	/* stack slot at SP + d */
+ #define STACK_PTR(p, d, size, wr) do { \
+ 		uword _sp = (REGi(4) + (d)) & sp_mask; \
+-		if ((size) > 4 && _sp > sp_mask - ((size) - 1)) goto slow;   /* wraps around: tiny386 */ \
++		if ((size) > 4 && _sp > sp_mask - ((size) - 1)) FAR(slow);   /* wraps around: tiny386 */ \
+ 		FPTR(p, SEGP(SEG_SS), _sp, size, wr); \
+ 	} while (0)
+ #define SP_ADD(d) set_sp(REGi(4) + (d), sp_mask)
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -16,7 +16,7 @@
+ FL(pfx_adsz): pfx = (pfx & ~2u) | ((PFX0 & 2) ^ 2); CLK(op_clocks[*pc]); goto *ops_g[*pc++];
+ FL(pfx_rep): pfx = (pfx & ~0xcu) | (1 << 2); PFX_NEXT;
+ FL(pfx_repne): pfx = (pfx & ~0xcu) | (2 << 2); PFX_NEXT;
+-FL(pfx_lock): goto slow;
++FL(pfx_lock): FAR(slow);
+ FL(op_0f): CLK(clk386_0f[*pc]); goto *FL(ops0f)[*pc++];
+ 
+ 	// ---- ALU: op Eb,Gb / Ev,Gv / Gb,Eb / Gv,Ev / AL,Ib / eAX,Iv
+@@ -111,25 +111,25 @@
+ 	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); sreg32(r, (CLK(FAST_MEM_CLK(mov, 4, p)), raw_fm32(p))); }
+ 	NEXT; }
+ FL(op_8c): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;   // MOV Ew,Sw
+-	if (r > 5) goto slow;
++	if (r > 5) FAR(slow);
+ 	if (m >= 0xc0) {
+ 		if (opsz16) sreg16(rm, cpu->seg[r].sel);
+ 		else sreg32(rm, cpu->seg[r].sel);
+ 	} else { u8 *p; EA_PTR(p, m, 2, 1); CLK(-4); fs16(p, cpu->seg[r].sel); }
+ 	NEXT; }
+ FL(op_8d): { u8 m = *pc++; int r = (m >> 3) & 7;   // LEA
+-	if (m >= 0xc0) goto slow;
++	if (m >= 0xc0) FAR(slow);
+ 	EA_OFF(a, m)
+ 	if (opsz16) sreg16(r, a);
+ 	else sreg32(r, a);
+ 	NEXT; }
+ FL(op_8e): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;   // MOV Sw,Ew (protected mode: DS ES FS GS)
+-	if (r == SEG_CS || r > 5 || (PROTECTED && r == SEG_SS)) goto slow;
++	if (r == SEG_CS || r > 5 || (PROTECTED && r == SEG_SS)) FAR(slow);
+ 	u16 sel;
+ 	if (m >= 0xc0) sel = lreg16(rm);
+ 	else { u8 *p; PRICED_EA(p, m, 2, 0); sel = raw_fm16(p); }
+ 	if (PROTECTED) {
+-		if (!FAST_LOAD_SEG(r, sel, 16)) goto slow;
++		if (!FAST_LOAD_SEG(r, sel, 16)) FAR(slow);
+ 		NEXT;
+ 	}
+ 	real_seg(cpu, r, sel);
+@@ -141,7 +141,7 @@
+ 	NEXT; }
+ FL(op_8f): { u8 m = *pc++; int rm = m & 7;   // POP Ev
+ 	if (m < 0xc0) {   // address computed with SP already moved (as tiny386)
+-		if (((m >> 3) & 7) != 0) goto slow;
++		if (((m >> 3) & 7) != 0) FAR(slow);
+ 		uword sp0 = REGi(4);
+ 		u8 *s, *p;
+ 		if (opsz16) {
+@@ -166,12 +166,12 @@
+ 	else { sreg32(r, *(u32a *) pc); pc += 4; }
+ 	NEXT; }
+ FL(op_c6): { u8 m = *pc++; int rm = m & 7;
+-	if (((m >> 3) & 7) != 0) goto slow;
++	if (((m >> 3) & 7) != 0) FAR(slow);
+ 	if (m >= 0xc0) fw8(rm, *pc++);
+ 	else { EA_OFF(off, m) mval = *pc++; u8 *p; FPTR_IO(p, seg, off, 1, 1, mmio_st); fs8(p, mval); }
+ 	NEXT; }
+ FL(op_c7): { u8 m = *pc++; int rm = m & 7;
+-	if (((m >> 3) & 7) != 0) goto slow;
++	if (((m >> 3) & 7) != 0) FAR(slow);
+ 	if (m >= 0xc0) {
+ 		if (opsz16) { sreg16(rm, *(u16a *) pc); pc += 2; }
+ 		else { sreg32(rm, *(u32a *) pc); pc += 4; }
+@@ -251,7 +251,7 @@
+ 	NEXT; }
+ 
+ 	// ARPL, protected mode only; memory written only if RPL goes up (as tiny386)
+-FL(op_arpl): { if (!PROTECTED) goto slow;
++FL(op_arpl): { if (!PROTECTED) FAR(slow);
+ 	u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	u16 src = lreg16(r);
+ 	if (m >= 0xc0) {
+@@ -277,11 +277,11 @@
+ FL(op_pop_seg): {
+ 	u8 op = pc[-1];
+ 	int sg = op == 0xa1 ? SEG_FS : op == 0xa9 ? SEG_GS : op >> 3;   // 07 17 1F, 0F A1, 0F A9
+-	if (PROTECTED && sg == SEG_SS) goto slow;
++	if (PROTECTED && sg == SEG_SS) FAR(slow);
+ 	u8 *s; STACK_PTR(s, 0, 2, 0);
+ 	u16 sel = fm16(s);
+ 	if (PROTECTED) {
+-		if (!FAST_LOAD_SEG(sg, sel, 14)) goto slow;
++		if (!FAST_LOAD_SEG(sg, sel, 14)) FAR(slow);
+ 		SP_ADD(opsz16 ? 2 : 4);
+ 		NEXT;
+ 	}
+@@ -294,7 +294,7 @@
+ 	}
+ 	NEXT; }
+ FL(op_les): FL(op_lds): { u8 m = *pc++; int r = (m >> 3) & 7;
+-	if (m >= 0xc0) goto slow;
++	if (m >= 0xc0) FAR(slow);
+ 	int sg = pc[-2] == 0xc4 ? SEG_ES : SEG_DS;
+ 	u8 *p;
+ 	if (PROTECTED) {   // selector first (as tiny386): a fault leaves the register as it was
+@@ -302,7 +302,7 @@
+ 		u16 sel;
+ 		if (opsz16) { EA_PTR(p, m, 4, 0); off = fm16(p); sel = fm16(p + 2); }
+ 		else { EA_PTR(p, m, 6, 0); off = fm32(p); sel = fm16(p + 4); }
+-		if (!FAST_LOAD_SEG(sg, sel, 15)) goto slow;
++		if (!FAST_LOAD_SEG(sg, sel, 15)) FAR(slow);
+ 		if (opsz16) sreg16(r, off); else sreg32(r, off);
+ 		NEXT;
+ 	}
+@@ -337,12 +337,12 @@
+ 	}
+ 	NEXT; }
+ FL(op_pushf): {
+-	if (!V86_IOPL3) goto slow;
++	if (!V86_IOPL3) FAR(slow);
+ 	if (opsz16) { u8 *s; STACK_PTR(s, -2, 2, 1); refresh_flags(cpu); cpu->cc.mask = 0; SP_ADD(-2); push16(s, cpu->flags); }
+ 	else { u8 *s; STACK_PTR(s, -4, 4, 1); refresh_flags(cpu); cpu->cc.mask = 0; SP_ADD(-4); push32(s, cpu->flags & ~(RF | VM)); }
+ 	NEXT; }
+ FL(op_popf): {
+-	if (!V86_IOPL3) goto slow;
++	if (!V86_IOPL3) FAR(slow);
+ 	uword mask = VM;
+ 	if (PMODE) {
+ 		if (cpu->cpl > 0) mask |= IOPL;
+@@ -373,11 +373,11 @@
+ FL(op_cld): { CLD() NEXT; }
+ FL(op_std): { STD() NEXT; }
+ FL(op_cli): {
+-	if (get_IOPL(cpu) < cpu->cpl) goto slow;
++	if (get_IOPL(cpu) < cpu->cpl) FAR(slow);
+ 	cpu->flags &= ~IF;
+ 	NEXT; }
+ FL(op_sti): {
+-	if (get_IOPL(cpu) < cpu->cpl) goto slow;
++	if (get_IOPL(cpu) < cpu->cpl) FAR(slow);
+ 	FV_SKIP;   // (tiny386 runs the next instruction with it)
+ 	cpu->flags |= IF;
+ 	if (cpu->intr || steps < 1) SET_BUDGET(1);   // interrupts after the next instruction
+@@ -468,7 +468,7 @@
+ 	NEXT; }
+ FL(op_enter): {   // nesting level 0 only
+ 	u16 size = *(u16a *) pc;
+-	if (pc[2] & 31) goto slow;
++	if (pc[2] & 31) FAR(slow);
+ 	pc += 3;
+ 	int delta = -(opsz16 ? 2 : 4) - size;
+ 	u8 *last; STACK_PTR(last, delta, 1, 1);
+@@ -551,10 +551,10 @@
+ 	}
+ 	RELOAD; }
+ FL(op_int): {   // INT n, real mode
+-	if (PMODE) goto slow;
++	if (PMODE) FAR(slow);
+ 	u8 n = *pc++;
+ 	u8 *v; uword vec = cpu->idt.base + n * 4;
+-	if ((vec & 0xfff) > 0xffc || vec >= 0xa0000) goto slow;
++	if ((vec & 0xfff) > 0xffc || vec >= 0xa0000) FAR(slow);
+ 	v = cpu->phys_mem + vec;
+ 	u8 *s; STACK_PTR(s, -6, 6, 1);
+ 	const u32 vector = fm32(v);
+@@ -571,7 +571,7 @@
+ 	RELOAD; }
+ FL(op_iret): {   // protected mode by pmret
+ 	if (PROTECTED) PM_FAR(pmret(cpu, opsz16, 0, true), CLK386_IRET);
+-	if (!opsz16 || (cpu->flags & VM)) goto slow;
++	if (!opsz16 || (cpu->flags & VM)) FAR(slow);
+ 	u8 *s; STACK_PTR(s, 0, 6, 0);
+ 	eip = fm16(s);
+ 	u16 sel = fm16(s + 2);
+@@ -746,7 +746,7 @@
+ 
+ 	// FE: INC/DEC Eb; FF: INC/DEC Ev, CALL/JMP Ev, far CALL/JMP Mp, PUSH Ev
+ FL(op_grp4): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;
+-	if (op > 1) goto slow;
++	if (op > 1) FAR(slow);
+ 	if (m >= 0xc0) {
+ 		if (op == 0) { INCb(rm, fr8, fw8) } else { DECb(rm, fr8, fw8) }
+ 	} else {
+@@ -755,7 +755,7 @@
+ 	}
+ 	NEXT; }
+ FL(op_grp5): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;
+-	if (op == 7 || ((op == 3 || op == 5) && m >= 0xc0)) goto slow;
++	if (op == 7 || ((op == 3 || op == 5) && m >= 0xc0)) FAR(slow);
+ 	if (op == 3 || op == 5) {   // far CALL/JMP through memory
+ 		u8 *p;
+ 		uword off;
+@@ -841,11 +841,11 @@
+ 		NEXT;
+ FL(movs_io):   // either side may be MMIO; both checked before any read (reads have side effects)
+ 		{
+-			if (unlikely(!SEG_OK(SEGP(SEG_ES), DI_, n, 1))) goto slow;
++			if (unlikely(!SEG_OK(SEGP(SEG_ES), DI_, n, 1))) FAR(slow);
+ 			uword ps = 0, pd = 0;
+ 			int ks = fast_where(cpu, ss->base + SI_, n, 0, &s, &ps);
+ 			int kd = fast_where(cpu, cpu->seg[SEG_ES].base + DI_, n, 1, &d, &pd);
+-			if (!ks || !kd) goto slow;
++			if (!ks || !kd) FAR(slow);
+ 			FV_SKIP;
+ 			if (ks == 2) CLK(FAST_MEM_CLK(load, n, ps));
+ 			if (kd == 2) CLK(FAST_MEM_CLK(store, n, pd));
+@@ -865,7 +865,7 @@
+ 		uword ls = ss->base + si, ld = cpu->seg[SEG_ES].base + di;
+ 		bool misaligned = (ls | ld) & (n - 1);
+ 		if (misaligned && (rep_straddles(ls, n) || rep_straddles(ld, n))) {
+-			if (unlikely(!SEG_OK(ss, si, n, 0) || !SEG_OK(SEGP(SEG_ES), di, n, 1))) goto slow;
++			if (unlikely(!SEG_OK(ss, si, n, 0) || !SEG_OK(SEGP(SEG_ES), di, n, 1))) FAR(slow);
+ 			u8 *sb[4], *db[4], v[4];
+ 			for (int b = 0; b < n; b++) {
+ 				FPTR(sb[b], ss, si + b, 1, 0);
+@@ -889,7 +889,7 @@
+ 		if (misaligned) cnt = rep_fit(cpu, left, cpu->mem_clocks.movs, ls, ld, n, dir, cnt, &clocks);
+ 		uword mask = adsz16 ? 0xffff : (uword) -1;
+ 		if (rep_room(cpu, (int) (ss - cpu->seg), 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 1, di, n, dir, mask) < cnt)
+-			goto slow;
++			FAR(slow);
+ 		u8 *s, *d;
+ 		FPTR(s, ss, si, n, 0);
+ 		FPTR(d, SEGP(SEG_ES), di, n, 1);
+@@ -923,7 +923,7 @@
+ 		NEXT;
+ FL(stos_io): {
+ 			uword pa = fast_mmio_addr(cpu, mlin, n, 1);
+-			if (pa == (uword) -1) goto slow;
++			if (pa == (uword) -1) FAR(slow);
+ 			FV_SKIP;
+ 			CLK(FAST_MEM_CLK(store, n, pa));
+ 			fast_io_write(cpu, pa, n, v);
+@@ -935,12 +935,12 @@
+ 	while (CX_) {
+ 		uword di = DI_;
+ 		uword ld = cpu->seg[SEG_ES].base + di;
+-		if (ld & (n - 1)) goto slow;
++		if (ld & (n - 1)) FAR(slow);
+ 		uword cnt = CX_ - rep_stop(CX_, REP_STEPS, cpu->mem_clocks.stos);
+ 		uword c2 = IN_PAGE(ld, n, dir);
+ 		if (c2 < cnt) cnt = c2;
+ 		if (rep_room(cpu, SEG_ES, 1, di, n, dir, adsz16 ? 0xffff : (uword) -1) < cnt)
+-			goto slow;
++			FAR(slow);
+ 		u8 *d; FPTR_IO(d, SEGP(SEG_ES), di, n, 1, FL(stos_rep_io));
+ 		if (n == 1 && dir > 0) FMEMSET(d, v, cnt);
+ 		else for (uword i = 0; i < cnt; i++, d += dir) {
+@@ -949,7 +949,7 @@
+ 		goto FL(stos_rep_next);
+ FL(stos_rep_io): {   // MMIO (video memory): this page's part, element by element
+ 		uword pa = fast_mmio_addr(cpu, mlin, n, 1);
+-		if (pa == (uword) -1) goto slow;
++		if (pa == (uword) -1) FAR(slow);
+ 		FV_SKIP;
+ #ifdef I386_TIMING
+ 		int extra = vram_clocks(cpu, pa, n == 4 ? 2 : 1, cpu->mem_clocks.write);
+@@ -975,7 +975,7 @@
+ FL(op_lodsb): strn = 1; goto FL(lods);
+ FL(op_lods): strn = opsz16 ? 2 : 4;
+ FL(lods): { int n = strn;
+-	if (rep) goto slow;
++	if (rep) FAR(slow);
+ 	int dir = (cpu->flags & DF) ? -n : n;
+ 	u8 *s; FPTR_IO(s, STR_SEG, SI_, n, 0, FL(lods_io));
+ 	if (n == 1) fw8(0, fm8(s)); else if (n == 2) sreg16(0, fm16(s)); else sreg32(0, fm32(s));
+@@ -983,7 +983,7 @@
+ 	NEXT;
+ FL(lods_io): {
+ 		uword pa = fast_mmio_addr(cpu, mlin, n, 0);
+-		if (pa == (uword) -1) goto slow;
++		if (pa == (uword) -1) FAR(slow);
+ 		FV_SKIP;
+ 		CLK(FAST_MEM_CLK(load, n, pa));
+ 		u32 v = fast_io_read(cpu, pa, n);
+@@ -1127,7 +1127,7 @@
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+ 	if (!IO_ALLOWED) {
+ 		COUNT_DONE;
+-		if (!fast_port(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32)) goto slow;
++		if (!fast_port(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32)) FAR(slow);
+ 		steps = (int)(deadline - cpu->cycle - PD_STEPS);
+ 	}
+ 	FV_SKIP;
+@@ -1146,7 +1146,7 @@
+ 	int port = b < 0xe8 ? *pc++ : lreg16(2);
+ 	if (!IO_ALLOWED) {
+ 		COUNT_DONE;
+-		if (!fast_port(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32)) goto slow;
++		if (!fast_port(cpu, port, !(b & 1) ? 8 : opsz16 ? 16 : 32)) FAR(slow);
+ 		steps = (int)(deadline - cpu->cycle - PD_STEPS);
+ 	}
+ 	FV_SKIP;
+@@ -1232,7 +1232,7 @@
+ 	}
+ 	NEXT; }
+ FL(op_bt_ib): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;   // 0F BA /4-7 Ev,Ib
+-	if (op < 4) goto slow;
++	if (op < 4) FAR(slow);
+ 	u8 b = op == 4 ? 0xa3 : op == 5 ? 0xab : op == 6 ? 0xb3 : 0xbb;
+ 	if (op > 4) CLK(m >= 0xc0 ? 6 - 3 : 8 - 3 - CLK_MEM - 1);
+ 	if (m >= 0xc0) {

@@ -10,6 +10,7 @@
 enum { PIT_CONTROL = 3, PIT_POST_BEEP_CHANNEL2 = 0xB6 };
 enum {
 	CMOS_BOOT_ORDER = 0x3d,
+	CMOS_TEXT_ROWS = 0x50,
 	BOOT_DISK_FIRST = 0x12,
 	BOOT_FLOPPY_FIRST = 0x21
 };
@@ -95,6 +96,7 @@ static void construct(void* argument) {
 	}
 	machine->fill_cmos = config->hardware.fill_cmos;
 	machine->boot_order = config->boot_order;
+	cmos_set(machine->pc->cmos, CMOS_TEXT_ROWS, config->hardware.text_rows);
 	machine->floppy_inserted = config->hardware.floppy != NULL;
 	machine->boot = config->boot;
 	if (machine->hold_reset) {

@@ -44,40 +44,28 @@ static ppa_srm_rotation_angle_t ppa_angle(DisplayRotation rotation) {
 
 static esp_err_t scale_rotate(const DisplayPlacement* placement,
 							  const uint16_t* rows, unsigned int left,
-							  size_t stride, bool clear, const DisplayRect* bar,
-							  bool under, uint16_t* frame) {
+							  size_t stride, bool clear,
+							  const DisplayRect* uncovered, uint16_t* frame) {
 	const DisplaySize output = placement->output;
 	const size_t frame_bytes =
 		(size_t)output.width * output.height * sizeof(*frame);
-	if (clear) {
-		if (!display_clear_bars_rgb565(placement, frame, output.width)) {
-			return ESP_ERR_INVALID_SIZE;
-		}
-		const esp_err_t result =
-			esp_cache_msync(frame, frame_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-		if (result != ESP_OK) {
-			return result;
-		}
-	}
-	DisplayPart parts[DISPLAY_PARTS];
-	const size_t count = display_parts(placement, bar, under, parts);
-	for (size_t i = 0; i < count; i++) {
-		const DisplayPart* part = &parts[i];
+	DisplayPart part;
+	if (display_part(placement, uncovered, &part)) {
 		const ppa_srm_oper_config_t operation = {
 			.in = {.buffer = rows,
 				   .pic_w = (uint32_t)stride,
 				   .pic_h = placement->picture.height,
-				   .block_w = part->picture.width,
-				   .block_h = part->picture.height,
-				   .block_offset_x = left + part->picture.x,
-				   .block_offset_y = part->picture.y,
+				   .block_w = part.picture.width,
+				   .block_h = part.picture.height,
+				   .block_offset_x = left + part.picture.x,
+				   .block_offset_y = part.picture.y,
 				   .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
 			.out = {.buffer = frame,
 					.buffer_size = frame_bytes,
 					.pic_w = output.width,
 					.pic_h = output.height,
-					.block_offset_x = part->x,
-					.block_offset_y = part->y,
+					.block_offset_x = part.x,
+					.block_offset_y = part.y,
 					.srm_cm = PPA_SRM_COLOR_MODE_RGB565},
 			.rotation_angle = ppa_angle(placement->rotation),
 			.scale_x = (float)placement->scale_x / 16.0F,
@@ -93,7 +81,13 @@ static esp_err_t scale_rotate(const DisplayPlacement* placement,
 			return ESP_ERR_TIMEOUT;
 		}
 	}
-	return ESP_OK;
+	if (!clear) {
+		return ESP_OK;
+	}
+	return display_clear_bars_rgb565(placement, frame, output.width)
+			   ? esp_cache_msync(frame, frame_bytes,
+								 ESP_CACHE_MSYNC_FLAG_DIR_C2M)
+			   : ESP_ERR_INVALID_SIZE;
 }
 
 static esp_err_t check_converter(const DisplayOutput* screen, size_t stride) {
@@ -130,8 +124,8 @@ static esp_err_t check_converter(const DisplayOutput* screen, size_t stride) {
 					((x & 255U) << 16) | ((y & 255U) << 8) | ((x + y) & 255U));
 			}
 		}
-		esp_err_t result = scale_rotate(&placement, rows, left, stride, true,
-										NULL, false, frames[1]);
+		esp_err_t result =
+			scale_rotate(&placement, rows, left, stride, true, NULL, frames[1]);
 		if (result != ESP_OK) {
 			return result;
 		}
@@ -173,7 +167,7 @@ static esp_err_t check_converter(const DisplayOutput* screen, size_t stride) {
 		ESP_LOGI(tag, "PPA reference parity passed %ux%u", sizes[i].width,
 				 sizes[i].height);
 	}
-	for (unsigned int i = 0; i < screen->frame_count; i++) {
+	for (unsigned int i = 0; i < DISPLAY_PORT_FRAMES; i++) {
 		memset(frames[i], 0, frame_bytes);
 		esp_err_t result = esp_cache_msync(frames[i], frame_bytes,
 										   ESP_CACHE_MSYNC_FLAG_DIR_C2M);
@@ -187,12 +181,11 @@ static esp_err_t check_converter(const DisplayOutput* screen, size_t stride) {
 esp_err_t display_ppa_render(const Framebuffer* source,
 							 const FramebufferView* view,
 							 const DisplayPlacement* placement, bool clear,
-							 const DisplayRect* bar, bool under,
-							 uint16_t* frame) {
+							 const DisplayRect* uncovered, uint16_t* frame) {
 	const unsigned int left =
 		(unsigned int)((size_t)(view->pixels - source->canvas) % view->stride);
 	return scale_rotate(placement, view->pixels - left, left, view->stride,
-						clear, bar, under, frame);
+						clear, uncovered, frame);
 }
 
 esp_err_t display_ppa_open(const DisplayOutput* screen, size_t stride) {
@@ -209,15 +202,6 @@ esp_err_t display_ppa_open(const DisplayOutput* screen, size_t stride) {
 	result = ppa_client_register_event_callbacks(converter, &conversion);
 	if (result != ESP_OK) {
 		return result;
-	}
-	if (screen->frame_count == 1) {
-		ESP_LOGW(tag,
-				 "%s PPA reference parity skipped: one frame leaves no room "
-				 "for a reference picture",
-				 screen->name);
-		memset(screen->frames[0], 0, screen->frame_bytes);
-		return esp_cache_msync(screen->frames[0], screen->frame_bytes,
-							   ESP_CACHE_MSYNC_FLAG_DIR_C2M);
 	}
 	return check_converter(screen, stride);
 }

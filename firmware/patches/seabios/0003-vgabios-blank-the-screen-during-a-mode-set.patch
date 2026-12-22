@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 22 Dec 2026 19:00:00 +0100
+Subject: [PATCH] vgabios: blank the screen during a mode set
+
+A mode set loads the palette first and clears video memory last, with the
+display on. The old picture therefore shows in the new colours, and then
+half cleared. Under Windows each palette write passes the virtual display
+driver, so this lasts about 100 ms and is visible.
+
+Turn the display off through the palette address source bit before the
+first change. Turn it on after the memory and the font are in place.
+stdvga_attr_write keeps the bit as it finds it.
+
+Gate: check-vga-boot.sh
+---
+diff --git a/vgasrc/stdvgamodes.c b/vgasrc/stdvgamodes.c
+--- a/vgasrc/stdvgamodes.c
++++ b/vgasrc/stdvgamodes.c
+@@ -462,6 +462,9 @@
+     struct stdvga_mode_s *stdmode_g = container_of(
+         vmode_g, struct stdvga_mode_s, info);
+ 
++    // Disable video
++    stdvga_attrindex_write(0x00);
++
+     // if palette loading (bit 3 of modeset ctl = 0)
+     if (!(flags & MF_NOPALETTE)) {    // Set the PEL mask
+         stdvga_pelmask_write(0xff);
+@@ -516,9 +519,6 @@
+     // Set the misc register
+     stdvga_misc_write(miscreg);
+ 
+-    // Enable video
+-    stdvga_attrindex_write(0x20);
+-
+     // Clear screen
+     if (!(flags & MF_NOCLEARMEM))
+         clear_screen(vmode_g);
+@@ -528,6 +528,9 @@
+     if (memmodel == MM_TEXT)
+         stdvga_load_font(get_global_seg(), vgafont16, 0x100, 0, 0, 16);
+ 
++    // Enable video
++    stdvga_attrindex_write(0x20);
++
+     return 0;
+ }
+ 

@@ -315,6 +315,7 @@ bool guest_start(const GuestConfig* config) {
 					 .vga_mem_size = GUEST_VGA_MEMORY_MB * 1024 * 1024,
 					 .width = GUEST_CANVAS_WIDTH,
 					 .height = GUEST_CANVAS_HEIGHT,
+					 .text_rows = config->text_rows,
 					 .cpu_gen = 3,
 					 .fill_cmos = 1,
 					 .sound = machine_sound_card(),

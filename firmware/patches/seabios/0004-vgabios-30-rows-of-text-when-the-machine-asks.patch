@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 22 Dec 2026 20:00:00 +0100
+Subject: [PATCH] vgabios: 30 rows of text when the machine asks for them
+
+At 2.5 times its size, text of 80 columns and 25 rows leaves a fifth of the
+height of the 10.1 inch panel black. 30 rows of 16 lines fill it.
+
+Read the number of rows from CMOS 0x50 before the mode tables are copied.
+30 changes the vertical timing and the rows of modes 2, 3 and 7. Any other
+value leaves the usual 25 rows.
+
+Gate: check-vga-boot.sh
+---
+diff --git a/vgasrc/stdvgamodes.c b/vgasrc/stdvgamodes.c
+--- a/vgasrc/stdvgamodes.c
++++ b/vgasrc/stdvgamodes.c
+@@ -6,12 +6,14 @@
+ // This file may be distributed under the terms of the GNU LGPLv3 license.
+ 
+ #include "biosvar.h" // GET_GLOBAL
++#include "hw/rtc.h" // PORT_CMOS_INDEX
+ #include "output.h" // warn_internalerror
+ #include "std/vga.h" // struct video_param_s
+ #include "stdvga.h" // stdvga_find_mode
+ #include "string.h" // memcpy_far
+ #include "vgabios.h" // SET_VGA
+ #include "vgautil.h" // vgafont16
++#include "x86.h" // inb
+ 
+ 
+ /****************************************************************
+@@ -361,9 +363,33 @@
+ 
+ static struct video_param_s video_param_table[29] VAR16;
+ 
++// Give the 80 column text modes 30 rows when CMOS 0x50 says so.
++static void
++stdvga_set_text_rows(void)
++{
++    outb(0x50, PORT_CMOS_INDEX);
++    if (inb(PORT_CMOS_DATA) != 30)
++        return;
++
++    static u8 crtc_30_rows[][2] VAR16 = {
++        {0x06, 0x0b}, {0x07, 0x3e}, {0x10, 0xea}, {0x11, 0x8c},
++        {0x12, 0xdf}, {0x15, 0xe7}, {0x16, 0x04}
++    };
++    int i;
++    for (i = 0; i < ARRAY_SIZE(crtc_30_rows); i++)
++        SET_VGA(crtc_03[GET_GLOBAL(crtc_30_rows[i][0])]
++                , GET_GLOBAL(crtc_30_rows[i][1]));
++    for (i = 0; i < ARRAY_SIZE(vga_modes); i++)
++        if (GET_GLOBAL(vga_modes[i].crtc_regs) == crtc_03
++            && GET_GLOBAL(vga_modes[i].info.memmodel) == MM_TEXT)
++            SET_VGA(vga_modes[i].info.height, 30);
++}
++
+ void
+ stdvga_build_video_param(void)
+ {
++    stdvga_set_text_rows();
++
+     SET_BDA(video_savetable
+             , SEGOFF(get_global_seg(), (u32)&video_save_pointer_table));
+     SET_VGA(video_save_pointer_table.videoparam

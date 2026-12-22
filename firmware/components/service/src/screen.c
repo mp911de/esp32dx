@@ -56,7 +56,7 @@ static bool snapshot(uint8_t** jpeg, size_t* length) {
 	const size_t bytes = SERVICE_SCREEN_PICTURE_BYTES(width, height);
 	uint16_t* copy = NULL;
 	if (frame.rgb565 == NULL || frame.stride != width) {
-		copy = psram_take(PSRAM_PICTURE, bytes);
+		copy = psram_take(PSRAM_JOB, bytes);
 		if (copy != NULL) {
 			atomic_store(&held, bytes);
 			pack(&frame, copy);
@@ -65,7 +65,7 @@ static bool snapshot(uint8_t** jpeg, size_t* length) {
 		if (copy == NULL) {
 			service_console_printf(
 				"The %dx%d picture needs %zu bytes of PSRAM, %zu available.",
-				width, height, bytes, psram_room(PSRAM_PICTURE));
+				width, height, bytes, psram_room(PSRAM_JOB));
 			return false;
 		}
 	}
@@ -74,7 +74,7 @@ static bool snapshot(uint8_t** jpeg, size_t* length) {
 		service_port_jpeg(copy != NULL ? copy : frame.rgb565, width, height,
 						  jpeg, length, &needed);
 	if (copy != NULL) {
-		psram_give(PSRAM_PICTURE, copy);
+		psram_give(PSRAM_JOB, copy);
 		atomic_store(&held, 0);
 	} else {
 		service_system->frame_release(service_system->context);
@@ -91,9 +91,20 @@ static bool snapshot(uint8_t** jpeg, size_t* length) {
 }
 
 static esp_err_t capture(httpd_req_t* request) {
+	const PsramLoan loan = psram_borrow();
+	if (loan != PSRAM_LOAN_GIVEN) {
+		return httpd_resp_send_custom_err(
+			request,
+			loan == PSRAM_LOAN_BUSY ? "409 Conflict"
+									: "503 Service Unavailable",
+			loan == PSRAM_LOAN_BUSY
+				? "A zip or unzip is running. Wait until it is done."
+				: "No memory for a screenshot.");
+	}
 	uint8_t* jpeg = NULL;
 	size_t length = 0;
 	if (!snapshot(&jpeg, &length)) {
+		psram_return();
 		return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
 								   "The screen could not be encoded");
 	}
@@ -102,6 +113,7 @@ static esp_err_t capture(httpd_req_t* request) {
 	const esp_err_t result =
 		httpd_resp_send(request, (const char*)jpeg, (ssize_t)length);
 	service_port_jpeg_free(jpeg);
+	psram_return();
 	return result;
 }
 

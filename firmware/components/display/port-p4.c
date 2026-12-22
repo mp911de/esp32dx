@@ -26,8 +26,11 @@ enum {
 	OVERLAY_LEVEL = 0xff,
 	OVERLAY_MUTED = 0x100,
 	OVERLAY_KIND_SHIFT = 12,
-	OVERLAY_SERIAL = 0x10000
+	OVERLAY_SERIAL = 0x10000,
+	LOAN_WAIT_MS = 500
 };
+
+enum { LOAN_NONE, LOAN_ASKED, LOAN_GIVEN };
 
 static const char* const tag = "display";
 static DisplayOutput screen;
@@ -41,9 +44,35 @@ static ControlsOverlay controls;
 static uint32_t controls_seen;
 static _Atomic uint32_t shown_picture;
 
+static atomic_int loan;
+static uint16_t* lent;
+
 static void framebuffer_published(void* context) {
 	(void)context;
 	xSemaphoreGive(published);
+}
+
+static void* lend_hidden_frame(size_t* bytes) {
+	atomic_store(&loan, LOAN_ASKED);
+	xSemaphoreGive(published);
+	for (int waited = 0; waited < LOAN_WAIT_MS; waited++) {
+		if (atomic_load(&loan) == LOAN_GIVEN) {
+			break;
+		}
+		vTaskDelay(pdMS_TO_TICKS(1));
+	}
+	int asked = LOAN_ASKED;
+	if (atomic_compare_exchange_strong(&loan, &asked, LOAN_NONE)) {
+		return NULL;
+	}
+	*bytes = screen.frame_bytes;
+	return lent;
+}
+
+static void take_back_hidden_frame(void) {
+	(void)esp_cache_msync(lent, screen.frame_bytes,
+						  ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+	atomic_store(&loan, LOAN_NONE);
 }
 
 static void request_controls(const ControlsOverlay* bar) {
@@ -66,6 +95,8 @@ DisplayTouch display_port_touch(void) {
 			   ? (DisplayTouch){screen.touch_address, screen.size}
 			   : (DisplayTouch){0};
 }
+
+uint8_t display_port_text_rows(void) { return screen.text_rows; }
 
 bool display_touch_placement(DisplayPlacement* placement) {
 	const uint32_t picture = atomic_load(&shown_picture);
@@ -155,21 +186,6 @@ static bool controls_changed(void) {
 	return true;
 }
 
-static void draw_controls(uint16_t* frame) {
-	const OverlaySpan span =
-		controls_overlay_draw(&controls, frame, screen.size, screen.rotation);
-	if (span.count == 0) {
-		return;
-	}
-	const esp_err_t result = esp_cache_msync(
-		frame + span.first, span.count * sizeof(*frame),
-		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-	if (result != ESP_OK) {
-		ESP_LOGE(tag, "Controls overlay sync failed: %s",
-				 esp_err_to_name(result));
-	}
-}
-
 typedef struct {
 	DisplayPlacement placement;
 	uint32_t picture;
@@ -191,11 +207,18 @@ static bool bar_covers(ControlKind bar, ControlKind drawn) {
 	return above.width >= below.width;
 }
 
-static void await_boundary(void) {
-	const int64_t limit = esp_timer_get_time() + 4 * (int64_t)screen.frame_us;
-	display_output_await_frame();
-	while (display_output_scanning() && esp_timer_get_time() < limit) {
-		display_output_wait_frame(IDLE_MS);
+static void draw_controls(uint16_t* frame) {
+	const OverlaySpan span =
+		controls_overlay_draw(&controls, frame, screen.size, screen.rotation);
+	if (span.count == 0) {
+		return;
+	}
+	const esp_err_t result = esp_cache_msync(
+		frame + span.first, span.count * sizeof(*frame),
+		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+	if (result != ESP_OK) {
+		ESP_LOGE(tag, "Controls overlay sync failed: %s",
+				 esp_err_to_name(result));
 	}
 }
 
@@ -223,7 +246,6 @@ static bool bar_inside(ControlKind bar, const DisplayPlacement* placement) {
 static void present_frames(void* context) {
 	(void)context;
 	bool redraw = false;
-	bool aligned = false;
 	unsigned int front = 0;
 #if CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 	uint32_t rendered = 0;
@@ -249,8 +271,15 @@ static void present_frames(void* context) {
 		apply_pending_brightness(scanning ? 0 : queued_controls);
 		if (scanning) {
 			display_output_wait_frame(IDLE_MS);
-			aligned = true;
 			continue;
+		}
+		int asked = LOAN_ASKED;
+		if (atomic_load(&loan) == LOAN_ASKED) {
+			frames[1U - front] = (DrawnFrame){0};
+			lent = screen.frames[1U - front];
+			(void)esp_cache_msync(lent, screen.frame_bytes,
+								  ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+			(void)atomic_compare_exchange_strong(&loan, &asked, LOAN_GIVEN);
 		}
 		if (controls_changed()) {
 			redraw = true;
@@ -258,7 +287,6 @@ static void present_frames(void* context) {
 		FramebufferView view;
 		if (!framebuffer_read_begin(source, &view)) {
 			xSemaphoreTake(published, 1);
-			aligned = false;
 			continue;
 		}
 		DisplayPlacement placement = {0};
@@ -272,14 +300,10 @@ static void present_frames(void* context) {
 							 screen.rotation);
 #endif
 			xSemaphoreTake(published, pdMS_TO_TICKS(IDLE_MS));
-			aligned = false;
 			continue;
 		}
-		if (screen.frame_count == 1 && !aligned) {
-			await_boundary();
-		}
-		aligned = false;
-		unsigned int back = screen.frame_count == 1 ? 0U : 1U - front;
+		const unsigned int back =
+			atomic_load(&loan) == LOAN_GIVEN ? front : 1U - front;
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t started = esp_timer_get_time();
 #endif
@@ -289,9 +313,6 @@ static void present_frames(void* context) {
 		const bool placed =
 			step == DISPLAY_RENDER &&
 			memcmp(&before.placement, &placement, sizeof(placement)) == 0;
-		const bool keep_controls = screen.frame_count == 1 && placed &&
-								   controls.kind != CONTROL_HIDDEN &&
-								   before.bar == controls.kind;
 		const bool keep_picture = placed && before.picture == view.number &&
 								  bar_covers(controls.kind, before.bar);
 		esp_err_t result = ESP_OK;
@@ -301,14 +322,12 @@ static void present_frames(void* context) {
 			const bool uncover = placed && before.picture == view.number &&
 								 before.bar != CONTROL_HIDDEN &&
 								 bar_inside(before.bar, &placement);
-			const DisplayRect bar =
-				controls_overlay_place(uncover ? before.bar : controls.kind,
-									   screen.size, screen.rotation);
-			const bool clear = !placed || (!keep_controls &&
-										   !bar_inside(before.bar, &placement));
-			result = display_ppa_render(source, &view, &placement, clear,
-										keep_controls || uncover ? &bar : NULL,
-										uncover, screen.frames[back]);
+			const DisplayRect bar = controls_overlay_place(
+				before.bar, screen.size, screen.rotation);
+			const bool clear = !placed || !bar_inside(before.bar, &placement);
+			result =
+				display_ppa_render(source, &view, &placement, clear,
+								   uncover ? &bar : NULL, screen.frames[back]);
 			if (display_ppa_pending()) {
 				ESP_LOGE(tag, "%s paused: PPA still reading the canvas",
 						 screen.name);
@@ -325,9 +344,7 @@ static void present_frames(void* context) {
 			vTaskDelay(pdMS_TO_TICKS(IDLE_MS));
 			continue;
 		}
-		if (!keep_controls || before.controls != controls_seen) {
-			draw_controls(screen.frames[back]);
-		}
+		draw_controls(screen.frames[back]);
 #if CONFIG_ESP386_DISPLAY_FPS || CONFIG_LOG_DEFAULT_LEVEL_DEBUG
 		const int64_t render_us = esp_timer_get_time() - started;
 #endif
@@ -401,6 +418,7 @@ static esp_err_t start_presentation(void) {
 								CORE_DEVICES) != pdPASS) {
 		return ESP_ERR_NO_MEM;
 	}
+	psram_lender((PsramLender){lend_hidden_frame, take_back_hidden_frame});
 	return ESP_OK;
 }
 
@@ -418,7 +436,7 @@ static void describe_output(DisplayStatus* status, esp_err_t result,
 		(void)snprintf(status->message, sizeof(status->message),
 					   "Display: %s %ux%u, %zu KB", screen.name,
 					   screen.size.width, screen.size.height,
-					   screen.frame_count * screen.frame_bytes / 1024);
+					   DISPLAY_PORT_FRAMES * screen.frame_bytes / 1024);
 	} else if (result == ESP_ERR_NOT_FOUND) {
 		(void)snprintf(status->message, sizeof(status->message),
 					   "Display: No monitor at startup");

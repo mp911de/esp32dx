@@ -91,6 +91,9 @@ static void release_worker(void) {
 		worker = NULL;
 		psram_give(PSRAM_ARCHIVE, worker_stack);
 		worker_stack = NULL;
+		if (action != CREATE) {
+			psram_return();
+		}
 	}
 }
 
@@ -190,12 +193,22 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 			request, "409 Conflict",
 			"Another file job is running. Wait until it is done.");
 	}
+#ifndef CONFIG_IDF_TARGET_LINUX
+	release_worker();
+	const PsramLoan loan = psram_borrow();
+	if (loan != PSRAM_LOAN_GIVEN) {
+		xSemaphoreGive(lock);
+		return httpd_resp_send_custom_err(
+			request,
+			loan == PSRAM_LOAN_BUSY ? "409 Conflict"
+									: "503 Service Unavailable",
+			loan == PSRAM_LOAN_BUSY ? "A screenshot is being made. Try again."
+									: "No memory for the archive.");
+	}
+#endif
 	const bool free_target = !path_exists(output) &&
 							 (wanted == ZIP || mkdir(output, FOLDER_MODE) == 0);
 	if (free_target) {
-#ifndef CONFIG_IDF_TARGET_LINUX
-		release_worker();
-#endif
 		(void)snprintf(source, sizeof(source), "%s", from);
 		memcpy(target, output, (size_t)written + 1);
 		error[0] = '\0';
@@ -204,6 +217,9 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 		serial++;
 		if (!start_worker()) {
 			state = FAILED;
+#ifndef CONFIG_IDF_TARGET_LINUX
+			psram_return();
+#endif
 			(void)snprintf(error, sizeof(error),
 						   "No memory for the archive worker.");
 			if (wanted == UNZIP) {
@@ -214,6 +230,11 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 											  "503 Service Unavailable", error);
 		}
 	}
+#ifndef CONFIG_IDF_TARGET_LINUX
+	if (!free_target) {
+		psram_return();
+	}
+#endif
 	xSemaphoreGive(lock);
 	if (!free_target) {
 		return httpd_resp_send_custom_err(

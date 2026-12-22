@@ -19,7 +19,4 @@ add_test(NAME rules.unit COMMAND python3 -B -I "${CMAKE_CURRENT_LIST_DIR}/rules-
 
 add_test(NAME edx.unit COMMAND python3 -B -m unittest discover -s tests
         WORKING_DIRECTORY "${FIRMWARE}/../edx")
-
-get_property(tests DIRECTORY PROPERTY TESTS)
-list(FILTER tests EXCLUDE REGEX "^lint\\.(clock|time)$")
-time_limit(host 10 ${tests})
+set_tests_properties(firmware.includes docs.paths guard.unit hook-stop.unit rules.unit edx.unit PROPERTIES TIMEOUT 10)

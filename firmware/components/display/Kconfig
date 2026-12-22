@@ -39,6 +39,14 @@ config ESP386_TOUCH_10_INCH
 		At 60 Hz with RGB565 and a 160 MHz clock, touch disturbs the lines at
 		the top of this panel. The mode in use is 30 Hz at 120 MHz.
 
+config ESP386_DISPLAY_30_ROWS
+	bool "30 rows of DOS text on the 10.1 inch panel"
+	default y
+	help
+		DOS text has 80 columns and 30 rows, which fill the height of this
+		panel at 2.5 times their size. When this is off it has 25 rows, as on
+		every other output.
+
 config ESP386_DISPLAY_ORIGINAL_SHAPE
 	bool "Keep games in their original 4:3 shape on a panel"
 	default n

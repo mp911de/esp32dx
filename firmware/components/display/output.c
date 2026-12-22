@@ -16,6 +16,7 @@
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
 #include "esp_private/esp_clk_tree_common.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -33,6 +34,12 @@
 #define TOUCH_10_INCH false
 #endif
 
+#if CONFIG_ESP386_DISPLAY_30_ROWS
+#define ROWS_10_INCH 30
+#else
+#define ROWS_10_INCH 25
+#endif
+
 enum { PANEL_RETRY_MS = 20 };
 
 typedef struct {
@@ -48,31 +55,30 @@ typedef struct {
 	uint32_t clock_hz;
 	unsigned int lanes;
 	unsigned int lane_mbps;
-	unsigned int frames;
 	DisplayRotation rotation;
 } DisplayMode;
 
 typedef struct {
 	const char* name;
-	unsigned int frames;
 	bool touch;
+	uint8_t text_rows;
 	rpi_touch_display_2_mode_t timing;
 } PanelTiming;
 
 static const PanelTiming panel_timings[] = {
 	{"Touch Display 2 5 inch",
-	 2,
 	 TOUCH,
+	 25,
 	 {110, 2, 105, 100, 2, 100, 80, 1000, false,
 	  MIPI_DSI_VIDEO_BURST_WITH_SYNC_PULSES, LCD_COLOR_FMT_RGB565}},
 	{"Touch Display 2 7 inch",
-	 2,
 	 TOUCH,
+	 25,
 	 {239, 33, 50, 20, 2, 30, 80, 1000, false,
 	  MIPI_DSI_VIDEO_BURST_WITH_SYNC_PULSES, LCD_COLOR_FMT_RGB565}},
 	{"Touch Display 2 10.1 inch",
-	 1,
 	 TOUCH_10_INCH,
+	 ROWS_10_INCH,
 	 {296, 10, 30, 652, 4, 28, 120, 960, true,
 	  MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES, LCD_COLOR_FMT_RGB565}},
 };
@@ -97,7 +103,6 @@ static const DisplayMode hdmi = {.name = "HDMI",
 								 .clock_hz = DISPLAY_HDMI_CLOCK_HZ,
 								 .lanes = DISPLAY_DSI_LANES,
 								 .lane_mbps = DISPLAY_DSI_LANE_MBPS,
-								 .frames = DISPLAY_PORT_FRAMES,
 								 .rotation = DISPLAY_ROTATION_0};
 static const DisplayMode* mode;
 static DisplayMode touch_display;
@@ -213,10 +218,10 @@ static esp_err_t choose_output(DisplayOutput* screen) {
 								  .clock_hz = timing->clock_mhz * 1000000U,
 								  .lanes = DISPLAY_DSI_LANES,
 								  .lane_mbps = timing->lane_mbps,
-								  .frames = attached->frames,
 								  .rotation = CONFIG_ESP386_DISPLAY_ROTATION};
 	mode = &touch_display;
 	screen->touch_address = attached->touch ? info.touch_address : 0;
+	screen->text_rows = attached->text_rows;
 	ESP_LOGI(tag, "Output: panel, %s", mode->name);
 	return ESP_OK;
 }
@@ -265,7 +270,7 @@ static esp_err_t open_hdmi(uint32_t* actual_clock) {
 		.dpi_clock_freq_mhz = (float)*actual_clock / 1000000.0F,
 		.in_color_format = LCD_COLOR_FMT_RGB565,
 		.out_color_format = LCD_COLOR_FMT_RGB565,
-		.num_fbs = mode->frames,
+		.num_fbs = DISPLAY_PORT_FRAMES,
 		.video_burst_type = MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES,
 		.video_timing = {.h_size = mode->width,
 						 .v_size = mode->height,
@@ -294,7 +299,6 @@ esp_err_t display_output_open(DisplayOutput* screen) {
 		return result;
 	}
 	screen->name = mode->name;
-	screen->frame_count = mode->frames;
 	screen->frame_us = 1000000000U / display_mode_millihertz(mode);
 	screen->has_backlight = attached != NULL;
 	screen->rotation = mode->rotation;
@@ -303,7 +307,7 @@ esp_err_t display_output_open(DisplayOutput* screen) {
 	ESP_LOGD(tag, "%s timings h %u/%u/%u v %u/%u/%u rotation=%d", mode->name,
 			 mode->hfp, mode->hsync, mode->hbp, mode->vfp, mode->vsync,
 			 mode->vbp, (int)mode->rotation);
-	const size_t bytes = (size_t)mode->frames * screen->frame_bytes;
+	const size_t bytes = DISPLAY_PORT_FRAMES * screen->frame_bytes;
 	if (!psram_claim(PSRAM_PICTURE, bytes)) {
 		ESP_LOGE(tag,
 				 "%s off: its frames need %zu bytes of PSRAM and its budget "
@@ -318,7 +322,7 @@ esp_err_t display_output_open(DisplayOutput* screen) {
 	if (attached) {
 		const rpi_touch_display_2_config_t config = {
 			.i2c_bus = i2c,
-			.frame_buffers = (uint8_t)mode->frames,
+			.frame_buffers = DISPLAY_PORT_FRAMES,
 			.mode = &attached->timing,
 			.touch = attached->touch};
 		result =
@@ -329,7 +333,7 @@ esp_err_t display_output_open(DisplayOutput* screen) {
 	if (result != ESP_OK) {
 		return result;
 	}
-	return esp_lcd_dpi_panel_get_frame_buffer(panel, mode->frames,
+	return esp_lcd_dpi_panel_get_frame_buffer(panel, DISPLAY_PORT_FRAMES,
 											  (void**)&screen->frames[0],
 											  (void**)&screen->frames[1]);
 }
@@ -380,22 +384,15 @@ bool display_output_scanning(void) {
 	return (int32_t)(atomic_load(&dma_frames) - reusable) < 0;
 }
 
-void display_output_await_frame(void) {
-	reusable = atomic_load(&dma_frames) + 1U;
-}
-
 void display_output_wait_frame(unsigned int timeout_ms) {
 	xSemaphoreTake(frame_done, pdMS_TO_TICKS(timeout_ms));
 }
 
 esp_err_t display_output_present(uint16_t* frame) {
-	const esp_err_t result =
-		mode->frames == 1
-			? ESP_OK
-			: esp_lcd_panel_draw_bitmap(panel, 0, 0, (int)mode->width,
-										(int)mode->height, frame);
+	const esp_err_t result = esp_lcd_panel_draw_bitmap(
+		panel, 0, 0, (int)mode->width, (int)mode->height, frame);
 	if (result == ESP_OK) {
-		reusable = atomic_load(&dma_frames) + mode->frames;
+		reusable = atomic_load(&dma_frames) + DISPLAY_PORT_FRAMES;
 	}
 	return result;
 }

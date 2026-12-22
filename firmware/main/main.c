@@ -218,6 +218,7 @@ void esp386_app_main(void) {
 			.address = service_url,
 			.keyboard = keyboard_connected,
 			.base_mac = base_mac,
+			.text_rows = display_port_text_rows(),
 			.bridge = network,
 			.sound = sound_result == ESP_OK ? sound_queue_audio : NULL,
 			.leds = keyboard_leds,

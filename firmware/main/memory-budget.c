@@ -63,22 +63,12 @@ _Static_assert(
 	"the Guest, largest local display, firmware and reserve must fit PSRAM");
 
 void memory_budget_apply(void) {
-#ifdef CONFIG_IDF_TARGET_LINUX
-	const size_t firmware = BUDGET_FIRMWARE_LIMIT;
-#else
-	extern const uint8_t budget_firmware_used[];
-	const size_t firmware = (uintptr_t)budget_firmware_used;
-#endif
 	const size_t budgets[PSRAM_ITEMS] = {
-		[PSRAM_GUEST] = BUDGET_GUEST,
-		[PSRAM_CANVAS] = BUDGET_CANVAS,
-		[PSRAM_PICTURE] = BUDGET_PICTURE(firmware),
-		[PSRAM_SOUND] = BUDGET_SOUND,
-		[PSRAM_CAPTURE] = BUDGET_CAPTURE,
-		[PSRAM_TEXT] = BUDGET_TEXT,
-		[PSRAM_EXCHANGE] = BUDGET_EXCHANGE,
-		[PSRAM_ARCHIVE] = BUDGET_ARCHIVE,
-		[PSRAM_PREBOOT] = BUDGET_PREBOOT,
+		[PSRAM_GUEST] = BUDGET_GUEST,       [PSRAM_CANVAS] = BUDGET_CANVAS,
+		[PSRAM_PICTURE] = BUDGET_DISPLAY,   [PSRAM_SOUND] = BUDGET_SOUND,
+		[PSRAM_CAPTURE] = BUDGET_CAPTURE,   [PSRAM_TEXT] = BUDGET_TEXT,
+		[PSRAM_EXCHANGE] = BUDGET_EXCHANGE, [PSRAM_ARCHIVE] = BUDGET_ARCHIVE,
+		[PSRAM_JOB] = BUDGET_JOB,           [PSRAM_PREBOOT] = BUDGET_PREBOOT,
 		[PSRAM_TRANSFER] = BUDGET_TRANSFER};
 	psram_budget(budgets);
 }

@@ -747,9 +747,13 @@ $("tabs").onkeydown = (event) => {
 };
 $("refresh-picture").onclick = async () => {
 	$("refresh-picture").disabled = true;
+	let problem = "Could not capture";
 	try {
 		const reply = await fetch("/api/v1/screen.jpg", { cache: "no-store" });
 		if (!reply.ok) {
+			if (reply.status === 409) {
+				problem = "Zip or unzip is running";
+			}
 			throw new Error(reply.statusText);
 		}
 		const picture = await createImageBitmap(await reply.blob());
@@ -762,7 +766,7 @@ $("refresh-picture").onclick = async () => {
 		$("stamp").textContent = `Refreshed: ${clock(now)}:${pad(now.getSeconds())}`;
 		$("no-signal").hidden = true;
 	} catch {
-		$("no-signal").textContent = "Could not capture";
+		$("no-signal").textContent = problem;
 		$("no-signal").hidden = false;
 	} finally {
 		$("refresh-picture").disabled = false;

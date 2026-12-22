@@ -43,6 +43,7 @@ typedef struct {
 	void (*address)(char* url, size_t capacity);
 	bool (*keyboard)(void);
 	const uint8_t* base_mac;
+	uint8_t text_rows;
 	Bridge* bridge;
 	void (*leds)(unsigned ps2_leds);
 	void (*user_led)(bool lit);

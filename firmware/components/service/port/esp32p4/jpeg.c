@@ -6,12 +6,11 @@
 #include "psram.h"
 #include "sdkconfig.h"
 
-enum { QUALITY = 95, TIMEOUT_MS = 100 };
+enum { QUALITY = 95, TIMEOUT_MS = 100, LINE = CONFIG_CACHE_L2_CACHE_LINE_SIZE };
 
 static jpeg_encoder_handle_t encoder;
 static size_t last_length;
-static uint8_t* claimed_output;
-static size_t claimed_bytes;
+static void* output_block;
 
 ServiceJpeg service_port_jpeg(const uint16_t* rgb565, int width, int height,
 							  uint8_t** jpeg, size_t* length, size_t* needed) {
@@ -25,9 +24,9 @@ ServiceJpeg service_port_jpeg(const uint16_t* rgb565, int width, int height,
 		}
 	}
 	const size_t raw = SERVICE_SCREEN_PICTURE_BYTES(width, height);
-	const size_t room = psram_room(PSRAM_PICTURE);
+	const size_t room = psram_room(PSRAM_JOB);
 	const size_t limit = service_jpeg_payload_limit(
-		raw, room - room % CONFIG_CACHE_L2_CACHE_LINE_SIZE);
+		raw, room > 2 * LINE ? room - room % LINE - 2 * LINE : 0);
 	if (limit == 0) {
 		*needed = service_jpeg_first_capacity(raw, 0);
 		return SERVICE_JPEG_NO_MEMORY;
@@ -37,19 +36,16 @@ ServiceJpeg service_port_jpeg(const uint16_t* rgb565, int width, int height,
 									   .src_type = JPEG_ENCODE_IN_FORMAT_RGB565,
 									   .sub_sample = JPEG_DOWN_SAMPLING_YUV444,
 									   .image_quality = QUALITY};
-	const jpeg_encode_memory_alloc_cfg_t output_memory = {
-		.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER};
 	for (size_t capacity = service_jpeg_first_capacity(limit, last_length);
 		 capacity != 0;
 		 capacity = service_jpeg_next_capacity(limit, capacity)) {
-		size_t allocated = 0;
-		uint8_t* output =
-			jpeg_alloc_encoder_mem(capacity, &output_memory, &allocated);
-		if (output == NULL || !psram_claim(PSRAM_PICTURE, allocated)) {
-			free(output);
+		const size_t allocated = (capacity + LINE - 1) / LINE * LINE;
+		uint8_t* block = psram_take(PSRAM_JOB, allocated + LINE);
+		if (block == NULL) {
 			*needed = capacity;
 			return SERVICE_JPEG_NO_MEMORY;
 		}
+		uint8_t* output = block + -(uintptr_t)block % LINE;
 		uint32_t written = 0;
 		esp_err_t result =
 			esp_cache_msync(output, allocated, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
@@ -59,15 +55,13 @@ ServiceJpeg service_port_jpeg(const uint16_t* rgb565, int width, int height,
 				output, (uint32_t)allocated, &written);
 		}
 		if (result == ESP_OK) {
-			claimed_output = output;
-			claimed_bytes = allocated;
+			output_block = block;
 			last_length = written;
 			*jpeg = output;
 			*length = written;
 			return SERVICE_JPEG_DONE;
 		}
-		free(output);
-		psram_release(PSRAM_PICTURE, allocated);
+		psram_give(PSRAM_JOB, block);
 		if (result != ESP_ERR_INVALID_STATE) {
 			return SERVICE_JPEG_FAILED;
 		}
@@ -80,9 +74,7 @@ ServiceJpeg service_port_jpeg(const uint16_t* rgb565, int width, int height,
 }
 
 void service_port_jpeg_free(uint8_t* jpeg) {
-	if (jpeg != NULL && jpeg == claimed_output) {
-		psram_release(PSRAM_PICTURE, claimed_bytes);
-		claimed_output = NULL;
-	}
-	free(jpeg);
+	(void)jpeg;
+	psram_give(PSRAM_JOB, output_block);
+	output_block = NULL;
 }

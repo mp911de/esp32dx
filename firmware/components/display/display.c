@@ -116,17 +116,16 @@ static Cut cut(unsigned int start, unsigned int length, unsigned int margin,
 	return (Cut){from, to < size ? to : size};
 }
 
-size_t display_parts(const DisplayPlacement* placement, const DisplayRect* bar,
-					 bool under, DisplayPart parts[DISPLAY_PARTS]) {
+bool display_part(const DisplayPlacement* placement,
+				  const DisplayRect* uncovered, DisplayPart* part) {
 	const DisplaySize picture = placement->picture;
 	const DisplaySize screen = placement->output;
 	const bool turned = placement->rotation != DISPLAY_ROTATION_0;
 	const bool clockwise = placement->rotation == DISPLAY_ROTATION_90;
 	const unsigned int across = turned ? placement->height : placement->width;
 	const unsigned int down = turned ? placement->width : placement->height;
-	Cut columns = {0};
-	Cut rows = {0};
-	if (bar != NULL) {
+	DisplayRect area = {0, 0, picture.width, picture.height};
+	if (uncovered != NULL) {
 		const unsigned int left =
 			!turned     ? placement->x
 			: clockwise ? placement->y
@@ -135,43 +134,29 @@ size_t display_parts(const DisplayPlacement* placement, const DisplayRect* bar,
 			!turned     ? placement->y
 			: clockwise ? screen.width - placement->x - placement->width
 						: placement->x;
-		columns = cut(bar->x, bar->width, left, across, placement->scale_x,
-					  picture.width);
-		rows = cut(bar->y, bar->height, top, down, placement->scale_y,
-				   picture.height);
+		const Cut columns = cut(uncovered->x, uncovered->width, left, across,
+								placement->scale_x, picture.width);
+		const Cut rows = cut(uncovered->y, uncovered->height, top, down,
+							 placement->scale_y, picture.height);
+		area = (DisplayRect){columns.from, rows.from, columns.to - columns.from,
+							 rows.to - rows.from};
 	}
-	if (columns.from == columns.to || rows.from == rows.to) {
-		columns = (Cut){0};
-		rows = (Cut){0};
+	if (area.width == 0 || area.height == 0) {
+		return false;
 	}
-	const unsigned int middle = rows.to - rows.from;
-	const DisplayRect below = {columns.from, rows.from,
-							   columns.to - columns.from, middle};
-	const DisplayRect around[DISPLAY_PARTS] = {
-		{0, 0, picture.width, rows.from},
-		{0, rows.from, columns.from, middle},
-		{columns.to, rows.from, picture.width - columns.to, middle},
-		{0, rows.to, picture.width, picture.height - rows.to}};
-	size_t count = 0;
-	for (size_t i = 0; i < (under ? 1U : DISPLAY_PARTS); i++) {
-		const DisplayRect part = under ? below : around[i];
-		if (part.width == 0 || part.height == 0) {
-			continue;
-		}
-		const unsigned int x = part.x * placement->scale_x / 16U;
-		const unsigned int y = part.y * placement->scale_y / 16U;
-		const unsigned int width = part.width * placement->scale_x / 16U;
-		const unsigned int height = part.height * placement->scale_y / 16U;
-		parts[count++] = (DisplayPart){
-			.picture = part,
-			.x = placement->x + (!turned     ? x
-								 : clockwise ? down - y - height
-											 : y),
-			.y = placement->y + (!turned     ? y
-								 : clockwise ? x
-											 : across - x - width)};
-	}
-	return count;
+	const unsigned int x = area.x * placement->scale_x / 16U;
+	const unsigned int y = area.y * placement->scale_y / 16U;
+	const unsigned int width = area.width * placement->scale_x / 16U;
+	const unsigned int height = area.height * placement->scale_y / 16U;
+	*part =
+		(DisplayPart){.picture = area,
+					  .x = placement->x + (!turned     ? x
+										   : clockwise ? down - y - height
+													   : y),
+					  .y = placement->y + (!turned     ? y
+										   : clockwise ? x
+													   : across - x - width)};
+	return true;
 }
 
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,

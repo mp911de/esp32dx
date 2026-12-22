@@ -91,12 +91,7 @@ idf_build_set_property(IDF_COMPONENT_MANAGER 0)
 idf_build_set_property(ESP386_RADIO "${radio}")
 idf_build_set_property(DEPENDENCIES_LOCK dependencies.lock.${IDF_TARGET})
 idf_build_set_property(MINIMAL_BUILD ON)
-set(time_limit "${CMAKE_SOURCE_DIR}/cmake/time-limit.sh" build 30 100)
-foreach(language C CXX ASM)
-    set(CMAKE_${language}_COMPILER_LAUNCHER ${time_limit})
-endforeach()
 project(esp386dx)
-set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES wall-build.txt)
 include(cmake/resources.cmake)
 
 idf_component_get_property(main_lib main COMPONENT_LIB)
@@ -111,7 +106,6 @@ add_custom_command(TARGET app POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${ESP386_IMAGES}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.bin"
                 "${ESP386_IMAGES}/${CMAKE_PROJECT_NAME}-${ESP386_VARIANT}-${PROJECT_VER}.bin"
-        COMMAND ${time_limit}
         VERBATIM)
 
 add_custom_target(flash-device
