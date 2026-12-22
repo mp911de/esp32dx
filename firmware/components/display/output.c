@@ -82,7 +82,7 @@ static const PanelTiming panel_timings[] = {
 	{"Touch Display 2 10.1 inch",
 	 TOUCH_10_INCH,
 	 ROWS_10_INCH,
-	 {296, 10, 30, 652, 4, 28, 120, 960, true,
+	 {8, 10, 30, 185, 4, 28, 80, 640, true,
 	  MIPI_DSI_VIDEO_NON_BURST_WITH_SYNC_PULSES, LCD_COLOR_FMT_RGB565}},
 };
 
@@ -397,7 +397,7 @@ esp_err_t display_output_present(uint16_t* frame) {
 	const esp_err_t result = esp_lcd_panel_draw_bitmap(
 		panel, 0, 0, (int)mode->width, (int)mode->height, frame);
 	if (result == ESP_OK) {
-		reusable = atomic_load(&dma_frames) + DISPLAY_PORT_FRAMES;
+		reusable = atomic_load(&dma_frames) + 1U;
 	}
 	return result;
 }

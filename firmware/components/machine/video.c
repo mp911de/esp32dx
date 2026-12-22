@@ -89,10 +89,17 @@ MachinePicture machine_picture(const Machine* machine) {
 	unsigned int sequencer = picture_register(vga, 0x3c4, 1);
 	unsigned int graphics = picture_register(vga, 0x3ce, 6) & 1;
 	unsigned int width = horizontal * 8;
+	unsigned int height = vertical + 1;
 	if (graphics) {
-		unsigned int shift = (picture_register(vga, 0x3ce, 5) >> 5) & 3;
+		const unsigned int shift = (picture_register(vga, 0x3ce, 5) >> 5) & 3;
+		const unsigned int scan = picture_register(vga, port, 9);
+		const bool lines_twice = (scan & 0x81) != 0;
 		if (shift < 2 && (sequencer & 8)) {
-			width *= 2;
+			width *= lines_twice ? 1 : 2;
+			height /= lines_twice ? 2 : 1;
+		} else if (shift >= 2 && lines_twice) {
+			width /= 2;
+			height /= 2;
 		}
 	} else {
 		width = horizontal * ((sequencer & 1) ? 8U : 9U);
@@ -101,7 +108,7 @@ MachinePicture machine_picture(const Machine* machine) {
 		}
 	}
 	int w = (int)width;
-	int h = (int)vertical + 1;
+	int h = (int)height;
 	if (graphics) {
 		w = w < machine->video.width ? w : machine->video.width;
 		h = h < machine->video.height ? h : machine->video.height;

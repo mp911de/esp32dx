@@ -50,7 +50,8 @@ bool display_place(DisplaySize picture, DisplaySize output,
 #endif
 	if (!turned) {
 		const bool low = picture.width <= 720 && picture.height <= 480;
-		const unsigned int most = low ? 32U : 16U;
+		const bool halved = picture.width <= 360 && picture.height <= 240;
+		const unsigned int most = halved ? 64U : low ? 32U : 16U;
 		scale_x = scale_x < most ? scale_x : most;
 		scale_y = scale_x;
 	}

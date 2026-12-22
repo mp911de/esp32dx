@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 22 Dec 2026 23:30:00 +0100
+Subject: [PATCH] vga: draw doubled modes at their own size
+
+A mode such as 320x200 shows each pixel two dots wide and two scan lines high.
+vga_graphic_refresh wrote every pixel four times, and the display scaler then
+enlarged the result again. Draw each pixel once and leave the enlarging to the
+display.
+
+Gate: check-picture.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -1305,6 +1305,21 @@
+         }
+     }
+ 
++#if !defined(SCALE_3_2) && !defined(SCALE_2_1) && !defined(SWAPXY)
++    /* a mode that shows each of its pixels two dots wide and two scan
++       lines high is drawn at its own size: the screen enlarges it */
++    const bool halved = xdiv == 2 && (multi_scan & 1);
++    if (halved) {
++        xdiv = 1;
++        w /= 2;
++        h /= 2;
++        multi_scan /= 2;
++        multi_run = multi_scan;
++    }
++#else
++    const bool halved = false;
++#endif
++
+     int y1 = 0;
+     int i0 = 0;
+ #if defined(SCALE_3_2) || defined(SCALE_2_1) || defined(SWAPXY)
+@@ -1400,6 +1415,8 @@
+         ((s->cr[0x09] & 0x40) << 3);
+     if (vbe)
+         line_compare = 0xffff;
++    if (halved)
++        line_compare = (line_compare + 1) / 2 - 1;
+     int split_after = (line_compare + 1) / (multi_scan + 1) * (multi_scan + 1) - 1;
+     if (split_after < 0) {
+         addr1 = 0;
