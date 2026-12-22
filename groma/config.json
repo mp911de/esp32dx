@@ -1,0 +1,108 @@
+{
+  "scanners": [
+    {
+      "id": "c",
+      "source": "@groma/scanner-c@0.1.2",
+      "include": [
+        "firmware/main/**/*.c",
+        "firmware/main/**/*.h",
+        "firmware/components/**/*.c",
+        "firmware/components/**/*.h",
+        "radio/main/**/*.c",
+        "radio/main/**/*.h",
+        "x86bart/**/*.c",
+        "x86bart/**/*.h",
+        "claude-win311/**/*.c",
+        "claude-win311/**/*.h",
+        "light-eye/main/**/*.c",
+        "light-eye/main/**/*.h"
+      ]
+    },
+    {
+      "id": "cpp",
+      "source": "@groma/scanner-cpp@0.1.2",
+      "include": [
+        "firmware/components/**/*.cpp",
+        "firmware/components/**/*.hpp"
+      ],
+      "exclude": [
+        "build/",
+        "cmake-build*/",
+        "CMakeFiles/"
+      ]
+    },
+    {
+      "id": "java",
+      "source": "@groma/scanner-java@0.2.4",
+      "include": [
+        "ai-gateway/src/main/**/*.java",
+        "ai-gateway/pom.xml"
+      ],
+      "exclude": [
+        "target/",
+        "build/",
+        ".gradle/"
+      ]
+    },
+    {
+      "id": "python",
+      "source": "@groma/scanner-python@0.2.5",
+      "include": [
+        "edx/**/*.py",
+        "firmware/tools/**/*.py",
+        "tools/*.py",
+        "x86bart/modules/**/*.py",
+        "x86bart/tools/**/*.py",
+        "light-eye/eye.py",
+        "firmware/tests/host/rules.py",
+        "x86bart/tests/ratio/*.py"
+      ],
+      "exclude": [
+        ".venv/",
+        "venv/",
+        "__pycache__/",
+        "test/",
+        "test_*.py",
+        "*_test.py",
+        "conftest.py",
+        "build/",
+        "dist/",
+        "edx/tests/",
+        "x86bart/tests/ratio/test_*.py"
+      ]
+    },
+    {
+      "id": "javascript",
+      "source": "@groma/scanner-javascript@0.2.6",
+      "include": [
+        "firmware/components/service/web/**/*.js"
+      ],
+      "exclude": [
+        "*.min.js",
+        "*.min.mjs",
+        "*.min.cjs",
+        "*.min.jsx",
+        "node_modules/",
+        "dist/",
+        "build/",
+        "coverage/"
+      ]
+    }
+  ],
+  "workSources": [
+    {
+      "id": "backlog",
+      "version": "2.0.5"
+    }
+  ],
+  "webHost": "127.0.0.1",
+  "exclude": [
+    "build/",
+    "target/",
+    "managed_components/",
+    "test/",
+    "x86bart/tests/**/*.c",
+    "x86bart/tests/**/*.h",
+    "**/__pycache__/"
+  ]
+}
