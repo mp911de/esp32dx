@@ -7,3 +7,4 @@ backlog/
 case/
 .crit.config.json
 .factory
+.worktrees

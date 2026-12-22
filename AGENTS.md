@@ -2,6 +2,8 @@
 
 gh and git commands are blocked. Random tries are forbidden. Only work grounded in evidence or investigation is allowed. A systematic search counts when it follows the Finishing rules in `~/.claude/skills/investigate/SKILL.md`.
 
+Stay strictly with your given scope, do not invent new scope, tasks. Do not overengineer.
+
 | Open | When |
 |---|---|
 | [README.adoc](README.adoc) | First. |
