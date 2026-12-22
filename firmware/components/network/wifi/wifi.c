@@ -32,9 +32,9 @@ enum {
 	DO_RECONNECT = 1U << 3,
 	DO_JOINED = 1U << 4,
 	DO_RETRY = 1U << 5,
-	RETRY_MS = 10000,
+	RETRY_MS = 5000,
 	LINK_MS = 5000,
-	RETRY_SETUP_MS = 60000,
+	RETRY_MAX_MS = 60000,
 	SETUP_GRACE_MS = 60000,
 	SETUP_CLOSE_MS = 15000,
 	NAMES_PORT = 53,
@@ -74,6 +74,7 @@ static bool setup_pending;
 static TickType_t setup_due;
 static bool retry_pending;
 static TickType_t retry_due;
+static uint32_t retry_ms = RETRY_MS;
 static bool scan_pending;
 static atomic_bool leaving;
 static atomic_int setup_clients;
@@ -245,11 +246,13 @@ static void open_setup_later(void) {
 static void retry_later(void) {
 	retry_pending = true;
 	retry_due = xTaskGetTickCount() +
-				pdMS_TO_TICKS(atomic_load(&setup_clients) > 0 ? RETRY_SETUP_MS
-															  : RETRY_MS);
+				pdMS_TO_TICKS(atomic_load(&setup_clients) > 0 ? RETRY_MAX_MS
+															  : retry_ms);
+	retry_ms = retry_ms < RETRY_MAX_MS / 2 ? retry_ms * 2 : RETRY_MAX_MS;
 }
 
 static void joined(void) {
+	retry_ms = RETRY_MS;
 	retry_pending = false;
 	setup_pending = atomic_load(&setup_open);
 	if (setup_pending) {
@@ -354,6 +357,7 @@ static void describe_link(void) {
 }
 
 static void join(void) {
+	retry_ms = RETRY_MS;
 	retry_pending = false;
 	wifi_config_t joined = {0};
 	xSemaphoreTake(lock, portMAX_DELAY);
