@@ -32,7 +32,7 @@ def lease(job):
             temp.replace(path)
 
 
-def supervise(job, command, lifetime=300, grace=5):
+def supervise(job, command, lifetime=60, grace=5):
     with (job / "owner").open("a") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         watch(job, command, lifetime, grace)
