@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 22 Dec 2026 22:00:00 +0100
+Subject: [PATCH] host: make the throughput test optional
+
+Root cause: ESP_HOSTED_RAW_THROUGHPUT_TRANSPORT has no prompt and
+defaults to y, so no sdkconfig file can turn it off. The test keeps a
+packet buffer of 1460 bytes in internal memory, although only a host CLI
+starts it and this firmware has none. Give the option a prompt. The
+source already has empty functions for the case that it is off.
+
+Gate: check-build.sh
+---
+diff --git a/host/mcu/eh_host_mcu_transport/Kconfig.ext b/host/mcu/eh_host_mcu_transport/Kconfig.ext
+--- a/host/mcu/eh_host_mcu_transport/Kconfig.ext
++++ b/host/mcu/eh_host_mcu_transport/Kconfig.ext
+@@ -84,12 +84,12 @@
+ 
+ 	menu "Transport Test"
+ 		config ESP_HOSTED_RAW_THROUGHPUT_TRANSPORT
+-			bool
++			bool "RawTP: transport throughput test"
+ 			default y
+ 			help
+-				RawTP support is always compiled in for MCU hosts. The test
+-				remains idle until the host CLI starts it at runtime; there is
+-				no boot-time auto-start direction.
++				Compile the RawTP test in. The test remains idle until the
++				host CLI starts it at runtime; there is no boot-time
++				auto-start direction.
+ 
+ 		config ESP_HOSTED_RAW_TP_REPORT_INTERVAL
+ 			int "RawTP: periodic duration to report stats accumulated"
