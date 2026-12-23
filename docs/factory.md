@@ -26,9 +26,9 @@ An open task alone does not authorize dispatch.
 | `review` | `status: needs-review` | RossumWorks starts parallel reviews of the same revision. |
 | `review` | `status: ready-for-agent` | An independent judge validates the findings after all reviewers finish. |
 | `review` | `status: ready-for-human` | Mark reviews the finished change. |
-| Any active lane | `status: needs-info` | RossumWorks pauses and records the question and where to resume on the ticket. |
+| Any active lane | `status: waiting-for-feedback` | RossumWorks pauses and records the question and where to resume on the ticket. |
 
-After an answer, RossumWorks replaces `status: needs-info` with
+After an answer, RossumWorks replaces `status: waiting-for-feedback` with
 `status: ready-for-agent` and keeps the lane.
 
 ## Review a change
