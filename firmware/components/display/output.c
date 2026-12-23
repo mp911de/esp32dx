@@ -16,6 +16,7 @@
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
 #include "esp_private/esp_clk_tree_common.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -44,6 +45,14 @@
 enum { SCANOUT_PRIORITY = 15 };
 
 enum { PANEL_RETRY_MS = 20 };
+
+enum {
+	PANEL_MCU = 0x45,
+	PANEL_MCU_POWER = 2,
+	PANEL_MCU_BACKLIGHT = 3,
+	PANEL_MCU_HZ = 100000,
+	PANEL_MCU_TIMEOUT_MS = 100
+};
 
 typedef struct {
 	const char* name;
@@ -115,6 +124,7 @@ static esp_lcd_panel_handle_t panel;
 static esp_lcd_dsi_bus_handle_t dsi;
 static esp_ldo_channel_handle_t phy_power;
 static i2c_master_bus_handle_t i2c;
+static i2c_master_dev_handle_t panel_mcu;
 static bool own_apll;
 static uint32_t pixel_clock;
 static SemaphoreHandle_t frame_done;
@@ -341,6 +351,26 @@ esp_err_t display_output_open(DisplayOutput* screen) {
 											  (void**)&screen->frames[1]);
 }
 
+static esp_err_t clear_panel_register(uint8_t reg) {
+	const uint8_t bytes[] = {reg, 0};
+	return i2c_master_transmit(panel_mcu, bytes, sizeof(bytes),
+							   PANEL_MCU_TIMEOUT_MS);
+}
+
+static void darken_panel(void) {
+	(void)log_step("Backlight off", clear_panel_register(PANEL_MCU_BACKLIGHT));
+	(void)log_step("Panel off", clear_panel_register(PANEL_MCU_POWER));
+}
+
+static esp_err_t darken_on_restart(void) {
+	const i2c_device_config_t config = {.device_address = PANEL_MCU,
+										.scl_speed_hz = PANEL_MCU_HZ};
+	const esp_err_t result =
+		i2c_master_bus_add_device(i2c, &config, &panel_mcu);
+	return result == ESP_OK ? esp_register_shutdown_handler(darken_panel)
+							: result;
+}
+
 esp_err_t display_output_start(void) {
 	frame_done = xSemaphoreCreateBinary();
 	if (!frame_done) {
@@ -368,6 +398,10 @@ esp_err_t display_output_start(void) {
 	}
 	ESP_LOGI(tag, "%s DPI started", mode->name);
 	if (attached) {
+		result = log_step("Restart hook", darken_on_restart());
+		if (result != ESP_OK) {
+			return result;
+		}
 		result = log_step("Backlight",
 						  display_output_set_brightness(START_BRIGHTNESS));
 		if (result != ESP_OK) {
@@ -439,6 +473,11 @@ bool display_output_close(void) {
 		phy_power = NULL;
 	}
 	display_bridge_close();
+	if (panel_mcu) {
+		(void)esp_unregister_shutdown_handler(darken_panel);
+		(void)i2c_master_bus_rm_device(panel_mcu);
+		panel_mcu = NULL;
+	}
 	i2c = NULL;
 	attached = NULL;
 	mode = NULL;
