@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 23 Dec 2026 17:25:00 +0100
+Subject: [PATCH] vga: read the attribute index at any time
+
+A read of port 3C0h returned 0 while the next write was a data write. The Even
+More Incredible Machine saves the index with this read, loads the palette and
+writes the index back. That cleared the bit that turns the picture on, and the
+screen stayed black. The flip-flop applies to writes only.
+
+Gate: check-picture.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -1902,11 +1902,7 @@
+     } else {
+         switch(addr) {
+         case 0x3c0:
+-            if (s->ar_flip_flop == 0) {
+-                val = s->ar_index;
+-            } else {
+-                val = 0;
+-            }
++            val = s->ar_index;
+             break;
+         case 0x3c1:
+             index = s->ar_index & 0x1f;
