@@ -23,4 +23,6 @@ to retain the discussion on approval.
 
 RossumWorks reads open threads and posts replies with the builder's evidence.
 Feedback stays in Crit.
-Mark approves by moving the task himself with `backlog task edit TASK-0042 -s resolved`.
+Mark approves in Crit, finishes the review, and hands the ticket back:
+`backlog task edit TASK-0042 --remove-label "status: ready-for-human" --add-label "status: ready-for-agent"`.
+RossumWorks then merges and sets `resolved`.

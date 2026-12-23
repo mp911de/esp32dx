@@ -45,6 +45,7 @@ After an answer, RossumWorks replaces `status: needs-info` with
 4. RossumWorks marks the task ready for [human review](agents/crit.md).
    Requested changes stay in the same worktree and branch.
 
-Only Mark moves the task to `resolved` to approve the reviewed revision. Closing Crit
-does not approve or merge anything. If the proposed changes or base move, review again.
+Mark approves the review in Crit and finishes it. Then he hands the ticket back with the label
+`status: ready-for-agent`. RossumWorks merges only when the Crit review is approved and finished, and sets
+`resolved` itself. Closing Crit does not approve or merge anything. If the proposed changes or base move, review again.
 RossumWorks closes the task after merge or an explicit decision to decline it.
