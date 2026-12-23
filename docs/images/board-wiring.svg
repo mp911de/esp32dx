@@ -71,11 +71,11 @@ text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font
 <g id="HEADSETS1-1"><title>HEADSETS1 pin 1: MIC</title><path class="l" d="M546.8,560.0 V578.6 H285.0"/>
 <rect class="per" x="229.0" y="564.6" width="112" height="28" rx="5"/><text class="t" x="285.0" y="583.6">MIC</text>
 </g>
-<g id="UEXT1-10"><title>UEXT1 pin 10: GPIO5, SPI CS, RESET, RADIO 10</title><path class="ws" d="M756.0,495.2 V104.0 H170.8"/>
+<g id="UEXT1-10"><title>UEXT1 pin 10: GPIO5, SPI CS, RESET, RADIO EXT1 pin 4</title><path class="ws" d="M756.0,495.2 V104.0 H170.8"/>
 <rect class="pin" x="486.8" y="90.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="109.0">GPIO5</text>
 <rect class="spi" x="362.8" y="90.0" width="112" height="28" rx="5"/><text class="t" x="418.8" y="109.0">SPI CS</text>
 <rect class="sys" x="238.8" y="90.0" width="112" height="28" rx="5"/><text class="t" x="294.8" y="109.0">RESET</text>
-<rect class="to" x="114.8" y="90.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="109.0">RADIO 10</text>
+<rect class="to" x="114.8" y="90.0" width="112" height="28" rx="5"/><text class="tt" x="170.8" y="109.0">RADIO EN</text>
 </g>
 <g id="UEXT1-9"><title>UEXT1 pin 9: GPIO4, SPI SCK, SDIO CLK, RADIO 9</title><path class="ws" d="M756.0,538.4 H740.7 V138.0 H170.8"/>
 <rect class="pin" x="486.8" y="124.0" width="112" height="28" rx="5"/><text class="t" x="542.8" y="143.0">GPIO4</text>

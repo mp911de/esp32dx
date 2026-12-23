@@ -9,6 +9,7 @@
 #include "pairing.h"
 
 esp_err_t bluetooth_start(InputSink target);
+void bluetooth_run(void);
 void bluetooth_status(Pairing* snapshot);
 bool bluetooth_scan(void);
 bool bluetooth_pair(const uint8_t address[PAIRING_ADDRESS]);

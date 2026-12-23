@@ -10,3 +10,4 @@ void failure_cpu(Framebuffer* framebuffer, uint32_t cs, uint32_t ip);
 void failure_storage(Framebuffer* framebuffer, const char* disk);
 void failure_disk(Framebuffer* framebuffer, const char* reason);
 bool failure_previous_boot(Problem* problem);
+const void* failure_crash_dump(size_t* size);

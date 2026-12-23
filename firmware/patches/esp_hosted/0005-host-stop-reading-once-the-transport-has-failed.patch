@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 23 Dec 2026 12:00:00 +0100
+Subject: [PATCH] host: stop reading once the transport has failed
+
+Root cause: sdio_transport_failed marks the transport as dead and the
+transmit path obeys that mark, but sdio_read_task does not. It waits for
+the interrupt line and reads again. A co-processor that is silent can hold
+that line low, the wait then returns at once, and the task repeats the
+failed read without a pause. Every round posts another failure event.
+Both tasks run on one core above the idle task, so the task watchdog
+resets the host.
+
+The mark is final until the next init. The read task now parks on it until
+deinit cancels the task, the failure is posted once, and the wait for
+credits of the co-processor ends.
+
+Gate: check-network.sh
+---
+diff --git a/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c b/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c
+--- a/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c
++++ b/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c
+@@ -70,6 +70,8 @@
+ 
+ static void sdio_transport_failed(void)
+ {
++	if (s_tx_refused)
++		return;
+ 	s_tx_refused = true;
+ 	esp_event_post(EH_HOST_EVENT, (int32_t)EH_HOST_EVENT_TRANSPORT_FAILURE, NULL, 0, 0);
+ }
+@@ -883,7 +885,7 @@
+ 		 * 2. Spin briefly for the fast path, then yield to avoid starving
+ 		 *    the console. */
+ 		const uint32_t SPIN_US = 200u;
+-		for (uint32_t waited_us = 0; waited_us <= (uint32_t)wait_ms * 1000u; ) {
++		for (uint32_t waited_us = 0; !s_tx_refused && waited_us <= (uint32_t)wait_ms * 1000u; ) {
+ 			SDIO_DRV_LOCK();
+ 			int r = sdio_tx_credit_ready(buf_needed);
+ 			SDIO_DRV_UNLOCK();
+@@ -1611,6 +1613,9 @@
+ 	sdio_generate_slave_intr(ESP_OPEN_DATA_PATH);
+ 
+ 	while (s_running) {
++
++		while (s_tx_refused)
++			eh_host_port_task_delay_ms(1000);
+ 
+ 		ESP_LOGD(TAG, "--- Wait for SDIO intr ---");
+ 		res = eh_host_port_sdio_wait_slave_intr(sdio_handle, EH_HOST_PORT_WAIT_FOREVER);

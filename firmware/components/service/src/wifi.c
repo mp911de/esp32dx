@@ -138,7 +138,6 @@ esp_err_t service_wifi_register(void) {
 											redirect_to_setup_portal);
 	}
 	if (result == ESP_OK) {
-		wifi_start();
 		atomic_store(&started, true);
 	}
 	return result;

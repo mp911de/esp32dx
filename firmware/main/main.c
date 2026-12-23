@@ -35,6 +35,7 @@
 
 #if CONFIG_ESP_HOSTED
 #include "bluetooth.h"
+#include "wifi.h"
 #endif
 
 enum { PORT = 80, USER_LED_PIN = GPIO_NUM_2, USER_LED_LIT_LEVEL = 0 };
@@ -197,6 +198,7 @@ void esp386_app_main(void) {
 	Bridge* network = ethernet_device_start(ethernet_started);
 #if CONFIG_ESP_HOSTED
 	report("Bluetooth input", bluetooth_start(sink));
+	wifi_start();
 #endif
 	uint8_t base_mac[6] = {0};
 	if (network != NULL) {
@@ -254,6 +256,7 @@ void esp386_app_main(void) {
 									.usb_table = device_usb_table,
 									.eject_optical = optical_eject};
 	service.storage_root = storage_root();
+	service.crash_dump = failure_crash_dump(&service.crash_dump_size);
 	report("Service interface", service_start(&service, system));
 	app_splash_init_done();
 	if (console_result != ESP_OK) {

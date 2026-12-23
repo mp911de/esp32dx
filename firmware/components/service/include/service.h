@@ -63,6 +63,8 @@ typedef struct {
 	size_t (*device_status)(char* json, size_t capacity);
 	size_t (*usb_table)(char* json, size_t capacity);
 	bool (*eject_optical)(void);
+	const void* crash_dump;
+	size_t crash_dump_size;
 } ServiceConfig;
 
 esp_err_t service_start(const ServiceConfig* config,

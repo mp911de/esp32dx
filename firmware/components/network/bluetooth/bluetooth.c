@@ -220,23 +220,6 @@ static void poll_devices(void) {
 
 static void bluetooth_task(void* unused) {
 	(void)unused;
-	const LinkStart started = link_start();
-	if (started == LINK_ABSENT) {
-		xSemaphoreTake(lock, portMAX_DELAY);
-		pairing.state = PAIRING_ABSENT;
-		unlock();
-		vTaskDelete(NULL);
-		return;
-	}
-	if (started == LINK_READY) {
-		load_bonded_devices();
-	}
-	xSemaphoreTake(lock, portMAX_DELAY);
-	pairing_started(&pairing, started == LINK_READY);
-	last_heartbeat_ms = link_now_ms();
-	transport_failed = started != LINK_READY;
-	unlock();
-	atomic_store(&present, started == LINK_READY);
 	for (;;) {
 		Command command;
 		if (xQueueReceive(commands, &command, pdMS_TO_TICKS(POLL_MS)) ==
@@ -267,12 +250,38 @@ esp_err_t bluetooth_start(InputSink target) {
 		return ESP_ERR_NO_MEM;
 	}
 	pairing.state = PAIRING_STARTING;
+	return ESP_OK;
+}
+
+static void mark_absent(void) {
+	xSemaphoreTake(lock, portMAX_DELAY);
+	pairing.state = PAIRING_ABSENT;
+	unlock();
+}
+
+void bluetooth_run(void) {
+	if (lock == NULL || commands == NULL) {
+		return;
+	}
+	const LinkStart started = link_start();
+	if (started == LINK_ABSENT) {
+		mark_absent();
+		return;
+	}
+	if (started == LINK_READY) {
+		load_bonded_devices();
+	}
+	xSemaphoreTake(lock, portMAX_DELAY);
+	pairing_started(&pairing, started == LINK_READY);
+	last_heartbeat_ms = link_now_ms();
+	transport_failed = started != LINK_READY;
+	unlock();
 	if (xTaskCreatePinnedToCore(bluetooth_task, "radio", TASK_STACK, NULL,
 								PRIORITY_RADIO, NULL, CORE_DEVICES) != pdPASS) {
-		pairing.state = PAIRING_ABSENT;
-		return ESP_ERR_NO_MEM;
+		mark_absent();
+		return;
 	}
-	return ESP_OK;
+	atomic_store(&present, started == LINK_READY);
 }
 
 void bluetooth_status(Pairing* snapshot) {

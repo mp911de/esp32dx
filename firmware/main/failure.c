@@ -9,6 +9,7 @@
 #include "esp_app_desc.h"
 #include "esp_core_dump.h"
 #include "esp_heap_caps.h"
+#include "esp_partition.h"
 #include "esp_psram.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -179,4 +180,19 @@ bool failure_previous_boot(Problem* problem) {
 		free(dump);
 	}
 	return true;
+}
+
+const void* failure_crash_dump(size_t* size) {
+	const esp_partition_t* partition = esp_partition_find_first(
+		ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+	size_t address = 0;
+	const void* dump = NULL;
+	esp_partition_mmap_handle_t mapping = 0;
+	if (partition == NULL ||
+		esp_core_dump_image_get(&address, size) != ESP_OK ||
+		esp_partition_mmap(partition, 0, *size, ESP_PARTITION_MMAP_DATA, &dump,
+						   &mapping) != ESP_OK) {
+		return NULL;
+	}
+	return dump;
 }

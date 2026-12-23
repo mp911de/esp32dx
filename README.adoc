@@ -168,10 +168,11 @@ cmake --workflow --preset poe-iso-flash
 
 === Wiring
 
-The two boards connect from `UEXT1` to `UEXT1` using 7 links.
+The two boards connect using 7 links.
+Six go from `UEXT1` to `UEXT1`. The reset wire goes from `UEXT1` pin 10 of the Device to `EXT1` pin 4 of the Radio module, `ESP_EN`.
 The Device powers the Radio module, so the USB cable of the Radio module stays unplugged.
 
-image::docs/images/radio-wiring.svg[Wiring between UEXT1 of the Device and UEXT1 of the Radio module]
+image::docs/images/radio-wiring.svg[Wiring between UEXT1 of the Device and UEXT1 and EXT1 of the Radio module]
 
 [cols="1,1,2,1,1"]
 |===
@@ -183,10 +184,10 @@ image::docs/images/radio-wiring.svg[Wiring between UEXT1 of the Device and UEXT1
 |7 |GPIO54 |SDIO CMD |7 |GPIO15
 |8 |GPIO53 |SDIO D0 |8 |GPIO2
 |9 |GPIO4 |SDIO CLK |9 |GPIO14
-|10 |GPIO5 |Reset |10 |GPIO5
+|10 |GPIO5 |Reset |`EXT1` 4 |ESP_EN
 |===
 
-CAUTION: A straight UEXT1 ribbon cable does not work, because Device pin 4 goes to Radio module pin 3.
+CAUTION: A straight UEXT1 ribbon cable does not work, because Device pin 4 goes to Radio module pin 3 and the reset wire goes to `EXT1`.
 
 == License
 

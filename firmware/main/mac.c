@@ -33,6 +33,7 @@
 #include "recovery.h"
 #include "service.h"
 #include "storage.h"
+#include "wifi.h"
 
 enum { PORT = 8386, GATEWAY_PORT = 8080 };
 
@@ -267,6 +268,8 @@ void app_main(void) {
 	(void)bluetooth_start((InputSink){.key = system->key,
 									  .mouse = system->mouse,
 									  .context = system->context});
+	bluetooth_run();
+	wifi_start();
 	if (config.port == 0) {
 		config.control_port = control_port();
 	}

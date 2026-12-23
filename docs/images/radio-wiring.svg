@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="3612" height="1040" viewBox="0 0 1806 520">
-<title>Wiring between UEXT1 of the Device, an Olimex ESP32-P4-PC, and UEXT1 of the Radio module, an Olimex ESP32-POE-ISO</title>
+<title>Wiring between UEXT1 of the Device, an Olimex ESP32-P4-PC, and UEXT1 and EXT1 of the Radio module, an Olimex ESP32-POE-ISO</title>
 <style>
 text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font-weight:700}
 .t{font-size:15px;fill:#fff;text-anchor:middle}
@@ -76,13 +76,13 @@ text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font
 <rect class="sdio" x="165.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="221.0" y="308.9">SDIO CLK</text>
 <rect class="to" x="41.0" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="308.9">RADIO 9</text>
 </g>
-<g id="P4-10"><title>P4 pin 10: GPIO5, RESET, RADIO 10</title>
+<g id="P4-10"><title>P4 pin 10: GPIO5, RESET, RADIO EXT1 pin 4</title>
 <path class="l" d="M486.7,303.9 H812.5"/>
 <circle class="pad" cx="473.7" cy="303.9" r="13"/>
 <text class="n" x="473.7" y="307.9">10</text>
 <rect class="pin" x="508.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="564.5" y="308.9">GPIO5</text>
 <rect class="sys" x="632.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="688.5" y="308.9">RESET</text>
-<rect class="to" x="756.5" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="308.9">RADIO 10</text>
+<rect class="to" x="756.5" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="308.9">RADIO EN</text>
 </g>
 <rect x="1305.1" y="131.5" width="92.2" height="192.4" rx="6" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
 <g id="Radio-1"><title>Radio pin 1: 3V3, P4 1</title>
@@ -143,13 +143,19 @@ text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font
 <rect class="sdio" x="1061.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="1117.5" y="308.9">SDIO CLK</text>
 <rect class="to" x="937.5" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="993.5" y="308.9">P4 9</text>
 </g>
-<g id="Radio-10"><title>Radio pin 10: GPIO5, RESET, P4 10</title>
-<path class="l" d="M1383.2,303.9 H1709.0"/>
+<g id="Radio-10"><title>Radio pin 10: not connected</title>
 <circle class="pad" cx="1370.2" cy="303.9" r="13"/>
 <text class="n" x="1370.2" y="307.9">10</text>
-<rect class="pin" x="1405.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="1461.0" y="308.9">GPIO5</text>
-<rect class="sys" x="1529.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="1585.0" y="308.9">RESET</text>
-<rect class="to" x="1653.0" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="1709.0" y="308.9">P4 10</text>
+</g>
+<rect x="1305.1" y="334.0" width="92.2" height="36.0" rx="6" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
+<text class="t" x="1331.2" y="357.0">EXT1</text>
+<g id="Radio-EXT1-4"><title>Radio EXT1 pin 4: ESP_EN, RESET, P4 10</title>
+<path class="l" d="M1383.2,352.0 H1709.0"/>
+<circle class="pad" cx="1374.2" cy="352.0" r="13"/>
+<text class="n" x="1374.2" y="356.0">4</text>
+<rect class="pin" x="1405.0" y="338.0" width="112" height="28" rx="5"/><text class="t" x="1461.0" y="357.0">ESP_EN</text>
+<rect class="sys" x="1529.0" y="338.0" width="112" height="28" rx="5"/><text class="t" x="1585.0" y="357.0">RESET</text>
+<rect class="to" x="1653.0" y="338.0" width="112" height="28" rx="5"/><text class="tt" x="1709.0" y="357.0">P4 10</text>
 </g>
 <rect class="pwr" x="537.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="593.0" y="405.0">POWER</text>
 <rect class="gnd" x="661.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="717.0" y="405.0">GND</text>
@@ -157,6 +163,6 @@ text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font
 <rect class="sdio" x="909.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="965.0" y="405.0">SDIO</text>
 <rect class="sys" x="1033.0" y="386.0" width="112" height="28" rx="5"/><text class="t" x="1089.0" y="405.0">SYSTEM</text>
 <rect class="to" x="1157.0" y="386.0" width="112" height="28" rx="5"/><text class="tt" x="1213.0" y="405.0">WIRE TO</text>
-<text x="903.0" y="452" text-anchor="middle" font-size="13" fill="#7b878d">Pins 3 and 4 cross. P4 pin 4 goes to Radio module pin 3. A straight UEXT ribbon cable puts SDIO D1 on the wrong pin.</text>
+<text x="903.0" y="452" text-anchor="middle" font-size="13" fill="#7b878d">Two wires leave the straight order. P4 pin 4 goes to Radio module pin 3, and P4 pin 10 goes to EXT1 pin 4 of the Radio module.</text>
 <text x="903.0" y="474" text-anchor="middle" font-size="13" fill="#7b878d">The P4 powers the Radio module through pin 1, so the USB cable of the Radio module stays unplugged.</text>
 </svg>

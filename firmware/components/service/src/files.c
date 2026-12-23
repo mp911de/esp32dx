@@ -472,6 +472,7 @@ esp_err_t service_files_register(void) {
 	static const ServiceRoute routes[] = {
 		{"/api/v1/files", HTTP_GET, list},
 		{"/api/v1/files", HTTP_DELETE, delete},
+		{"/api/v1/crash-dump", HTTP_GET, service_transfer},
 		{"/api/v1/files/content", HTTP_GET, service_transfer},
 		{"/api/v1/files/content", HTTP_PUT, service_transfer},
 		{"/api/v1/files/create", HTTP_PUT, service_transfer},

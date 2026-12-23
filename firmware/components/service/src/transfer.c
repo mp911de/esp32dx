@@ -92,6 +92,7 @@ typedef struct {
 	uint32_t expected;
 	int file;
 	StorageReader* reader;
+	const char* memory;
 	diskview* view;
 	diskview_file entry;
 	bool upload;
@@ -187,6 +188,7 @@ static void drop_part(const Slot* slot) {
 }
 
 static void release(Slot* slot) {
+	slot->memory = NULL;
 	if (slot->view != NULL) {
 		diskview_close(slot->view);
 		slot->view = NULL;
@@ -536,6 +538,51 @@ static bool parse_range(Slot* slot, const char* tag, long long* from,
 	return true;
 }
 
+static void send_headers(Slot* slot, const char* path, const char* tag) {
+	long long from = 0;
+	long long to = 0;
+	const bool partial = parse_range(slot, tag, &from, &to);
+	if (partial && from >= slot->total) {
+		release(slot);
+		answer(slot, "416 Range Not Satisfiable",
+			   "The range starts behind the end.");
+		return;
+	}
+	slot->position = from;
+	slot->left = to - from + 1;
+	slot->sent = 0;
+	size_t used = service_json_append(
+		slot->buffer, BLOCK, 0,
+		"HTTP/1.1 %s\r\nContent-Type: application/octet-stream\r\n"
+		"Content-Length: %lld\r\nAccept-Ranges: bytes\r\n"
+		"Content-Disposition: ",
+		partial ? "206 Partial Content" : OK, slot->left);
+	service_disposition(path, slot->buffer + used, BLOCK - used);
+	used += strlen(slot->buffer + used);
+	if (tag[0] != '\0') {
+		used =
+			service_json_append(slot->buffer, BLOCK, used, "\r\nETag: %s", tag);
+	}
+	if (partial) {
+		used = service_json_append(slot->buffer, BLOCK, used,
+								   "\r\nContent-Range: bytes %lld-%lld/%lld",
+								   from, to, slot->total);
+	}
+	slot->fill = service_json_append(slot->buffer, BLOCK, used, "\r\n\r\n");
+	enter(slot, SEND, IDLE_SECONDS);
+}
+
+static void begin_crash_dump(Slot* slot) {
+	if (service_config->crash_dump == NULL) {
+		answer(slot, NOT_FOUND, "No crash dump is stored.");
+		return;
+	}
+	slot->target[0] = '\0';
+	slot->memory = service_config->crash_dump;
+	slot->total = (long long)service_config->crash_dump_size;
+	send_headers(slot, "crash-dump.bin", "");
+}
+
 static void begin_download(Slot* slot) {
 	struct stat details;
 	char sentence[SENTENCE];
@@ -572,38 +619,7 @@ static void begin_download(Slot* slot) {
 		(void)snprintf(tag, sizeof(tag), "\"%llx-%llx\"", slot->total,
 					   (long long)details.st_mtime);
 	}
-	long long from = 0;
-	long long to = 0;
-	const bool partial = parse_range(slot, tag, &from, &to);
-	if (partial && from >= slot->total) {
-		release(slot);
-		answer(slot, "416 Range Not Satisfiable",
-			   "The range starts behind the end.");
-		return;
-	}
-	slot->position = from;
-	slot->left = to - from + 1;
-	slot->sent = 0;
-	size_t used = service_json_append(
-		slot->buffer, BLOCK, 0,
-		"HTTP/1.1 %s\r\nContent-Type: application/octet-stream\r\n"
-		"Content-Length: %lld\r\nAccept-Ranges: bytes\r\n"
-		"Content-Disposition: ",
-		partial ? "206 Partial Content" : OK, slot->left);
-	service_disposition(within ? slot->inside : slot->target,
-						slot->buffer + used, BLOCK - used);
-	used += strlen(slot->buffer + used);
-	if (tag[0] != '\0') {
-		used =
-			service_json_append(slot->buffer, BLOCK, used, "\r\nETag: %s", tag);
-	}
-	if (partial) {
-		used = service_json_append(slot->buffer, BLOCK, used,
-								   "\r\nContent-Range: bytes %lld-%lld/%lld",
-								   from, to, slot->total);
-	}
-	slot->fill = service_json_append(slot->buffer, BLOCK, used, "\r\n\r\n");
-	enter(slot, SEND, IDLE_SECONDS);
+	send_headers(slot, within ? slot->inside : slot->target, tag);
 }
 
 static void begin(Slot* slot) {
@@ -621,6 +637,10 @@ static void begin(Slot* slot) {
 		return;
 	}
 	slot->inside[0] = '\0';
+	if (strncmp(uri, "/api/v1/crash-dump", 18) == 0) {
+		begin_crash_dump(slot);
+		return;
+	}
 	if (!storage_available()) {
 		answer(slot, "503 Service Unavailable", storage_status());
 		return;
@@ -849,11 +869,16 @@ static bool next_block(Slot* slot) {
 	char sentence[SENTENCE];
 	const size_t length = slot->left < BLOCK ? (size_t)slot->left : BLOCK;
 	const uint64_t offset = (uint64_t)slot->position;
-	const int result =
-		slot->view != NULL
-			? diskview_file_read(slot->view, &slot->entry, offset, slot->buffer,
-								 length, sentence, sizeof(sentence))
-			: read_reader(slot->reader, offset, slot->buffer, length);
+	int result = 0;
+	if (slot->memory != NULL) {
+		memcpy(slot->buffer, slot->memory + offset, length);
+	} else if (slot->view != NULL) {
+		result =
+			diskview_file_read(slot->view, &slot->entry, offset, slot->buffer,
+							   length, sentence, sizeof(sentence));
+	} else {
+		result = read_reader(slot->reader, offset, slot->buffer, length);
+	}
 	if (result != 0) {
 		return false;
 	}

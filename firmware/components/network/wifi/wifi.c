@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bluetooth.h"
 #include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_hosted_event.h"
@@ -32,6 +33,7 @@ enum {
 	DO_RECONNECT = 1U << 3,
 	DO_JOINED = 1U << 4,
 	DO_RETRY = 1U << 5,
+	DO_BLUETOOTH = 1U << 6,
 	RETRY_MS = 5000,
 	LINK_MS = 5000,
 	RETRY_MAX_MS = 60000,
@@ -76,6 +78,8 @@ static bool retry_pending;
 static TickType_t retry_due;
 static uint32_t retry_ms = RETRY_MS;
 static bool scan_pending;
+static bool bluetooth_pending = true;
+static atomic_bool logged_in;
 static atomic_bool leaving;
 static atomic_int setup_clients;
 static WifiStatus link_seen;
@@ -120,6 +124,8 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 		}
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
 		atomic_store(&leaving, false);
+		atomic_store(&logged_in, true);
+		ask(DO_BLUETOOTH);
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_STOP) {
 		const WifiState now = atomic_load(&state);
 		if (now == WIFI_JOINED || now == WIFI_JOINING) {
@@ -494,6 +500,7 @@ static void work(void* unused) {
 				 esp_err_to_name(result));
 		silenced();
 		worker = NULL;
+		bluetooth_run();
 		vTaskDelete(NULL);
 		return;
 	}
@@ -502,6 +509,11 @@ static void work(void* unused) {
 	reconnect();
 	scan_pending = true;
 	for (;;) {
+		if (bluetooth_pending &&
+			(atomic_load(&state) != WIFI_JOINING || atomic_load(&logged_in))) {
+			bluetooth_pending = false;
+			bluetooth_run();
+		}
 		if (scan_pending &&
 			(atomic_load(&state) != WIFI_JOINING || atomic_load(&setup_open))) {
 			scan_pending = false;
