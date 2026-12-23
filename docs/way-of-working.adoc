@@ -43,9 +43,8 @@ A choice that an experiment can settle is settled by a prototype.
 The recommendation follows from what was observed.
 The open points in link:requirements.adoc[requirements.adoc] are settled this way before anything depends on them.
 
-Mac first::
-Guest behaviour is developed on a native Mac build of the same emulator core.
-The Device is used for hardware questions.
+Device first::
+Guest behaviour is developed with the firmware build and tested on the Device.
 
 Time-critical work::
 Timing on the Device is measured at its pins with the logic analyzer.
@@ -82,7 +81,7 @@ When upstream code has to change, the change is a patch file.
 * A patch is the last resort. First check whether our own code around the component solves the problem at its cause. A workaround that hides the problem does not count.
 * Patches live in `firmware/patches/<component>/`. The component name is its name in the manifest.
 * One patch per concern. A second concern is a second file, never a longer patch.
-* The file name carries the order and the concern: `0001-<what-it-fixes>.patch`. The build applies the patches in that order to a fresh copy of the archive, for the firmware and for the native Mac build alike.
+* The file name carries the order and the concern: `0001-<what-it-fixes>.patch`. The build applies the patches in that order to a fresh copy of the archive.
 * A patch is in the mail format of `git format-patch`. Its message says what is wrong upstream, why, and how the fix was verified. It can be sent upstream as it is.
 * Each patch names the Gate that verifies what the patch gives.
 * Every patch is meant to go upstream. When upstream has it, the pin moves forward and the patch is deleted.

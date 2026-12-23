@@ -27,7 +27,7 @@ Standing rules for a Team agent. A brief from the Lead names this file and adds 
 ## Builds, Gates and processes
 
 - One build or one Gate set at a time in a lab. They share one build folder.
-- A round ends with the whole Gate set from a deleted `firmware/build/native`: `cmake --workflow --preset gates`. A subset says nothing about the other Gates.
+- A round ends with `firmware/tools/check-host.sh` and `firmware/tools/check-build.sh`. A change of behaviour is tested on the Device.
 - A build installs nothing. A missing tool ends that path and goes into the report. `~/.espressif` stays as it is.
 - Launch background work from the root with `tools/guard.py start COMMAND ...`. Use `tools/guard.py list` to recover job IDs and `tools/guard.py status ID` for the log and time left.
 - Jobs get five minutes. For longer runs inspect the log, then use `tools/guard.py ping ID` before expiry and at intervals shorter than 60 seconds. A ping grants at least 60 seconds from now. Never automate pings. Quiet output alone does not prove a stall.

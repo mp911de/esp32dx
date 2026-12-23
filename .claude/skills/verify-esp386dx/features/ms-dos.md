@@ -15,46 +15,20 @@ The Guest boots the German MS-DOS 6.22 from its hard disk to the `C:\>` prompt, 
 - Switch the machine on with the MS-DOS Disk image as the hard disk and no floppy in the drive.
 - Type a command at the `C:\>` prompt and press Enter.
 
-## Driving it with drive.sh
+## Driving it on the Device
 
 Preconditions:
 
-- The Doctor shows `ok    dos/msdos622.img`.
+- `edx status` answers and the attached Disk image has MS-DOS 6.22.
+- Drive A: is empty. Run `edx floppy eject`, because the Guest boots from a floppy first.
 
-- **Boot and version.** Wait for the prompt and type `ver`. The first three steps of the command below do this. The text screen shows `MS-DOS Version 6.22`.
-- **Memory.** Type `mem`. The text screen shows `MS-DOS ist resident im oberen Speicherbereich (High Memory Area).`
+- **Boot.** Run `edx reset` and wait until `edx kvm text` shows the line `C:\>`.
+- **Version.** Type `ver`. The text screen shows `MS-DOS Version 6.22`.
+- **Memory.** Type `mem`. The row `Erweiterung (XMS)` shows `15.360K` in total. The text screen also shows `MS-DOS ist resident im oberen Speicherbereich (High Memory Area).`
 - **Keyboard.** Type `echo KEYBOARD=yz\:-`. The line `KEYBOARD=yz\:-` comes back unchanged.
-- **Write a file.** Type `echo PERSIST>c:\mark.txt`.
-
-```
-.claude/skills/verify-esp386dx/drive.sh run dos-commands dos --keyboard de \
-  --after-line 'C:\>' --type $'ver\r' \
-  --after 'MS-DOS Version 6.22' --capture ver.ppm \
-  --after 'MS-DOS Version 6.22' --type $'mem\r' \
-  --after 'High Memory Area' --capture mem.ppm \
-  --after 'High Memory Area' --type $'echo PERSIST>c:\\mark.txt\recho KEYBOARD=yz\\:-\r' --delay-ms 1000 \
-  --expect-line 'KEYBOARD=yz\:-' --timeout 90
-```
-
-  It prints `MATCH: KEYBOARD=yz\:-` and `verify-dos-commands passed`. `grep 'Erweiterung (XMS)' firmware/build/verify/dos-commands/mem.ppm.txt` shows `15.360K` in total.
-
-- **Second boot.** Boot the disk the first run left and show the file. Run:
-
-```
-.claude/skills/verify-esp386dx/drive.sh run dos-reboot firmware/build/verify/dos-commands/guest.img --keyboard de \
-  --after-line 'C:\>' --type $'type c:\\mark.txt\r' \
-  --expect-line PERSIST --timeout 90
-```
-
-  It prints `MATCH: PERSIST` and `verify-dos-reboot passed`.
-
-- **Proof.** Open `firmware/build/proof/verify-dos-commands.png` and `firmware/build/proof/verify-dos-reboot.png`. The first shows the version, the memory table and the echoed line. The second shows `PERSIST` after a fresh boot.
+- **Write a file.** Ask the owner first, because this changes the Disk image. Type `dir c:\vtest.txt`. Continue only when DOS does not find the file, else use another name. Check that `edx status` shows the same attached disk before you write and before you delete. Type `echo PERSIST>c:\vtest.txt`, reset, and type `type c:\vtest.txt`. The text screen shows `PERSIST`. Then delete this file with `del c:\vtest.txt`.
 
 ## Gotchas
 
-- `--after-line 'C:\>'` wants a line that is only the prompt. During startup the screen shows `C:\>C:\DOS\SMARTDRV.EXE /X`, which does not match, and that is intended.
-- Without `--keyboard de` the characters `y`, `z`, `\`, `:` and `-` arrive as other characters, because the Guest loads the German layout.
-- The boot prints `Boot failed: could not read the boot disk` for the empty floppy drive before it boots from the hard disk. That line is normal.
-- `--expect-line` on text you type matches the output line, not the command line, because the command line starts with the prompt.
-- The Gate `firmware/tools/check-dos.sh` runs the same commands and also CHKDSK, SCANDISK and a boot with EMM386. Use it for those instead of a new drive.
-- `--keyboard de` has to stand before the first `--type`. The front end turns the text into keys while it reads the options.
+- Set `"layout": "de"` in an `edx kvm script`, because the Guest loads the German layout.
+- During startup the screen shows `C:\>C:\DOS\SMARTDRV.EXE /X`. Wait for a line that is only the prompt.

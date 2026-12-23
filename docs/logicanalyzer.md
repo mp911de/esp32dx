@@ -53,7 +53,7 @@ The events leave on D2 as UART, 5 Mbit/s, 8N1. The start bit of a message is the
 
 ### Marks from DOS
 
-A DOS program marks a moment by writing a byte to port 8910h. `firmware/native/mark.asm` does this from a batch file: `MARK 2`. The target `mark-media` of the native build makes `MARK.COM`. Without the trace option the port does nothing.
+A DOS program marks a moment by writing a byte to port 8910h. A program `MARK.COM` on the Disk image does this from a batch file: `MARK 2`. Without the trace option the port does nothing.
 
 - `MARK 1` is the last line of `AUTOEXEC.BAT` on the Device and means DOS is ready. Use 2 for the start and 3 for the end of a measurement.
 - One port write costs the Guest about 3.6 µs, of which about 2 µs are the cost of any port write. It is the same for the start and the end mark.

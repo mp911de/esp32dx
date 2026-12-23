@@ -17,55 +17,24 @@ The Guest runs the game Alley Cat from the MS-DOS prompt in four colour CGA grap
 - Press Space on the title screen, answer the two questions with `n` and `k`, and press Space again.
 - Hold the right arrow key, then the left one, then the up one.
 
-## Driving it with drive.sh
+## Driving it on the Device
 
 Preconditions:
 
-- The Doctor shows `ok    dos/msdos622.img`.
-- `firmware/build/native/alleycat/game.img` exists. The target `alleycat-media` of Launch makes it.
-- `B` is set as the index says.
+- The SD card holds the game floppy. `edx storage list` shows it.
+- The attached Disk image has MS-DOS 6.22.
 
-- **Start the game.** Copy `CAT.EXE` from the floppy and run it. The title screen is up at 25 seconds of Guest time.
-- **Begin a game.** Press Space, type `n`, type `k`, press Space. The alley with the cat is on screen at 37 seconds.
-- **Move.** Hold the right arrow for 1.5 seconds, then the left arrow for 1.5 seconds. The cat has moved to the right and back.
-- **Jump.** Hold the up arrow for 2 seconds. The cat is on the fence.
-
-```
-.claude/skills/verify-esp386dx/drive.sh run cat-play dos --floppy "$B/alleycat/game.img" --boot disk --keyboard de \
-  --wav play.wav \
-  --after-line 'C:\>' --type $'copy a:\\cat.exe c:\\cat.exe\rcat\r' \
-  --at-ms 25000 --capture title.ppm \
-  --at-ms 27000 --key-events 57,-57 \
-  --at-ms 29000 --type n \
-  --at-ms 31000 --type k \
-  --at-ms 35000 --key-events 57,-57 \
-  --at-ms 37000 --capture started.ppm \
-  --at-ms 38000 --key-events 106 --at-ms 39500 --key-events -106 \
-  --at-ms 40000 --capture right.ppm \
-  --at-ms 41000 --key-events 105 --at-ms 42500 --key-events -105 \
-  --at-ms 43000 --capture left.ppm \
-  --at-ms 45000 --key-events 103 --at-ms 47000 --key-events -103 \
-  --at-ms 48000 --capture jump.ppm \
-  --run-for 49
-```
-
-  It prints `RUN completed`, a `Speaker:` line with `active_samples` and `divisor_changes` above zero and `mode=3`, and `verify-cat-play passed`.
-
-- **The frames show what they claim.** Run:
-
-```
-firmware/tools/check-alleycat.sh
-```
-
-  It plays the same steps and prints one `PASS` line for each sentence in `firmware/native/alleycat.claims`.
-
-- **Graphics mode.** Run `grep '^Frame:' firmware/build/verify/cat-play/guest.log | tail -n 1`. It shows `BIOS_mode=04 colours=4`.
-- **Proof.** Open `firmware/build/proof/verify-cat-play.png`. It shows the title, the alley, the cat further right, the cat back on the left and the cat on the fence. The sound is in `firmware/build/verify/cat-play/play.wav`.
+- **Make a folder.** Ask the owner first, because this changes the Disk image. Type `dir c:\cattest`. Continue only when DOS does not find it, else use another name. Check that `edx status` shows the same attached disk before you write and before you delete. Type `md c:\cattest`.
+- **Start the game.** Mount the floppy and type `copy a:\cat.exe c:\cattest`. Continue only when DOS reports one copied file. Type `cd \cattest` and `c:\cattest\cat`. A screenshot shows the title screen.
+- **Begin a game.** Press Space, type `n`, type `k`, press Space. A screenshot shows the alley with the cat.
+- **Move.** Hold the right arrow and take a screenshot: the cat is further right than before. Hold the left arrow and take a screenshot: the cat is further left again.
+- **Jump.** Hold the up arrow and take a screenshot: the cat is on the fence.
+- **Restore.** Run `edx floppy eject` and `edx reset`, then type `del c:\cattest\cat.exe` and `rd c:\cattest`.
+- **Sound.** `cat-sound` passes only with a recording of the line-out in which the title tune is audible. Without one, report it as not run.
+- **Graphics mode.** The Device does not report the BIOS mode or the number of colours. Report `cat-graphics` as not run.
 
 ## Gotchas
 
-- `--boot disk` is needed, because the game floppy is in the drive at power on and is not bootable.
-- The game runs in a graphics mode. Use `--at-ms`, there is no text screen to trigger on.
-- A held key needs its own release step. `--key-events 106` presses and `--key-events -106` releases.
-- This run proves that sound is produced, not that it is the right tune. The Gate `firmware/tools/check-alleycat.sh` checks the first 20 notes of the title tune, its length and its gaps.
-- The WAV grows by about 10 MB for each minute of Guest time.
+- Set `"layout": "de"` in an `edx kvm script`, because the Guest loads the German layout.
+- The game runs in a graphics mode, so wait on the picture.
+- A held key needs its own release step. Code 106 presses the right arrow and -106 releases it.

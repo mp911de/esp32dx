@@ -31,7 +31,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | One function applies patches in order, exactly, with no fuzz and no offset. A later patch may build on an earlier one. | Host check lint.patches, and the configure fails |
 | Each patch names the Gate that verifies what the patch gives. | Host check lint.patches |
 | A check verifies working behaviour. No build leaves a patch out to watch a Gate fail. | Review and the slow-guest playback cases in `check-sound.sh` |
-| The firmware and the native Mac build compile the same tiny386 sources and features. | One list, `firmware/cmake/tiny386.cmake` |
+| Every firmware build compiles the same tiny386 sources and features. | One list, `firmware/cmake/tiny386.cmake` |
 | Every Python and shell file of ours is linted. | Host checks lint.ruff and lint.shellcheck, by glob |
 | A build installs nothing. | Presets check-deps and build-deps |
 | The firmware compiles with GCC, the ESP-IDF default. clang-tidy and clang-format stay as checks. See [ADR 0007](docs/adr/0007-firmware-compiles-with-gcc.md). | `firmware/CMakeLists.txt` stops the configure for any other compiler |

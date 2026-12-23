@@ -4,7 +4,7 @@ ESP386DX command-line utility. Requires Python 3.9 or later.
 
 == Target
 
-Use the Pre-boot address or the Mac process address on a trusted network.
+Use the address that the Pre-boot screen shows, on a trusted network.
 `--target HOST[:PORT]` overrides `EDX_TARGET`.
 HTTP defaults to port 80.
 
@@ -215,10 +215,9 @@ If `outcome_unknown` is true, check the target before retrying.
 
 == Local verification
 
-The Mac check uses disposable storage and `djpeg` to verify the Pre-boot screenshot.
+Run the unit tests in the folder `edx`.
 
 [source,sh]
 ----
-cmake --workflow --preset mac
-firmware/tools/check-edx.sh
+python3 -B -m unittest discover -s tests
 ----
