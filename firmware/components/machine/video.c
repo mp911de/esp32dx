@@ -30,7 +30,7 @@ static void publish_framebuffer(Machine* machine) {
 
 bool machine_draw(Machine* machine) {
 #ifndef I386_TIMING
-	if (cpu_is_catching_up(&machine->cpu)) {
+	if (cpu_is_far_behind(&machine->cpu)) {
 		return false;
 	}
 #endif

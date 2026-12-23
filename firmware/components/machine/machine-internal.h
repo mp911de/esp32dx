@@ -131,7 +131,7 @@ struct Machine {
 uint64_t cpu_clock(const MachineCpu* cpu);
 #ifndef I386_TIMING
 uint64_t cpu_elapsed_us(const MachineCpu* cpu);
-bool cpu_is_catching_up(const MachineCpu* cpu);
+bool cpu_is_far_behind(const MachineCpu* cpu);
 void cpu_stood_still(MachineCpu* cpu, uint64_t since_us);
 #endif
 void cpu_clock_reset(Machine* machine, uint64_t hz);

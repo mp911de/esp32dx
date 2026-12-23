@@ -8,8 +8,10 @@ uint64_t cpu_clock(const MachineCpu* cpu) {
 }
 
 #ifndef I386_TIMING
+enum { CATCH_UP_DIVISOR = 8, DRAWING_LAG_US = 40000 };
+
 static uint64_t lag_at(const MachineCpu* cpu, uint64_t now_us) {
-	const uint64_t caught_up = now_us - cpu->lag_since_us;
+	const uint64_t caught_up = (now_us - cpu->lag_since_us) / CATCH_UP_DIVISOR;
 	return cpu->lag_us > caught_up ? cpu->lag_us - caught_up : 0;
 }
 
@@ -18,8 +20,8 @@ uint64_t cpu_elapsed_us(const MachineCpu* cpu) {
 	return now_us - cpu->wall_us - lag_at(cpu, now_us);
 }
 
-bool cpu_is_catching_up(const MachineCpu* cpu) {
-	return lag_at(cpu, machine_clock_us()) != 0;
+bool cpu_is_far_behind(const MachineCpu* cpu) {
+	return lag_at(cpu, machine_clock_us()) > DRAWING_LAG_US;
 }
 
 void cpu_stood_still(MachineCpu* cpu, uint64_t since_us) {
