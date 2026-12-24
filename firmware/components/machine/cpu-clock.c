@@ -129,6 +129,7 @@ void cpu_run_slice(void* argument) {
 	if (pc->reset_request) {
 		pc->reset_request = 0;
 		if (machine->hold_reset) {
+			windows_display_reset(machine);
 			machine->state = MACHINE_RESET;
 			return;
 		}

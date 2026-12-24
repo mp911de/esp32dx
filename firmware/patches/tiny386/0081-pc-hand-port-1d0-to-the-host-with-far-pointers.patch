@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Thu, 24 Dec 2026 12:00:00 +0100
+Subject: [PATCH] pc: hand port 0x1d0 to the host with far pointers
+
+A display driver made for this emulator hands each drawing call to the host,
+which draws in native code. The guest writes the far address of its call
+frame to port 0x1d0 as one 32-bit value. The host can now name a function
+for this port. Without a function the write does nothing.
+
+The host reads and writes guest memory through cpui386_far. It resolves a
+selector and offset to host memory and tells how many bytes follow in the
+same page and segment. A port callback cannot raise a fault. When a page or
+segment is not present, cpui386_far says so, and the guest touches the
+address itself so that the fault takes its normal path.
+
+Gate: check-build.sh
+---
+--- a/i386.c
++++ b/i386.c
+@@ -1267,6 +1267,45 @@
+ LOADSTORE(16)
+ LOADSTORE(32)
+ 
++int cpui386_far(CPUI386 *cpu, unsigned sel, uword offset, bool write, u8 **host, uword *room)
++{
++	const bool local = sel & 4;
++	const uword table = local ? cpu->seg[SEG_LDT].base : cpu->gdt.base;
++	const uword end = local ? cpu->seg[SEG_LDT].limit : cpu->gdt.limit;
++	const uword entry = sel & 0xfff8;
++	uword w[2], addr;
++	if (!(cpu->cr0 & 1) || !entry || entry + 7 > end)
++		return CPUI386_FAR_NONE;
++	for (int i = 0; i < 2; i++) {
++		if (!probe_page(cpu, 1, 0, table + entry + 4 * i, &addr))
++			return CPUI386_FAR_TOUCH;
++		if (!direct_page(cpu, addr) || addr + 4 > (uword) cpu->phys_mem_size)
++			return CPUI386_FAR_NONE;
++		w[i] = pload32(cpu, addr);
++	}
++	const bool code = w[1] & 0x800;
++	if ((w[1] & 0x9000) != 0x9000 || (write ? code || !(w[1] & 0x200) : code && !(w[1] & 0x200)))
++		return CPUI386_FAR_TOUCH;
++	const uword base = (w[0] >> 16) | ((w[1] & 0xff) << 16) | (w[1] & 0xff000000);
++	uword limit = (w[0] & 0xffff) | (w[1] & 0xf0000);
++	if (w[1] & 0x800000)
++		limit = limit << 12 | 0xfff;
++	if (offset > limit)
++		return CPUI386_FAR_NONE;
++	const int rwm = write ? 2 : 1;
++	const uword lin = base + offset;
++	if (!probe_page(cpu, rwm, cpu->cpl, lin, &addr))
++		return CPUI386_FAR_TOUCH;
++	if ((cpu->cr0 & CR0_PG) && !translate_lpgno(cpu, rwm, lin >> 12, lin, cpu->cpl, &addr))
++		return CPUI386_FAR_NONE;
++	if (!direct_page(cpu, addr) || (addr | 4095) >= (uword) cpu->phys_mem_size)
++		return CPUI386_FAR_NONE;
++	const uword page = 4096 - (lin & 4095);
++	*host = cpu->phys_mem + addr;
++	*room = limit - offset < page ? limit - offset + 1 : page;
++	return CPUI386_FAR_OK;
++}
++
+ bool cpu_span(CPUI386 *cpu, int seg, uword addr, int size, bool write)
+ {
+ 	int rwm = write ? 2 : 1;
+--- a/i386.h
++++ b/i386.h
+@@ -103,6 +103,10 @@
+ bool cpui386_shutdown(CPUI386 *cpu);
+ void cpui386_raise_irq(CPUI386 *cpu);
+ void cpui386_set_gpr(CPUI386 *cpu, int i, u32 val);
++
++enum { CPUI386_FAR_OK, CPUI386_FAR_TOUCH, CPUI386_FAR_NONE };
++
++int cpui386_far(CPUI386 *cpu, unsigned sel, uword offset, bool write, u8 **host, uword *room);
+ const long *cpui386_cycle_counter(const CPUI386 *cpu);
+ long cpui386_get_cycle(CPUI386 *cpu);
+ void cpui386_set_rom_hole(CPUI386 *cpu, uword start, uword end);
+--- a/pc.c
++++ b/pc.c
+@@ -654,6 +654,10 @@
+ 	case 0x170:
+ 		ide_data_writel(pc->ide2, val);
+ 		return;
++	case 0x1d0:
++		if (pc->display_call)
++			pc->display_call(pc->display_call_data, val);
++		return;
+ 	case 0xcf8:
+ 		i440fx_write_addr(pc->i440fx, 0, val, 2);
+ 		return;
+@@ -1011,6 +1015,7 @@
+ 	pc->shutdown_state = 0;
+ 	pc->reset_request = 0;
+ 	pc->vmport = NULL;
++	pc->display_call = NULL;
+ 	return pc;
+ }
+ 
+--- a/pc.h
++++ b/pc.h
+@@ -102,6 +102,9 @@
+ 	/* the 32-bit read of port 0x5658: the call and its answer are in the registers */
+ 	u32 (*vmport)(void *opaque);
+ 	void *vmport_data;
++
++	void (*display_call)(void *opaque, u32 block);
++	void *display_call_data;
+ } PC;
+ 
+ // if filled by ini_parse(), all strings are malloc'd

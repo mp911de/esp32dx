@@ -1,0 +1,46 @@
+format windows dll
+name ESP386VG.DRV
+file driver.obj
+option modname=DISPLAY
+option description 'DISPLAY : 100,96,96 : ESP386DX display'
+option map
+option nodefaultlibs
+option oneautodata
+segment type code preload fixed shared
+segment type data preload fixed
+import GETMODULEHANDLE KERNEL.47
+import GETPROCADDRESS KERNEL.50
+import GETPRIVATEPROFILEINT KERNEL.127
+export BitBlt.1
+export ColorInfo.2
+export Control.3
+export Disable.4
+export Enable.5
+export EnumDFonts.6
+export EnumObj.7
+export Output.8
+export Pixel.9
+export RealizeObject.10
+export StrBlt.11
+export ScanLR.12
+export DeviceMode.13
+export ExtTextOut.14
+export GetCharWidth.15
+export DeviceBitmap.16
+export FastBorder.17
+export SetAttribute.18
+export DeviceBitmapBits.19
+export CreateBitmap.20
+export DIBtoDevice.21
+export SetPalette.22
+export GetPalette.23
+export SetPaletteTranslate.24
+export GetPaletteTranslate.25
+export UpdateColors.26
+export GetDriverResourceID.450
+export Inquire.101
+export SetCursor.102
+export MoveCursor.103
+export CheckCursor.104
+export UserRepaintDisable.500
+export WEP

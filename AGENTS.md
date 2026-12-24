@@ -53,6 +53,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | A change to the emulator, the display or an image is measured on the board before and after, with the same work. A slower result is not delivered. | Review. Mark wants no speed check files |
 | A cause is stated as fact only with the file, log or measurement that shows it. Look through your own earlier evidence first. Anything else is called a guess. | Review. No check can tell a true claim from a false one |
 | No explanatory comments in our code. | Nothing automatic. The last comment pass found none |
+| The agent shell is zsh. A command with a loop over a variable, `set -- $x`, or an unquoted `*` in an argument goes into `bash <<'B' ... B`. | Nothing yet |
 | Never change the title or description of an existing ticket. No `--title`, `--description` or `--desc` on `backlog task edit`, and no edit of the task file. Add a comment or notes instead. | Nothing yet |
 | A check you repeat while working rebuilds only what its changed inputs affect. A full rebuild runs once, before the work is called done. | Review |
 

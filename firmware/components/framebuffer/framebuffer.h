@@ -31,8 +31,35 @@ enum { FRAMEBUFFER_INTERVAL_US = 20000 };
 typedef void FramebufferListener(void* context);
 
 typedef struct {
+	uint16_t* origin;
+	ptrdiff_t across;
+	ptrdiff_t down;
+	unsigned int width;
+	unsigned int height;
+} FramebufferPanel;
+
+typedef void FramebufferFlush(unsigned int x, unsigned int y,
+							  unsigned int width, unsigned int height);
+
+typedef struct {
+	unsigned int x;
+	unsigned int y;
+	unsigned int width;
+	unsigned int height;
+} FramebufferRect;
+
+typedef FramebufferRect FramebufferOverlay(unsigned int shape, bool paint);
+
+typedef struct {
 	uint16_t* canvas;
 	size_t stride;
+	FramebufferPanel panel;
+	FramebufferFlush* flush;
+	FramebufferOverlay* overlay;
+	atomic_uint overlay_shape;
+	atomic_uint overlay_changes;
+	atomic_bool panel_asked;
+	atomic_bool panel_granted;
 	atomic_uint lease;
 	atomic_uint drawn;
 	atomic_uint skipped;
@@ -51,3 +78,8 @@ void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 						  int height);
 bool framebuffer_read_begin(Framebuffer* framebuffer, FramebufferView* view);
 void framebuffer_read_end(Framebuffer* framebuffer);
+void framebuffer_panel_ask(Framebuffer* framebuffer);
+void framebuffer_panel_release(Framebuffer* framebuffer);
+bool framebuffer_panel_asked(const Framebuffer* framebuffer);
+void framebuffer_panel_grant(Framebuffer* framebuffer, bool granted);
+bool framebuffer_panel_granted(const Framebuffer* framebuffer);

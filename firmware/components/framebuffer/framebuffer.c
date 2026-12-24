@@ -11,6 +11,13 @@ void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 	atomic_init(&framebuffer->drawn, 0);
 	atomic_init(&framebuffer->skipped, 0);
 	atomic_init(&framebuffer->interval_us, FRAMEBUFFER_INTERVAL_US);
+	framebuffer->panel = (FramebufferPanel){0};
+	framebuffer->flush = NULL;
+	framebuffer->overlay = NULL;
+	atomic_init(&framebuffer->overlay_shape, 0);
+	atomic_init(&framebuffer->overlay_changes, 0);
+	atomic_init(&framebuffer->panel_asked, false);
+	atomic_init(&framebuffer->panel_granted, false);
 	framebuffer->listener = NULL;
 	framebuffer->listener_context = NULL;
 }
@@ -52,6 +59,9 @@ void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 		.height = blank ? 0U : (unsigned int)height,
 		.stride = framebuffer->stride,
 		.number = framebuffer->shown.number + 1};
+	if (!blank) {
+		framebuffer_panel_release(framebuffer);
+	}
 	atomic_fetch_add_explicit(&framebuffer->drawn, 1, memory_order_relaxed);
 	atomic_store_explicit(&framebuffer->lease, 0, memory_order_release);
 	if (framebuffer->listener != NULL) {
@@ -75,4 +85,24 @@ bool framebuffer_read_begin(Framebuffer* framebuffer, FramebufferView* view) {
 
 void framebuffer_read_end(Framebuffer* framebuffer) {
 	atomic_fetch_sub_explicit(&framebuffer->lease, 1, memory_order_release);
+}
+
+void framebuffer_panel_ask(Framebuffer* framebuffer) {
+	atomic_store(&framebuffer->panel_asked, true);
+}
+
+void framebuffer_panel_release(Framebuffer* framebuffer) {
+	atomic_store(&framebuffer->panel_asked, false);
+}
+
+bool framebuffer_panel_asked(const Framebuffer* framebuffer) {
+	return atomic_load(&framebuffer->panel_asked);
+}
+
+void framebuffer_panel_grant(Framebuffer* framebuffer, bool granted) {
+	atomic_store(&framebuffer->panel_granted, granted);
+}
+
+bool framebuffer_panel_granted(const Framebuffer* framebuffer) {
+	return atomic_load(&framebuffer->panel_granted);
 }

@@ -80,6 +80,7 @@ static void construct(void* argument) {
 		pc_new(construction->redraw, construction->redraw_data,
 			   (uint8_t*)construction->pixels, &pc, &machine->cpu.timers);
 	pointer_attach(machine);
+	windows_display_attach(machine);
 	faults_attach(machine);
 	ide_watch_disk_error(machine->pc->ide, machine_disk_error, machine);
 	if (pc.disks[2] == NULL) {
@@ -149,6 +150,7 @@ MachineState machine_step(Machine* machine) {
 		const char* disk = machine->disk_error;
 		machine->stop = (MachineStop){disk != NULL ? disk : "CPU core abort",
 									  state.seg[1], state.ip, disk != NULL};
+		windows_display_reset(machine);
 		machine->state = MACHINE_STOPPED;
 	} else {
 		pointer_step(machine);
@@ -157,6 +159,7 @@ MachineState machine_step(Machine* machine) {
 	if (machine->state == MACHINE_RUNNING) {
 		machine_draw(machine);
 		if (machine->pc->shutdown_state == 8) {
+			windows_display_reset(machine);
 			machine->state = MACHINE_OFF;
 		}
 	}
@@ -189,6 +192,7 @@ static void start_boot(void* argument) {
 	machine->boot = boot;
 	cpu_clock_reset(machine, boot.clock->clock_hz);
 	audio_reset(machine);
+	windows_display_reset(machine);
 	PC* pc = machine->pc;
 	const int floppy_or_disk =
 		machine->floppy_inserted ? BOOT_FLOPPY_FIRST : BOOT_DISK_FIRST;

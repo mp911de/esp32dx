@@ -44,6 +44,8 @@ static ControlsOverlay controls;
 static uint32_t controls_seen;
 static _Atomic uint32_t shown_picture;
 
+static unsigned int front_shown;
+
 static atomic_int loan;
 static uint16_t* lent;
 
@@ -243,6 +245,10 @@ static bool bar_inside(ControlKind bar, const DisplayPlacement* placement) {
 	return true;
 }
 
+static size_t panel_pixel(unsigned int x, unsigned int y) {
+	return display_pixel(screen.size, screen.rotation, x, y);
+}
+
 static void present_frames(void* context) {
 	(void)context;
 	bool redraw = false;
@@ -280,6 +286,34 @@ static void present_frames(void* context) {
 			(void)esp_cache_msync(lent, screen.frame_bytes,
 								  ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 			(void)atomic_compare_exchange_strong(&loan, &asked, LOAN_GIVEN);
+		}
+		if (framebuffer_panel_asked(source)) {
+			if (!framebuffer_panel_granted(source)) {
+				front_shown = front;
+				source->panel.origin =
+					screen.frames[front_shown] + panel_pixel(0, 0);
+				memset(frames, 0, sizeof(frames));
+				atomic_store(&source->overlay_shape, 0);
+				atomic_store(&shown_picture,
+							 source->panel.width << 16 | source->panel.height);
+				framebuffer_panel_grant(source, true);
+			}
+			if (controls_changed()) {
+				atomic_store(
+					&source->overlay_shape,
+					(controls.level & OVERLAY_LEVEL) |
+						(controls.muted ? OVERLAY_MUTED : 0U) |
+						((uint32_t)controls.kind << OVERLAY_KIND_SHIFT));
+				atomic_fetch_add(&source->overlay_changes, 1);
+			}
+			apply_pending_brightness(atomic_load(&controls_request));
+			xSemaphoreTake(published, pdMS_TO_TICKS(IDLE_MS));
+			continue;
+		}
+		if (framebuffer_panel_granted(source)) {
+			framebuffer_panel_grant(source, false);
+			memset(frames, 0, sizeof(frames));
+			redraw = true;
 		}
 		if (controls_changed()) {
 			redraw = true;
@@ -380,6 +414,53 @@ static void present_frames(void* context) {
 	}
 }
 
+static void flush_panel(unsigned int x, unsigned int y, unsigned int width,
+						unsigned int height) {
+	const size_t corners[] = {panel_pixel(x, y), panel_pixel(x + width - 1U, y),
+							  panel_pixel(x, y + height - 1U),
+							  panel_pixel(x + width - 1U, y + height - 1U)};
+	size_t first = corners[0];
+	size_t last = corners[0];
+	for (size_t i = 1; i < sizeof(corners) / sizeof(corners[0]); i++) {
+		first = corners[i] < first ? corners[i] : first;
+		last = corners[i] > last ? corners[i] : last;
+	}
+	(void)esp_cache_msync(
+		screen.frames[front_shown] + first,
+		(last - first + 1U) * sizeof(uint16_t),
+		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+
+static FramebufferRect direct_overlay(unsigned int shape, bool paint) {
+	const ControlsOverlay bar = {
+		.kind = (ControlKind)(shape >> OVERLAY_KIND_SHIFT),
+		.level = shape & OVERLAY_LEVEL,
+		.muted = (shape & OVERLAY_MUTED) != 0};
+	const DisplayRect place =
+		controls_overlay_place(bar.kind, screen.size, screen.rotation);
+	if (bar.kind == CONTROL_HIDDEN || place.width == 0) {
+		return (FramebufferRect){0};
+	}
+	if (paint) {
+		(void)controls_overlay_draw(&bar, screen.frames[front_shown],
+									screen.size, screen.rotation);
+	}
+	return (FramebufferRect){place.x, place.y, place.width, place.height};
+}
+
+static void describe_panel(void) {
+	const bool turned = screen.rotation != DISPLAY_ROTATION_0;
+	const ptrdiff_t origin = (ptrdiff_t)panel_pixel(0, 0);
+	source->panel = (FramebufferPanel){
+		.origin = screen.frames[0] + origin,
+		.across = (ptrdiff_t)panel_pixel(1, 0) - origin,
+		.down = (ptrdiff_t)panel_pixel(0, 1) - origin,
+		.width = turned ? screen.size.height : screen.size.width,
+		.height = turned ? screen.size.width : screen.size.height};
+	source->flush = flush_panel;
+	source->overlay = direct_overlay;
+}
+
 static void close_port(void) {
 	if (!display_ppa_close() || !display_output_close()) {
 		return;
@@ -402,6 +483,7 @@ static esp_err_t start_presentation(void) {
 		return ESP_ERR_NO_MEM;
 	}
 	framebuffer_listen(source, framebuffer_published, NULL);
+	describe_panel();
 	if (screen.frame_us > FRAMEBUFFER_INTERVAL_US) {
 		atomic_store(&source->interval_us, screen.frame_us / 16U * 15U);
 	}

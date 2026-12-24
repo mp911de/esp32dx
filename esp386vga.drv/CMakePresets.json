@@ -1,0 +1,12 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {"name": "esp386vga.drv", "generator": "Ninja", "binaryDir": "${sourceDir}/build"}
+  ],
+  "buildPresets": [
+    {"name": "esp386vga.drv", "configurePreset": "esp386vga.drv"}
+  ],
+  "workflowPresets": [
+    {"name": "esp386vga.drv", "steps": [{"type": "configure", "name": "esp386vga.drv"}, {"type": "build", "name": "esp386vga.drv"}]}
+  ]
+}

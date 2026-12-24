@@ -1,5 +1,6 @@
 firmware/build/
 claude-win311/build/
+esp386vga.drv/build/
 software/
 /storage/
 managed_components/

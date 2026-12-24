@@ -106,6 +106,8 @@ typedef struct {
 	MachineFault entries[MACHINE_FAULTS];
 } MachineFaults;
 
+typedef struct WindowsDisplay WindowsDisplay;
+
 struct Machine {
 	PC* pc;
 	ExchangeDisc* cdrom;
@@ -125,6 +127,7 @@ struct Machine {
 	MachineAudio audio;
 	MachinePs2 ps2;
 	MachinePointer pointer;
+	WindowsDisplay* windows;
 	MachineFaults faults;
 };
 
@@ -146,6 +149,10 @@ void video_init(Machine* machine, const MachineConfig* config,
 void faults_attach(Machine* machine);
 void pointer_attach(Machine* machine);
 void pointer_step(Machine* machine);
+void windows_display_attach(Machine* machine);
+void windows_display_reset(Machine* machine);
+bool windows_display_shown(const Machine* machine);
+bool windows_display_publish(Machine* machine);
 void machine_disk_error(void* context, int writing);
 int machine_disk(Machine* machine, const char* path);
 #ifdef MACHINE_OPTICAL

@@ -29,6 +29,9 @@ static void publish_framebuffer(Machine* machine) {
 }
 
 bool machine_draw(Machine* machine) {
+	if (windows_display_shown(machine)) {
+		return windows_display_publish(machine);
+	}
 #ifndef I386_TIMING
 	if (cpu_is_far_behind(&machine->cpu)) {
 		return false;
