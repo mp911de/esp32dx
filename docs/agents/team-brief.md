@@ -11,10 +11,10 @@ Standing rules for a Team agent. A brief from the Lead names this file and adds 
 
 ## Before you start
 
-- Read in your lab: `AGENTS.md`, `GLOSSARY.md`, `docs/way-of-working.adoc`, and `.claude/skills/verify-esp386dx/SKILL.md` for how to run a Gate and prove behaviour.
-- Work in mark-mode: `~/.claude/skills/mstack/skills/mark-mode/SKILL.md`, then the pstack `poteto-mode` it layers on.
+- Read in your lab: `AGENTS.md`, `GLOSSARY.md`, `docs/way-of-working.adoc`, and `.agents/skills/verify-esp386dx` for how to run a Gate and prove behaviour.
+- Work in mark-mode: `~/.agents/skills/mstack/skills/mark-mode/SKILL.md`, then the pstack `poteto-mode` it layers on.
 - State the claim of each proof first, then assert only that. Never compare an image or a recording with a hash or a stored copy. See `docs/adr/0008-proofs-assert-claims-not-hashes.md`.
-- Ground every claim with `~/.claude/skills/investigate/SKILL.md`: a source line, a document or a run.
+- Ground every claim with `~/.agents/skills/investigate/SKILL.md`: a source line, a document or a run.
 - The rule table in `AGENTS.md` binds. The `host` Gate runs its checks.
 
 ## Where you write
