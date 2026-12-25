@@ -1,15 +1,19 @@
 #ifndef BART_TIER_H
 #define BART_TIER_H
 
-#include "ir.h"
-
-typedef bool (*Pass)(Ir *ir, char *error, size_t size);
+#include "pass.h"
 
 typedef struct {
-    const Pass *passes;
+	const char* name;
+	const PassInfo* const* pass;
 } Tier;
 
-const Tier *tier_find(const char *number);
-bool tier_apply(const Tier *tier, Ir *ir, char *error, size_t size);
+const PassInfo* const* pass_list(void);
+const PassInfo* pass_find(const char* name, size_t length);
+
+Tier* tier_find(const char* name);
+Tier* tier_build(const char* names, char* error, size_t size);
+bool tier_apply(const Tier* tier, Ir* ir, char* error, size_t size);
+void tier_free(Tier* tier);
 
 #endif

@@ -1,0 +1,22 @@
+id,kind,name,source,text
+BOCHS-01,report,bochs-lazy-flags,Mihocka p11 3.4,"flags are evaluated only as needed, QEMU already stores them that way, the Pass counts the evaluations that remain"
+BOCHS-02,change,bochs-dead-flags,Mihocka p10 3.2,a flags value that is written again before anyone reads it is removed
+BOCHS-03,change,bochs-zero-from-result,Mihocka p12 3.4,"the zero flag comes from the stored result, only for a jump on that flag and a known operation"
+BOCHS-04,change,bochs-sign-from-result,Mihocka p12 3.4,"the sign flag is the top bit of the stored result, only for a jump on that flag and a known operation"
+BOCHS-05,report,bochs-parity-table,Mihocka p12 3.4,"parity from a table of 256 bytes, the IR has no table and no bit count"
+BOCHS-06,change,bochs-carry-from-result,Mihocka p12 3.4,"the carry of an addition is result below operand, only for 32 bit ADD because narrow forms need more ops"
+BOCHS-07,report,bochs-adjust-xor,Mihocka p12 3.4,"the adjust flag from an xor of operands and result, its readers daa, das, aaa and aas are single IR ops"
+BOCHS-08,report,bochs-overflow-xor,Mihocka p12 3.4,"the overflow flag from an xor of operands and result, spelled out it needs more ops than the flags_all op it replaces"
+BOCHS-09,change,bochs-move-elimination,Mihocka p10 3.2,a result that is only copied on is written to its final place at once
+BOCHS-10,change,bochs-no-op,Mihocka p10 3.2,an operation with a neutral constant becomes a mov
+BOCHS-11,report,bochs-combine-memory,Mihocka p10 3.2,"two accesses to neighbouring addresses, one wide access would fault and wrap in another place, so the Pass only counts"
+BOCHS-12,none,-,Mihocka p10 3.2,"replacing dispatch handlers of a hot trace, a Translation has no dispatch"
+BOCHS-13,report,bochs-guest-fusion,Mihocka p15 5.0,"macro-op fusion of Guest code, an instruction without memory access feeds the next one"
+BOCHS-14,report,bochs-read-modify-write,Mihocka p13 3.5,"one address translation serves the read and the write, QGen already marks such a load rmw"
+BOCHS-15,none,-,Mihocka p9 3.2,"the trace cache keeps decoded instructions, a Translation is decoded ahead of time"
+BOCHS-16,none,-,Mihocka p9 3.2,"splitting complicated instructions into simple operations, QGen already does this for every instruction"
+BOCHS-17,none,-,Mihocka p11 3.3.1,"one handler for each operand form, this concerns the dispatch of an interpreter"
+BOCHS-18,none,-,Mihocka p11 3.3.2,"two general address formulas and a NULL register, this lowers mispredicted interpreter calls and would add ops to the IR"
+BOCHS-19,condition,-,Mihocka p11 3.4,"the stored result keeps its meaning for every later reader, the flags Passes change only readers or remove a value nobody reads"
+BOCHS-20,none,-,Mihocka p14 4.1,"new instructions SXF and LXF for the flags, a proposal for hardware"
+BOCHS-21,none,-,Mihocka p14 4.0,"new instructions HASHLU and HASHADD, a proposal for hardware"

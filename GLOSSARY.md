@@ -116,6 +116,10 @@ _Avoid_: Producer, driver, build script
 One analysis or one change of the Translation IR in LISA.
 _Avoid_: Rewrite, optimization, transform
 
+**Match**:
+One place in the IR where a Pass finds its pattern. A Pass that changes the IR rewrites each Match, a Pass that reports only counts them. LISA prints the count per Pass as `pass qemu-less matches 3`.
+_Avoid_: Site, hit
+
 **Tier**:
 A recipe in LISA: a named set of Passes that are applied together, such as Fusion, cheaper forms of a calculation, or inlining. Tier 0 applies no Pass.
 _Avoid_: Optimization level, stage, generation

@@ -1,0 +1,49 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000105 2 0 0
+  insn 100 0
+  mov 32 %cc_src %ebx
+  sub 32 %cc_dst %eax %cc_src
+  insn 103 16
+  mov 32 %cc_op $10
+  brcond 32 geu %eax %ebx 1
+  mov 32 %eip $105
+  jump 10000105
+  label 1
+  mov 32 %eip $120
+  jump 10000120
+end
+block 10000200 code 10000204 2 0 0
+  insn 200 0
+  mov 32 %cc_src %ebx
+  sub 32 %cc_dst %eax %cc_src
+  insn 202 15
+  zext16 32 t3 %ebx
+  zext16 32 t0 %eax
+  mov 32 %cc_op $f
+  brcond 32 geu t0 t3 1
+  mov 32 %eip $204
+  jump 10000204
+  label 1
+  mov 32 %eip $220
+  jump 10000220
+end
+block 10000300 code 10000309 3 0 0
+  insn 300 0
+  add 32 t2 %esi %ds_base
+  load 32 t0 t2 32u
+  mov 32 %ecx t0
+  insn 304 0
+  mov 32 %cc_src %edx
+  sub 32 %cc_dst %ecx %cc_src
+  insn 307 16
+  mov 32 %cc_op $10
+  brcond 32 ltu %ecx %edx 1
+  mov 32 %eip $309
+  jump 10000309
+  label 1
+  mov 32 %eip $320
+  jump 10000320
+end
+blocks 3

@@ -1,0 +1,30 @@
+#include "../pass.h"
+
+static unsigned match(const IrBlock* block) {
+	unsigned count = 0;
+	int length = 0;
+	for (int j = 0; j < block->nop; j++) {
+		const IrOp* op = &block->op[j];
+		if (op_is(op, IR_OP_INSN)) {
+			continue;
+		}
+		if (op_pure(op)) {
+			length++;
+			continue;
+		}
+		if (length && (op_is(op, IR_OP_LOAD) || op_is(op, IR_OP_STORE))) {
+			count++;
+		}
+		length = 0;
+	}
+	return count;
+}
+
+static bool run(Ir* ir, unsigned* matches, char* error, size_t size) {
+	(void)error;
+	(void)size;
+	return count_blocks(ir, matches, match);
+}
+
+const PassInfo pass_ho_arith_memory = {"ho-arith-memory", "HO-03", PASS_REPORT,
+									   run};

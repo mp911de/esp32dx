@@ -1,0 +1,4 @@
+id,kind,name,source,text
+PAIRS-01,change,pairs-mov-run,static pair count 2026-12-24,"runs of mov, 8.3 percent of pairs, two constant moves to the halves of one register become one, other pairs share nothing to join"
+PAIRS-02,change,pairs-call-sequence,static pair count 2026-12-24,"push, call and add to the stack pointer, about 10 percent, each push loses one copy op, the writes of %esp stay because each store can fault"
+PAIRS-03,report,pairs-movsw-run,static pair count 2026-12-24,"runs of movsw, 0.7 percent as triples, each site is one movsw after two others, the loads and stores between the steps can fault"

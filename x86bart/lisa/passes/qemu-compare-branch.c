@@ -1,0 +1,34 @@
+#include "../pass.h"
+
+static int rewrite(Ir* ir, IrBlock* block, int at) {
+	const IrOp* op = &block->op[at];
+	if (!op_is(op, IR_OP_BRCOND) || !equals(op_src2(op), 0)) {
+		return 0;
+	}
+	const IrArg* tested = op_src(op);
+	bool set = arg_is(op_cond(op), ARG_COND(IR_NE));
+	if ((!set && !arg_is(op_cond(op), ARG_COND(IR_EQ))) || !is_temp(tested)) {
+		return 0;
+	}
+	int def = find_writer_through_plain(block, at, tested);
+	if (def < 0 || !op_is(&block->op[def], IR_OP_SETCOND) ||
+		op_reads(&block->op[def], tested) || !is_single_use(block, def, at)) {
+		return 0;
+	}
+	const IrOp* from = &block->op[def];
+	if (!unwritten_through_plain(block, def, at, op_src(from)) ||
+		!unwritten_through_plain(block, def, at, op_src2(from))) {
+		return 0;
+	}
+	const IrArg* cond = set ? op_cond(from) : cond_inverse(op_cond(from));
+	if (!op_replace(ir, block, at,
+					OP(IR_OP_BRCOND, *op_width_arg(from), *cond, *op_src(from),
+					   *op_src2(from), *op_target(op)))) {
+		return -1;
+	}
+	op_remove(block, def);
+	return 1;
+}
+
+PASS_CHANGE_OPS(qemu_compare_branch, "qemu-compare-branch", "QEMU-35", rewrite,
+				RESUME_START);

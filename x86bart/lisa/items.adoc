@@ -1,0 +1,73 @@
+= LISA items
+
+Each line is one idea from a source. A change or report item names its Pass, `passes/NAME.c`.
+
+== BOCHS
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/bochs.csv[]
+|===
+
+== CELIO
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/celio.csv[]
+|===
+
+== FOG
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/fog.csv[]
+|===
+
+== GCCA
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/gcca.csv[]
+|===
+
+== GCCB
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/gccb.csv[]
+|===
+
+== HO
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/ho.csv[]
+|===
+
+== IDIOM
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/idiom.csv[]
+|===
+
+== PAIRS
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/pairs.csv[]
+|===
+
+== QEMU
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/qemu.csv[]
+|===
+
+== SINGH
+
+[%header,format=csv,cols="1,1,2,2,5"]
+|===
+include::items/singh.csv[]
+|===

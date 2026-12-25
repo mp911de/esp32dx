@@ -1,0 +1,12 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000104 1 0 0
+  insn 100 0
+  zext32 64 q0 %eax
+  deposit 64 q2 $$0 q0 3 32
+  lo32 32 %ebx q2
+  deposit 32 %ecx $0 %ecx 1 16
+  jump 10000104
+end
+blocks 1

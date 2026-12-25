@@ -1,0 +1,10 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000140 1 0 0
+  insn 100 0
+  flags_all %cc_src %cc_dst %cc_src %cc_src2 %cc_op
+  or 32 %cc_src %cc_src $1
+  jump 10000140
+end
+blocks 1

@@ -1,0 +1,28 @@
+id,kind,name,source,text
+HO-01,none,-,Ho p1 Fusion Rules,"a rule is a function from a block of instructions to fusable or not: the frame for the rules, each rule below is one Pass"
+HO-02,report,ho-arith,"Ho p1 Fusion Rules, rule 1",counts runs of two or more arithmetic ops
+HO-03,report,ho-arith-memory,"Ho p1 Fusion Rules, rule 2",counts runs of arithmetic ops that end in a load or a store
+HO-04,report,ho-arith-branch,"Ho p1 Fusion Rules, rule 3","counts runs of arithmetic ops that end in br, brcond or jump"
+HO-05,report,ho-arith-memory-branch,"Ho p1 Fusion Rules, rule 4","counts runs of arithmetic ops that end in a load, a store or a branch"
+HO-06,report,ho-greedy,"Ho p1-2 Fusion Algorithm, steps 1 to 3","walks the ops, drops the rules that cannot take the next op, starts a new block when none is left, counts blocks of two or more ops with no length limit"
+HO-07,condition,-,Ho p2 Fusion Algorithm,ops are visited in address order: every Pass walks a block in op order and never joins ops across blocks
+HO-08,report,ho-fusion-rate,"Ho p2 Fusion Results, formula","counts the ops fused away by the greedy walk with no length limit, the rate is sites divided by ops before and the effective count is ops before minus sites"
+HO-09,report,ho-length-2,"Ho p2 Fusion Results, Figure 1, length 2",counts the ops fused away when a block holds at most 2 ops
+HO-10,report,ho-length-3,"Ho p2 Fusion Results, Figure 1, length 3",counts the ops fused away when a block holds at most 3 ops
+HO-11,report,ho-length-4,"Ho p2 Fusion Results, Figure 1, length 4",counts the ops fused away when a block holds at most 4 ops
+HO-12,report,ho-length-5,"Ho p2 Fusion Results, Figure 1, length 5",counts the ops fused away when a block holds at most 5 ops
+HO-13,report,ho-length-6,"Ho p2 Fusion Results, Figure 1, length 6",counts the ops fused away when a block holds at most 6 ops
+HO-14,report,ho-length-7,"Ho p2 Fusion Results, Figure 1, length 7",counts the ops fused away when a block holds at most 7 ops
+HO-15,report,ho-length-8,"Ho p2 Fusion Results, Figure 1, length 8",counts the ops fused away when a block holds at most 8 ops
+HO-16,report,ho-length-9,"Ho p2 Fusion Results, Figure 1, length 9",counts the ops fused away when a block holds at most 9 ops
+HO-17,report,ho-length-10,"Ho p2 Fusion Results, Figure 1, length 10",counts the ops fused away when a block holds at most 10 ops
+HO-18,report,ho-independent,"Ho p2 Comparison with Superscalar Processors, Figure 2","counts the ops fused away when no two ops of a block share an operand, constants do not count as shared"
+HO-19,report,ho-independent-pairs,Ho p2 Comparison with Superscalar Processors,counts the ops fused away when a block holds at most 2 ops that share no operand
+HO-20,none,-,"Ho p2 Figure 2, lengths 3 to 10","the plotted lengths 3 to 10 lie between ho-independent-pairs and ho-independent, which bound them, the text draws no result from them"
+HO-21,report,ho-common-pair,Ho p1 Related Work,"counts how often the most frequent pair of neighbouring op names occurs, when it occurs at least twice"
+HO-22,none,-,Ho p1 Instruction Fusion,"instruction trace histograms weigh each instruction by how often it ran, the Translation IR holds no run counts"
+HO-23,none,-,Ho p2 Comparison with Superscalar Processors,a dual-issue core gains most of the independent benefit: a claim about hardware issue width
+HO-24,none,-,Ho p1 Instruction Fusion,a microarchitect picks the combinations to fuse per application: a hardware design choice
+HO-25,none,-,Ho p1 Related Work [2],"compiler optimisations for fusion are named only, the paper gives no rule"
+HO-26,none,-,Ho p1 Related Work [3],"fusing non-contiguous memory instructions is named only, it is the Singh paper and has its items there"
+HO-27,none,-,Ho p1 Related Work [4],fusion in multi-core processors is hardware

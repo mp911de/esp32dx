@@ -1,0 +1,22 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000104 1 0 0
+  insn 100 0
+  shl 32 t0 %eax $10
+  sar 32 %ebx t0 $10
+  shl 32 t1 %ecx $10
+  shr 32 %edx t1 $10
+  mov 32 %esi t1
+  jump 10000104
+end
+block 10000200 code 10000206 1 0 0
+  insn 200 0
+  zext32 64 q0 %eax
+  shl 64 q1 q0 $$20
+  leave
+  shr 64 q2 q1 $$20
+  lo32 32 %ebx q2
+  jump 10000206
+end
+blocks 2

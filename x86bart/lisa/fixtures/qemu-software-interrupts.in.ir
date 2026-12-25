@@ -1,0 +1,7 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 rep 10000110 1 0 0
+  native_int 21 100 102
+end
+blocks 1

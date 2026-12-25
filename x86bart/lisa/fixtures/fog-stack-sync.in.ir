@@ -1,0 +1,15 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000140 2 0 0
+  insn 100 0
+  sub 32 t0 %esp $2
+  zext16 32 t1 t0
+  add 32 t1 t1 %ss_base
+  store 32 %ebp t1 16
+  deposit 32 %esp %esp t0 0 16
+  insn 101 0
+  deposit 32 %ebp %ebp %esp 0 16
+  jump 10000140
+end
+blocks 1

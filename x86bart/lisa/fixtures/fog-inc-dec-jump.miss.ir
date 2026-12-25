@@ -1,0 +1,15 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000140 2 0 0
+  insn 100 0
+  add 32 t0 %ecx $ffffffff
+  deposit 32 %ecx %ecx t0 0 16
+  insn 101 31
+  zext16 32 t1 %ecx
+  brcond 32 ne t1 $0 1
+  jump 10000104
+  label 1
+  jump 10000140
+end
+blocks 1

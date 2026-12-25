@@ -1,0 +1,48 @@
+#include "../pass.h"
+
+static int rewrite(Ir* ir, IrBlock* block) {
+	int count = 0;
+	static const IrCode narrow[] = {IR_OP_ZEXT8, IR_OP_ZEXT16, IR_OP_MOV};
+	for (int j = 0; j < block->nop; j++) {
+		uint64_t mask = 0, zero = 0;
+		const IrOp* op = &block->op[j];
+		if (!op_is(op, IR_OP_AND) || op_width(op) != 32 ||
+			!is_temp(op_dest(op)) || !is_const(op_src2(op), &mask) ||
+			mask != 0x40) {
+			continue;
+		}
+		int flags = 0, width = flags_result_size(block, j, &flags),
+			jump = next_reader(block, j, op_dest(op));
+		if (width < 0 || width > 2 || jump < 0 ||
+			!is_single_use(block, j, jump)) {
+			continue;
+		}
+		const IrOp* br = &block->op[jump];
+		bool set =
+			op_is(br, IR_OP_BRCOND) && arg_is(op_cond(br), ARG_COND(IR_NE));
+		if (!op_is(br, IR_OP_BRCOND) ||
+			(!set && !arg_is(op_cond(br), ARG_COND(IR_EQ))) ||
+			!same_arg(op_src(br), op_dest(op))) {
+			continue;
+		}
+		if (!is_const(op_src2(br), &zero) || zero) {
+			continue;
+		}
+		if (!op_replace(
+				ir, block, jump,
+				OP(IR_OP_BRCOND, ARG_NUM(32), ARG_COND(set ? IR_EQ : IR_NE),
+				   *op_src(br), ARG_CONST(0x0), *op_target(br)))) {
+			return -1;
+		}
+		if (!op_replace(ir, block, j,
+						OP(narrow[width], ARG_NUM(32), *op_dest(&block->op[j]),
+						   *op_cc_dst(&block->op[flags])))) {
+			return -1;
+		}
+		count++;
+	}
+	return count;
+}
+
+PASS_CHANGE_BLOCKS(bochs_zero_from_result, "bochs-zero-from-result", "BOCHS-03",
+				   rewrite);

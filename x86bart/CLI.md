@@ -143,7 +143,7 @@ Usage: lisa [options] FILE.ir
 Apply a Tier to Translation IR.
 
   -o FILE          write the Translation IR to FILE
-  --tier N         Tier, default 0
+  --tier NAME      Tier from lisa/tiers.def, none applies no Pass, 0 means none
   -v               name the file written
   --help           print this help
 ```
@@ -181,7 +181,7 @@ Print what is in a CLE file or a Bartfile.
 |---|---|
 | `clets` reads a program and writes the CLE file | Built |
 | `qgen` reads the CLE file and writes the Translation IR | Built |
-| `lisa` applies a Tier | Built. It also takes `--base SEGMENT`, which this page does not have |
+| `lisa` applies a Tier | Built. It also takes `--base SEGMENT`, which this page does not have, and `--passes NAME[,NAME...]`, which stacks the named Passes in that order |
 | Output name from the input, `-o` optional | Not built. `clets` and `qgen` require `-o`, `lisa` takes the output as second name |
 | Options in any position, one parser | Not built |
 | `--help`, exit status 1 for wrong use | Not built. `--help` prints the usage line, wrong use exits with 2 |

@@ -1,0 +1,50 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 1000010a 3 0 0
+  insn 100 0
+  mov 32 %cc_dst %eax
+  insn 103 24
+  insn 106 24
+  setcond 32 ne %eax %eax $0
+  mov 32 %cc_op $18
+  mov 32 %eip $10a
+  jump 1000010a
+end
+block 10000200 code 10000208 3 0 0
+  insn 200 0
+  mov 32 %cc_dst %eax
+  insn 202 23
+  zext16 32 t0 %eax
+  setcond 32 ne t1 t0 $0
+  insn 205 23
+  deposit 32 %eax %eax t1 0 16
+  mov 32 %cc_op $17
+  mov 32 %eip $208
+  jump 10000208
+end
+block 10000300 code 1000030a 3 0 0
+  insn 300 0
+  mov 32 %cc_dst %eax
+  insn 303 24
+  setcond 32 ne t1 %eax $0
+  deposit 32 %edx %edx t1 0 8
+  insn 306 24
+  mov 32 %ecx t1
+  mov 32 %cc_op $18
+  mov 32 %eip $30a
+  jump 1000030a
+end
+block 10000400 code 10000408 3 0 0
+  insn 400 0
+  mov 32 %cc_dst %eax
+  insn 402 23
+  zext16 32 t0 %eax
+  setcond 32 ne t1 t0 $0
+  insn 405 23
+  deposit 32 %eax %eax t1 0 16
+  mov 32 %cc_op $17
+  mov 32 %eip $408
+  jump 10000408
+end
+blocks 4

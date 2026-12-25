@@ -15,6 +15,11 @@ add_test(NAME guard.unit COMMAND python3 -B "${FIRMWARE}/../tools/test_guard.py"
 add_test(NAME hook-stop.unit COMMAND python3 -B "${FIRMWARE}/../tools/test_hook_stop.py")
 set_tests_properties(docs.paths PROPERTIES LABELS docs)
 
+add_test(NAME lisa COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${FIRMWARE}/../x86bart/lisa" "${CMAKE_CURRENT_BINARY_DIR}/lisa"
+        --build-generator "${CMAKE_GENERATOR}" --build-options -DLISA_TIDY=ON
+        --test-command "${CMAKE_CTEST_COMMAND}" -j8 --output-on-failure)
+set_tests_properties(lisa PROPERTIES LABELS lisa TIMEOUT 900)
+
 add_test(NAME rules.unit COMMAND python3 -B -I "${CMAKE_CURRENT_LIST_DIR}/rules-test.py")
 
 add_test(NAME edx.unit COMMAND python3 -B -m unittest discover -s tests

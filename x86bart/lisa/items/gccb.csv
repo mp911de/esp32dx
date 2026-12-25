@@ -1,0 +1,28 @@
+id,kind,name,source,text
+GCCB-01,report,gccb-aligned-std,"riscv-fusion.cc:1580-1594, 2024","two stores of 1, 2 or 4 bytes to neighbouring addresses, lower offset aligned to twice the size; counted, one wide store would change what a device sees; offsets show only when the address is base plus constant"
+GCCB-02,report,gccb-ldst-pair-inc,"riscv-fusion.cc:1596-1615, 2026","two 32 bit loads or stores at rising neighbouring offsets, no zero extending load, first load keeps the base; counted, the IR has no pair op; the 8 byte form does not exist here"
+GCCB-03,report,gccb-ldst-pair-dec,"riscv-fusion.cc:1617-1636, 2028","the same pair at falling offsets; counted, the IR has no pair op; the 8 byte form does not exist here"
+GCCB-04,none,-,"riscv-fusion.cc:1638-1656, 2030","float loads and stores at rising offsets, the Translation IR has no float op and no float register"
+GCCB-05,none,-,"riscv-fusion.cc:1658-1676, 2032","float loads and stores at falling offsets, the Translation IR has no float op and no float register"
+GCCB-06,change,gccb-bfext,"riscv-fusion.cc:1678-1696, 2034",32 bit shl then shr or sar by at least the same count becomes extract or sextract
+GCCB-07,change,gccb-slli-srli,"riscv-fusion.cc:1698-1712, 2036","shl then shr of the same width becomes extract, or deposit into zero when the left count is larger; sar is left alone"
+GCCB-08,report,gccb-srli-add,"riscv-fusion.cc:1714-1752, 2038","shr by 0 to 3 then add of the result as first source; counted, no op shifts and adds; the add.uw form with a zext32 between is not counted"
+GCCB-09,none,-,"riscv-fusion.cc:1756-1758, 1786-1790","orc.b then not, the op table has no orc.b"
+GCCB-10,change,gccb-ctz-andi,"riscv-fusion.cc:1760-1762, 1792-1798",ctz then and 63 becomes ctz alone when the result for zero is a constant up to 63
+GCCB-11,report,gccb-sub-smax,"riscv-fusion.cc:1764-1767, 1800-1807","0 minus a then signed maximum with a, written as movcond; counted, the IR has no abs or smax"
+GCCB-12,report,gccb-neg-smax,"riscv-fusion.cc:1769-1771, 1809-1814","neg a then signed maximum with a, written as movcond; counted, the IR has no abs or smax"
+GCCB-13,change,gccb-sub-seqz,"riscv-fusion.cc:1819-1849, 2042",sub then setcond eq or ne with 0 becomes setcond on the two sources
+GCCB-14,change,gccb-add-andi,"riscv-fusion.cc:1851-1884, 2044","mov or constant then mask becomes one op, an added constant above a low mask is dropped; a plain add then mask has no cheaper form and is not counted"
+GCCB-15,change,gccb-andi-add,"riscv-fusion.cc:1886-1918, 2046",mask then mov becomes the mask into the final destination; mask then a real add has no cheaper form and is not counted
+GCCB-16,change,gccb-logic-logic,"riscv-fusion.cc:1920-1971, 2048","two constants of one logic op fold, not then and, or, xor becomes andc, orc, eqv, xor then not becomes eqv, not twice becomes mov; other pairs are not counted"
+GCCB-17,condition,-,riscv-fusion.cc:38-53,"fusion is enabled per pattern by a mask; a Tier holds this, a Pass runs only when the Tier names it"
+GCCB-18,condition,-,riscv-fusion.cc:55-70,a conditional jump never ends a pair; no Pass of this slice matches brcond as second op
+GCCB-19,condition,-,riscv-fusion.cc:2093-2095,a pair is not extended to a group of three; the memory Passes continue after the second access
+GCCB-20,condition,is_single_use,riscv-fusion.cc:169-217,"equal destinations are required only after register allocation; a temporary with one reader meets it, a Guest register must be written again by the second op"
+GCCB-21,condition,-,"riscv-fusion.cc:993-1033, 1125-1172","table of size, kind, direction and alignment per memory pair; the pair and same_base functions of the four memory Passes hold it"
+GCCB-22,change,gccb-mem-sort,riscv-fusion.cc:2143-2200,"accesses to neighbouring offsets of one base become adjacent by moving address ops above the first; accesses never swap; a reused address temporary blocks the move, and QEMU allocates one A0 per block (translate.c:6966)"
+GCCB-23,condition,-,riscv-fusion.cc:2101-2103,each fused pair is written to the dump; every Pass counts it in sites and the caller prints the count
+GCCB-24,condition,-,riscv-fusion.cc:1992-2085,the first enabled table entry that matches wins; the order of Passes in a Tier holds this
+GCCB-25,condition,straight_between,"riscv-fusion.cc:993-995, 1125-1127","the pair rule does not prove that moving is safe, that must be shown separately"
+GCCB-26,condition,-,riscv-fusion.cc:122-167,two registers are equal only as the same part of one register; same compares the full operand text
+GCCB-27,condition,-,"riscv-fusion.cc:2107-2141, 2176-2177",sorting needs offsets aligned to the size and prefers rising order; gccb-mem-sort checks the alignment and keeps the order the Guest wrote

@@ -1,0 +1,11 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000110 2 0 0
+  insn 100 0
+  insn 103 0
+  sextract 32 %ecx %eax 8 8
+  extract 32 %ebx %edx 24 4
+  jump 10000110
+end
+blocks 1

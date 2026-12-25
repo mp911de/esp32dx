@@ -1,0 +1,12 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000104 1 0 0
+  insn 100 0
+  add 32 t0 %ebx %ds_base
+  load 32 t1 t0 16u
+  deposit 32 %eax %eax t1 0 16
+  mov 32 %ecx t0
+  jump 10000104
+end
+blocks 1

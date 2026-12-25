@@ -1,0 +1,20 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000120 1 0 0
+  insn 100 0
+  add 32 t0 %eax $1
+  add 32 t1 t0 $2
+  add 32 t2 t1 $3
+  add 32 t3 t2 $4
+  add 32 t4 t3 $5
+  add 32 t5 t4 $6
+  add 32 t6 t5 $7
+  add 32 t7 t6 $8
+  add 32 t8 t7 $9
+  add 32 t9 t8 $a
+  add 32 t10 t9 $b
+  store 32 t10 %ebx 32
+  jump 10000120
+end
+blocks 1

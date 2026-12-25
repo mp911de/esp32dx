@@ -1,0 +1,15 @@
+id,kind,name,source,text
+GCCA-01,change,gcca-zextw,"riscv-fusion.cc:1996, 1194, 806",shl 64 by 32 then shr 64 by 32 becomes zext32
+GCCA-02,change,gcca-zextws,"riscv-fusion.cc:1998, 1209, 806",shl 64 by 32 then shr 64 by less than 32 becomes one deposit into zero
+GCCA-03,change,gcca-zexth,"riscv-fusion.cc:2000, 1224, 806","shl then shr by 48 at width 64, or by 16 at width 32, becomes zext16"
+GCCA-04,change,gcca-ldindexed,"riscv-fusion.cc:2002, 1239, 1061","add of two registers moves next to the load that uses it as address, a load has no offset operand so the offset is always 0"
+GCCA-05,change,gcca-add-st,"riscv-fusion.cc:2004, 1263, 1061","add of two registers moves next to the store that uses it as address, the stored value is not the address"
+GCCA-06,change,gcca-expanded-ld,"riscv-fusion.cc:2006, 1289","add of an imm12, or shl by 1 to 3 plus add, moves next to a 32 bit load that is the only reader of the address, the displaced add and the .uw forms have no shape in the IR"
+GCCA-07,change,gcca-ldpreincrement,"riscv-fusion.cc:2008, 1342, 1091","in-place add of an imm12 to the base moves down next to the load, self-mv is not matched and the symbol form has no shape in the IR"
+GCCA-08,change,gcca-preindex-st,"riscv-fusion.cc:2010, 1364, 1091","in-place add of an imm12 to the base moves down next to the store, the stored value is not the base"
+GCCA-09,change,gcca-postindex-ld,"riscv-fusion.cc:2012, 1387, 1091",in-place add of an imm12 to the base moves up next to the load before it
+GCCA-10,change,gcca-postindex-st,"riscv-fusion.cc:2014, 1409, 1091","in-place add of an imm12 to the base moves up next to the store before it, the stored value is not the base"
+GCCA-11,change,gcca-lui-addi,"riscv-fusion.cc:2016, 1432","mov of a nonzero constant with 12 low zero bits then add of an imm12 becomes one mov, marked constants stay"
+GCCA-12,none,-,"riscv-fusion.cc:2018, 1468",auipc then addi needs a pc-relative op and the Translation IR has none
+GCCA-13,change,gcca-lui-ld,"riscv-fusion.cc:2020, 1498","mov of a constant address outside the imm12 range then a 32 bit load becomes a load from that constant, marked constants stay"
+GCCA-14,none,-,"riscv-fusion.cc:2022, 1548",auipc then load needs a pc-relative op and the Translation IR has none

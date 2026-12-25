@@ -1,5 +1,8 @@
 brew "cmake"
 brew "ninja"
+brew "criterion"
+brew "cbmc"
+brew "z3"
 brew "nasm"
 brew "i686-elf-gcc"
 brew "ruff"

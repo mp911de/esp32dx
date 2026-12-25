@@ -26,7 +26,7 @@ The owner made these. The records are [requirements.adoc](../docs/requirements.a
 | CLE file | Binary, with no magic and no version. The layout is in [DESIGN.md](cle/DESIGN.md). |
 | FRINC | It takes the CLE file and the Translation IR. The Translation IR names its CLE file by CRC, and FRINC refuses a pair that does not match. |
 | Back end | A switch on `frinc`: `--backend=c` through the cross compiler, or `--backend=direct`. |
-| Tiers | LISA applies Passes in Tiers, Fusion included. Tier 0 applies no Pass. The baseline comes first. |
+| Tiers | LISA applies Passes in Tiers, Fusion included. The Tiers are named in `lisa/tiers.def`. Tier `none` applies no Pass, and `--tier 0` selects it. The baseline comes first. |
 | Pass acceptance | Each Pass is accepted on all inputs by the rules of ADR 0011. |
 | Scope | Every kind of Guest program: plain DOS programs, drivers, the DOS kernel, boot code, Windows in 16-bit and 32-bit protected mode. All through QGen. The first step is plain DOS COM and MZ. |
 | EMM386 | With EMM386 loaded no native code runs. Look at this rule again when protected mode lands. |
@@ -60,6 +60,7 @@ Checked against the code. The state of each command against its contract is in t
 | QGen, x86 to Translation IR | Built for 16-bit real mode. No QEMU patch is applied. | `qgen/src/glue.c`, `qgen/src/adapter.c` |
 | QGen, Translation IR to C | Built as the program `qgen-emit`. CLI.md has no such tool. | `qgen/src/emit.c`, `qgen/src/emit-main.c` |
 | LISA | Built with Tier 0 only. It reads, checks and writes the Translation IR. | `lisa/ir.c`, `lisa/tier.c`, `lisa/main.c` |
+| LISA checks | Built. `firmware/tools/check-host.sh` runs them as the host check `lisa`: Pass tests, proofs, items and clang-tidy. | `lisa/CMakeLists.txt` |
 | FRINC | Not built. The program named `frinc` reads program files, which is the job of `clets`. | `frinc/main.c` |
 | Bartfile | Not built. Today's modules are packed by Python, with an 80-byte envelope that holds one CRC-32 and the firmware version. | `modules/pack.py`, `tools/seal.py`, `modules/envelope.h` |
 | Program bytes | Today's modules hold a copy of the program image. This breaks the Bartfile decision. | `modules/module.h`, `modules/catalog.h` |

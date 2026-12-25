@@ -7,42 +7,212 @@
 
 #define IR_HEADER "bart-ir 1"
 #define IR_MARKED_HEADER "bart-ir 2"
-#define IR_MAX_TOKENS 12
+#define IR_MAX_ARGS 11
 #define IR_MAX_TEMPS 512
 
 typedef enum { IR_CODE, IR_REP, IR_INTERP } IrKind;
 
+typedef enum {
+	IR_OP_INSN,
+	IR_OP_LABEL,
+	IR_OP_BR,
+	IR_OP_BRCOND,
+	IR_OP_MOV,
+	IR_OP_SETCOND,
+	IR_OP_MOVCOND,
+	IR_OP_ADD,
+	IR_OP_SUB,
+	IR_OP_MUL,
+	IR_OP_AND,
+	IR_OP_OR,
+	IR_OP_XOR,
+	IR_OP_SHL,
+	IR_OP_SHR,
+	IR_OP_SAR,
+	IR_OP_ROTL,
+	IR_OP_ROTR,
+	IR_OP_ANDC,
+	IR_OP_ORC,
+	IR_OP_EQV,
+	IR_OP_NOT,
+	IR_OP_NEG,
+	IR_OP_SEXT8,
+	IR_OP_SEXT16,
+	IR_OP_ZEXT8,
+	IR_OP_ZEXT16,
+	IR_OP_SEXT32,
+	IR_OP_ZEXT32,
+	IR_OP_LO32,
+	IR_OP_HI32,
+	IR_OP_BSWAP32,
+	IR_OP_DEPOSIT,
+	IR_OP_EXTRACT,
+	IR_OP_SEXTRACT,
+	IR_OP_EXTRACT2,
+	IR_OP_CLZ,
+	IR_OP_CTZ,
+	IR_OP_GETENV,
+	IR_OP_SETENV,
+	IR_OP_LOAD,
+	IR_OP_STORE,
+	IR_OP_FLAGS_ALL,
+	IR_OP_FLAGS_C,
+	IR_OP_READ_EFLAGS,
+	IR_OP_DIV,
+	IR_OP_IDIV,
+	IR_OP_AAM,
+	IR_OP_AAD,
+	IR_OP_AAA,
+	IR_OP_AAS,
+	IR_OP_DAA,
+	IR_OP_DAS,
+	IR_OP_RCL,
+	IR_OP_RCR,
+	IR_OP_LCALL16,
+	IR_OP_LEAVE,
+	IR_OP_JUMP,
+	IR_OP_REP,
+	IR_OP_NATIVE_IRET,
+	IR_OP_NATIVE_INT,
+	IR_OP_NATIVE_POPF,
+	IR_OP_NATIVE_STI,
+	IR_OP_INTERP,
+	IR_OPS,
+} IrCode;
+
+enum {
+	IR_MARK = 1,
+	IR_PURE = 2,
+	IR_MAY_FAULT = 4,
+	IR_CONTROL = 8,
+	IR_NAMED_WRITES = 16,
+	IR_FLAGS_CALC = 32,
+	IR_ACCESS = 64,
+	IR_SIZED = 128
+};
+
+typedef struct IrForm {
+	IrCode code;
+	const char *name, *operands;
+	unsigned flags;
+	int dest;
+	unsigned reads;
+} IrForm;
+
+typedef enum {
+	IR_ARG_NONE,
+	IR_ARG_NUMBER,
+	IR_ARG_HEX,
+	IR_ARG_KEY,
+	IR_ARG_MOVING_KEY,
+	IR_ARG_TEMP,
+	IR_ARG_REG,
+	IR_ARG_CONST,
+	IR_ARG_WIDE,
+	IR_ARG_SELECTOR,
+	IR_ARG_PARAGRAPH,
+	IR_ARG_COND,
+	IR_ARG_FIELD,
+	IR_ARG_LOAD,
+	IR_ARG_LETTER,
+	IR_ARG_SEGMENT,
+	IR_ARG_RMW,
+} IrArgKind;
+
+enum {
+	IR_EAX,
+	IR_ECX,
+	IR_EDX,
+	IR_EBX,
+	IR_ESP,
+	IR_EBP,
+	IR_ESI,
+	IR_EDI,
+	IR_EIP,
+	IR_CC_DST,
+	IR_CC_SRC,
+	IR_CC_SRC2,
+	IR_CC_OP,
+	IR_ES_BASE,
+	IR_CS_BASE,
+	IR_SS_BASE,
+	IR_DS_BASE,
+	IR_FS_BASE,
+	IR_GS_BASE,
+	IR_REGS
+};
+
+enum {
+	IR_NEVER,
+	IR_ALWAYS,
+	IR_EQ,
+	IR_NE,
+	IR_LT,
+	IR_GE,
+	IR_LE,
+	IR_GT,
+	IR_LTU,
+	IR_GEU,
+	IR_LEU,
+	IR_GTU,
+	IR_CONDS
+};
+
+enum {
+	IR_SEL0,
+	IR_SEL1,
+	IR_SEL2,
+	IR_SEL3,
+	IR_SEL4,
+	IR_SEL5,
+	IR_EFLAGS,
+	IR_DF,
+	IR_IGNORED,
+	IR_FIELDS
+};
+
+enum { IR_8U, IR_8S, IR_16U, IR_16S, IR_32U, IR_32S, IR_LOADS };
+enum { IR_B, IR_W, IR_L, IR_LETTERS };
+enum { IR_ES, IR_CS, IR_SS, IR_DS, IR_FS, IR_GS, IR_SEGMENTS };
+
 typedef struct {
-    char *v[IR_MAX_TOKENS];
-    int n;
+	uint64_t value;
+	uint32_t kind, wide;
+} IrArg;
+
+typedef struct {
+	IrCode code;
+	int n;
+	IrArg args[IR_MAX_ARGS];
 } IrOp;
 
 typedef struct {
-    uint32_t key, next;
-    IrKind kind;
-    unsigned icount;
-    bool proc, seed;
-    IrOp *op;
-    int nop, room;
+	uint32_t key, next;
+	IrKind kind;
+	unsigned icount;
+	bool proc, seed;
+	IrOp* op;
+	int nop, room;
 } IrBlock;
 
 typedef struct Ir {
-    uint32_t lo, hi;
-    unsigned reloc_exits;
-    bool marked;
-    unsigned base;
-    char **own;
-    int nown, own_room;
-    IrBlock *block;
-    int nblock;
-    char *text;
+	uint32_t lo, hi;
+	unsigned reloc_exits;
+	bool marked;
+	unsigned base;
+	IrBlock* block;
+	int nblock;
 } Ir;
 
-bool ir_add_op(IrBlock *block, char *line);
-Ir *ir_read(const char *path, char *error, size_t size);
-bool ir_validate(const Ir *ir, char *error, size_t size);
-bool ir_fill(Ir *ir, unsigned base, char *error, size_t size);
-bool ir_write(const Ir *ir, const char *path, char *error, size_t size);
-void ir_free(Ir *ir);
+extern const IrForm ir_forms[IR_OPS];
+
+bool ir_check_op(const IrOp* op, bool marked, char* error, size_t size);
+bool ir_add_op(IrBlock* block, const char* line);
+int ir_arg_text(const IrArg* arg, char* text, size_t size);
+Ir* ir_read(const char* path, char* error, size_t size);
+bool ir_validate(const Ir* ir, char* error, size_t size);
+bool ir_fill(Ir* ir, unsigned base, char* error, size_t size);
+bool ir_write(const Ir* ir, const char* path, char* error, size_t size);
+void ir_free(Ir* ir);
 
 #endif

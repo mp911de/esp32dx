@@ -1,0 +1,21 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 1000010b 3 0 0
+  insn 100 0
+  mov 32 %cc_src %ebx
+  sub 32 %cc_dst %eax %cc_src
+  insn 103 16
+  setcond 32 lt t0 %eax %cc_src
+  deposit 32 %edx %edx t0 0 8
+  insn 106 16
+  add 32 t2 %esi %ds_base
+  store 32 %edx t2 8
+  insn 108 16
+  zext8 32 t0 %edx
+  mov 32 %edx t0
+  mov 32 %cc_op $10
+  mov 32 %eip $10b
+  jump 1000010b
+end
+blocks 1

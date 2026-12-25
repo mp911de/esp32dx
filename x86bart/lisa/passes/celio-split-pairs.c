@@ -1,0 +1,9 @@
+#include "../pass.h"
+
+static unsigned match(const IrBlock* block, int j) {
+	int use = find_only_reader(block, j);
+	return use >= 0 && next_real(block, j) != use &&
+		   is_fusible_pair(&block->op[j], &block->op[use]);
+}
+
+PASS_COUNT_OPS(celio_split_pairs, "celio-split-pairs", "CELIO-35", match);

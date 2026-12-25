@@ -25,12 +25,14 @@ file(GLOB_RECURSE ESP386_FORMAT_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/components/*.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/components/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/components/*.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/components/*.hpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/components/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../x86bart/lisa/*.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../x86bart/lisa/*.h")
 
 if(ESP386_FORMAT_ONLY)
     project(esp386dx-format NONE)
     find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format REQUIRED)
-    add_custom_target(format COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file -i -- ${ESP386_FORMAT_SOURCES}
+    add_custom_target(format COMMAND "${CLANG_FORMAT_EXECUTABLE}" "--style=file:${CMAKE_SOURCE_DIR}/.clang-format" -i -- ${ESP386_FORMAT_SOURCES}
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" COMMENT "Formatting project sources" VERBATIM)
     return()
 endif()
@@ -124,7 +126,7 @@ get_filename_component(clang_directory "${CLANG_TIDY_EXECUTABLE}" DIRECTORY)
 find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format HINTS "${clang_directory}" NO_DEFAULT_PATH REQUIRED)
 find_program(CLANG_EXECUTABLE NAMES clang HINTS "${clang_directory}" NO_DEFAULT_PATH REQUIRED)
 add_custom_target(format-check
-        COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file --dry-run --Werror ${ESP386_FORMAT_SOURCES}
+        COMMAND "${CLANG_FORMAT_EXECUTABLE}" "--style=file:${CMAKE_SOURCE_DIR}/.clang-format" --dry-run --Werror ${ESP386_FORMAT_SOURCES}
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Checking C/C++ formatting"
         VERBATIM)

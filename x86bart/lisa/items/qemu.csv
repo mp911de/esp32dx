@@ -1,0 +1,116 @@
+id,kind,name,source,text
+QEMU-01,report,qemu-flag-state-writes,cpu.h:1170-1242; translate.c:68-70,"lazy flags keep the inputs of the last flag operation, this counts writes of cc_dst, cc_src and cc_src2"
+QEMU-02,change,qemu-known-cc-op,translate.c:113; translate.c:352,a flag op reads the cc_op constant that the block stored before it
+QEMU-03,report,qemu-unread-flag-values,translate.c:296-316,"a flag register written before a new cc_op that does not read it, counted only because flags are Guest state"
+QEMU-04,change,qemu-dead-flag-write,translate.c:326-335,"a write of cc_dst, cc_src or cc_src2 that a later write replaces unread"
+QEMU-05,change,qemu-dead-cc-op,translate.c:346-348,a computed or stored cc_op that a later cc_op replaces unread
+QEMU-06,change,qemu-dead-source-temp,translate.c:337-338,a temporary such as the saved first operand that no op of the block reads
+QEMU-07,report,qemu-same-cc-op,translate.c:322-324,"cc_op stored again with the constant it already holds, counted only because the contract keeps Guest register writes"
+QEMU-08,report,qemu-cc-op-stores,translate.c:355-358,"cc_op is stored only when code needs it, this counts the constant stores that remain"
+QEMU-09,report,qemu-flag-copies,translate.c:833-849,results and operands copied into flag registers so the flags can be computed later
+QEMU-10,change,qemu-direct-flag-result,translate.c:851-854; translate.c:1591-1596,"test and cmp compute straight into cc_dst, a result copied there from a temporary does the same"
+QEMU-11,change,qemu-neg-carry,translate.c:856-860,"neg subtracts from zero, so its carry test 0 below x is x not equal 0"
+QEMU-12,change,qemu-eflags-ready,translate.c:869-870,with cc_op EFLAGS the flags are already in cc_src and need no computation
+QEMU-13,change,qemu-eflags-clear,translate.c:872-875,with cc_op CLR the flags are the constant Z and P
+QEMU-14,change,qemu-live-flag-operands,translate.c:883-900,"a flag op with a known cc_op takes zero for the inputs that cc_op does not read, ADOX and BMILG stay as they are"
+QEMU-15,report,qemu-materialized-conditions,translate.c:904-912,"a condition travels as a compare and its operands, this counts conditions turned into 0 or 1 and then tested again"
+QEMU-16,change,qemu-carry-sub,translate.c:921-938,"carry of a subtraction is one unsigned compare of the first operand, rebuilt as cc_dst plus cc_src, with the second"
+QEMU-17,change,qemu-carry-add,translate.c:931-938,carry of an addition is one unsigned compare of the result with an operand
+QEMU-18,change,qemu-carry-none,translate.c:940-943,"after and, or, xor, test or a cleared register the carry is 0"
+QEMU-19,change,qemu-carry-inc,translate.c:945-948,inc and dec keep the old carry in bit 0 of cc_src
+QEMU-20,change,qemu-carry-shl,translate.c:950-955,carry of a left shift is the top bit of cc_src at the operand size
+QEMU-21,change,qemu-carry-mul,translate.c:957-959,carry of a multiplication is a test of cc_src against 0
+QEMU-22,report,qemu-carry-bmi,translate.c:961-964,"carry of lzcnt and tzcnt is cc_src equal 0, counted only because our runtime returns 0 for this cc_op"
+QEMU-23,change,qemu-carry-split,translate.c:966-969,after a rotate the carry stands alone in cc_dst
+QEMU-24,change,qemu-carry-lsb,translate.c:971-975,with ready flags or after a right shift the carry is bit 0 of cc_src
+QEMU-25,change,qemu-carry-only,translate.c:978-984,"all flags computed for the carry alone become the smaller carry computation, also with an unknown cc_op"
+QEMU-26,report,qemu-parity-tests,translate.c:989-993,"parity is always read from the full flags, this counts reads of the parity bit"
+QEMU-27,change,qemu-sign-direct,translate.c:997-1016,a branch on the sign flag tests the sign of cc_dst at the operand size and skips the full flags
+QEMU-28,change,qemu-zero-direct,translate.c:1040-1061,a branch on the zero flag compares cc_dst at the operand size with 0 and skips the full flags
+QEMU-29,change,qemu-overflow-split,translate.c:1022-1035,after a rotate a branch on overflow reads cc_src2 alone
+QEMU-30,change,qemu-below-equal,translate.c:1083-1088,a branch on carry or zero after a subtraction is one unsigned compare of its operands
+QEMU-31,change,qemu-less,translate.c:1091-1101,a signed less or less-equal branch after a subtraction is one signed compare of its operands
+QEMU-32,report,qemu-two-flag-tests,translate.c:1124-1125,"below-equal tests carry and zero with one mask on the full flags, this counts those masks"
+QEMU-33,report,qemu-signed-from-flags,translate.c:1133-1152,"signed compares from full flags line up overflow with sign by a shift and an xor, this counts them"
+QEMU-34,change,qemu-invert-cond,translate.c:1158-1159,the opposite condition comes from the inverted compare and not from flipping its result
+QEMU-35,change,qemu-compare-branch,translate.c:1219-1232,a compare whose result only feeds a branch becomes the branch
+QEMU-36,change,qemu-compare-select,translate.c:2486-2505,"a compare whose result only feeds a select becomes the select, only where both have the same width"
+QEMU-37,change,qemu-bool-reuse,translate.c:1168-1174,a value that is already 0 or 1 is copied or flipped and not compared with 0 again
+QEMU-38,change,qemu-single-bit,translate.c:1177-1181,a mask of one bit compared with 0 becomes one bit field read
+QEMU-39,change,qemu-full-mask,translate.c:1183-1186,an and with all ones changes nothing and becomes a copy
+QEMU-40,report,qemu-carry-chains,translate.c:1194-1196; translate.c:1496-1531,"adc and sbb add or subtract the carry of the instruction before, this counts a carry that feeds an add or a sub"
+QEMU-41,none,-,translate.c:1201-1212,"serves only fcmov, QGen hands every FPU instruction to the interpreter"
+QEMU-42,condition,is_single_use,translate.c:1067,the prepared condition must not reuse a value that another op still needs
+QEMU-43,condition,-,translate.c:925,"no contract function holds it, the Passes that need a new temporary take a number the block does not use"
+QEMU-44,condition,straight_between,translate.c:1223-1228,"after a branch or a join the cc_op is unknown, so no Pass carries it across one"
+QEMU-45,change,qemu-sub-operand,translate.c:1550,the first operand of a subtraction is taken as it was and not rebuilt from the result plus the second operand
+QEMU-46,report,qemu-inc-carry,translate.c:1622-1624,"inc and dec keep the carry and must compute the old one into cc_src first, this counts that work"
+QEMU-47,report,qemu-conditional-flag-writes,translate.c:1633-1647,"a shift by a variable count keeps the old flag inputs when the count is 0, an unconditional write would change Guest state"
+QEMU-48,report,qemu-selected-cc-op,translate.c:1659-1666; translate.c:1812-1825,a variable count selects between two cc_op values at run time and ends the known cc_op
+QEMU-49,change,qemu-zero-shift,translate.c:1717-1723,a shift or rotate by the constant 0 becomes a copy
+QEMU-50,report,qemu-replicated-rotates,translate.c:1761-1764; translate.c:1766-1767,a byte or word is repeated across 32 bits so that one 32-bit rotate serves it
+QEMU-51,report,qemu-split-carry-overflow,translate.c:1797-1810,"a rotate leaves the other flags in cc_src and puts carry and overflow in cc_dst and cc_src2, this counts that cc_op"
+QEMU-52,report,qemu-narrow-rotates,translate.c:1867-1875,"a byte or word rotate by a constant is two shifts and an or, the 32-bit rotate op cannot express it"
+QEMU-53,report,qemu-rotate-carry-by-one,translate.c:1905; translate.c:2095,"QEMU names rcl and rcr by 1 as a missing fast case, a direct form needs the hidden cc_src update of the op"
+QEMU-54,change,qemu-double-shift,translate.c:1961,"shld and shrd by a constant are two shifts and an or, one double word extract gives the same"
+QEMU-55,report,qemu-concat-shifts,translate.c:1980-1988,a word shld or shrd first joins two words into one 32-bit value
+QEMU-56,condition,-,translate.c:2032-2035,"a shift by the full width has no defined result, no contract function holds it, the Passes here accept only constant counts below 32"
+QEMU-57,report,qemu-mul-overflow-source,translate.c:3484-3485; translate.c:3492-3500,imul keeps the product minus its sign extension as a cheap overflow witness
+QEMU-58,change,qemu-xor-zero,translate.c:3257-3260,a value xored with itself is the constant 0
+QEMU-59,change,qemu-high-byte-read,translate.c:493,"reading ah, ch, dh or bh is one bit field read in place of a shift and a mask"
+QEMU-60,report,qemu-partial-register-writes,translate.c:450-468,a byte or word register write is one bit field insert into the full register
+QEMU-61,report,qemu-bit-test-carry,translate.c:5411-5416,"bt keeps cc_dst for the zero flag and changes only cc_src and cc_op, counted by a right shift cc_op with cc_dst unwritten"
+QEMU-62,condition,straight_between,translate.c:5396,"flag writes stay behind a store that can fault, so the fault sees the old flags"
+QEMU-63,condition,straight_between,translate.c:3880-3883,"a register write stays behind the store of its instruction, so the instruction can restart"
+QEMU-64,report,qemu-bit-scans,translate.c:5465-5469,bsr is a count of leading zeros turned around by an xor with 31
+QEMU-65,report,qemu-loop-branches,translate.c:5633-5645; translate.c:738-742,"loop and jcxz branch on cx without flags, this counts branches that compare ecx or its low word with 0"
+QEMU-66,report,qemu-eflags-reads,cc_helper.c:326-334; translate.c:5223,"pushf puts all flags together from the lazy state, this counts the reads"
+QEMU-67,none,-,cc_helper.c:25-58,"the parity table lives inside the flag helper, the IR has no table read"
+QEMU-68,none,-,translate.c:1332-1347; translate.c:1344-1346,"QGen turns a repeated string instruction into one rep op, the loop and its second count test are not in the IR"
+QEMU-69,none,-,translate.c:1507,QGen hands every lock prefix to the interpreter
+QEMU-70,none,-,translate.c:545-553,"relative eip needs CF_PCREL, QGen translates without it and eip is a constant"
+QEMU-71,report,qemu-direct-jumps,translate.c:2840-2881,"a jump with a known target links block to block, this counts jump ops"
+QEMU-72,report,qemu-indirect-exits,translate.c:2804-2805,"a jump with a computed target needs a lookup, this counts leave ops"
+QEMU-73,report,qemu-hidden-flag-updates,translate.c:2727-2745,"QEMU writes hflags only when a bit changes, QGen names that field ignored, this counts the writes left"
+QEMU-74,none,-,translate.c:3116,"drops a half translated instruction at a page end during translation, the IR never holds one"
+QEMU-75,none,-,translate.c:7012-7023,block ends at a page end or an interrupt shadow are chosen by QEMU and the QGen adapter before LISA runs
+QEMU-76,none,-,tcg-plugins.rst:49-74,translation and execution callbacks run in a live QEMU
+QEMU-77,none,-,tcg-plugins.rst:64-71,"inline counters and conditional callbacks add work to running code, the IR has no counter op"
+QEMU-78,condition,-,tcg-plugins.rst:101-104,"not every instruction of a block runs, a count on the IR is a count of code and not of runs, held by each item line below"
+QEMU-79,condition,straight_between,tcg-plugins.rst:109-114,"an instruction can start and not finish because of a fault, so work of one instruction does not move across it"
+QEMU-80,none,-,tcg-plugins.rst:120-123,memory callbacks see addresses of completed accesses at run time
+QEMU-81,none,-,tcg-plugins.rst:128-133,vCPU idle and resume are events of a running machine
+QEMU-82,none,-,emulation.rst:238-244,the empty plugin measures plugin cost at run time
+QEMU-83,report,qemu-block-count,emulation.rst:246-271,"number of code blocks, how often each one runs is not in the IR"
+QEMU-84,none,-,emulation.rst:273-301,basic block vectors are run counts per interval
+QEMU-85,report,qemu-insn-count,emulation.rst:303-357,"number of Guest instructions in code blocks, how often each one runs is not in the IR"
+QEMU-86,report,qemu-insn-bytes,emulation.rst:341-342,"Guest bytes of the instructions, with the instruction count this gives the mean size, one number per Pass leaves no size table"
+QEMU-87,none,-,emulation.rst:343-357,"matching by mnemonic needs a disassembly, the IR keeps only the address of an instruction"
+QEMU-88,report,qemu-memory-accesses,emulation.rst:359-382,"number of load and store ops, how often each one runs is not in the IR"
+QEMU-89,none,-,emulation.rst:383-384,whether an access reaches a device depends on its run time address
+QEMU-90,report,qemu-software-interrupts,emulation.rst:386-430,"the DOS call is int, this counts native_int ops, call numbers and results exist only at run time"
+QEMU-91,none,-,emulation.rst:432-438,tests the plugin interface itself
+QEMU-92,none,-,emulation.rst:441-477,a hot block listing needs run counts
+QEMU-93,none,-,emulation.rst:479-511,hot pages need run time addresses
+QEMU-94,report,qemu-memory-insns,emulation.rst:513-575,"one instruction class that the IR shows, Guest instructions with a load or a store, the other classes need the opcode"
+QEMU-95,none,-,emulation.rst:577-611,lockstep compares two running machines
+QEMU-96,none,-,emulation.rst:613-652,the hardware profile records device accesses at run time
+QEMU-97,none,-,emulation.rst:654-704,the execution log lists instructions as they run
+QEMU-98,none,-,emulation.rst:706-778,the cache model needs the order of run time addresses
+QEMU-99,none,-,emulation.rst:780-803,stops a running machine at a count or an address
+QEMU-100,none,-,emulation.rst:805-829,limits the speed of a running machine
+QEMU-101,none,-,emulation.rst:831-1039,uftrace records calls as they run
+QEMU-102,none,-,emulation.rst:1041-1047,traps are counted when they happen
+QEMU-103,none,-,emulation.rst:1049-1216,hands library calls of a Linux guest to the host
+QEMU-104,none,-,tracing.rst:13-36,the --trace option logs events of a running QEMU
+QEMU-105,none,-,tracing.rst:38-149,trace events are calls in the QEMU C source
+QEMU-106,none,-,tracing.rst:151-169,advice on where to place trace events in the QEMU C source
+QEMU-107,none,-,tracing.rst:171-203,monitor commands switch events of a running QEMU
+QEMU-108,none,-,tracing.rst:226-231,the nop backend removes trace calls when QEMU is compiled
+QEMU-109,none,-,tracing.rst:233-243,the log backend prints events at run time
+QEMU-110,none,-,tracing.rst:245-271,the simple backend writes events to a file at run time
+QEMU-111,none,-,tracing.rst:273-288,ftrace is a buffer of the Linux kernel
+QEMU-112,none,-,tracing.rst:290-301,syslog takes events at run time
+QEMU-113,none,-,tracing.rst:303-344,LTTng records events of a running process
+QEMU-114,none,-,tracing.rst:346-364,SystemTap probes a running process
+QEMU-115,none,-,tracing.rst:366-395,skipping work for a disabled event is a check in the QEMU C source

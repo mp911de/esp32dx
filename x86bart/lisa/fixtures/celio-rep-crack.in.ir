@@ -1,0 +1,8 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 rep 10000102 1 0 0
+  rep a4 2 ds 0 100
+  jump 10000102
+end
+blocks 1

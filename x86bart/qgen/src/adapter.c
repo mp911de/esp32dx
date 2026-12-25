@@ -706,12 +706,12 @@ static bool aot_shadows(const Ir *ir, GHashTable *continuation)
         const IrBlock *b = &ir->block[i];
         bool shadow = false;
         for (int j = 0; j < b->nop; j++)
-            shadow |= !strcmp(b->op[j].v[0], "native_sti") || (!strcmp(b->op[j].v[0], "setenv") && !strcmp(b->op[j].v[1], "sel2"));
+            shadow |= b->op[j].code == IR_OP_NATIVE_STI || (b->op[j].code == IR_OP_SETENV && b->op[j].args[0].value == IR_SEL2);
         if (!shadow) continue;
         int t = -1;
         uint32_t k = 0;
-        if (b->nop && !strcmp(b->op[b->nop - 1].v[0], "jump")) {
-            k = strtoul(b->op[b->nop - 1].v[1], NULL, 16);
+        if (b->nop && b->op[b->nop - 1].code == IR_OP_JUMP) {
+            k = (uint32_t)b->op[b->nop - 1].args[0].value;
             for (int j = 0; j < ir->nblock && t < 0; j++)
                 if (ir->block[j].key == k) t = j;
         }

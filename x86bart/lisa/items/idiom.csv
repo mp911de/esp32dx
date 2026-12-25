@@ -1,0 +1,9 @@
+id,kind,name,source,text
+IDIOM-01,change,idiom-bounds-check,owner's pattern list 2026-12-24,CMP and JAE or JB become one brcond geu or ltu on the two compared values
+IDIOM-02,change,idiom-less-boolean,owner's pattern list 2026-12-24,"CMP, SETL and MOVZX become one setcond lt written to the MOVZX destination"
+IDIOM-03,change,idiom-nonzero-boolean,owner's pattern list 2026-12-24,"TEST r,r, SETNE and MOVZX become one setcond ne against zero"
+IDIOM-04,none,-,owner's pattern list 2026-12-24,"CMP, JL and the skipped MOV, excluded: the merged block charges the skipped instruction on both paths, the Guest clock is steps and runs one too many on the skip path, no static count is exact"
+IDIOM-05,change,idiom-clear-masked,owner's pattern list 2026-12-24,NOT and AND become one andc when the inverted mask is not read afterwards
+IDIOM-06,change,idiom-scaled-address,owner's pattern list 2026-12-24,SHL and ADD stand side by side and only the ADD reads the shifted value
+IDIOM-07,none,-,owner's pattern list 2026-12-24,"TEST, JS or JNS and the skipped NEG, excluded: the merged block charges the skipped instruction on both paths, the Guest clock is steps and runs one too many on the skip path, no static count is exact"
+IDIOM-08,change,idiom-single-bit,owner's pattern list 2026-12-24,"SHR r,n and AND r,1 become one extract of length 1 at position n"

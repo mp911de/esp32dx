@@ -1,0 +1,16 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000110 1 0 0
+  insn 100 0
+  add 32 t1 %cc_dst %cc_src
+  zext16 32 t1 t1
+  zext16 32 t2 %cc_src
+  flags_all %cc_src %cc_dst %cc_src $0 $f
+  mov 32 %cc_op $1
+  brcond 32 leu t1 t2 1
+  mov 32 %edx $1
+  label 1
+  jump 10000110
+end
+blocks 1

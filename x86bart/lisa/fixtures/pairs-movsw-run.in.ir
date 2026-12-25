@@ -1,0 +1,46 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000140 3 0 0
+  insn 100 0
+  zext16 32 t0 %esi
+  add 32 t0 t0 %ds_base
+  load 32 t1 t0 16u
+  zext16 32 t0 %edi
+  add 32 t0 t0 %es_base
+  store 32 t1 t0 16
+  getenv t1 df 32
+  shl 32 t1 t1 $1
+  add 32 t2 %esi t1
+  deposit 32 %esi %esi t2 0 16
+  add 32 t2 %edi t1
+  deposit 32 %edi %edi t2 0 16
+  insn 101 0
+  zext16 32 t0 %esi
+  add 32 t0 t0 %ds_base
+  load 32 t1 t0 16u
+  zext16 32 t0 %edi
+  add 32 t0 t0 %es_base
+  store 32 t1 t0 16
+  getenv t1 df 32
+  shl 32 t1 t1 $1
+  add 32 t2 %esi t1
+  deposit 32 %esi %esi t2 0 16
+  add 32 t2 %edi t1
+  deposit 32 %edi %edi t2 0 16
+  insn 102 0
+  zext16 32 t0 %esi
+  add 32 t0 t0 %ds_base
+  load 32 t1 t0 16u
+  zext16 32 t0 %edi
+  add 32 t0 t0 %es_base
+  store 32 t1 t0 16
+  getenv t1 df 32
+  shl 32 t1 t1 $1
+  add 32 t2 %esi t1
+  deposit 32 %esi %esi t2 0 16
+  add 32 t2 %edi t1
+  deposit 32 %edi %edi t2 0 16
+  jump 10000140
+end
+blocks 1

@@ -1,0 +1,77 @@
+id,kind,name,source,text
+CELIO-01,report,celio-rep-crack,Celio p1 I,"A repeat move is broken into load, store, step and end test. Counts rep ops, which sit in rep blocks and so are read there too"
+CELIO-02,change,celio-compare-branch,"Celio p1 I, p4 IV, p12 D",Compare and branch fused into one: setcond then brcond on its result becomes one brcond
+CELIO-03,none,-,Celio p1 footnote 1,"A fused pair may be split again in the execution pipeline. That is inside a processor, not in the Translation IR"
+CELIO-04,none,-,Celio p2 II-B,"perf counts retired instructions on hardware, nothing in the Translation IR"
+CELIO-05,none,-,Celio p2 II-C,"A side channel process reads the retired instruction count of the spike simulator, which needs a run"
+CELIO-06,report,celio-op-histogram,Celio p2 II-H,"Histogram of instruction counts. Counts op names that occur more than once, static only, execution weights need a run"
+CELIO-07,report,celio-guest-bytes,"Celio p2 II-H, p3 III-C","Instruction bytes from the listing. Counts Guest instructions longer than 4 bytes, the fixed RISC-V size, static only"
+CELIO-08,none,-,Celio p2 II-H,Histogram tools in Intel Pin and in spike record a running program
+CELIO-09,none,-,Celio p3 II-I,SIMD code generation is checked and switched off for a fair comparison. The Translation IR has no SIMD ops
+CELIO-10,none,-,Celio p3 III,"Results are normalized to x86-64 and averaged by geometric mean over 12 benchmarks. That compares programs, not ops"
+CELIO-11,report,celio-ops-per-insn,"Celio p3 III-B, p9 VII",Micro-ops per instruction. Counts Guest instructions that become more than one op
+CELIO-12,none,-,"Celio p3 III-C, p6 VI",Compressed 2 byte forms give denser code. The assembler picks them after the Translation IR
+CELIO-13,report,celio-fill-loop,"Celio p4 IV, p12 C",memset loop. Counts stores in a block that jumps to itself and has no load
+CELIO-14,report,celio-copy-loop,"Celio p4 IV, p14 I, p16 L",memcpy loop. Counts loads whose value is stored in a block that jumps to itself
+CELIO-15,report,celio-branch-count,Celio p6 IV,Code with many branches does well on RISC-V. Counts brcond ops
+CELIO-16,none,-,"Celio p6 IV, p14 H","Vectorize memcpy, memset and independent loop iterations. The Translation IR has no vector op"
+CELIO-17,none,-,Celio p6 V,"Add an indexed load instruction to the ISA, which the paper then rejects. The op table is fixed"
+CELIO-18,condition,-,Celio p6 V,"A fused op reads two sources, writes one destination and does one memory operation. The operand forms in ir.c hold it, except movcond, which reads four values"
+CELIO-19,report,celio-indexed-store,"Celio p6 VI, p15 Code 11","Add of two values feeds only a store address. No indexed store op exists, so sites are counted"
+CELIO-20,condition,is_single_use,Celio p6 VI-A,The second instruction must clobber the destination of the first so that one register write stays visible
+CELIO-21,none,-,Celio p6 VI-A,"Fusion works without the compressed ISA, on 4 byte or mixed pairs. An op has no encoded size"
+CELIO-22,report,celio-load-effective-address,Celio p6 VI-A LEA,"Shift left by 1 to 3 then add. No such op exists, so sites are counted"
+CELIO-23,report,celio-indexed-load,Celio p6 VI-A Indexed Load,"Add of two values feeds only a load address. No indexed load op exists, so sites are counted"
+CELIO-24,report,celio-scaled-indexed-load,Celio p6-7 VI-A Indexed Load,"Shift left by 1 to 3, add, then load. No such op exists, so sites are counted"
+CELIO-25,change,celio-clear-upper-word,Celio p7 VI-A Clear Upper Word,"Shift left then shift right by the same count becomes zext32, zext16, zext8 or extract"
+CELIO-26,change,celio-clear-upper-shift,Celio p7 VI-A Clear Upper Word,Shift left then shift right by 1 to 3 less becomes one deposit into zero
+CELIO-27,report,celio-zero-extended-index,"Celio p7 footnote 4, p12 B","ARMv8 zero extends the index inside the load. Counts zext, add, load or store chains, no such op exists"
+CELIO-28,change,celio-load-immediate,Celio p7 VI-A LUI/ADDI,Constant then add of a constant becomes one constant
+CELIO-29,change,celio-immediate-op,Celio p7 VI-A LUI/ADDI,"Constant then any other register-immediate op becomes one constant: sub, and, or, xor, shl, shr, sar"
+CELIO-30,change,celio-static-load,Celio p7 VI-A LUI/LD,Constant then load from it becomes a load from the constant address
+CELIO-31,report,celio-load-code-relative,Celio p7 VI-A AUIPC,"Load relative to the program counter. Counts loads whose address is an add of cs_base, no such op exists"
+CELIO-32,report,celio-far-call,Celio p7 VI-A AUIPC+JALR,"Call to a distant routine. Counts lcall16 with constant segment and offset, already one op. Marked constants are not counted"
+CELIO-33,report,celio-fusible-pairs,Celio p7 VI-B,First step of the count: parse for fusion pairs that already stand side by side
+CELIO-34,report,celio-hot-loops,"Celio p7 VI-B, p5 Fig 3","Second step studies the 80% most executed loops. Counts backward jumps in one segment, how often they run needs a run"
+CELIO-35,report,celio-split-pairs,Celio p7 VI-B,Pairs split apart by an unrelated instruction. Counts fusible pairs with other ops between
+CELIO-36,report,celio-missed-clobber,"Celio p7 Code 1, p13 Code 6",Pairs ruined by register allocation. Counts Guest register results read by the next op and overwritten later with no other read
+CELIO-37,report,celio-effective-ops,"Celio p7 VI-B, p8 Table IV","Effective instruction count. Counts disjoint adjacent add+load, shl+shr and shl+add pairs, each saves one op, static only"
+CELIO-38,none,-,Celio p7-8 VI-C,Rocket fetches two instructions per cycle and moves the PC by 8. That is processor hardware
+CELIO-39,condition,is_single_use,Celio p8 VI-C,"If the second instruction faults the first result must be visible. A Pass removes temporaries only, never a Guest register write"
+CELIO-40,none,-,Celio p8 VI-C,Run the pair again in a do not fuse mode after an exception. That is a choice at run time
+CELIO-41,change,celio-wide-multiply,Celio p8 VI-D Wide Multiply,High and low word from one multiply: a second mul of the same values becomes a mov of the first product
+CELIO-42,report,celio-divide-remainder,Celio p8 VI-D Divide & Remainder,"Quotient and remainder from one division. Counts div and idiv, which already give both"
+CELIO-43,report,celio-load-pair,Celio p8 VI-D Load-pair,Two loads one access size apart from one base. No pair op exists. 16 bit offset wrap is not checked
+CELIO-44,report,celio-store-pair,Celio p8 VI-D Store-pair,Two stores one access size apart from one base. No pair op exists. 16 bit offset wrap is not checked
+CELIO-45,condition,-,Celio p8 VI-D Load-pair,"A pair needs the same base and offsets that differ by the access size only. Load-pair and store-pair check it, no contract function does"
+CELIO-46,report,celio-stack-run,"Celio p8 VI-D Load-pair, p11 A",Register save and restore through the stack pointer. Counts a load or store on ss_base followed by one of the same kind
+CELIO-47,none,-,"Celio p8 VI-D, p9 VII",Pairs and indexed stores need more register file ports. That is processor hardware
+CELIO-48,report,celio-post-indexed,Celio p8 VI-D Post-indexed,Load or store then step of its base by a constant. No such op exists. String ops that step by the direction flag are not counted
+CELIO-49,none,-,Celio p8 footnote 6,A step that differs from the offset needs two adders. That is processor hardware
+CELIO-50,report,celio-multi-write,Celio p9 VII,One micro-op per register written. Counts Guest instructions that write two or more general registers
+CELIO-51,none,-,Celio p9 VII,A changed QEMU counts candidate instructions of a running program
+CELIO-52,report,celio-pair-increment,"Celio p9 Table V, p12 C","Load or store pair that also steps the base. No such op exists, so sites are counted"
+CELIO-53,none,-,Celio p10 VIII-A,Use size_t for array indices. That is advice on source code
+CELIO-54,report,celio-load-chain,"Celio p10 VIII-A, p14 I",Each array dimension adds a load. Counts loads whose address comes from an earlier load in the block
+CELIO-55,report,celio-loop-invariant,Celio p10 VIII-A,"Lift code that gives the same value each iteration. Counts such ops in a block that jumps to itself, there is no op place before the loop"
+CELIO-56,report,celio-software-conditional-move,"Celio p10 VIII-A, p13 E",If-conversion without conditional move instructions gives poor code. Counts movcond ops
+CELIO-57,none,-,Celio p10 VIII-A,Profile the code. That needs a run
+CELIO-58,change,celio-schedule-pairs,"Celio p10 VIII-B, footnote 7",Schedule fusible pairs side by side: the first op moves down to its only reader. Op count stays equal
+CELIO-59,change,celio-reuse-destination,"Celio p10 VIII-B, p13 Code 6",Overwrite a register once it is dead: the second op of a pair writes the temporary of the first. Op count stays equal
+CELIO-60,report,celio-sink-store-data,"Celio p10 VIII-B, p13-14 H","Store data computed before a branch that may skip the store. Moving it crosses a brcond, which the contract forbids, so sites are counted"
+CELIO-61,none,-,"Celio p10 VIII-C, p8 VI-D",Which idioms pay depends on benchmark and pipeline. That is the choice of Passes in a Tier
+CELIO-62,none,-,Celio p10 VIII-C,Micro-op caches and loop buffers are processor hardware
+CELIO-63,none,-,Celio p10 IX,JIT and managed languages may favor other idioms. That is future work on other programs
+CELIO-64,report,celio-loop-bookkeeping,Celio p12 C,Unrolling spreads the loop bookkeeping. Counts steps of a register by a constant in a block that jumps to itself
+CELIO-65,change,celio-repeat-branch,"Celio p12-13 E, p14 H",Two branches on one condition: the second brcond on the same or inverse condition is dropped or becomes br
+CELIO-66,change,celio-register-shuttle,Celio p12-13 E Code 4,Values moved between registers for nothing: a mov to a temporary with one reader is dropped and the reader takes the source
+CELIO-67,report,celio-load-compare,"Celio p13 F, p15 J","x86 rolls load and compare into one. Counts loads read only by a brcond or setcond, no such op exists"
+CELIO-68,report,celio-load-op,Celio p13 F,"x86 rolls load and arithmetic into one. Counts loads read only by one arithmetic op, no such op exists"
+CELIO-69,report,celio-conditional-store,"Celio p13 F Code 5, p14 H","Forward branch around one store. No conditional store op exists, so sites are counted"
+CELIO-70,change,celio-conditional-move,Celio p14 H,Forward branch around one mov becomes movcond
+CELIO-71,none,-,Celio p13 F,Floating point divide is punishing without hardware. The Translation IR has no floating point ops
+CELIO-72,none,-,Celio p14 H,A conditional store costs more than a well predicted branch. How a branch is biased needs a run
+CELIO-73,report,celio-load-multiple,Celio p14 I,"Load or store multiple. Counts runs of three or more loads or stores one access size apart, no such op exists"
+CELIO-74,report,celio-shared-base,Celio p15 Code 11,"Two pointers that step alike can share one base. Counts the second such step in a block that jumps to itself, the difference belongs before the loop"
+CELIO-75,report,celio-spin-loop,"Celio p2 II-C, p16 L","Wait loops are taken out of the counts. Counts blocks that load, test and jump to themselves without a store"
+CELIO-76,none,-,Celio p16 L,A divide by zero or Wait For Interrupt parks the pipeline. That is processor hardware

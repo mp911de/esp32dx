@@ -1,0 +1,36 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000106 2 0 0
+  insn 100 0
+  insn 103 0
+  andc 32 t0 %eax %ecx
+  mov 32 %ecx t0
+  mov 32 %cc_dst %ecx
+  mov 32 %cc_op $18
+  mov 32 %eip $106
+  jump 10000106
+end
+block 10000200 code 10000204 2 0 0
+  insn 200 0
+  insn 202 0
+  andc 32 t0 %eax %ecx
+  deposit 32 %ecx %ecx t0 0 16
+  mov 32 %cc_dst t0
+  mov 32 %cc_op $17
+  mov 32 %eip $204
+  jump 10000204
+end
+block 10000300 code 10000309 3 0 0
+  insn 300 0
+  insn 303 0
+  andc 32 t0 %eax %ecx
+  mov 32 %eax t0
+  mov 32 %cc_dst %eax
+  insn 306 24
+  mov 32 %ecx %edx
+  mov 32 %cc_op $18
+  mov 32 %eip $309
+  jump 10000309
+end
+blocks 3

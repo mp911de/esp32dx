@@ -25,43 +25,43 @@ static Blk *find(uint32_t k)
     return NULL;
 }
 
-static const char *arg(const char *s)
+static const char *arg(const IrArg *a)
 {
     static char b[16][64]; static int k;
     char *r = b[k++ & 15];
-    if (s[0] == '%') return s + 1;
-    if (s[0] == 't' || s[0] == 'q') { int i = atoi(s + 1); tmark[i] = 1; ttype[i] = s[0]; sprintf(r, "t%d", i); return r; }
-    if (s[0] == '$' && s[1] == '$') { sprintf(r, "0x%sull", s + 2); return r; }
-    if (s[0] == '$') {
-        size_t n = strlen(s) - 1;
-        unsigned v = (unsigned)strtoul(s + 1, NULL, 16);
-        if (s[n] == '!') sprintf(r, "((u16)(0x%xu + RS))", v);
-        else if (s[n] == '^') sprintf(r, "((u32)(u16)(0x%xu + RS) * 16u)", v >> 4);
-        else sprintf(r, "0x%su", s + 1);
-        return r;
+    unsigned long long v = a->value;
+    switch (a->kind) {
+    case IR_ARG_REG: ir_arg_text(a, r, 64); return r + 1;
+    case IR_ARG_TEMP: tmark[v] = 1; ttype[v] = a->wide ? 'q' : 't'; sprintf(r, "t%llu", v); return r;
+    case IR_ARG_WIDE: sprintf(r, "0x%llxull", v); return r;
+    case IR_ARG_SELECTOR: sprintf(r, "((u16)(0x%llxu + RS))", v); return r;
+    case IR_ARG_PARAGRAPH: sprintf(r, "((u32)(u16)(0x%llxu + RS) * 16u)", v >> 4); return r;
+    case IR_ARG_CONST: sprintf(r, "0x%llxu", v); return r;
+    default: abort();
     }
-    abort();
 }
 
-static const char *cond(const char *c, int w, const char *a, const char *b)
+static const char *cond(const IrArg *c, int w, const char *a, const char *b)
 {
     static char r[4][120]; static int k;
     char *o = r[k++ & 3];
     const char *st = w == 64 ? "s64" : "s32";
-    static const char *const u[][2] = { {"eq","=="},{"ne","!="},{"ltu","<"},{"geu",">="},{"leu","<="},{"gtu",">"} };
-    static const char *const sg[][2] = { {"lt","<"},{"ge",">="},{"le","<="},{"gt",">"} };
-    if (!strcmp(c, "never")) return "0";
-    if (!strcmp(c, "always")) return "1";
-    for (int i = 0; i < 6; i++) if (!strcmp(c, u[i][0])) { snprintf(o, 120, "%s %s %s", a, u[i][1], b); return o; }
-    for (int i = 0; i < 4; i++) if (!strcmp(c, sg[i][0])) { snprintf(o, 120, "(%s)%s %s (%s)%s", st, a, sg[i][1], st, b); return o; }
+    static const char *const op[IR_CONDS] = { [IR_EQ] = "==", [IR_NE] = "!=", [IR_LT] = "<", [IR_GE] = ">=", [IR_LE] = "<=", [IR_GT] = ">",
+                                              [IR_LTU] = "<", [IR_GEU] = ">=", [IR_LEU] = "<=", [IR_GTU] = ">" };
+    if (c->value == IR_NEVER) return "0";
+    if (c->value == IR_ALWAYS) return "1";
+    if (c->value == IR_EQ || c->value == IR_NE || (c->value >= IR_LTU && c->value <= IR_GTU)) { snprintf(o, 120, "%s %s %s", a, op[c->value], b); return o; }
+    if (c->value >= IR_LT && c->value <= IR_GT) { snprintf(o, 120, "(%s)%s %s (%s)%s", st, a, op[c->value], st, b); return o; }
     return "0";
 }
 
-static const char *env(const char *n)
+static const char *env(const IrArg *f)
 {
     static char r[24];
-    if (!strncmp(n, "sel", 3)) { sprintf(r, "s->sel[%d]", atoi(n + 3)); return r; }
-    sprintf(r, "s->%s", n); return r;
+    if (f->value <= IR_SEL5) { sprintf(r, "s->sel[%d]", (int)f->value); return r; }
+    strcpy(r, "s->");
+    ir_arg_text(f, r + 3, sizeof r - 3);
+    return r;
 }
 
 static void jumpto(FILE *o, Blk *b, uint32_t k, bool moves)
@@ -74,82 +74,83 @@ static void jumpto(FILE *o, Blk *b, uint32_t k, bool moves)
 }
 
 #define O(...) fprintf(o, "    " __VA_ARGS__)
-static void op(FILE *o, Blk *b, char *const *v, int n)
+static void op(FILE *o, Blk *b, const IrOp *p)
 {
-    const char *m = v[0];
-    int w = n > 1 ? atoi(v[1]) : 32;
+    IrCode c = p->code;
+    const char *m = ir_forms[c].name;
+    int w = ir_forms[c].flags & IR_SIZED ? (int)p->args[0].value : 32;
     const char *T = w == 64 ? "u64" : "u32", *S = w == 64 ? "s64" : "s32";
     int bits = w;
-    static const char *const bin[][2] = { {"add","+"},{"sub","-"},{"mul","*"},{"and","&"},{"or","|"},{"xor","^"} };
-    for (int i = 0; i < 6; i++) if (!strcmp(m, bin[i][0])) { O("%s = %s %s %s;\n", arg(v[2]), arg(v[3]), bin[i][1], arg(v[4])); return; }
-    if (!strcmp(m, "insn")) O("FIP(0x%s, %s);\n", v[1], v[2]);
-    else if (!strcmp(m, "label")) O("X%08x_%s: ;\n", b->key, v[1]);
-    else if (!strcmp(m, "br")) O("goto X%08x_%s;\n", b->key, v[1]);
-    else if (!strcmp(m, "brcond")) { const char *x = arg(v[3]), *y = arg(v[4]); O("if (%s) goto X%08x_%s;\n", cond(v[2], w, x, y), b->key, v[5]); }
-    else if (!strcmp(m, "mov")) O("%s = %s;\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "setcond")) { const char *d = arg(v[3]), *x = arg(v[4]), *y = arg(v[5]); O("%s = %s;\n", d, cond(v[2], w, x, y)); }
-    else if (!strcmp(m, "movcond")) { const char *d = arg(v[3]), *x = arg(v[4]), *y = arg(v[5]); O("%s = (%s) ? %s : %s;\n", d, cond(v[2], w, x, y), arg(v[6]), arg(v[7])); }
-    else if (!strcmp(m, "shl")) O("%s = %s << (%s & %d);\n", arg(v[2]), arg(v[3]), arg(v[4]), bits - 1);
-    else if (!strcmp(m, "shr")) O("%s = %s >> (%s & %d);\n", arg(v[2]), arg(v[3]), arg(v[4]), bits - 1);
-    else if (!strcmp(m, "sar")) O("%s = (%s)((%s)%s >> (%s & %d));\n", arg(v[2]), T, S, arg(v[3]), arg(v[4]), bits - 1);
-    else if (!strcmp(m, "rotl")) O("%s = rol32(%s, %s);\n", arg(v[2]), arg(v[3]), arg(v[4]));
-    else if (!strcmp(m, "rotr")) O("%s = ror32(%s, %s);\n", arg(v[2]), arg(v[3]), arg(v[4]));
-    else if (!strcmp(m, "not")) O("%s = ~%s;\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "neg")) O("%s = -%s;\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "andc")) O("%s = %s & ~%s;\n", arg(v[2]), arg(v[3]), arg(v[4]));
-    else if (!strcmp(m, "orc")) O("%s = %s | ~%s;\n", arg(v[2]), arg(v[3]), arg(v[4]));
-    else if (!strcmp(m, "eqv")) O("%s = ~(%s ^ %s);\n", arg(v[2]), arg(v[3]), arg(v[4]));
-    else if (!strcmp(m, "sext8")) O("%s = (%s)(%s)(s8)%s;\n", arg(v[2]), T, S, arg(v[3]));
-    else if (!strcmp(m, "sext16")) O("%s = (%s)(%s)(s16)%s;\n", arg(v[2]), T, S, arg(v[3]));
-    else if (!strcmp(m, "sext32")) O("%s = (u64)(s64)(s32)%s;\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "zext8")) O("%s = (u8)%s;\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "zext16")) O("%s = (u16)%s;\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "zext32") || !strcmp(m, "lo32")) O("%s = (u32)%s;\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "hi32")) O("%s = (u32)(%s >> 32);\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "bswap32")) O("%s = __builtin_bswap32(%s);\n", arg(v[2]), arg(v[3]));
-    else if (!strcmp(m, "deposit")) {
-        int pos = atoi(v[5]), len = atoi(v[6]);
+    static const struct { IrCode c; const char *s; } bin[] = { {IR_OP_ADD,"+"},{IR_OP_SUB,"-"},{IR_OP_MUL,"*"},{IR_OP_AND,"&"},{IR_OP_OR,"|"},{IR_OP_XOR,"^"} };
+    for (int i = 0; i < 6; i++) if (c == bin[i].c) { O("%s = %s %s %s;\n", arg(&p->args[1]), arg(&p->args[2]), bin[i].s, arg(&p->args[3])); return; }
+    if (c == IR_OP_INSN) O("FIP(0x%llx, %llu);\n", (unsigned long long)p->args[0].value, (unsigned long long)p->args[1].value);
+    else if (c == IR_OP_LABEL) O("X%08x_%llu: ;\n", b->key, (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_BR) O("goto X%08x_%llu;\n", b->key, (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_BRCOND) { const char *x = arg(&p->args[2]), *y = arg(&p->args[3]); O("if (%s) goto X%08x_%llu;\n", cond(&p->args[1], w, x, y), b->key, (unsigned long long)p->args[4].value); }
+    else if (c == IR_OP_MOV) O("%s = %s;\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_SETCOND) { const char *d = arg(&p->args[2]), *x = arg(&p->args[3]), *y = arg(&p->args[4]); O("%s = %s;\n", d, cond(&p->args[1], w, x, y)); }
+    else if (c == IR_OP_MOVCOND) { const char *d = arg(&p->args[2]), *x = arg(&p->args[3]), *y = arg(&p->args[4]); O("%s = (%s) ? %s : %s;\n", d, cond(&p->args[1], w, x, y), arg(&p->args[5]), arg(&p->args[6])); }
+    else if (c == IR_OP_SHL) O("%s = %s << (%s & %d);\n", arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]), bits - 1);
+    else if (c == IR_OP_SHR) O("%s = %s >> (%s & %d);\n", arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]), bits - 1);
+    else if (c == IR_OP_SAR) O("%s = (%s)((%s)%s >> (%s & %d));\n", arg(&p->args[1]), T, S, arg(&p->args[2]), arg(&p->args[3]), bits - 1);
+    else if (c == IR_OP_ROTL) O("%s = rol32(%s, %s);\n", arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]));
+    else if (c == IR_OP_ROTR) O("%s = ror32(%s, %s);\n", arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]));
+    else if (c == IR_OP_NOT) O("%s = ~%s;\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_NEG) O("%s = -%s;\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_ANDC) O("%s = %s & ~%s;\n", arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]));
+    else if (c == IR_OP_ORC) O("%s = %s | ~%s;\n", arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]));
+    else if (c == IR_OP_EQV) O("%s = ~(%s ^ %s);\n", arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]));
+    else if (c == IR_OP_SEXT8) O("%s = (%s)(%s)(s8)%s;\n", arg(&p->args[1]), T, S, arg(&p->args[2]));
+    else if (c == IR_OP_SEXT16) O("%s = (%s)(%s)(s16)%s;\n", arg(&p->args[1]), T, S, arg(&p->args[2]));
+    else if (c == IR_OP_SEXT32) O("%s = (u64)(s64)(s32)%s;\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_ZEXT8) O("%s = (u8)%s;\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_ZEXT16) O("%s = (u16)%s;\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_ZEXT32 || c == IR_OP_LO32) O("%s = (u32)%s;\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_HI32) O("%s = (u32)(%s >> 32);\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_BSWAP32) O("%s = __builtin_bswap32(%s);\n", arg(&p->args[1]), arg(&p->args[2]));
+    else if (c == IR_OP_DEPOSIT) {
+        int pos = (int)p->args[4].value, len = (int)p->args[5].value;
         uint64_t mk = (len == 64 ? ~0ull : (1ull << len) - 1) << pos;
-        O("%s = (%s & ~(%s)0x%" PRIx64 "ull) | (((%s)%s << %d) & (%s)0x%" PRIx64 "ull);\n", arg(v[2]), arg(v[3]), T, mk, T, arg(v[4]), pos, T, mk);
+        O("%s = (%s & ~(%s)0x%" PRIx64 "ull) | (((%s)%s << %d) & (%s)0x%" PRIx64 "ull);\n", arg(&p->args[1]), arg(&p->args[2]), T, mk, T, arg(&p->args[3]), pos, T, mk);
     }
-    else if (!strcmp(m, "extract")) O("%s = (%s >> %d) & (%s)0x%" PRIx64 "ull;\n", arg(v[2]), arg(v[3]), atoi(v[4]), T, atoi(v[5]) == 64 ? ~0ull : (1ull << atoi(v[5])) - 1);
-    else if (!strcmp(m, "sextract")) O("%s = (%s)((%s)((%s)%s << %d) >> %d);\n", arg(v[2]), T, S, T, arg(v[3]), bits - atoi(v[4]) - atoi(v[5]), bits - atoi(v[5]));
-    else if (!strcmp(m, "extract2")) O("%s = (u32)((((u64)%s << 32) | %s) >> %d);\n", arg(v[2]), arg(v[4]), arg(v[3]), atoi(v[5]));
-    else if (!strcmp(m, "clz")) { const char *d = arg(v[2]), *x = arg(v[3]); O("%s = %s ? (u32)__builtin_clz(%s) : %s;\n", d, x, x, arg(v[4])); }
-    else if (!strcmp(m, "ctz")) { const char *d = arg(v[2]), *x = arg(v[3]); O("%s = %s ? (u32)__builtin_ctz(%s) : %s;\n", d, x, x, arg(v[4])); }
-    else if (!strcmp(m, "getenv")) O("%s = %s%s;\n", arg(v[1]), atoi(v[3]) == 16 ? "(u16)" : "", env(v[2]));
-    else if (!strcmp(m, "setenv")) O("%s = %s;\n", env(v[1]), arg(v[2]));
-    else if (!strcmp(m, "load")) {
-        int sz = atoi(v[4]); const char *rw = n > 5 && !strcmp(v[5], "rmw") ? "W" : "";
-        if (strchr(v[4], 's')) O("%s = (%s)(%s)(s%d)LD%s%d(%s);\n", arg(v[2]), T, S, sz, rw, sz, arg(v[3]));
-        else O("%s = LD%s%d(%s);\n", arg(v[2]), rw, sz, arg(v[3]));
+    else if (c == IR_OP_EXTRACT) O("%s = (%s >> %d) & (%s)0x%" PRIx64 "ull;\n", arg(&p->args[1]), arg(&p->args[2]), (int)p->args[3].value, T, (int)p->args[4].value == 64 ? ~0ull : (1ull << (int)p->args[4].value) - 1);
+    else if (c == IR_OP_SEXTRACT) O("%s = (%s)((%s)((%s)%s << %d) >> %d);\n", arg(&p->args[1]), T, S, T, arg(&p->args[2]), bits - (int)p->args[3].value - (int)p->args[4].value, bits - (int)p->args[4].value);
+    else if (c == IR_OP_EXTRACT2) O("%s = (u32)((((u64)%s << 32) | %s) >> %d);\n", arg(&p->args[1]), arg(&p->args[3]), arg(&p->args[2]), (int)p->args[4].value);
+    else if (c == IR_OP_CLZ) { const char *d = arg(&p->args[1]), *x = arg(&p->args[2]); O("%s = %s ? (u32)__builtin_clz(%s) : %s;\n", d, x, x, arg(&p->args[3])); }
+    else if (c == IR_OP_CTZ) { const char *d = arg(&p->args[1]), *x = arg(&p->args[2]); O("%s = %s ? (u32)__builtin_ctz(%s) : %s;\n", d, x, x, arg(&p->args[3])); }
+    else if (c == IR_OP_GETENV) O("%s = %s%s;\n", arg(&p->args[0]), (int)p->args[2].value == 16 ? "(u16)" : "", env(&p->args[1]));
+    else if (c == IR_OP_SETENV) O("%s = %s;\n", env(&p->args[0]), arg(&p->args[1]));
+    else if (c == IR_OP_LOAD) {
+        int sz = 8 << p->args[3].value / 2; const char *rw = p->n > 4 && p->args[4].kind == IR_ARG_RMW ? "W" : "";
+        if (p->args[3].value & 1) O("%s = (%s)(%s)(s%d)LD%s%d(%s);\n", arg(&p->args[1]), T, S, sz, rw, sz, arg(&p->args[2]));
+        else O("%s = LD%s%d(%s);\n", arg(&p->args[1]), rw, sz, arg(&p->args[2]));
     }
-    else if (!strcmp(m, "store")) O("ST%d(%s, %s);\n", atoi(v[4]), arg(v[3]), arg(v[2]));
-    else if (!strcmp(m, "flags_all")) O("%s = cc_all(%s, %s, %s, %s);\n", arg(v[1]), arg(v[2]), arg(v[3]), arg(v[4]), arg(v[5]));
-    else if (!strcmp(m, "flags_c")) O("%s = cc_c(%s, %s, %s, %s);\n", arg(v[1]), arg(v[2]), arg(v[3]), arg(v[4]), arg(v[5]));
-    else if (!strcmp(m, "read_eflags")) O("%s = cc_all(cc_dst, cc_src, cc_src2, cc_op) | (s->df & 0x400) | (s->eflags & ~0x30000u);\n", arg(v[1]));
-    else if (!strcmp(m, "div") || !strcmp(m, "idiv")) {
-        const char *sg = m[0] == 'i' ? "i" : ""; char sz = v[1][0];
-        O("if (rt_%sdiv%c_bad(eax, edx, %s)) INTERP(0x%x);\n", sg, sz, arg(v[2]), b->key & 0xffff);
-        O("{ u64 r = rt_%sdiv%c(eax, edx, %s); eax = (u32)r; edx = (u32)(r >> 32); }\n", sg, sz, arg(v[2]));
+    else if (c == IR_OP_STORE) O("ST%d(%s, %s);\n", (int)p->args[3].value, arg(&p->args[2]), arg(&p->args[1]));
+    else if (c == IR_OP_FLAGS_ALL) O("%s = cc_all(%s, %s, %s, %s);\n", arg(&p->args[0]), arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]), arg(&p->args[4]));
+    else if (c == IR_OP_FLAGS_C) O("%s = cc_c(%s, %s, %s, %s);\n", arg(&p->args[0]), arg(&p->args[1]), arg(&p->args[2]), arg(&p->args[3]), arg(&p->args[4]));
+    else if (c == IR_OP_READ_EFLAGS) O("%s = cc_all(cc_dst, cc_src, cc_src2, cc_op) | (s->df & 0x400) | (s->eflags & ~0x30000u);\n", arg(&p->args[0]));
+    else if (c == IR_OP_DIV || c == IR_OP_IDIV) {
+        const char *sg = m[0] == 'i' ? "i" : ""; char sz = "bwl"[p->args[0].value];
+        O("if (rt_%sdiv%c_bad(eax, edx, %s)) INTERP(0x%x);\n", sg, sz, arg(&p->args[1]), b->key & 0xffff);
+        O("{ u64 r = rt_%sdiv%c(eax, edx, %s); eax = (u32)r; edx = (u32)(r >> 32); }\n", sg, sz, arg(&p->args[1]));
     }
-    else if (!strcmp(m, "aam") || !strcmp(m, "aad")) O("eax = rt_%s(eax, %s); cc_dst = eax & 0xff;\n", m, arg(v[1]));
-    else if (!strcmp(m, "aaa") || !strcmp(m, "aas") || !strcmp(m, "daa") || !strcmp(m, "das"))
+    else if (c == IR_OP_AAM || c == IR_OP_AAD) O("eax = rt_%s(eax, %s); cc_dst = eax & 0xff;\n", m, arg(&p->args[0]));
+    else if (c == IR_OP_AAA || c == IR_OP_AAS || c == IR_OP_DAA || c == IR_OP_DAS)
         O("{ u64 r = rt_%s(eax, cc_all(cc_dst, cc_src, cc_src2, cc_op)); eax = (u32)r; cc_src = (u32)(r >> 32); }\n", m);
-    else if (!strcmp(m, "rcl") || !strcmp(m, "rcr")) O("{ u64 r = rt_%s%s(%s, %s, cc_src); %s = (u32)r; cc_src = (u32)(r >> 32); }\n", m, v[1], arg(v[3]), arg(v[4]), arg(v[2]));
-    else if (!strcmp(m, "lcall16")) {
-        O("{ u32 ns = %s, no = %s, sp = esp;\n", arg(v[1]), arg(v[2]));
-        O("  sp -= 2; ST16(ss_base + (sp & 0xffff), s->sel[1]); sp -= 2; ST16(ss_base + (sp & 0xffff), %s);\n", arg(v[3]));
+    else if (c == IR_OP_RCL || c == IR_OP_RCR) O("{ u64 r = rt_%s%c(%s, %s, cc_src); %s = (u32)r; cc_src = (u32)(r >> 32); }\n", m, "bwl"[p->args[0].value], arg(&p->args[2]), arg(&p->args[3]), arg(&p->args[1]));
+    else if (c == IR_OP_LCALL16) {
+        O("{ u32 ns = %s, no = %s, sp = esp;\n", arg(&p->args[0]), arg(&p->args[1]));
+        O("  sp -= 2; ST16(ss_base + (sp & 0xffff), s->sel[1]); sp -= 2; ST16(ss_base + (sp & 0xffff), %s);\n", arg(&p->args[2]));
         O("  esp = (esp & ~0xffffu) | (sp & 0xffff); eip = no; s->sel[1] = ns & 0xffff; cs_base = (ns & 0xffff) << 4; }\n");
     }
-    else if (!strcmp(m, "leave")) O("LEAVE();\n");
-    else if (!strcmp(m, "jump")) { fprintf(o, "    "); jumpto(o, b, strtoul(v[1], NULL, 16), v[1][strlen(v[1]) - 1] == '!'); fprintf(o, "\n"); }
-    else if (!strcmp(m, "rep")) O("REP_%02X(%s, %s_base, %s, 0x%s);\n", (unsigned)strtoul(v[1], NULL, 16), v[2], v[3], v[4], v[5]);
-    else if (!strcmp(m, "native_iret")) O("NATIVE_IRET();\n");
-    else if (!strcmp(m, "native_int")) O("NATIVE_INT(0x%s, 0x%s, 0x%s);\n", v[1], v[2], v[3]);
-    else if (!strcmp(m, "native_popf")) O("NATIVE_POPF(0x%s);\n", v[1]);
-    else if (!strcmp(m, "native_sti")) O("NATIVE_STI(0x%s);\n", v[1]);
-    else if (!strcmp(m, "interp")) O("INTERP(0x%s);\n", v[1]);
+    else if (c == IR_OP_LEAVE) O("LEAVE();\n");
+    else if (c == IR_OP_JUMP) { fprintf(o, "    "); jumpto(o, b, (uint32_t)p->args[0].value, p->args[0].kind == IR_ARG_MOVING_KEY); fprintf(o, "\n"); }
+    else if (c == IR_OP_REP) { char sg[8]; ir_arg_text(&p->args[2], sg, sizeof sg); O("REP_%02X(%u, %s_base, %u, 0x%llx);\n", (unsigned)p->args[0].value, (unsigned)p->args[1].value, sg, (unsigned)p->args[3].value, (unsigned long long)p->args[4].value); }
+    else if (c == IR_OP_NATIVE_IRET) O("NATIVE_IRET();\n");
+    else if (c == IR_OP_NATIVE_INT) O("NATIVE_INT(0x%llx, 0x%llx, 0x%llx);\n", (unsigned long long)p->args[0].value, (unsigned long long)p->args[1].value, (unsigned long long)p->args[2].value);
+    else if (c == IR_OP_NATIVE_POPF) O("NATIVE_POPF(0x%llx);\n", (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_NATIVE_STI) O("NATIVE_STI(0x%llx);\n", (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_INTERP) O("INTERP(0x%llx);\n", (unsigned long long)p->args[0].value);
     else abort();
 }
 
@@ -158,7 +159,7 @@ static void body(FILE *o, Blk *b)
     char *buf = NULL; size_t cap = 0;
     FILE *ops = open_memstream(&buf, &cap);
     memset(tmark, 0, sizeof tmark);
-    for (int i = 0; i < b->ir->nop; i++) op(ops, b, b->ir->op[i].v, b->ir->op[i].n);
+    for (int i = 0; i < b->ir->nop; i++) op(ops, b, &b->ir->op[i]);
     fclose(ops);
     if (b->ir->kind == IR_CODE)
         for (int i = 0; i < IR_MAX_TEMPS; i++) if (tmark[i]) fprintf(o, "    %s t%d;\n", ttype[i] == 'q' ? "u64" : "u32", i);
@@ -206,8 +207,8 @@ int qgen_layout(const Ir *ir, int *fn, uint8_t *entry, int *first)
     for (int i = 0; i < ir->nblock; i++)
         for (int j = 0; j < ir->block[i].nop; j++) {
             const IrOp *o = &ir->block[i].op[j];
-            if (strcmp(o->v[0], "jump")) continue;
-            int t = position(ir, strtoul(o->v[1], NULL, 16));
+            if (o->code != IR_OP_JUMP) continue;
+            int t = position(ir, (uint32_t)o->args[0].value);
             if (t >= 0 && (fn[t] != fn[i] || ir->block[t].key <= ir->block[i].key)) entry[t] = 1;
         }
     return nf;

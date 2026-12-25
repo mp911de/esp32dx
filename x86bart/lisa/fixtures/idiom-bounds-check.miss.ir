@@ -1,0 +1,19 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000107 3 0 0
+  insn 100 0
+  mov 32 %cc_src %ebx
+  sub 32 %cc_dst %eax %cc_src
+  insn 103 16
+  mov 32 %ebx %ecx
+  insn 105 16
+  mov 32 %cc_op $10
+  brcond 32 geu %eax %cc_src 1
+  mov 32 %eip $107
+  jump 10000107
+  label 1
+  mov 32 %eip $120
+  jump 10000120
+end
+blocks 1

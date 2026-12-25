@@ -1,0 +1,15 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000106 2 0 0
+  insn 100 0
+  shl 32 t0 %edi $2
+  store 32 t0 %edi 32
+  add 32 %edi %edi $4
+  insn 104 0
+  brcond 32 ltu %edi %ecx 1
+  jump 10000106
+  label 1
+  jump 10000100
+end
+blocks 1

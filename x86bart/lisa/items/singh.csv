@@ -1,0 +1,83 @@
+id,kind,name,source,text
+SINGH-01,report,singh-cracked,Singh p1 I,counts Guest instructions that are cracked into two or more ops
+SINGH-02,none,-,Singh p1 I,"fusion saves ROB, IQ and LQ/SQ entries and latency: pipeline resources, nothing in the Translation IR"
+SINGH-03,none,-,Singh p2 II-A,"head nucleus, tail nucleus and catalyst are names for the older op, the younger op and the ops between, the rules that use them have their own items"
+SINGH-04,condition,-,Singh p2 II-A,a fused unit joins exactly two ops: the changing memory Passes count the partners before a head and never add a third
+SINGH-05,report,singh-consecutive,"Singh p2 II-A, CSF",counts neighbouring loads or stores that share a base and lie within 64 bytes
+SINGH-06,report,singh-contiguous,"Singh p2 II-A, CTF","counts pairs of loads or stores that touch without overlap, only arithmetic between them, a 16 bit offset that wraps is not seen"
+SINGH-07,none,-,"Singh p2 II-A and Figure 1, NCSF","excluded: moving the younger load up puts it before its own insn mark, a fault shows the Guest the older EIP and old registers, the paper unfuses on a fault and the Translation IR cannot"
+SINGH-08,none,-,Singh p9 IV-B4,"excluded: moving the younger store up puts it before its own insn mark, a fault shows the Guest the older EIP and old registers, the paper unfuses on a fault and the Translation IR cannot"
+SINGH-09,report,singh-noncontiguous,"Singh p2 II-A, NCTF","counts pairs of loads or stores within 64 bytes that neither touch nor overlap, only arithmetic between them"
+SINGH-10,condition,-,"Singh p2 II-B, fuse formula","both ops are the same kind, share the base, have equal size and offsets one size apart: the match in singh-load-pair and singh-store-pair"
+SINGH-11,report,singh-decode-group,"Singh p2 II-B, p10 V-A","counts neighbouring pairs split over two decode groups of 8 ops, which fuse only with a queue behind Decode"
+SINGH-12,report,singh-line-crossers,"Singh p3 II-B, Cacheline Crossers","counts pairs within 64 bytes that cannot be shown to stay in one 64 byte line, a register in the address makes the line unknown"
+SINGH-13,none,-,Singh p3 II-B,both results of a load pair reach their readers independently: a wakeup rule of the scheduler
+SINGH-14,report,singh-dependent-loads,"Singh p3 II-B, Dependent loads",counts neighbouring loads where the second takes its address straight from the first and so cannot fuse
+SINGH-15,report,singh-store-to-load,"Singh p3 II-B, STLDF","counts loads whose bytes all come from the store before, only arithmetic between, it stays a report because the address can be device memory"
+SINGH-16,report,singh-indexed-load,"Singh p3 Table I, add then ld","counts an add of two registers whose only reader is the load behind it, the IR has no indexed load"
+SINGH-17,report,singh-post-increment-load,"Singh p3 Table I, ld then add, and p3 III-A","counts loads whose address register is stepped by a constant behind them, only arithmetic between, the IR has no such load"
+SINGH-18,report,singh-scaled-add,"Singh p3 Table I, slli then add","counts a shift left by 1, 2 or 3 whose only reader is the add behind it, the IR has no scaled add"
+SINGH-19,change,singh-clear-upper-word,"Singh p3 Table I, slli 32 then srli 29 to 32","shl 32 then shr 32 becomes zext32, then shr 29 to 31 becomes one deposit into zero"
+SINGH-20,report,singh-load-global,"Singh p3 Table I, lui then ld","counts a constant added to a data segment base whose only reader is the load behind it, the IR has no absolute load"
+SINGH-21,report,singh-load-pair,"Singh p3 Table I, ld then ld","counts neighbouring loads of equal size from touching addresses, the IR has no load pair"
+SINGH-22,change,singh-load-immediate,"Singh p3 Table I, lui then addi",a mov of a constant whose only reader adds a constant becomes one mov of the sum
+SINGH-23,report,singh-far-jump,"Singh p3 Table I, auipc then jalr","counts a constant %eip written right before a jump, the two stay because %eip is a Guest register"
+SINGH-24,report,singh-wide-multiply,"Singh p3 Table I, mulh then mul","counts a 64 bit mul whose low and high half are both taken, the IR already holds the pair as one mul"
+SINGH-25,report,singh-divide-remainder,"Singh p3 Table I, div then rem","counts div and idiv, the IR already holds quotient and remainder as one op"
+SINGH-26,report,singh-pc-relative-load,"Singh p3 Table I, auipc then ld","counts a constant added to the code segment base whose only reader is the load behind it, the IR has no such load"
+SINGH-27,report,singh-store-pair,"Singh p3 Table I, st then st","counts neighbouring stores of equal size to touching addresses, the IR has no store pair"
+SINGH-28,report,singh-pre-increment,Singh p3 III-A,"counts loads and stores whose address register is stepped by a constant before them, only arithmetic between"
+SINGH-29,none,-,"Singh p3-4 III-B, MemFusion","fusing only memory pairs is a stack of the pair Passes, a Tier and not one Pass"
+SINGH-30,none,-,"Singh p3-4 III-B, AllFusion","fusing every idiom of Table I is a stack of those Passes, a Tier and not one Pass"
+SINGH-31,report,singh-architectural-pair,"Singh p1 I, p4 III-C, ldp and stp","counts neighbouring loads or stores with equal size and touching addresses, what one ldp or stp could hold"
+SINGH-32,condition,-,Singh p4 III-C and III-D iii,"both accesses fit in one 64 byte region: the span check in every memory pair Pass, the start of the line is unknown"
+SINGH-33,report,singh-overlapping,"Singh p4 III-C, Figure 4 Overlap",counts neighbouring loads or stores that share bytes
+SINGH-34,report,singh-asymmetric,Singh p4 III-C and III-D,"counts pairs of loads or stores of different size within 64 bytes, only arithmetic between them"
+SINGH-35,report,singh-same-line,"Singh p4 III-C, Figure 4 SameCacheLine","counts neighbouring pairs in the same 64 byte line that neither touch nor overlap, lines are counted from the base because its alignment is unknown"
+SINGH-36,report,singh-next-line,"Singh p4 III-C, Figure 4 TwoCacheLines","counts neighbouring pairs in two 64 byte lines side by side that neither touch nor overlap, lines are counted from the base"
+SINGH-37,condition,-,Singh p4 III-D i,"a pair is two loads or two stores, never one of each: the pair Passes compare the op names"
+SINGH-38,condition,-,Singh p4 III-D ii,a pair found from static information shares its base register: same_base in the pair Passes compares register and definition
+SINGH-39,report,singh-different-base,"Singh p4 III-D, DBR, p9 IV-B5","counts load pairs with different base registers, only arithmetic between, whether they share a line needs run addresses"
+SINGH-40,report,singh-queue-search,"Singh p5 IV, p7 IV-B1","each load or store looks at all older ones in a queue of 140 ops and takes the nearest free partner, counts the pairs whatever lies between"
+SINGH-41,report,singh-load-history,"Singh p5 IV-A1, Ld-UCH","keeps the last 6 unpaired loads, oldest out first, and counts loads that find the same 64 byte line there, lines are counted from the base"
+SINGH-42,report,singh-store-history,"Singh p5 IV-A1, St-UCH","keeps only the last unpaired store and counts stores that hit the same 64 byte line, lines are counted from the base"
+SINGH-43,condition,-,Singh p5 IV-A1,"an op fuses with one other op only: used in the report Passes, taken in the changing Passes"
+SINGH-44,condition,-,Singh p5 IV-A1,the two ops are at most 64 ops apart: checked in singh-load-history and singh-store-history
+SINGH-45,none,-,Singh p6 IV-A1,a queue behind commit that drains into the history: hardware timing
+SINGH-46,none,-,"Singh p6 IV-A2, Fusion Predictor",a table indexed by PC and branch history predicts the distance to the partner: it learns from a run
+SINGH-47,none,-,Singh p6 IV-A2,fuse only when the 2 bit confidence counter is at 3: a counter that learns from a run
+SINGH-48,condition,-,"Singh p6 IV-A2, valid idiom",the head is not already fused: taken in the changing Passes
+SINGH-49,condition,straight_between,"Singh p6 IV-A2, micro-op cache","a pair chosen once must hold on every path, so no control flow lies between the two ops"
+SINGH-50,none,-,"Singh p6 IV-A2, micro-op cache",keeping fused micro-ops in the micro-op cache: hardware
+SINGH-51,condition,-,Singh p7 IV-B,store pairs need the same base register: head_of in singh-nonconsecutive-store-pair
+SINGH-52,none,-,Singh p7 IV-B1,head and tail bits and the tag in the Allocation Queue: hardware bookkeeping
+SINGH-53,report,singh-nested-pairs,"Singh p7 IV-B2, nested NCSF","counts four loads in a row, only arithmetic between, that form two interleaved or nested pairs"
+SINGH-54,change,singh-rename-tail,"Singh p7 IV-B2, Write-after-Read","when the ops between a load pair touch the result of the younger load, that load writes a new temporary and a mov in its old place sets the result"
+SINGH-55,change,singh-raise-address,"Singh p7-8 IV-B2, Read-after-Write","the ops between a pair that compute the address or value of the younger op move above the older one, so singh-nonconsecutive-load-pair and -store-pair can join the pair"
+SINGH-56,none,-,Singh p8 IV-B2,"a pending pair waits in the IQ until its sources are known, tracked by ready bits and small buffers: hardware bookkeeping"
+SINGH-57,report,singh-deadlock,"Singh p8-9 IV-B2, Deadlocks","counts load pairs, only arithmetic between, where the younger address depends on the older result directly or through other ops, which must not fuse"
+SINGH-58,condition,straight_between,"Singh p9 IV-B2, Deadlocks",no serializing instruction lies between the two ops
+SINGH-59,condition,straight_between,Singh p9 IV-B3,"exceptions stay precise: nothing between the ops can fault, and restartable allows no Guest state change between the insn mark and the older op"
+SINGH-60,none,-,Singh p9 IV-B3,an extended commit group finishes before an interrupt is taken: a commit rule of the pipeline
+SINGH-61,condition,straight_between,Singh p9 IV-B4,no store lies between the two stores of a pair
+SINGH-62,report,singh-memory-catalyst,Singh p9 IV-B4,"counts load pairs with a load or store between them, which Helios fuses by speculation and a Pass must leave alone"
+SINGH-63,none,-,Singh p10 IV-B6,offset and size of the second access in the LQ/SQ entry: hardware bookkeeping
+SINGH-64,none,-,Singh p10 IV-C,"unfusing, amending or flushing a wrongly fused pair: repair of speculation, a Pass changes only what is proven"
+SINGH-65,none,-,"Singh p11 V-A, RISCVFusion",the idioms of Table I without memory pairs: a Tier made of those Passes
+SINGH-66,none,-,"Singh p11 V-A, CSF-SBR","neighbouring pairs with one base, sizes may differ: a Tier made of the pair Passes"
+SINGH-67,none,-,"Singh p11 V-A, RISCVFusion++",every idiom of Table I: a Tier made of those Passes
+SINGH-68,none,-,"Singh p11 V-A, Helios","predicted pairs, next to each other or not: a Tier made of raise-address, rename-tail and the two nonconsecutive Passes gives the static part"
+SINGH-69,none,-,"Singh p11 V-A, OracleFusion",every eligible pair with known addresses: needs the addresses of a run
+SINGH-70,none,-,Singh p11 V-B1,pairs next to each other win over distant pairs while the predictor trains: an effect of training
+SINGH-71,report,singh-catalyst-length,Singh p11 V-B1,"adds up the ops that lie between the two ops of each pair, only arithmetic between"
+SINGH-72,none,-,"Singh p11 V-B2, Table III","coverage, accuracy and MPKI of the predictor: measured on a run"
+SINGH-73,none,-,Singh p12 V-B3,stalls and IPC: measured on a run
+SINGH-74,none,-,Singh p12 VI [31],one line read serves several loads waiting in the access FIFO: hardware
+SINGH-75,none,-,Singh p12 VI [22],a line buffer in front of each cache bank: hardware
+SINGH-76,report,singh-fat-load,"Singh p12 VI [6], Fat loads","counts loads that the 64 byte line of the load before already holds, no store between, lines are counted from the base"
+SINGH-77,report,singh-macro-load,Singh p12 VI [14],"counts loads that the 8 bytes read by the load before already hold, no store between, the 8 bytes are counted from the base"
+SINGH-78,none,-,"Singh p12 VI [5], [19]",retired loads and stores stay in the queue longer to forward more often: hardware
+SINGH-79,report,singh-store-coalescing,Singh p12 VI [23],"counts stores within 64 bytes of an older store with another store between them, order between stores forbids a Pass to join them"
+SINGH-80,report,singh-dependent-pair,"Singh p13 VI [16], macro-op scheduling","counts two neighbouring arithmetic ops where the second is the only reader of the first, a unit for the scheduler"
+SINGH-81,condition,straight_between,Singh p13 VI [17],only arithmetic lies between the two ops: before in the changing Passes stops at anything else
+SINGH-82,condition,-,Singh p13 VI [29],no read after write and no write after read with the ops between: free_between in the two nonconsecutive Passes

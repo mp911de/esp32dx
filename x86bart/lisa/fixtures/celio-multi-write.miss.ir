@@ -1,0 +1,11 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000104 2 0 0
+  insn 100 0
+  load 32 %eax %esi 32u
+  insn 101 0
+  add 32 %esi %esi $4
+  jump 10000102
+end
+blocks 1
