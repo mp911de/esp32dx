@@ -9,6 +9,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/dependencies.cmake")
 esp386_apply_patch("${work}" "${TINY386}/seabios/patch" "tiny386/seabios/patch")
 file(READ "${TINY386}/seabios/config" config)
 string(REPLACE "CONFIG_BOOTMENU=y" "# CONFIG_BOOTMENU is not set" config "${config}")
+string(REPLACE "CONFIG_DEBUG_IO=y" "# CONFIG_DEBUG_IO is not set" config "${config}")
 file(WRITE "${work}/.config" "${config}")
 execute_process(COMMAND "${MAKE}" ${flags} oldconfig WORKING_DIRECTORY "${work}" INPUT_FILE /dev/null
         OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
