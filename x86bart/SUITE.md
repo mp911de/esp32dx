@@ -34,7 +34,6 @@ The owner made these. The records are [requirements.adoc](../docs/requirements.a
 | Size | A Translation stays in proportion to its program. Banks are never split to meet a limit. |
 | Stale code | A Translation that no longer matches the code in Guest memory is never run. The interpreter runs that code. |
 | Speed | Speed is stated only from paired runs on the Device. |
-| Builds | No Mac builds. Build the firmware and test on the Device. |
 | Tiny386 | A change to the CPU structure of tiny386 is the owner's call. |
 
 ### Bartfile
@@ -95,7 +94,7 @@ All of these were measured on the Mac. The inputs are gone, and no figure is rep
 
 | Point | State |
 |---|---|
-| How the limits are measured | Mac builds are out and the inputs of the ratio Gate are gone. `tests/ratio` still holds the code. No method is agreed. |
+| How the limits are measured | The inputs of the ratio Gate are gone. `tests/ratio` still holds the code. No method is agreed. |
 | Baseline back end | Whether the direct emitter becomes the baseline is not decided. |
 | Code discovery | QGen takes data for code. How code starts are found without a recorded run is [issue 0003](docs/issues/0003-find-code-starts-without-a-recording.md). |
 | Small programs | Entering and leaving translated code costs the utilities most of their run figure. |

@@ -694,7 +694,7 @@ one:
 			cpu->ifetch.paddr = 0;
 			COV_ONE(cpu);
 			PROF_IN();
-			bool ok = cpu_exec1(cpu, 1, deadline > (unsigned long)cpu->cycle ? deadline : (unsigned long)cpu->cycle + 1);
+			bool ok = aot_fast(cpu, 1);
 			cpu->ifetch.paddr = 0;
 			PROF_OUT(5);
 			if (!ok) return 0;

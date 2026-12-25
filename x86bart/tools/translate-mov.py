@@ -297,5 +297,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
+    except ValueError as refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(3)
+    except (OSError, struct.error, subprocess.SubprocessError) as error:
         sys.exit(str(error))

@@ -42,7 +42,7 @@ NI N32 alu(LeFrame *s, N32 op, N32 n, N32 x, N32 y) {
         break;
     default:
         t = op == 1 ? x | y : op == 4 ? x & y : x ^ y;
-        keep = ~0x8c5u;
+        keep = ~0x8d5u;
     }
     s->flags = (s->flags & keep) | pzs(t) | c | a | o << 11;
     return t;
@@ -109,7 +109,7 @@ NI N32 shift(LeFrame *s, N32 op, N32 n, N32 x, N32 y, N32 *t) {
         c = y <= bits ? (x >> (bits - y)) & 1 : 0;
         o = (r >> 31) ^ c;
     }
-    s->flags = (s->flags & ~0x8c5u) | pzs(r) | c | o << 11;
+    s->flags = (s->flags & ~0x8d5u) | pzs(r) | c | o << 11;
     *t = r;
     return 1;
 }
@@ -119,7 +119,7 @@ NI int shd(LeFrame *s, N32 right, N32 x, N32 y, N32 k, N32 *t) {
     if (!k) return 0;
     r = right ? (x >> k) | (y << (32 - k)) : (x << k) | (y >> (32 - k));
     d = k == 1 ? x : right ? (x >> (k - 1)) | (y << (33 - k)) : (x << (k - 1)) | (y >> (33 - k));
-    s->flags = (s->flags & ~0x8c5u) | pzs(r) | (right ? d & 1 : d >> 31) | ((q ^ r) >> 31) << 11;
+    s->flags = (s->flags & ~0x8d5u) | pzs(r) | (right ? d & 1 : d >> 31) | ((q ^ r) >> 31) << 11;
     *t = r;
     return 1;
 }

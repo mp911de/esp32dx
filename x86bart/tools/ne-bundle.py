@@ -9,6 +9,7 @@ import zlib
 from pathlib import Path
 
 import seal
+import sys
 import win16
 from ne_roots import entry_table
 
@@ -192,27 +193,31 @@ def produce(source, generation, work, *, legacy=False):
     return seal.envelope(payload, 7)
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("input", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--generation", type=int, required=True)
-    parser.add_argument(
-        "--bne2",
-        action="store_true",
-        help="emit bundles for loaders without Windows segment ownership checks",
-    )
-    args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as work:
-        result = produce(
-            args.input.read_bytes(),
-            args.generation,
-            Path(work),
-            legacy=args.bne2,
+    try:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("input", type=Path)
+        parser.add_argument("output", type=Path)
+        parser.add_argument("--generation", type=int, required=True)
+        parser.add_argument(
+            "--bne2",
+            action="store_true",
+            help="emit bundles for loaders without Windows segment ownership checks",
         )
-    with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as out:
-        try:
-            out.write(result)
-            out.close()
-            os.replace(out.name, args.output)
-        finally:
-            Path(out.name).unlink(missing_ok=True)
+        args = parser.parse_args()
+        with tempfile.TemporaryDirectory() as work:
+            result = produce(
+                args.input.read_bytes(),
+                args.generation,
+                Path(work),
+                legacy=args.bne2,
+            )
+        with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as out:
+            try:
+                out.write(result)
+                out.close()
+                os.replace(out.name, args.output)
+            finally:
+                Path(out.name).unlink(missing_ok=True)
+    except ValueError as refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(3)

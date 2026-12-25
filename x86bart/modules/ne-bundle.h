@@ -119,7 +119,7 @@ static bool bundle_read(FILE* f, const char* path, unsigned left) {
 	u32 outer[4];
 	NeBundleHeader h;
 	if (fread(outer, sizeof(outer), 1, f) != 1 || outer[0] != 0x54524142 ||
-		outer[1] != 0x70001 || outer[3] != 0x4a000000 || outer[2] > 3u << 20 ||
+		outer[1] != 0x70002 || outer[3] != 0x4a000000 || outer[2] > 3u << 20 ||
 		fseek(f, 80, SEEK_SET) || fread(&h, sizeof(h), 1, f) != 1 ||
 		h.count > left || !bundle_head(&h, outer[2])) {
 		return false;

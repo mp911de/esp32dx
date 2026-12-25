@@ -1,40 +1,56 @@
 static bool bart_file_sealed(FILE *, unsigned);
-static bool bart_rv_call(const u8 *, u32, u32, u32 *, u8 *, u32);
+#include "le-rv32.h"
 
+enum { PRIMARY_GUEST = 0x48000000, PRIMARY_BYTES = 0x110000 };
 static u8 *primary_packet;
+static RvOp *primary_ops;
 static u32 primary_size, primary_pc;
+static char primary_path[96];
 static unsigned primary_completed, primary_refused;
 static AotFn *primary_functions[MAX_FUNCTIONS];
-static u8 primary_memory[4096 + AOT_RAM];
+static u32 primary_state[1024];
 
 static u32 primary_step(AotState *s, u32 label) {
-    u32 regs[32] = {0};
-    u32 guest = 0x30001000;
-    memcpy(primary_memory, s, 124);
-    memcpy(primary_memory + 136, &guest, 4);
-    memcpy(primary_memory + 4096, s->mem, AOT_RAM);
-    regs[1] = 0xdead0000;
-    regs[2] = 0x30000ff0;
-    regs[10] = 0x30000000;
-    regs[11] = label;
-    if (!bart_rv_call(primary_packet + 80, primary_size, primary_pc, regs,
-                      primary_memory, sizeof primary_memory)) {
-        fprintf(stderr, "RV32I execution failed at %04x:%04x label %u\n",
-                s->sel[1], s->eip, label);
+    BartRv m = {
+        .payload = primary_packet + 80, .size = primary_size, .ops = primary_ops,
+        .areas = 2,
+        .area = {{RV_RAM, sizeof(primary_state), (u8 *)primary_state, true},
+                 {PRIMARY_GUEST, PRIMARY_BYTES, s->mem, true}},
+    };
+    memcpy(primary_state, s, 124);
+    primary_state[132 / 4] = s->flags_mask;
+    primary_state[136 / 4] = PRIMARY_GUEST;
+    m.x[1] = RV_END;
+    m.x[2] = RV_RAM + sizeof(primary_state);
+    m.x[10] = RV_RAM;
+    m.x[11] = label;
+    if (!bart_rv_run(&m, primary_pc, 8000)) {
+        printf("RV32 execution failed at %04x:%04x label %u pc=%x\n",
+               s->sel[1], s->eip, label, m.pc);
         exit(EXIT_FAILURE);
     }
-    memcpy(s, primary_memory, 124);
-    memcpy(s->mem, primary_memory + 4096, AOT_RAM);
-    if (regs[10] == AOT_LEAVE)
+    memcpy(s, primary_state, 124);
+    if (m.x[10] == AOT_LEAVE)
         primary_completed++;
-    else if (regs[10] == AOT_INTERP)
+    else if (m.x[10] == AOT_INTERP)
         primary_refused++;
     else
         exit(EXIT_FAILURE);
-    return regs[10];
+    return m.x[10];
+}
+
+static void primary_sites(void) {
+    const char *path = getenv("BART_RV_SITES");
+    FILE *f = path && primary_ops ? fopen(path, "a") : NULL;
+    for (u32 i = 0; f && i < primary_size / 2; i++)
+        if (primary_ops[i].known)
+            fprintf(f, "%s %x\n", primary_path, 2 * i);
+    if (f)
+        fclose(f);
 }
 
 static void primary_summary(void) {
+    primary_sites();
     fprintf(stderr, "MODULE RV32 completed=%u fallback=%u\n",
             primary_completed, primary_refused);
 }
@@ -45,7 +61,7 @@ static bool primary_tables(Bart *module) {
     const u32 *h = (const u32 *)payload;
     if (h[0] != 0x54524142 || h[1] != 1 || h[15] != primary_size ||
         !h[5] || h[5] > MAX_FUNCTIONS || h[8] >= h[5] ||
-        h[3] >= h[4] || h[4] > AOT_RAM || h[7] < 14 || h[7] > 30 ||
+        h[3] >= h[4] || h[4] > PRIMARY_BYTES || h[7] < 14 || h[7] > 30 ||
         h[6] != (1u << (32 - h[7])))
         return false;
     const u32 sizes[] = {h[6] * 8, h[5] * 4, h[5] * 8, h[5] * 2, 4, h[4] - h[3]};
@@ -61,7 +77,7 @@ static bool primary_tables(Bart *module) {
         return false;
     memcpy(module, h, 36);
     memcpy(&module->hint, payload + 128, sizeof module->hint);
-    if (module->hint.segs[52] || !module->hint.count || module->hint.count > 51)
+    if (module->hint.segs[52] > 1 || !module->hint.count || module->hint.count > 51)
         return false;
     module->hash = (const AotEntry *)(payload + (h[9] - slot));
     module->fn = primary_functions;
@@ -99,8 +115,11 @@ static void *bart_load(const char *path, size_t *bytes) {
         atexit(primary_summary);
         registered = true;
     }
+    primary_sites();
     free(primary_packet);
+    free(primary_ops);
     primary_packet = NULL;
+    primary_ops = NULL;
     if (!path)
         return NULL;
     FILE *f = fopen(path, "rb");
@@ -119,8 +138,10 @@ static void *bart_load(const char *path, size_t *bytes) {
     if (signed_data)
         fclose(signed_data);
     primary_size = (u32)size - 80;
+    snprintf(primary_path, sizeof(primary_path), "%s", path);
     if (!ok || !primary_tables(&module))
         return NULL;
+    primary_ops = calloc(primary_size / 2 + 1, sizeof(*primary_ops));
     *bytes = primary_size;
     return &module;
 }

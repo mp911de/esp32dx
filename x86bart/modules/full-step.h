@@ -185,7 +185,7 @@ static void *bart_full_load(const char *path,size_t *bytes) {
     static Bart m;
     FILE *f=fopen(path,"rb");if (!f) return NULL;
     u32 outer[4],h[16];u8 hint[128];
-    bool ok=fread(outer,1,16,f)==16 && outer[0]==0x54524142 && outer[1]==0x30001 &&
+    bool ok=fread(outer,1,16,f)==16 && outer[0]==0x54524142 && outer[1]==0x30002 &&
         outer[3]==0x4a000000 && !fseek(f,80,SEEK_SET) && fread(h,1,sizeof h,f)==sizeof h &&
         !fseek(f,208,SEEK_SET) && fread(hint,1,128,f)==128 &&
         !fseek(f,0,SEEK_END) && ftell(f)==80L+outer[2] && bart_full_valid(h,hint,outer[2]);

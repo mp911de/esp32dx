@@ -371,13 +371,13 @@ static void bart_scan(void) {
                   !fseek(file, 80 + 128, SEEK_SET) &&
                   fread(&c->hint, 1, 128, file) == 128 && c->hint.count <= 51 &&
                   c->hint.count > 0 && c->hint.pos < 0xa0000 &&
-                  ((h[1]==1 && bart_known_mode(c->hint.segs[52]) && (bart_boot(c) ? outer[0]==0x54524142 && outer[1]==0x50001 && outer[3]==0x4a000000 && outer[2]==h[15] && (boot_match(&c->hint) || boot_body(&c->hint)) : c->hint.segs[52]==6 ? outer[0]==0x54524142 && outer[1]==0x60001 && outer[3]==0x4a000000 && outer[2]==h[15] : outer[1]!=0x50001 && outer[1]!=0x60001)) ||
-                   (outer[0]==0x54524142 && outer[1]==0x30001 && outer[3]==0x4a000000 &&
+                  ((h[1]==1 && bart_known_mode(c->hint.segs[52]) && (bart_boot(c) ? outer[0]==0x54524142 && outer[1]==0x50002 && outer[3]==0x4a000000 && outer[2]==h[15] && (boot_match(&c->hint) || boot_body(&c->hint)) : c->hint.segs[52]==6 ? outer[0]==0x54524142 && outer[1]==0x60002 && outer[3]==0x4a000000 && outer[2]==h[15] : outer[1]!=0x50002 && outer[1]!=0x60002)) ||
+                   (outer[0]==0x54524142 && outer[1]==0x30002 && outer[3]==0x4a000000 &&
                     bart_full_valid(h,(const u8 *)&c->hint,outer[2])) ||
-                   (outer[0]==0x54524142 && outer[1]==0x40001 && outer[3]==0x4a000000 &&
+                   (outer[0]==0x54524142 && outer[1]==0x40002 && outer[3]==0x4a000000 &&
                     bart_le_valid(h,(const u8 *)&c->hint,outer[2])));
         if (ok && bart_bank(c))
-            ok = outer[0] == 0x54524142 && outer[1] == 0x10001 && outer[2] == h[15] &&
+            ok = outer[0] == 0x54524142 && outer[1] == 0x10002 && outer[2] == h[15] &&
                  outer[3] == 0x4a000000 && !h[8] && bank_valid(&c->hint);
         fclose(file);
         if (ok) {

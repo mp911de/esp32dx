@@ -1,16 +1,19 @@
-typedef int (*LeFullEntry)(LeFrame *, const u8 *, u32);
+#include "le-code.h"
 typedef struct LeFull {
     Candidate c;
     LeFullEntry run;
+    BartRv rv;
+    u8 *payload;
     u32 base, size;
     bool placed;
     unsigned long long retired, system, declined, checked;
-    u8 *touched;
+    u8 *touched, *tried;
     struct { u32 count; u8 bytes[8]; } *missed;
 } LeFull;
 static LeFull *lef_modules;
 static unsigned lef_total;
-static unsigned long long lef_mismatch, lef_unowned, lef_skipped;
+static unsigned long long lef_mismatch, lef_unowned, lef_skipped, lef_paired;
+enum { LEF_RV_TRIES = 16 };
 static unsigned long long lef_refused[256];
 typedef struct { u32 page, root, until; const u8 *frame; LeFull *owner; } LePage;
 static LePage lef_pages[1024];
@@ -79,6 +82,74 @@ static bool lef_match(CPUI386 *cpu, const Candidate *c, u32 base)
         if (h[78 + i] < 1 || h[78 + i] > 16 || !le_bytes(cpu, base + bart_ne_word(h + 24 + 18 * i), h + 26 + 18 * i, h[78 + i]))
             return false;
     return true;
+}
+
+enum { LEF_CODE = 0x20000000, LEF_STACK = 4096, LEF_WORDS = 21, LEF_READ = 0xdead0004, LEF_WRITE = 0xdead0008 };
+static u32 lef_ram[LEF_STACK / 4];
+
+static bool lef_rv_call(BartRv *m, u32 pc)
+{
+    LeFrame *f = m->context;
+    u32 *x = m->x;
+    if (pc == LEF_WRITE) {
+        x[10] = lef_write(f, x[11], x[12], x[13], x[14]);
+        return true;
+    }
+    u8 *out = pc == LEF_READ ? rv_at(m, x[14], 4, true) : NULL;
+    u32 value;
+    if (!out)
+        return false;
+    x[10] = lef_read(f, x[11], x[12], x[13], &value);
+    if (x[10])
+        memcpy(out, &value, 4);
+    return true;
+}
+
+static int lef_rv(LeFull *m, LeFrame *f, const u8 *at, u32 off)
+{
+    BartRv *rv = &m->rv;
+    memcpy(lef_ram, f, LEF_WORDS * 4);
+    lef_ram[LEF_WORDS] = 0;
+    lef_ram[LEF_WORDS + 1] = LEF_READ;
+    lef_ram[LEF_WORDS + 2] = LEF_WRITE;
+    memset(rv->x, 0, sizeof(rv->x));
+    rv->x[1] = RV_END;
+    rv->x[2] = RV_RAM + LEF_STACK;
+    rv->x[10] = RV_RAM;
+    rv->x[11] = LEF_CODE;
+    rv->x[12] = off;
+    rv->area[1].host = (u8 *)at;
+    rv->context = f;
+    if (!bart_rv_run(rv, m->c.image, 200000)) {
+        printf("BART LE32FULL stopped %s+%x pc=%x\n", m->c.path, off, rv->pc);
+        exit(1);
+    }
+    if (rv->x[10])
+        memcpy(f, lef_ram, LEF_WORDS * 4);
+    return (int)rv->x[10];
+}
+
+static bool lef_rv_open(LeFull *m, FILE *file, const u32 h[16])
+{
+    m->payload = malloc(h[15]);
+    RvOp *ops = calloc(h[15] / 2 + 1, sizeof(*ops));
+    if (!m->payload || !ops || fseek(file, 80, SEEK_SET) || fread(m->payload, 1, h[15], file) != h[15])
+        return false;
+    m->rv = (BartRv){.payload = m->payload, .size = h[15], .ops = ops, .areas = 2, .call = lef_rv_call,
+                     .area = {{RV_RAM, LEF_STACK, (u8 *)lef_ram, true}, {LEF_CODE, 16, NULL, false}}};
+    m->c.image = h[6];
+    return true;
+}
+
+static void lef_rv_sites(const char *path)
+{
+    FILE *f = fopen(path, "a");
+    for (unsigned i = 0; f && i < lef_total; i++)
+        for (u32 k = 0; lef_modules[i].rv.ops && k < lef_modules[i].rv.size / 2; k++)
+            if (lef_modules[i].rv.ops[k].known)
+                fprintf(f, "%s %x\n", lef_modules[i].c.path, 2 * k);
+    if (f)
+        fclose(f);
 }
 
 static LeFull *lef_find(CPUI386 *cpu, u32 ip, const u8 *at)
@@ -162,6 +233,24 @@ static void lef_compare(CPUI386 *cpu, u32 ip, long cycle)
     }
 }
 
+static int lef_pair(LeFull *m, LeCall *call, const u8 *at, u32 off)
+{
+    LeCall rv = *call;
+    int native = m->run(&call->guest, at, off), code = lef_rv(m, &rv.guest, at, off);
+    bool same = native == code;
+    if (same && native) {
+        same = !memcmp(&call->guest, &rv.guest, LEF_WORDS * 4) && call->writes == rv.writes;
+        for (unsigned i = 0; same && i < call->writes; i++)
+            same = call->log[i].at == rv.log[i].at && call->log[i].size == rv.log[i].size &&
+                   !memcmp(&call->log[i].value, &rv.log[i].value, call->log[i].size > 4 ? 4 : call->log[i].size);
+    }
+    m->tried[off]++;
+    lef_paired++;
+    if (!same && lef_mismatch++ < 40)
+        printf("BART LE32FULL mismatch %s+%x rv32=%d native=%d\n", m->c.path, off, code, native);
+    return native;
+}
+
 static int lef_step(CPUI386 *cpu, u32 ip, const u8 *at, LeCall *call, LeFull **owner)
 {
     LeFull *m = le_mode(cpu) ? lef_find(cpu, ip, at) : NULL;
@@ -186,7 +275,8 @@ static int lef_step(CPUI386 *cpu, u32 ip, const u8 *at, LeCall *call, LeFull **o
     f->write = lef_write;
     call->held = NULL;
     call->writes = 0;
-    int rc = m->run(f, at, ip - m->base);
+    u32 off = ip - m->base;
+    int rc = !m->run ? lef_rv(m, f, at, off) : m->rv.ops && m->tried[off] < LEF_RV_TRIES ? lef_pair(m, call, at, off) : m->run(f, at, off);
     if (!rc) {
         m->declined++;
         lef_refused[*at]++;
@@ -230,6 +320,8 @@ static void lef_report(void)
             }
     if (sites)
         fclose(sites);
+    if (getenv("BART_RV_SITES"))
+        lef_rv_sites(getenv("BART_RV_SITES"));
     printf("BART LE32FULL unowned=%llu mismatch=%llu skipped=%llu\n", lef_unowned, lef_mismatch, lef_skipped);
     for (unsigned i = 0; i < 256; i++)
         if (lef_refused[i])
@@ -261,18 +353,18 @@ static void lef_scan(void)
         bool ok = file && bart_file_sealed(file, 4) && !fseek(file, 80, SEEK_SET) && fread(h, 1, 64, file) == 64 &&
                   h[0] == 0x54524142 && h[1] == 0x20004 && h[4] <= 0xa0000 && !fseek(file, 208, SEEK_SET) &&
                   fread(&m->c.hint, 1, 128, file) == 128;
+        m->run = ok ? lef_host(m->c.path) : NULL;
+        bool rv = ok && lef_rv_open(m, file, h);
+        ok = ok && (m->run || rv);
         if (file)
             fclose(file);
-        char lib[160];
-        snprintf(lib, sizeof(lib), "%s.dylib", m->c.path);
-        void *handle = ok ? dlopen(lib, RTLD_NOW | RTLD_LOCAL) : NULL;
-        m->run = handle ? (LeFullEntry)dlsym(handle, "le_native") : NULL;
-        if (!m->run) {
+        if (!ok) {
             printf("BART LE32FULL rejected %s\n", e->d_name);
             continue;
         }
         m->c.hi = m->size = h[4];
         m->touched = calloc(1, m->size);
+        m->tried = calloc(1, m->size);
         m->missed = calloc(m->size, sizeof(*m->missed));
         lef_total++;
     }

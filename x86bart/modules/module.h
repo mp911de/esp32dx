@@ -12,7 +12,9 @@ extern void *bart_load(const char *, size_t *);
 #else
 #include <dlfcn.h>
 #include <sys/time.h>
+#ifndef BART_DIR
 #define BART_DIR "./modules"
+#endif
 static int64_t bart_us(void) {
     struct timeval tv;
     gettimeofday(&tv, NULL);

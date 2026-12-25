@@ -1,8 +1,8 @@
-#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "le-frame.h"
+#include "le-code.h"
 enum { SLOT = 0x4a000000, RAM = 0x30000000, CODE = 0x20000000, SIZE = 65536, STOP = 0xdead0000u, READ = 0xdead0004u, WRITE = 0xdead0008u };
 typedef struct { N32 kind, seg, ea, n, v; } Access;
 typedef struct { Access at[64]; unsigned count; N32 seed; } Log;
@@ -191,7 +191,7 @@ static int run(N32 pc)
 
 int main(int argc, char **argv)
 {
-    FILE *f = argc == 4 ? fopen(argv[1], "rb") : NULL;
+    FILE *f = argc == 3 ? fopen(argv[1], "rb") : NULL;
     if (!f) return 2;
     fseek(f, 0, SEEK_END);
     payload_size = (N32)ftell(f) - 80;
@@ -199,10 +199,9 @@ int main(int argc, char **argv)
     fseek(f, 80, SEEK_SET);
     if (fread(payload, 1, payload_size, f) != payload_size) return 2;
     fclose(f);
-    void *lib = dlopen(argv[2], RTLD_NOW);
-    int (*native)(LeFrame *, const uint8_t *, N32) = lib ? (int (*)(LeFrame *, const uint8_t *, N32))dlsym(lib, "le_native") : NULL;
+    LeFullEntry native = lef_host(argv[1]);
     if (!native) return 2;
-    N32 h[16], rounds = (N32)atoi(argv[3]), sites = 0, trials = 0, done = 0;
+    N32 h[16], rounds = (N32)atoi(argv[2]), sites = 0, trials = 0, done = 0;
     memcpy(h, payload, 64);
     const uint8_t *image = payload + (h[14] - SLOT);
     for (N32 at = 0; at < h[4]; at++) {

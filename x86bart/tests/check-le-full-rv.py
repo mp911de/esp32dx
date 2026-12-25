@@ -9,8 +9,8 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 
 
-def check(tool, module, library, rounds):
-    return subprocess.run([tool, module, library, str(rounds)], check=False, capture_output=True, text=True)
+def check(tool, module, rounds):
+    return subprocess.run([tool, module, str(rounds)], check=False, capture_output=True, text=True)
 
 
 def main():
@@ -24,16 +24,16 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         tool = Path(temp) / "rv"
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", f"-I{here.parent / 'modules'}", here / "le-full-rv.c", "-o", tool], check=True)
-        library = {m: m.with_name(m.name + ".dylib") for m in modules}
         broken = Path(temp) / "broken.bin"
+        (Path(temp) / "broken.bin.host").symlink_to(modules[0].with_name(modules[0].name + ".host").resolve())
         data = bytearray(modules[0].read_bytes())
         entry = int.from_bytes(data[104:108], "little") - 0x4A000000 + 80
         data[entry : entry + 4] = bytes.fromhex("13000000")
         broken.write_bytes(data)
-        if check(tool, broken, library[modules[0]], 4).returncode != 1:
+        if check(tool, broken, 4).returncode != 1:
             raise SystemExit("a damaged module was not detected")
         with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as pool:
-            results = list(pool.map(lambda m: check(tool, m, library[m], args.rounds), modules))
+            results = list(pool.map(lambda m: check(tool, m, args.rounds), modules))
     failed = [(m.name, r.stdout + r.stderr) for m, r in zip(modules, results, strict=True) if r.returncode]
     total = [sum(v) for v in zip(*(map(int, re.findall(r"=(\d+)", r.stdout)) for r in results if not r.returncode), strict=True)]
     for name, text in failed[:5]:

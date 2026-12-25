@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 import le
+import sys
 from le_module import PAGE, SLOT, witnesses
 
 ABI = 0x20004
@@ -555,7 +556,28 @@ def source(obj, seen):
     return "\n".join(lines) + "\n"
 
 
-def produce(data, member, ordinal, generation, prefix, host_library=None, native=True):
+def host_code(library):
+    commands, at, text, entry = struct.unpack_from("<I", library, 16)[0], 32, None, None
+    for _ in range(commands):
+        command, size = struct.unpack_from("<II", library, at)
+        if command == 0x19:
+            segment = library[at + 8 : at + 24].rstrip(b"\0")
+            if segment == b"__TEXT":
+                text = struct.unpack_from("<QQQQ", library, at + 24)
+            elif segment != b"__LINKEDIT":
+                raise RuntimeError(f"host code has a {segment.decode()} segment")
+        if command == 2:
+            symbols, count, strings, _ = struct.unpack_from("<IIII", library, at + 8)
+            for i in range(count):
+                name, _, _, _, value = struct.unpack_from("<IBBHQ", library, symbols + 16 * i)
+                if library[strings + name :].split(b"\0", 1)[0] == b"_le_native":
+                    entry = value
+        at += size
+    address, _, offset, size = text
+    return struct.pack("<I", entry - address) + library[offset : offset + size]
+
+
+def produce(data, member, ordinal, generation, prefix, host=None, native=True):
     image = le.modules(data)[member]
     if not 1 <= ordinal <= len(image.objects):
         raise ValueError("invalid LE object ordinal")
@@ -576,8 +598,10 @@ def produce(data, member, ordinal, generation, prefix, host_library=None, native
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         (work / "le.c").write_text(source(obj, seen))
-        if host_library:
-            subprocess.run(["cc", "-dynamiclib", "-O1", "-w", "-DLE_HOST", f"-I{modules}", work / "le.c", "-o", host_library], check=True)
+        if host:
+            library = work / "le.dylib"
+            subprocess.run(["cc", "-dynamiclib", "-O1", "-w", "-DLE_HOST", f"-I{modules}", work / "le.c", "-o", library], check=True)
+            host.write_bytes(host_code(library.read_bytes()))
         if not native:
             return None, seen, failed, reached
         (work / "slot.ld").write_text(
@@ -612,15 +636,19 @@ def produce(data, member, ordinal, generation, prefix, host_library=None, native
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser()
-    cli.add_argument("input", type=Path)
-    cli.add_argument("output", type=Path)
-    cli.add_argument("--member", default="")
-    cli.add_argument("--object", type=int, required=True)
-    cli.add_argument("--generation", type=int, default=1)
-    cli.add_argument("--prefix", default="riscv32-esp-elf-")
-    cli.add_argument("--host-library", type=Path)
-    args = cli.parse_args()
-    payload, seen, failed, reached = produce(args.input.read_bytes(), args.member, args.object, args.generation, args.prefix, args.host_library)
-    args.output.write_bytes(payload)
-    print(args.output, "sites", len(seen), "reached", reached, "refused", len(failed), "bytes", len(payload))
+    try:
+        cli = argparse.ArgumentParser()
+        cli.add_argument("input", type=Path)
+        cli.add_argument("output", type=Path)
+        cli.add_argument("--member", default="")
+        cli.add_argument("--object", type=int, required=True)
+        cli.add_argument("--generation", type=int, default=1)
+        cli.add_argument("--prefix", default="riscv32-esp-elf-")
+        cli.add_argument("--host-code", type=Path)
+        args = cli.parse_args()
+        payload, seen, failed, reached = produce(args.input.read_bytes(), args.member, args.object, args.generation, args.prefix, args.host_code)
+        args.output.write_bytes(payload)
+        print(args.output, "sites", len(seen), "reached", reached, "refused", len(failed), "bytes", len(payload))
+    except ValueError as refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(3)

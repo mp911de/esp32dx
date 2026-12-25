@@ -12,7 +12,7 @@ A step is done when its check passes. A check on the Device needs the owner's cl
    Check: `clets`, `qgen` and `frinc` turn one plain DOS COM program and one MZ program into a Bartfile, and no Python runs. `frinc-dump` prints the Bartfile. The Bartfile holds no bytes of the program.
 4. **Load a Bartfile on the Device.** The firmware reads it from `bart/cache` and the Guest path. It checks the CRC of the file, the CRC of the program and the firmware version.
    Check on the Device: both programs of step 3 show the same screen text with and without their Bartfile, and the count of native instructions is above 0 with it. With a changed program file, or with EMM386 loaded, the count is 0.
-5. **Agree how the limits are measured.** The method gives two figures for one program: RISC-V instructions per x86 instruction run, and in the module. It needs no Mac build.
+5. **Agree how the limits are measured.** The method gives two figures for one program: RISC-V instructions per x86 instruction run, and in the module.
    Check: the owner accepts the method. It is written in SUITE.md, and it gives both figures for the programs of step 3.
 6. **Decide the baseline back end.** Measure `--backend=c` with step 5. Build `--backend=direct` if the owner chooses it.
    Check: the chosen back end passes step 4, and its figures are measured with step 5.
