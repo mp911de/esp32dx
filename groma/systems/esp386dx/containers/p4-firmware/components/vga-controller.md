@@ -7,7 +7,7 @@ groma:
   parent: p4-firmware
 ---
 
-Tiny386 vga.c owns video memory and retrace. See firmware/patches/tiny386/0013 and 0031.
+tiny386 vga.c owns video memory and retrace. See patches 0013 and 0031 in firmware/patches/tiny386.
 
 ## Relationships
 

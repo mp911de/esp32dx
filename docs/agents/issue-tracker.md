@@ -1,9 +1,8 @@
 # Issue tracker
 
 Follow [the factory workflow](../factory.md) for all active work. When a skill asks
-an agent to publish an issue, return the title, type, area labels and
-`status: waiting-for-triage` to RossumWorks. Only RossumWorks writes to the board
-on behalf of agents. Read a ticket with `backlog task view TASK-0042 --json`.
+an agent to publish an issue, create it with the title, type, area labels and
+`status: waiting-for-triage`. Read a ticket with `backlog task view TASK-0042 --json`.
 Use [the triage mapping](triage-labels.md) for skill labels.
 
 ## Historical Markdown format

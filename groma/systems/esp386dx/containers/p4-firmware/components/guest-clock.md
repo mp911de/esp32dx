@@ -12,5 +12,5 @@ groma:
       file: firmware/components/machine/guest-timer.c
     - scanner: c
       file: firmware/components/machine/cpu-clock.c
-description: Accounts for guest execution time and schedules timer events.
+description: Accounts for Guest execution time and schedules timer events.
 ---

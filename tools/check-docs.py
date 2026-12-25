@@ -5,7 +5,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FOREIGN = ("firmware/build", "firmware/managed_components", ".git", ".idea", ".claude")
+FOREIGN = ("firmware/build", "firmware/managed_components", ".git", ".idea", ".claude", ".worktrees")
+MORE = ("docs/*.md", "docs/*.adoc", "docs/agents/*.md", "groma/**/*.md",
+        ".claude/skills/backlog/**/*.md", ".claude/skills/verify-esp386dx/**/*.md",
+        ".agents/skills/backlog/**/*.md", ".agents/skills/verify-esp386dx/**/*.md")
 ENDINGS = (".md", ".adoc", ".py", ".sh", ".c", ".cpp", ".h", ".hpp", ".json", ".xml", ".cmake", ".txt", ".html", ".yml")
 BUILT = ("build/", "~/")
 MARKDOWN_LINK = re.compile(r"\]\(([^)\s#]+)(?:#[^)]*)?\)")
@@ -20,6 +23,8 @@ def documents():
             relative = document.relative_to(ROOT).as_posix()
             if not relative.startswith(FOREIGN) and not document.is_symlink():
                 yield document
+    for pattern in MORE:
+        yield from ROOT.glob(pattern)
 
 
 def link_targets(text):
@@ -41,7 +46,7 @@ def exists(path, document):
 
 def main():
     findings = 0
-    for document in sorted(documents()):
+    for document in sorted(set(documents())):
         text = document.read_text()
         for path in sorted({*link_targets(text), *quoted_paths(text)}):
             if not any(part in path for part in BUILT) and not exists(path, document):

@@ -24,7 +24,7 @@ groma:
       file: firmware/components/service/src/wifi.c
     - scanner: c
       file: firmware/components/service/src/system-panel.c
-description: Registers routes, serves assets and manages board settings.
+description: Registers routes, serves assets and manages Device settings.
 ---
 
 ## Relationships

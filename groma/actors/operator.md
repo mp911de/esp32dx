@@ -6,7 +6,7 @@ groma:
   id: operator
 ---
 
-Runs guest software and manages removable media and board settings.
+Runs Guest software and manages removable media and Device settings.
 
 ## Relationships
 

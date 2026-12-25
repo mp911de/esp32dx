@@ -1,7 +1,6 @@
 # Human review
 
-RossumWorks manages Crit sessions and ticket references. Agents return feedback
-to RossumWorks without running the commands below.
+Agents return feedback:
 
 For manual recovery only, run [the review utility](../../tools/review.py) from the Backlog board root. Pass the ticket and the
 worktree with its task branch checked out. Crit compares the branch with local `main`.
@@ -21,8 +20,6 @@ Finish in Crit or run `close` in another terminal. Only the live link is removed
 and branch for later rounds. The task worktree needs [.crit.config.json](../../.crit.config.json)
 to retain the discussion on approval.
 
-RossumWorks reads open threads and posts replies with the builder's evidence.
 Feedback stays in Crit.
 Mark approves in Crit, finishes the review, and hands the ticket back:
 `backlog task edit TASK-0042 --remove-label "status: ready-for-human" --add-label "status: ready-for-agent"`.
-RossumWorks then merges and sets `resolved`.

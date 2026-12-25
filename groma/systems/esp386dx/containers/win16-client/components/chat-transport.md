@@ -14,7 +14,7 @@ groma:
       file: claude-win311/http.h
     - scanner: c
       file: claude-win311/http.c
-description: Sends chat requests using the guest network stack.
+description: Sends chat requests using the Guest network stack.
 ---
 
 ## Relationships

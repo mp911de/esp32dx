@@ -8,5 +8,5 @@ groma:
   code:
     - scanner: python
       file: edx/edxlib/media.py
-description: Manages guest disk images and storage transfers.
+description: Manages Guest disk images and storage transfers.
 ---

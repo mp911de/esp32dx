@@ -5,7 +5,7 @@ groma:
   id: play-guest-sound
 ---
 
-The mixer follows guest time. Local playback requires a configured sink.
+The mixer follows Guest time. Local playback requires a configured sink.
 
 ## Steps
 

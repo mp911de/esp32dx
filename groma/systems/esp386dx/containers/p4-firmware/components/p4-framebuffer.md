@@ -10,5 +10,5 @@ groma:
       file: firmware/components/framebuffer/framebuffer.h
     - scanner: c
       file: firmware/components/framebuffer/framebuffer.c
-description: Publishes guest pixels to local and remote readers.
+description: Publishes Guest pixels to local and remote readers.
 ---

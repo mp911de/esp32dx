@@ -23,22 +23,10 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 
 | Rule | Enforced by |
 |---|---|
-| Every pin and download address lives in `firmware/cmake/dependencies.json`. | Host check lint.pins |
-| No Gate, test or recipe compares an image, a recording or other binary test output with a stored hash or a stored copy. Checksums of downloads and supplied media stay. See [ADR 0008](docs/adr/0008-proofs-assert-claims-not-hashes.md). | Host check lint.hashes |
 | A proof states its claim, what must be visible or audible, and asserts that claim only. Measured values may miss by 5% unless the claim gives its own limit. Text, video mode, sample rate and channel count hold exactly. | Review |
-| A Gate script calls presets, targets and the front end. It holds no inline program, hash, address or path into the owner's media. | Host check lint.gates |
-| Upstream code changes only through a patch file in `firmware/patches`, numbered per component, in mail format, with one `Gate:` trailer. | Host check lint.patches |
-| One function applies patches in order, exactly, with no fuzz and no offset. A later patch may build on an earlier one. | Host check lint.patches, and the configure fails |
-| Each patch names the Gate that verifies what the patch gives. | Host check lint.patches |
 | A check verifies working behaviour. No build leaves a patch out to watch a Gate fail. | Review and the slow-guest playback cases in `check-sound.sh` |
-| Every firmware build compiles the same tiny386 sources and features. | One list, `firmware/cmake/tiny386.cmake` |
-| Every Python and shell file of ours is linted. | Host checks lint.ruff and lint.shellcheck, by glob |
-| A build installs nothing. | Presets check-deps and build-deps |
-| The firmware compiles with GCC, the ESP-IDF default. clang-tidy and clang-format stay as checks. See [ADR 0007](docs/adr/0007-firmware-compiles-with-gcc.md). | `firmware/CMakeLists.txt` stops the configure for any other compiler |
-| Settings live in the `sdkconfig` defaults files. The `sdkconfig` in a build folder is output, and `menuconfig` changes are lost. | `firmware/CMakeLists.txt` regenerates it from the defaults at every configure |
 | A Gate that captures frames leaves a proof sheet and prints its path. A result is reported with that path. | `firmware/tools/gate-proof.py`, called by each Gate |
 | A Gate asserts the output itself: screen text, what a picture shows, what a recording sounds like. "It started" or "the device opened" proves nothing. | Review |
-| A Gate script gets no new step at a fixed time. It waits on what the Guest shows. | Host check lint.gates, by count |
 | A fix shows its check failing on the base and passing with the fix. | Review, from the builder's report |
 | Before a fix, write "Root cause: X because Y" from evidence, with file and line. A workaround that hides the problem does not count. | Review |
 | A goal ends with its result, or with a stop request that Mark accepts. See Finishing in `~/.claude/skills/investigate/SKILL.md`. | Claude and Codex Stop hooks run `tools/hook-stop.py`, which rejects a stop request without a valid ledger. Host check hook-stop.unit. Giving up without the marker is a judgment call |

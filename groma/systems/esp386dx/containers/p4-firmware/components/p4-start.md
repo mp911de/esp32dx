@@ -44,17 +44,17 @@ groma:
       symbol: app_framebuffer_create
     - scanner: c
       file: firmware/main/mac.c
-description: Reserves memory, starts peripherals and selects guest or recovery mode.
+description: Reserves memory, starts peripherals and selects Guest or recovery mode.
 ---
 
-main.c is the entry of the Device firmware. mac.c is the entry of the former Mac build. Its other sources under firmware/native are gone, so it no longer builds.
+main.c is the entry of the Device firmware.
 
 ## Relationships
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
 | [firmware/main/mac.c](../../../../../../firmware/main/mac.c) | [firmware/components/guest/guest-service.c](../../../../../../firmware/components/guest/guest-service.c) | Starts host session | GuestConfig |
-| [firmware/main/main.c](../../../../../../firmware/main/main.c) | [firmware/components/guest/guest-service.c](../../../../../../firmware/components/guest/guest-service.c) | Starts guest | GuestConfig |
+| [firmware/main/main.c](../../../../../../firmware/main/main.c) | [firmware/components/guest/guest-service.c](../../../../../../firmware/components/guest/guest-service.c) | Starts Guest | GuestConfig |
 | [firmware/main/main.c](../../../../../../firmware/main/main.c) | [firmware/components/recovery/recovery.c](../../../../../../firmware/components/recovery/recovery.c) | Selects recovery | ServiceSystem |
 | [firmware/main/main.c](../../../../../../firmware/main/main.c) | [firmware/components/storage/storage-idf.c](../../../../../../firmware/components/storage/storage-idf.c) | Mounts card | SDMMC |
 | [firmware/main/main.c](../../../../../../firmware/main/main.c) | [firmware/components/display/port-p4.c](../../../../../../firmware/components/display/port-p4.c) | Starts display | Framebuffer |

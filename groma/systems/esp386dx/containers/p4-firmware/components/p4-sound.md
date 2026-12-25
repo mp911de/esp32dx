@@ -45,7 +45,7 @@ groma:
 description: Queues playback, controls the ES8311 codec and records optional captures.
 ---
 
-The device path uses esp_codec_dev for ES8311 control and the ESP-IDF I2S driver. Recording is conditional on CONFIG_ESP386_AUDIO_RECORDING.
+The Device path uses esp_codec_dev for ES8311 control and the ESP-IDF I2S driver. Recording needs CONFIG_ESP386_AUDIO_RECORDING.
 
 ## Relationships
 

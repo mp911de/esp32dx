@@ -23,7 +23,7 @@ groma:
       file: firmware/components/network/bridge/offline.c
     - scanner: c
       file: firmware/components/network/include/bridge.h
-description: Moves guest frames between the PC and wired Ethernet.
+description: Moves Guest frames between the PC and wired Ethernet.
 ---
 
 ## Relationships

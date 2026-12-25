@@ -22,7 +22,7 @@ groma:
       symbol: TextScreen
     - scanner: c
       file: firmware/components/machine/vga-text.c
-description: Refreshes guest pixels and decodes text cells for inspection.
+description: Refreshes Guest pixels and decodes text cells for inspection.
 ---
 
 ## Relationships

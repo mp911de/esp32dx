@@ -35,7 +35,7 @@ groma:
 description: Creates the PC, boots its ROMs and steps the processor.
 ---
 
-firmware/components/machine/CMakeLists.txt selects fast/fast.c and the devices in firmware/cmake/tiny386.cmake. Pinned upstream code is represented by responsibilities below the emulator group.
+firmware/components/machine/CMakeLists.txt selects fast/fast.c and the devices in firmware/cmake/tiny386.cmake. The pages of the emulator group describe the pinned upstream code.
 
 ## Relationships
 

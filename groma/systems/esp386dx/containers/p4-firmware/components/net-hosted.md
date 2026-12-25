@@ -15,7 +15,7 @@ groma:
 description: Starts ESP-Hosted and connects to the Radio module.
 ---
 
-firmware/sdkconfig.radio and radio/sdkconfig.defaults select the two SDIO ends. The call connects to the ESP-Hosted stack that is linked into the Radio module firmware. radio/main/radio.c starts NVS and the event loop.
+firmware/sdkconfig.radio and radio/sdkconfig.defaults select the two SDIO ends. radio.c of the Device connects to the ESP-Hosted stack in the Radio module firmware. radio/main/radio.c starts NVS and the event loop.
 
 ## Relationships
 

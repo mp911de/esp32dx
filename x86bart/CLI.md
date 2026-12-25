@@ -13,8 +13,8 @@ frinc WOLF3D.EXE.cle WOLF3D.EXE.ir
 This writes `WOLF3D.EXE.bart`. With a Tier applied first:
 
 ```sh
-lisa --tier 1 WOLF3D.EXE.ir
-frinc WOLF3D.EXE.cle WOLF3D.EXE.t1.ir
+lisa --tier flags WOLF3D.EXE.ir
+frinc WOLF3D.EXE.cle WOLF3D.EXE.flags.ir
 ```
 
 `frinc-dump WOLF3D.EXE.bart` prints what is in the result.
@@ -55,7 +55,8 @@ The CLE file and the Translation IR are two files on purpose. One CLE file can h
 |---|---|---|
 | `WOLF3D.EXE` | `clets` | `WOLF3D.EXE.cle` |
 | `WOLF3D.EXE.cle` | `qgen` | `WOLF3D.EXE.ir` |
-| `WOLF3D.EXE.ir` | `lisa --tier 1` | `WOLF3D.EXE.t1.ir` |
+| `WOLF3D.EXE.ir` | `lisa --tier flags` | `WOLF3D.EXE.flags.ir` |
+| `WOLF3D.EXE.ir` | `lisa --passes ...` | none, `-o` is required |
 | `WOLF3D.EXE.cle` and any of its IR files | `frinc` | `WOLF3D.EXE.bart` |
 
 ## frinc
@@ -140,13 +141,32 @@ Try 'lisa --help'.
 $ lisa --help
 Usage: lisa [options] FILE.ir
 
-Apply a Tier to Translation IR.
+Apply a Tier, or a list of Passes, to Translation IR.
 
   -o FILE          write the Translation IR to FILE
   --tier NAME      Tier from lisa/tiers.def, none applies no Pass, 0 means none
-  -v               name the file written
+  --passes LIST    apply the Passes in LIST, in that order, and no Tier.
+                   LIST is Pass names with commas between them.
+  -v               name the file written, and print one line for each Pass
   --help           print this help
 ```
+
+The line for a Pass is `pass NAME matches N ops BEFORE AFTER`: its Matches, and the operations in the Translation IR before and after it.
+
+| Tier | Passes | What they do |
+|---|---|---|
+| `none`, `0` | 0 | Nothing. The output equals the input. |
+| `flags` | 28 | Change how flags are computed and drop flag work nobody reads. |
+| `conditions` | 12 | Change compares, branches and selects. |
+| `constants` | 16 | Change work on known values. |
+| `bit_fields` | 16 | Change masks, shifts and extensions. |
+| `copies` | 6 | Remove moves. |
+| `schedule` | 13 | Change addresses and the order of memory access. |
+| `survey` | 155 | Report only. The Translation IR stays as it is. |
+
+`survey` is eleven Tiers in one, each also a Tier of its own: `survey_size`, `survey_flags`, `survey_branches`, `survey_loops`, `survey_registers`, `survey_arithmetic`, `survey_addressing`, `survey_memory_pairs`, `survey_memory_lines`, `survey_fusion`, `survey_fusion_length`.
+
+A Pass that changes the Translation IR is checked again after it ran. A Pass that reports and still changes the Translation IR stops `lisa` with an error.
 
 ## frinc-dump
 
@@ -181,7 +201,9 @@ Print what is in a CLE file or a Bartfile.
 |---|---|
 | `clets` reads a program and writes the CLE file | Built |
 | `qgen` reads the CLE file and writes the Translation IR | Built |
-| `lisa` applies a Tier | Built. It also takes `--base SEGMENT`, which this page does not have, and `--passes NAME[,NAME...]`, which stacks the named Passes in that order |
+| `lisa` applies a Tier or a list of Passes | Built: 246 Passes, 91 that change and 155 that report, in the Tiers above. It also takes `--base SEGMENT`, which this page does not have |
+| One Tier with every Pass that changes | Not built. The six Tiers are applied one by one, or their Passes are named with `--passes` |
+| The line for each Pass only with `-v` | Not built. `lisa` prints it always |
 | Output name from the input, `-o` optional | Not built. `clets` and `qgen` require `-o`, `lisa` takes the output as second name |
 | Options in any position, one parser | Not built |
 | `--help`, exit status 1 for wrong use | Not built. `--help` prints the usage line, wrong use exits with 2 |

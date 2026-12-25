@@ -11,5 +11,5 @@ groma:
       symbol: recovery_system
     - scanner: c
       file: firmware/components/recovery/recovery.c
-description: Keeps management available when guest startup fails.
+description: Keeps management available when Guest startup fails.
 ---

@@ -5,7 +5,7 @@ groma:
   id: connect-bluetooth-input
 ---
 
-The radio build uses ESP-Hosted over SDIO. This sequence describes the start, not proof of a successful link.
+The radio build uses ESP-Hosted over SDIO.
 
 ## Steps
 

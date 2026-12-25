@@ -6,4 +6,4 @@ groma:
   id: guest-software
 ---
 
-DOS, Windows and applications run on the emulated PC. Their original binaries remain on guest media.
+DOS, Windows and applications run on the emulated PC. Their original binaries remain on Guest media.

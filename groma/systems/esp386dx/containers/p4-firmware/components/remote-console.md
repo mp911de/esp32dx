@@ -36,4 +36,4 @@ description: Streams sound and screen images and receives remote input.
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [firmware/components/service/src/input.c](../../../../../../firmware/components/service/src/input.c) | [firmware/components/guest/guest-service.c](../../../../../../firmware/components/guest/guest-service.c) | Delivers guest input | ServiceSystem |
+| [firmware/components/service/src/input.c](../../../../../../firmware/components/service/src/input.c) | [firmware/components/guest/guest-service.c](../../../../../../firmware/components/guest/guest-service.c) | Delivers Guest input | ServiceSystem |

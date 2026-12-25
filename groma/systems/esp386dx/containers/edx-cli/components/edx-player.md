@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: python
       file: edx/edxlib/player.py
-description: Sends input and waits for guest screen evidence.
+description: Sends input and waits for Guest screen evidence.
 ---
 
 ## Relationships

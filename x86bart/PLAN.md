@@ -22,7 +22,7 @@ A step is done when its check passes. A check on the Device needs the owner's cl
    Check: the run figure of CHKDSK, FC and MEM by step 5, before and after.
 9. **Bring the baseline within its limit.**
    Check: at most 8, run and in the module, for every program measured. The Translation stays in proportion to the program.
-10. **Add Tier 1 to LISA.**
+10. **Bring a Translation with Tiers within its limit.** The Passes exist. Name the Tier that holds every Pass that changes, and measure with step 5.
     Check: each Pass meets the acceptance rules of [ADR 0011](../docs/adr/0011-lisa-optimizes-in-tiers.md). At most 4, run and in the module.
 11. **Widen QGen, one kind of Guest program at a time**: drivers, the DOS kernel and boot code, then 16-bit protected mode, then 32-bit protected mode ([ADR 0012](../docs/adr/0012-one-translator-for-all-guest-code.md)). CLE gets NE, LE and W3 with it.
     Check for each kind: step 4 passes for a program of that kind. The Python translator for that kind is deleted.

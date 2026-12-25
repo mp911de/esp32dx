@@ -7,7 +7,7 @@ groma:
   parent: p4-firmware
 ---
 
-Tiny386 pc.c dispatches I/O to emulated devices including the DMA controller, interrupt controller and PC speaker. See firmware/cmake/tiny386.cmake.
+tiny386 pc.c dispatches I/O to emulated devices including the DMA controller, interrupt controller and PC speaker. See firmware/cmake/tiny386.cmake.
 
 ## Relationships
 

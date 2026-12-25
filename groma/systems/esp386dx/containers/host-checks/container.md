@@ -8,4 +8,4 @@ groma:
 description: Gates and host checks that run scenarios and collect proof.
 ---
 
-firmware/tests/gates.cmake selects the Gates. The shell Gates use Python helpers. Gates that need the former Mac build refer to firmware/native, which is gone.
+firmware/tests/gates.cmake selects the Gates. The shell Gates use Python helpers.

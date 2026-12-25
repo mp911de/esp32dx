@@ -59,8 +59,9 @@ Checked against the code. The state of each command against its contract is in t
 | CLE | Built for COM and MZ, with LZEXE, PKLITE, EXEPACK and SLR. NE, LE and W3 are not built. | `cle/`, program `cle/clets.c` |
 | QGen, x86 to Translation IR | Built for 16-bit real mode. No QEMU patch is applied. | `qgen/src/glue.c`, `qgen/src/adapter.c` |
 | QGen, Translation IR to C | Built as the program `qgen-emit`. CLI.md has no such tool. | `qgen/src/emit.c`, `qgen/src/emit-main.c` |
-| LISA | Built with Tier 0 only. It reads, checks and writes the Translation IR. | `lisa/ir.c`, `lisa/tier.c`, `lisa/main.c` |
-| LISA checks | Built. `firmware/tools/check-host.sh` runs them as the host check `lisa`: Pass tests, proofs, items and clang-tidy. | `lisa/CMakeLists.txt` |
+| LISA | Built. 246 Passes: 91 change the Translation IR, 155 only report. Six Tiers hold the Passes that change, eleven survey Tiers the ones that report. No Tier holds all Passes that change. No Translation with a Tier has been measured. | `lisa/passes/`, `lisa/passes.def`, `lisa/tiers.def`, `lisa/tier.c` |
+| LISA items | Each Pass comes from one idea in a source, such as QEMU, Bochs or a paper. The ideas are listed with their Pass. | `lisa/items.adoc`, `lisa/items/` |
+| LISA checks | Built. `firmware/tools/check-host.sh` runs them as the host check `lisa`. Each Pass has one input it must match and one it must leave alone. A Pass that changes is also run twice, and CBMC compares its input block with its output block for every register value, with one broken variant that must fail. The items are checked against the Passes, and clang-tidy runs. | `lisa/CMakeLists.txt`, `lisa/test.c`, `lisa/fixtures/`, `lisa/proofs/`, `tests/check-lisa.py` |
 | FRINC | Not built. The program named `frinc` reads program files, which is the job of `clets`. | `frinc/main.c` |
 | Bartfile | Not built. Today's modules are packed by Python, with an 80-byte envelope that holds one CRC-32 and the firmware version. | `modules/pack.py`, `tools/seal.py`, `modules/envelope.h` |
 | Program bytes | Today's modules hold a copy of the program image. This breaks the Bartfile decision. | `modules/module.h`, `modules/catalog.h` |

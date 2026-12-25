@@ -13,4 +13,4 @@ groma:
 description: Schedules work and deadlines on FreeRTOS.
 ---
 
-The component has its own build registration. No application consumer is assumed.
+The component has its own build registration.
