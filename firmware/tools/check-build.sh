@@ -1,12 +1,12 @@
 #!/bin/bash
 set -u
-VARIANTS="p4pc+radio+trace"
+VARIANTS="p4pc+radio+trace radio"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(dirname "$HERE")"
 
 usage() {
   echo 'Usage: check-build.sh [VARIANT]'
-  echo "Default: $VARIANTS, the largest variant"
+  echo "Default: $VARIANTS, the largest variant and the Radio module firmware"
   exit 2
 }
 
@@ -22,8 +22,15 @@ trap 'rm -rf "$TMP"' EXIT
 trap 'exit 143' TERM
 rc=0
 for variant in $VARIANTS; do
-  if (cd "$ROOT" && "$HERE/idf-run.sh" cmake --preset p4pc -B "build/$variant" &&
-      "$HERE/idf-run.sh" cmake --build "build/$variant") > "$TMP/build.log" 2>&1; then
+  source="$ROOT"
+  preset=p4pc
+  if [ "$variant" = radio ]; then
+    source="$ROOT/../radio"
+    preset=poe-iso
+    rm -f "$ROOT/build/radio/sdkconfig"
+  fi
+  if (cd "$source" && "$HERE/idf-run.sh" cmake --preset "$preset" -B "$ROOT/build/$variant" &&
+      "$HERE/idf-run.sh" cmake --build "$ROOT/build/$variant") > "$TMP/build.log" 2>&1; then
     printf 'ok   build    %s\n' "$variant"
   else
     printf 'FAIL build    %s\n' "$variant"
