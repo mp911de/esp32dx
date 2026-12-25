@@ -33,7 +33,7 @@ Gate: check-dos.sh
  static unsigned tlb_gen; /* counts TLB clears (fast/fast.h keeps a TLB of its own) */
 +static unsigned vm_exits;
  
- static void tlb_clear(CPUI386 *cpu)
+ void cpui386_unmap_iomem(CPUI386 *cpu)
  {
 @@ -5316,6 +5317,7 @@ static bool inner_stack(CPUI386 *cpu, uword ss, uword 
  {
@@ -64,8 +64,8 @@ Gate: check-dos.sh
          hwaddr addr = i8257_address(d, r, pos + i);
 --- a/pc.c
 +++ b/pc.c
-@@ -817,6 +817,13 @@ static bool iomem_fill(void *iomem, uword addr, u8 val
- 		vga_mem_fill(pc->vga, addr - 0xa0000, val, len);
+@@ -847,6 +847,13 @@ static void video_drawn(void *opaque)
+ 	}
  }
  
 +uint8_t *vga_text_window(VGAState *s, uint32_t addr, uint32_t len, int write);

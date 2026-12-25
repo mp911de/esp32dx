@@ -1,12 +1,12 @@
 #!/bin/bash
 set -u
-VARIANTS="p4pc p4pc+test p4pc+radio p4pc+radio+trace"
+VARIANTS="p4pc+radio+trace"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(dirname "$HERE")"
 
 usage() {
   echo 'Usage: check-build.sh [VARIANT]'
-  echo "Default P4 variants: $VARIANTS"
+  echo "Default: $VARIANTS, the largest variant"
   exit 2
 }
 

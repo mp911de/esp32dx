@@ -9,5 +9,6 @@ else()
             REQUIRES runtime PRIV_REQUIRES esp_http_server input storage media esp_driver_jpeg esp_mm log network)
 endif()
 
+target_compile_options(${COMPONENT_LIB} PRIVATE -Os)
 set_property(SOURCE src/files.c src/image-files.c src/archive-jobs.c src/guest-control.c src/transfer.c APPEND PROPERTY COMPILE_OPTIONS
         -include "${CMAKE_CURRENT_LIST_DIR}/../storage/storage-io.h")
