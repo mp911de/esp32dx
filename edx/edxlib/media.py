@@ -250,6 +250,12 @@ def ensure_folder(client, path):
         client.make_folder(path)
 
 
+def store(client, local, remote):
+    for parent in reversed(PurePosixPath(remote.path).parents[:-1]):
+        ensure_folder(client, str(parent))
+    return client.upload(remote, local, True)
+
+
 def copy_exchange(client, local, path, recursive, force):
     if local.is_symlink() or not (local.is_file() or local.is_dir() and recursive):
         raise Error("Use a regular file or -r with a directory.")

@@ -522,7 +522,7 @@ class Scripts(unittest.TestCase):
             player.Player(client).play(script)
         client.session.assert_not_called()
         client.send_input.assert_not_called()
-        self.assertEqual(client.status.call_count, 2)
+        self.assertEqual(client.status.call_count, 4)
 
     def test_release_after_rejected_input(self):
         client = Mock()
@@ -561,7 +561,7 @@ class Scripts(unittest.TestCase):
                 return {"ready": True}
 
             client.status.side_effect = late_status
-            player.Player(client).step({"ready": {"status": {"ready": True}}}, [], "ready", 1, 1)
+            player.Player(client).step({"ready": {"status": {"ready": True}}}, player.Step(1, "", [], "ready", 1, 1, []))
         self.assertEqual(caught.exception.code, 5)
 
     def test_absence_needs_observation(self):
@@ -571,15 +571,15 @@ class Scripts(unittest.TestCase):
         client = Mock()
         client.probe.side_effect = [{"error": "A spot lies outside the picture"},
                                       {"width": 640, "height": 480, "spots": [[0, 0, 0]]}]
-        condition = {"picture": [640, 480], "spots": [{"at": [5, 455], "colour": "#000000"}]}
+        condition = {"picture": [640, 480], "spots": [{"at": [5, 455], "color": "#000000"}]}
         with patch("time.sleep"):
-            player.Player(client).step({"ready": condition}, [], "ready", 5, 1)
+            player.Player(client).step({"ready": condition}, player.Step(1, "", [], "ready", 5, 1, []))
         self.assertEqual(client.probe.call_count, 2)
 
     def test_spots_share_probe(self):
         client = Mock()
         client.probe.return_value = {"width": 640, "height": 480, "spots": [[5, 5, 5], [255, 255, 255]]}
         condition = {"picture": [640, 480], "spots": [
-            {"at": [5, 5], "colour": "#000000"}, {"at": [10, 10], "colour": "#ffffff"}]}
+            {"at": [5, 5], "color": "#000000"}, {"at": [10, 10], "color": "#ffffff"}]}
         self.assertTrue(player.matches(condition, player.sample(client, condition, None)))
         client.probe.assert_called_once_with([[3, 3, 5, 5], [8, 8, 5, 5]], None)

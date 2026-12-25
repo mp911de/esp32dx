@@ -10,9 +10,7 @@ groma:
       file: edx/edxlib/cli.py
     - scanner: python
       file: edx/edxlib/__init__.py
-    - scanner: python
-      file: edx/bootstrap.py
-description: Parses targets and commands and stages installation media.
+description: Parses targets and commands.
 ---
 
 ## Relationships

@@ -2,7 +2,10 @@ import json
 import math
 import re
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
+from . import media
 from .service import Error, remaining
 
 ROWS = (("1234567890", 2), ("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44))
@@ -41,14 +44,39 @@ def vector(values, size, low, high):
         type(n) is int and low <= n <= high for n in values)
 
 
-def action(item, layout):
+def device_action(kind, value, base):
+    if kind == "reset":
+        require(value is True, "Use \"reset\": true.")
+        return lambda client: client.reset()
+    if kind == "upload":
+        require(isinstance(value, list) and len(value) == 2 and all(isinstance(n, str) and n for n in value),
+                "Upload expects [local file, SD path].")
+        local = base / value[0]
+        require(local.is_file(), f"Expected a regular file at {local}.")
+        remote = media.transfer_path("storage", value[1], None, local)
+        return lambda client: media.store(client, local, remote)
+    require(value is None or isinstance(value, str) and value, f"Use an SD path or null for {kind}.")
+    if kind == "cdrom":
+        path = media.Remote.disc(value).path if value else ""
+        require(path != "/discs", "Specify an ISO or folder inside /discs.")
+        return lambda client: media.mount(client, path)
+    mount = media.Mount(media.Remote.storage(value)) if value else None
+    require(mount is None or mount.source.path != "/", "Specify an SD file or folder below the root.")
+    return lambda client: media.change_floppy(client, mount)
+
+
+def action(item, layout, base=Path()):
+    if callable(item):
+        return [("call", lambda client: item())]
     require(isinstance(item, dict) and len(item) == 1, "Each action needs one key.")
     kind, value = next(iter(item.items()))
+    if kind in ("floppy", "cdrom", "reset", "upload"):
+        return [(kind, device_action(kind, value, base))]
     if kind == "mouse":
         require(vector(value, 4, -32768, 32767) and 0 <= value[3] <= 7,
                 "Mouse expects [dx, dy, wheel, buttons].")
         return [("mouse", dict(zip(("dx", "dy", "wheel", "buttons"), value)))]
-    require(kind in ("keys", "type") and isinstance(value, str) and value, "Use keys, type or mouse.")
+    require(kind in ("keys", "type") and isinstance(value, str) and value, "Use keys, type, mouse, floppy, cdrom, reset or upload.")
     if kind == "type":
         codes = key_codes(value, layout)
     else:
@@ -60,15 +88,15 @@ def action(item, layout):
 
 
 def rectangle(spot):
-    require(isinstance(spot, dict) and set(spot) <= {"at", "area", "colour", "tolerance"},
+    require(isinstance(spot, dict) and set(spot) <= {"at", "area", "color", "tolerance"},
             "Invalid spot properties.")
     point = spot.get("at")
     area = spot.get("area", [5, 5])
     require(vector(point, 2, 0, 32767) and vector(area, 2, 1, 32767), "Invalid spot coordinates.")
     x, y = (p - n // 2 for p, n in zip(point, area))
     require(x >= 0 and y >= 0, "Spot outside the picture.")
-    colour = spot.get("colour")
-    require(isinstance(colour, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", colour), "Expected #RRGGBB.")
+    color = spot.get("color")
+    require(isinstance(color, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", color), "Expected #RRGGBB.")
     require(vector([spot.get("tolerance", 16)], 1, 0, 255), "Invalid tolerance.")
     return [x, y, *area]
 
@@ -99,7 +127,26 @@ def validate_condition(condition):
                 require(x + w <= width and y + h <= height, "Spot outside the picture.")
 
 
-def validate(document):
+@dataclass
+class Step:
+    index: int
+    name: str
+    events: list
+    wait: str
+    timeout: float
+    settle: int
+    answers: list
+
+    def __str__(self):
+        text = f"Step {self.index}"
+        if self.name:
+            text += f" \"{self.name}\""
+        if self.wait:
+            text += f" waiting for {self.wait}"
+        return text
+
+
+def validate(document, base=Path()):
     require(isinstance(document, dict) and set(document) <= {"layout", "conditions", "steps"},
             "Expected a script with conditions and steps.")
     layout = document.get("layout")
@@ -109,19 +156,54 @@ def validate(document):
     require(isinstance(conditions, dict) and isinstance(steps, list) and steps, "Expected a nonempty steps array.")
     for condition in conditions.values():
         validate_condition(condition)
+
+    def events(actions):
+        require(isinstance(actions, list), "Expected a list of actions.")
+        return [event for item in actions for event in action(item, layout, base)]
+
     result = []
-    for step in steps:
-        require(isinstance(step, dict) and set(step) <= {"do", "wait", "timeout", "settle"}, "Invalid step.")
+    for index, step in enumerate(steps, 1):
+        require(isinstance(step, dict) and set(step) <= {"name", "do", "wait", "answers", "timeout", "settle"},
+                "Invalid step.")
+        name = step.get("name", "")
         actions = step.get("do", [])
         wait = step.get("wait")
+        answers = step.get("answers", [])
+        require(isinstance(name, str), "Expected a step name.")
         require(isinstance(actions, list) and (actions or wait), "Expected actions or a wait.")
         require(wait is None or isinstance(wait, str) and wait in conditions, f"Unknown condition {wait!r}.")
+        require(isinstance(answers, list) and (wait or not answers), "Answers need a wait.")
+        for answer in answers:
+            require(isinstance(answer, dict) and set(answer) == {"when", "do"} and answer["do"],
+                    "Each answer needs when and do.")
+            require(isinstance(answer["when"], str) and answer["when"] in conditions,
+                    f"Unknown condition {answer['when']!r}.")
         timeout, settle = step.get("timeout", 20), step.get("settle", 2)
         require(type(timeout) in (float, int) and 0 < timeout <= 86400 and math.isfinite(timeout),
                 "Use a timeout in seconds up to 86400.")
         require(type(settle) is int and settle > 0, "Expected a positive settle count.")
-        result.append(([event for item in actions for event in action(item, layout)], wait, timeout, settle))
+        result.append(Step(index, name, events(actions), wait, timeout, settle,
+                           [(answer["when"], events(answer["do"])) for answer in answers]))
     return result
+
+
+class Frame:
+    def __init__(self, client):
+        self.client = client
+        self.seen = {}
+
+    def status(self, deadline):
+        if "status" not in self.seen:
+            self.seen["status"] = self.client.status(deadline)
+        return self.seen["status"]
+
+    def screen_text(self, deadline):
+        if "text" not in self.seen:
+            self.seen["text"] = self.client.screen_text(deadline)
+        return self.seen["text"]
+
+    def probe(self, rectangles, deadline):
+        return self.client.probe(rectangles, deadline)
 
 
 def sample(client, condition, deadline):
@@ -161,10 +243,19 @@ def matches(condition, values):
         if len(spots) != len(condition["spots"]):
             return False
         for expected, actual in zip(condition["spots"], spots):
-            colour = bytes.fromhex(expected["colour"][1:])
-            if not vector(actual, 3, 0, 255) or max(abs(a - b) for a, b in zip(colour, actual)) > expected.get("tolerance", 16):
+            color = bytes.fromhex(expected["color"][1:])
+            if not vector(actual, 3, 0, 255) or max(abs(a - b) for a, b in zip(color, actual)) > expected.get("tolerance", 16):
                 return False
     return True
+
+
+def observe(frame, condition, deadline):
+    try:
+        return sample(frame, condition, deadline)
+    except Error as exc:
+        if exc.code != 4:
+            raise
+        return {"error": str(exc)}
 
 
 class Player:
@@ -174,7 +265,10 @@ class Player:
 
     def session(self, action, deadline=None):
         started = time.monotonic()
-        result = self.client.session(action, self.owner, deadline)
+        owner = self.owner
+        if action == "release":
+            self.owner = None
+        result = self.client.session(action, owner, deadline)
         if action != "release":
             self.owner = result["owner"]
             self.renew_at = started + result["ttl_ms"] / 2000
@@ -184,44 +278,97 @@ class Player:
         if self.owner and time.monotonic() >= self.renew_at:
             self.session("renew", deadline)
 
-    def step(self, conditions, events, wait, timeout, settle):
-        deadline = time.monotonic() + timeout
+    def uptime(self):
+        value = self.client.status(time.monotonic() + 3).get("uptime_ms")
+        return value if type(value) is int else None
+
+    def restarted(self):
+        try:
+            now = self.uptime()
+        except Error:
+            return False
+        return self.started is not None and now is not None and now < self.started
+
+    def perform(self, events, timeout, deadline):
+        for kind, payload in events:
+            if callable(payload):
+                self.attempted = kind
+                if self.owner:
+                    self.session("release", time.monotonic() + 3)
+                payload(self.client)
+                deadline = time.monotonic() + timeout
+            else:
+                self.attempted = {kind: payload}
+                if self.owner:
+                    self.check(deadline)
+                else:
+                    self.session("acquire", deadline)
+                self.client.send_input(self.owner, kind, payload, deadline)
+        return deadline
+
+    def step(self, conditions, step):
         self.attempted = None
         self.observed = {}
-        for kind, params in events:
-            self.check(deadline)
-            self.attempted = {kind: params}
-            self.client.send_input(self.owner, kind, params, deadline)
+        deadline = self.perform(step.events, step.timeout, time.monotonic() + step.timeout)
         remaining(deadline)
-        if wait is None:
+        if step.wait is None:
             return
-        condition = conditions[wait]
+        condition = conditions[step.wait]
         consecutive = 0
-        while consecutive < settle:
+        candidate = None
+        stable = 0
+        answered = {}
+        while True:
             self.check(deadline)
-            try:
-                self.observed = sample(self.client, condition, deadline)
-            except Error as exc:
-                if exc.code != 4:
-                    raise
-                self.observed = {"error": str(exc)}
+            frame = Frame(self.client)
+            self.observed = observe(frame, condition, deadline)
             remaining(deadline)
             consecutive = consecutive + 1 if matches(condition, self.observed) else 0
-            if consecutive < settle:
-                time.sleep(min(0.25, remaining(deadline)))
+            if consecutive >= step.settle:
+                return
+            match = None
+            if not consecutive:
+                for index, (when, events) in enumerate(step.answers):
+                    values = observe(frame, conditions[when], deadline)
+                    if matches(conditions[when], values):
+                        match = index
+                        break
+            stable = stable + 1 if match is not None and match == candidate else int(match is not None)
+            candidate = match
+            if match is not None and answered.get(match) == values:
+                stable = 0
+            elif stable >= step.settle:
+                answered[match] = values
+                stable = 0
+                deadline = self.perform(events, step.timeout, deadline)
+                continue
+            time.sleep(min(0.25, remaining(deadline)))
 
-    def play(self, document):
-        steps = validate(document)
-        if any(events for events, *_ in steps):
-            self.session("acquire")
+    def play(self, document, base=Path()):
+        steps = validate(document, base)
         failure = None
+        self.started = None
         try:
-            for index, step in enumerate(steps, 1):
-                self.step(document.get("conditions", {}), *step)
+            self.started = self.uptime()
+            for step in steps:
+                if step.name and self.client.notice:
+                    self.client.notice(str(step))
+                self.step(document.get("conditions", {}), step)
+            if self.restarted():
+                raise Error("The Device restarted during the script.", 4)
         except Error as exc:
             failure = exc
-            exc.details.update(step=index, attempted=self.attempted, expected=step[1], observed=self.observed)
-            exc.args = (f"Step {index}, wait {step[1]}. {exc}",)
+            if "step" not in exc.details:
+                if exc.code != 4 and self.restarted():
+                    exc.args = (f"The Device restarted during the script. {exc}",)
+                exc.details.update(step=step.index, name=step.name, attempted=self.attempted,
+                                   expected=step.wait, observed=self.observed)
+                try:
+                    screen = self.client.screen_text(time.monotonic() + 3)
+                except Error:
+                    screen = None
+                screen = "\n" + screen.rstrip() if isinstance(screen, str) else ""
+                exc.args = (f"{step}. {exc}{screen}",)
             raise
         finally:
             if self.owner:
@@ -232,13 +379,11 @@ class Player:
                         raise Error(f"Input release unconfirmed. {exc}", exc.code) from exc
                     failure.details["release_error"] = str(exc)
                     failure.args = (f"{failure} Input release unconfirmed.",)
-                finally:
-                    self.owner = None
         return {"steps": len(steps)}
 
 
 def play(client, path):
     try:
-        return Player(client).play(json.loads(path.read_text(encoding="utf-8")))
+        return Player(client).play(json.loads(path.read_text(encoding="utf-8")), path.parent)
     except (ValueError, re.error, OverflowError) as exc:
         raise Error(f"Invalid script. {exc}") from exc

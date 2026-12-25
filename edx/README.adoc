@@ -165,17 +165,24 @@ The default screenshot is `screen.jpg`.
 ----
 
 edx validates all steps before sending input.
-Scripts that send input have exclusive remote control.
+Scripts that send input have exclusive remote control. A media action releases it, and the next input takes it again.
 Each step can run actions with `do`, wait for a condition with `wait`, or do both in that order.
+Local paths are relative to the script file.
 
 [cols="1,4",options="header"]
 |===
 |Field |Value
-|`timeout` |Seconds per step. Default 20.
+|`name` |Text for progress and errors.
+|`timeout` |Seconds per step. Starts again after each media action. Default 20.
 |`settle` |Consecutive matches. Default 2.
+|`answers` |Reactions while the step waits. See below.
 |`keys` |Comma-separated key codes. Negative codes release keys.
 |`mouse` |`[dx, dy, wheel, buttons]`. Button mask 0 to 7.
 |`type` |Text. Set `"layout": "de"` or `"layout": "us"` at the script root.
+|`floppy` |SD image or folder for Drive A. `null` ejects.
+|`cdrom` |ISO or folder below `/discs`. `null` ejects.
+|`reset` |`true` resets the Guest.
+|`upload` |`[local file, SD path]`. Replaces an existing file and creates missing folders.
 |`status` |Dotted field names and expected values.
 |`text`, `no_text` |Arrays of multiline regular expressions to match or exclude.
 |`picture` |`[width, height]` in pixels.
@@ -187,8 +194,73 @@ The spot below uses the default area and tolerance per channel.
 
 [source,json]
 ----
-{"at": [50, 20], "colour": "#ffffff", "area": [5, 5], "tolerance": 16}
+{"at": [50, 20], "color": "#ffffff", "area": [5, 5], "tolerance": 16}
 ----
+
+=== Answers
+
+A step with `answers` reacts to prompts until its `wait` condition holds.
+Each answer names a condition in `when` and actions in `do`. The first matching answer runs.
+An answer runs once per prompt. It runs again only after the checked screen or status changed.
+A lost key therefore ends in a timeout.
+
+[source,json]
+----
+{
+	"conditions": {
+		"prompt": {"text": ["C:\\\\>$"]},
+		"disk2": {"text": ["Setup-Diskette 2"]}
+	},
+	"steps": [
+		{
+			"name": "Setup", "wait": "prompt", "timeout": 3600,
+			"answers": [
+				{"when": "disk2", "do": [{"floppy": "/setup/dos/DOS2.IMG"}, {"keys": "28,-28"}]}
+			]
+		}
+	]
+}
+----
+
+A failed step reports its number, its name and the Guest text screen.
+A Device restart during a script is a failure.
+
+== Python
+
+Scripts import `edxlib` with `PYTHONPATH` set to the folder `edx`. `connect` reads `EDX_TARGET` unless it gets a target.
+
+[source,python]
+----
+from edxlib import Condition, connect
+
+pc = connect()
+pc.floppy("/setup/win/WIN1.IMG")
+pc.type("COPY /Y A:\\*.* C:\\WFWSRCE\r", layout="de")
+pc.wait(Condition(text=[r"C:\\>$"]), timeout=600)
+pc.play("setup.json")
+----
+
+[cols="1,4",options="header"]
+|===
+|Group |Calls
+|Look |`status()`, `text()`, `screenshot(path)`
+|Input |`keys(codes)`, `type(text, layout)`, `mouse(dx, dy, wheel, buttons)`
+|Wait |`wait(condition, timeout, settle)`, `answer(answers, until, timeout, settle)`
+|Media |`floppy(path)`, `cdrom(path)`, `upload(local, remote)`, `create_disk(name, mib)`, `select_disk(name)`
+|Run |`reset()`, `play(path)`
+|===
+
+`Condition` takes the script checks as keywords. `floppy()` and `cdrom()` without a path eject.
+`answer` takes pairs of a condition and its reaction. A reaction is a list of script actions or a function.
+Failures raise `edxlib.Error`. Its `code` is an exit code from the table below.
+
+[cols="2,3",options="header"]
+|===
+|The job |Use
+|Keys, media, waits and prompts in a known order |JSON script
+|Prepares files on the Mac, loops or calculates |Python
+|Both |Python that calls `play` for the JSON part
+|===
 
 == Output and exit codes
 
