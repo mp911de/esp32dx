@@ -23,7 +23,7 @@ groma:
 description: Checks guest code and dispatches eligible translations with interpreter fallback.
 ---
 
-The integration applies x86bart/modules/runtime.diff to a copy of aot_run.h. That patch includes catalog.h, where the loader binding functions live. The normal P4 image has no such integration.
+aot_run.h includes catalog.h, where the loader binding functions live. The normal P4 image has no such integration.
 
 ## Relationships
 

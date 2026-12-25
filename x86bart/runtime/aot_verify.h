@@ -4,10 +4,10 @@ static u32 aot_vn = 0xa0000;
 static u32 aot_fault_ok, aot_fault_bad;
 static u32 aot_af_bytes;
 static u8 *aot_m0, *aot_m1;
-static u32 aot_runs[AOT_FUNCS], aot_bad_runs, aot_good_runs;
+static u32 aot_runs[MAX_FUNCTIONS], aot_bad_runs, aot_good_runs;
 static u32 aot_flagdiff[32];
 static void aot_summary(void)
-{
+{ if (!bart || (!aot_good_runs && !aot_bad_runs)) return;
 	u32 fn = 0;
 	for (int i = 0; i < AOT_FUNCS; i++) fn += aot_runs[i] != 0;
 	fprintf(stderr, "VERIFY undefined-flag pushes %u good %u bad %u functions used %u faults same %u faults different %u map checks %llu map refused %llu code-store exits %llu; flag differences", aot_af_bytes, aot_good_runs, aot_bad_runs, fn, aot_fault_ok, aot_fault_bad, aot_map_checks, aot_map_bad, aot_smc_exits);

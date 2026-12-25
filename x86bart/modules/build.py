@@ -11,18 +11,15 @@ def patch_copy(directory, patch_file):
         subprocess.run(["patch", "-p1", "-F0", "-s"], cwd=directory, stdin=patch, check=True)
 
 
-def patch_sources(tiny, runtime, mac, le_reference):
-    here = Path(__file__).parent.resolve()
-    for prefix in ("0048", "0036"):
-        patch_copy(tiny, next((here.parent / "firmware-patches").glob(prefix + "-*")))
-    for name in ("probes", "full", "le", "boot-fast"):
-        patch_copy(tiny, here / (name + ".diff"))
+def patch_sources(tiny, mac, le_reference):
+    patches = Path(__file__).parent.resolve().parent / "patches"
+    numbers = ["0001", "0002", "0003", "0004", "0005", "0006"]
     if le_reference:
-        patch_copy(tiny, here.parent / "tests/le-observe.diff")
+        numbers.append("0007")
     elif mac:
-        patch_copy(tiny, here / "le-full.diff")
-    for name in ("runtime", "hma-blocks", "boot-run"):
-        patch_copy(runtime, here / (name + ".diff"))
+        numbers.append("0008")
+    for number in numbers:
+        patch_copy(tiny, next((patches / "tiny386").glob(number + "-*")))
 
 
 def build(options):
@@ -42,22 +39,10 @@ def build(options):
         shutil.copy(generated / "aot_cfg.h", runtime)
     if options.le_reference and not options.mac:
         raise ValueError("LE reference capture requires --mac")
-    patch_sources(tiny, runtime, options.mac, options.le_reference)
+    patch_sources(tiny, options.mac, options.le_reference)
     if options.verify_exact:
-        patch_copy(tiny, here / "verify-store.diff")
+        patch_copy(tiny, next((here.parent / "patches/tiny386").glob("0009-*")))
     sources = ["pc.c", "i8257.c", "vga.c", "fast/fast.c", "aot_rt.c"]
-    if options.historical:
-        for prefix in ("0027", "0028", "0029"):
-            patch_copy(tiny, next(options.historical.glob(prefix + "-*.patch")))
-        shutil.copy(here / "scaler.h", runtime)
-        patch_copy(runtime, here / "planar.diff")
-        generator = out / "fmoplgen"
-        subprocess.run(
-            ["cc", "-DGENTABLE", tiny / "fmopl.c", "-o", generator, "-lm"], check=True
-        )
-        with (tiny / "fmopl.inc").open("w") as tables:
-            subprocess.run([generator], stdout=tables, check=True)
-        sources.extend(["fmopl.c", "adlib.c"])
     rows = json.loads((base / "compile_commands.json").read_text())
     objects = []
     for source in sources:
@@ -155,7 +140,6 @@ if __name__ == "__main__":
     parser.add_argument("p4", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--mac", type=Path)
-    parser.add_argument("--historical", type=Path)
     parser.add_argument(
         "--linked", type=Path, nargs=2, metavar=("GENERATED", "OBJECTS")
     )

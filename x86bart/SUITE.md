@@ -66,9 +66,9 @@ Checked against the code. The state of each command against its contract is in t
 | Bartfile | Not built. Today's modules are packed by Python, with an 80-byte envelope that holds one CRC-32 and the firmware version. | `modules/pack.py`, `tools/seal.py`, `modules/envelope.h` |
 | Program bytes | Today's modules hold a copy of the program image. This breaks the Bartfile decision. | `modules/module.h`, `modules/catalog.h` |
 | Runtime | Built. It enters and leaves translated code and checks memory access. | `runtime/aot_run.h`, `runtime/aot_gen.h` |
-| EMM386 rule | Built. In protected mode `aot_real` returns false unless `AOT_V86` is set. Only `tests/verify-pf.py` and `qgen/pfbuild.sh` set it. | `runtime/aot_run.h` |
+| EMM386 rule | Built. In protected mode `aot_real` returns false unless `AOT_V86` is set. Only `qgen/pfbuild.sh` sets it. | `runtime/aot_run.h` |
 | Loader on the Device | Built as an experiment. One slot of 3 MiB at one fixed address, mapped in pages of 64 KiB. | `modules/p4/loader.c` |
-| Firmware | The firmware build does not contain the runtime. `modules/build.py` builds a firmware of its own from the patches in `firmware-patches`. | `modules/build.py`, `firmware-patches/` |
+| Firmware | The firmware build does not contain the runtime. `modules/build.py` builds a firmware of its own from the patches in `patches`. | `modules/build.py`, `patches/` |
 | Protected mode | Not built in QGen. Three Python translators cover it and stay until QGen does. | `tools/win16full.py`, `tools/le32full.py`, `tools/translate-mov.py` |
 | Code starts | QGen follows the code from the entries of the CLE file. For Wolf3D and TopBench the starts still come from a recorded run. | `tools/seeds.py`, `tools/topbench/seeds.py` |
 | Back end `direct` | Not built. | |

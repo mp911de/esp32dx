@@ -132,16 +132,11 @@ python3 "$M/pack.py" "$LAB/segments/wolf.a" "$LAB/segments/generated" "$LAB/wolf
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$N/../rvq" python3 "$M/rvcheck.py" \
   "$LAB/check" "$LAB/run/modules/bwolf.bin" "$LAB/wolf/module.elf" \
   "$LAB/wolf3/module.elf" "$LAB/wolf4/module.elf"
-P="$N/../correct/past/wfw-wolfaot-fixed/patches/tiny386"
-python3 "$M/build.py" "$P4" "$LAB/rv-trial" --historical "$P"
-python3 "$M/build.py" "$P4" "$LAB/mac-trial" --historical "$P" --mac "$NATIVE"
 ```
 
 The merger reports one unexplained temporary name difference in generator part 3. The two additions come from parts 5 and 7. The existing functions stay as compiled in the archived library. Rebuilding the entire translation from those inputs is unverified.
 
 Generation 4 specializes hot functions when DS or SS remains invariant. The entry guard requires the entire 16-bit span plus the widest access to fit in RAM above the code image. Only immediately adjacent, bounded address expressions use direct accesses. On failure it runs the original function. The twelve most visited RV32 paths shrink from 80,688 to 28,860 bytes in aggregate, excluding fallback copies. This prototype matches the archived C syntax. A translator should prove the addressing constraints on its intermediate representation.
-
-The optional historical build applies patches 0027 to 0029 to a scratch copy. They skip unchanged 256-colour cells, store plain planar bytes directly and synthesize OPL audio in blocks. The build regenerates the FM tables and routes both translated and live MOV stores through the planar helper. Patches 0030 to 0033 stay out. Direct RAM writes would need the code invalidation checks.
 
 ## Findings and limits
 

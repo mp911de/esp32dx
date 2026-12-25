@@ -24,7 +24,7 @@ def main():
         runtime = root / "runtime"
         shutil.copytree(BART / "runtime", runtime)
         (runtime / "aot_cfg.h").touch()
-        patch_sources(tiny, runtime, mac=False, le_reference=None)
+        patch_sources(tiny, mac=False, le_reference=None)
         smc(root, tiny, runtime)
 
 

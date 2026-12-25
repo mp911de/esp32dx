@@ -142,7 +142,6 @@ Each switch costs time because the runtime copies registers, flags and segment i
 |Merge |Compare both outputs token by token. Mark constants that differ by the relocation offset. Group functions by execution frequency and write the lookup tables. |`tools/merge.py` |Built with Wolf3D constants
 |Runtime |Copy the runtime alongside the generated C and mark blocks that start with `IRET`. |`tools/glue.py` |Built
 |Mac check |Clang compiles the generated C for the Mac. With `-DAOT_VERIFY`, the runtime compares each translated block against the interpreter. |`qgen/aot.sh`, `qgen/native.sh` |Built
-|Board |ESP-IDF's GCC compiles the C for RISC-V and links it into the firmware. |`qgen/fwbuild.sh` |Built with firmware changes outside this repository
 |===
 
 Today QEMU optimizes the TCG operations and GCC optimizes the generated C.
@@ -204,10 +203,9 @@ Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_ST
 |`VENV` |Python virtual environment
 |`WORK` |Working directory for inputs and generated files
 |`NATIVE` |Native Mac build directory
-|`T386` |tiny386 source tree with patches 0027 to 0037
+|`T386` |tiny386 source tree
 |`BIOS` |Directory containing `bios.bin` and `vgabios.bin`
 |`WOLF_IMG`, `BASELINE_IMG`, `WOLF_FD` |Wolf3D hard disk, baseline hard disk and Wolf3D floppy images
-|`FW` |Firmware tree with `firmware-patches/machine-translated-sources.diff` applied
 |===
 
 [source,bash]
@@ -222,7 +220,6 @@ python3 tools/merge.py
 python3 tools/glue.py "$WORK/out"
 qgen/aot.sh verify -DAOT_VERIFY
 qgen/emm.sh verify v1
-qgen/fwbuild.sh wolf
 ----
 
 TopBench used `qgen/topbench-gen.sh` with `tools/topbench/seeds.py` and `tools/topbench/merge.py`.

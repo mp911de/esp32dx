@@ -77,7 +77,7 @@ A naive flag without the quick-path rule missed 8 repaints in Windows and 1 in W
 
 ## Units
 
-Order: 1, 2, 3, 4. Unit 2 needs 1. Unit 3 needs 1 and must land with it, or the x86bart firmware does not configure. Unit 4 needs 2 and 3.
+Order: 1, 2, 3. Unit 2 needs 1. Unit 3 needs 2.
 
 ### 1. vga: tell when the picture may have changed
 - [ ] Files: `firmware/patches/tiny386/0031-vga-tell-when-the-picture-may-have-changed.patch` (next free number), new `firmware/native/vga-change-test.c`, `firmware/native/CMakeLists.txt`, `firmware/tools/check-picture.sh`.
@@ -94,14 +94,7 @@ Order: 1, 2, 3, 4. Unit 2 needs 1. Unit 3 needs 1 and must land with it, or the 
 - [ ] Perf: 16-colour repaints in the Mac Windows start, base 583. Fails above 60.
 - [ ] Mark looks at the live result before it lands. The first picture after a change comes no later than today.
 
-### 3. x86bart: keep the quick paths honest
-- [ ] Files: `x86bart/firmware-patches/0027` to `0037` and `0048`, `prepare.cmake`, documents that name the numbers.
-- [ ] Change: renumber the overlays from 0040. Today 0027 and 0028 sort before 0031 and shift its lines, and the build allows no offset. Rebase 0027, 0028, 0030 and 0034. Put the flag into `vga_quick_update` and `vga_text_window`.
-- [ ] Unit: the random test of unit 1 on the prepared tree, 0 missed. Without the rule it fails.
-- [ ] Live: Windows start and Wolf3D turning on the Mac. Same final picture as unit 2.
-- [ ] Perf: Wolf3D frames on the Mac, base first. Fails if more than 1% lower.
-
-### 4. Device measurement, needs Mark's approval for build and flash
+### 3. Device measurement, needs Mark's approval for build and flash
 - [ ] Files: none kept. Unit: three Windows starts before and three after, draw time per 100 ms bin.
 - [ ] Live: watch start, pointer, DOS box, reset from the Pre-boot screen, HDMI replug. No stale picture, no panic.
 - [ ] Perf: base 3.3 s of 23.1 s (d). Fails above 1.0 s of drawing. Expected 0.3 to 0.7 s (i).

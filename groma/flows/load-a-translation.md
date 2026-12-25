@@ -5,7 +5,7 @@ groma:
   id: load-a-translation
 ---
 
-Only the BART firmware variant includes this path. modules/runtime.diff includes catalog.h in the runtime. An unhandled address returns to Tiny386.
+Only the BART firmware variant includes this path. x86bart/runtime/aot_run.h includes catalog.h in the runtime. An unhandled address returns to Tiny386.
 
 ## Steps
 
