@@ -29,7 +29,9 @@ def build(options):
     out.mkdir(parents=True)
     tiny = out / "tiny"
     runtime = out / "runtime"
-    shutil.copytree(options.p4 / "_deps/tiny386-src", tiny)
+    shared = options.p4.resolve().parent / "_deps/tiny386-src"
+    core = options.mac.resolve() / "_deps/tiny386-src" if options.mac else shared
+    shutil.copytree(shared, tiny)
     shutil.copytree(here.parent / "runtime", runtime)
     (runtime / "aot_cfg.h").touch()
     if options.linked:
@@ -49,7 +51,7 @@ def build(options):
         original = "fast/fast.c" if source == "aot_rt.c" else source
         row = next(r for r in rows if r["file"].endswith("tiny386-src/" + original))
         flags = shlex.split(
-            row["command"].replace(str(base / "_deps/tiny386-src"), str(tiny))
+            row["command"].replace(str(core), str(tiny))
         )
         obj = out / Path(flags[flags.index("-o") + 1]).name
         if source == "aot_rt.c":

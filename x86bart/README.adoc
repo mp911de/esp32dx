@@ -29,11 +29,9 @@ edx storage upload bgame.bin /bgame.bin
 
 For an executable embedded in another DOS file, run `x86bart/tests/workload-inventory.py --image DISK.img` and look for `embedded_mz_candidates`. Pass the original containing file to the producer with `--mz-member OFFSET`, using the reported byte offset. Each candidate gets its own SD module.
 
-Use the x86bart QEMU generator `qgen`, ESP RISC-V GCC tools on PATH. The flags file is the P4 build's `toolchain/cflags`. The output is a module for the SD root, built for the version in `firmware/version.txt`. Modules built earlier with a signature are refused and must be rebuilt. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution. See the link:modules/p4/REGENERATED.md[device measurements and verified workloads].
+Use the x86bart QEMU generator `qgen`, ESP RISC-V GCC tools on PATH. The flags file is the P4 build's `toolchain/cflags`. The output is a module for the SD root, built for the version in `firmware/version.txt`. Modules built earlier with a signature are refused and must be rebuilt. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution.
 
-The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622` and a Win16 NE code segment with `--ne-segment N`. Both modes generate RV32 modules from guest files. The link:modules/p4/DOS-WIN16.md[DOS high memory and Windows protected-mode tests] cover resident file services and a Windows Calculator interaction on the P4.
-
-The link:modules/p4/OS-COVERAGE.md[installed-file coverage report] records which DOS and Windows paths ran on the P4, which were compared on the host and which still require interpretation.
+The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622` and a Win16 NE code segment with `--ne-segment N`. Both modes generate RV32 modules from guest files.
 
 The producer also recognizes tested PKLITE and SLR Systems packed images. For a DOS MZ that runs with a short final page, `--dos-short-read` translates the bytes present through EOF. The default checks the full declared extent.
 

@@ -35,14 +35,12 @@ Boot plain.img unless a row specifies a different disk. Stage loose executables 
 | XCOPY.EXE | Create SRC and DST directories. SRC contains DATA.BIN with 65,537 bytes, byte at offset i equals i modulo 251. Run `XCOPY SRC\DATA.BIN DST\` | DST contains one DATA.BIN with every input byte in order, including the final byte. |
 | CAT.EXE | `CAT`, then use the existing [Alley Cat key sequence](../../firmware/tools/check-alleycat.sh) | Title, instructions, then first-level movement and jump satisfy the [scene checks](../../firmware/native/alleycat.claims). |
 | TOPBENCH.EXE | Boot perf.img with its DATABASE.INI. At the explanation screen press Down, Enter on the realtime benchmark, then Enter to start. | Read the current score and five component timings on each of seven samples. ESC returns to the menu. The separate `-L` run prints iteration scores. |
-| WOLF3D.EXE | Mount wolf-fd.img as a data floppy. Run `A:\WOLF3D TEDLEVEL 0 NORMAL NOWAIT` with A: as current drive. Repeat under emm.img. | Level one appears, holding Right turns the view, releasing it stops the turn. Use the [recorded turning procedure](../modules/p4/RESULTS.md#what-slowed-wolf3d). Record guest flips separately. |
+| WOLF3D.EXE | Mount wolf-fd.img as a data floppy. Run `A:\WOLF3D TEDLEVEL 0 NORMAL NOWAIT` with A: as current drive. Repeat under emm.img. | Level one appears, holding Right turns the view, releasing it stops the turn. Record guest flips separately. |
 | PFTEST.COM | `PFTEST` on plain.img | At the final INT 61h compare all 17 result words and the ordered fault records in guest memory. Preserve the final result after the immediate operand changes. |
-
-The [host reference results and replay commands](reference-runs.md) cover all nine development executables.
 
 ## Local input media
 
-The private directory `software/.bart-corpus-v1/` holds read-only copies of these inputs plus MARK.COM. Whole-image pins include DOS startup files, DATABASE.INI, and Wolf3D assets and settings. The historical scratch root below is the one identified in [the SD investigation](../SD-MODULES.md).
+The private directory `software/.bart-corpus-v1/` holds read-only copies of these inputs plus MARK.COM. Whole-image pins include DOS startup files, DATABASE.INI, and Wolf3D assets and settings.
 
 | Local file | Original input | SHA-256 |
 |---|---|---|

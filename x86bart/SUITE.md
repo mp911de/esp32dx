@@ -76,7 +76,7 @@ Checked against the code. The state of each command against its contract is in t
 
 ## Findings that steer the work
 
-All of these were measured on the Mac. The inputs are gone, and no figure is repeatable. Figures are RISC-V instructions per x86 instruction unless the line says otherwise. The detail is in [variant3.md](docs/variant3.md) and the patches beside it.
+All of these were measured on the Mac. The inputs are gone, and no figure is repeatable. Figures are RISC-V instructions per x86 instruction unless the line says otherwise.
 
 | No. | Finding |
 |---|---|
