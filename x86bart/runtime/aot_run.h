@@ -38,6 +38,7 @@ static void prof_print(void)
 #endif
 static bool aot_on;
 static u32 aot_epoch = 1;
+static bool aot_paged;
 static unsigned aot_map_gen = -1u, aot_map_exits = -1u;
 static bool aot_map_good;
 static unsigned long long aot_map_checks, aot_map_bad, aot_faults, aot_smc_exits;
@@ -93,9 +94,26 @@ static void aot_why(const u8 *mem, u32 rs, u32 f) { static u8 seen[MAX_FUNCTIONS
 #define STATN(n, b) ((void)0)
 #endif
 
+static u8 *aot_fast_page(CPUI386 *cpu, u32 lin, int size, int write)
+{
+	const uword cr2 = cpu->cr2, err = cpu->excerr;
+	const int no = cpu->excno;
+	u8 *p = ftlb_miss(cpu, lin, size, write);
+	if (p) return p;
+	cpu->cr2 = cr2;
+	cpu->excerr = err;
+	cpu->excno = no;
+	aot_s.fault = 1;
+	return NULL;
+}
+
 static noinline u32 aot_load(CPUI386 *cpu, u32 lin, int size)
 {
 	STATN(0, size);
+	if (aot_paged) {
+		const u8 *p = aot_fast_page(cpu, lin, size, 0);
+		return !p ? 0 : size == 1 ? *p : size == 2 ? (u32)(p[0] | p[1] << 8) : (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+	}
 	if ((cpu->cr0 & 0x80000000u) && lin >= 0xc0000 && !aot_page_check(cpu, lin, size, 0)) return 0;
 	u8 *host;
 	uword paddr;
@@ -117,6 +135,11 @@ static noinline u32 aot_load(CPUI386 *cpu, u32 lin, int size)
 static noinline void aot_store(CPUI386 *cpu, u32 lin, int size, u32 v)
 {
 	STATN(1, size);
+	if (aot_paged) {
+		u8 *p = aot_fast_page(cpu, lin, size, 1);
+		for (int i = 0; p && i < size; i++, v >>= 8) p[i] = v;
+		return;
+	}
 	if ((cpu->cr0 & 0x80000000u) && lin >= 0xc0000 && !aot_page_check(cpu, lin, size, 1)) return;
 	u8 *host;
 	uword paddr;
@@ -140,7 +163,7 @@ static noinline void aot_store(CPUI386 *cpu, u32 lin, int size, u32 v)
 
 static inline u32 aot_load_p(CPUI386 *c, u32 a, int n) { PROF_IN(); u32 v = aot_load(c, a, n); PROF_OUT(1); return v; }
 static inline void aot_store_p(CPUI386 *c, u32 a, int n, u32 v) { PROF_IN(); aot_store(c, a, n, v); PROF_OUT(2); }
-static u32 aot_ldw(CPUI386 *c, u32 a, int n) { if ((c->cr0 & 0x80000000u) && a >= 0xc0000 && !aot_page_check(c, a, n, 1)) return 0; return aot_load_p(c, a, n); }
+static u32 aot_ldw(CPUI386 *c, u32 a, int n) { if (aot_paged ? !aot_fast_page(c, a, n, 1) : (c->cr0 & 0x80000000u) && a >= 0xc0000 && !aot_page_check(c, a, n, 1)) return 0; return aot_load_p(c, a, n); }
 #include "kernel-memory.h"
 u32 aot_ldw8(AotState *s, u32 a) { if (unlikely(kernel_memory)) return kernel_read(s,a,1,1); return aot_ldw(s->cpu, a, 1) & 0xff; }
 u32 aot_ldw16(AotState *s, u32 a) { if (unlikely(kernel_memory)) return kernel_read(s,a,2,1); return aot_ldw(s->cpu, a, 2) & 0xffff; }
@@ -362,8 +385,8 @@ static void aot_import(CPUI386 *cpu)
 	s->flags_mask = cpu->flags_mask;
 	s->vm = !!(cpu->flags & VM);
 	s->fault = 0;
-	s->code_lo = AOT_LO + (s->rs << 4);
-	s->code_n = AOT_HI - AOT_LO;
+	s->code_lo = bart ? AOT_LO + (s->rs << 4) : 0;
+	s->code_n = bart ? AOT_HI - AOT_LO : 0;
 }
 
 static void aot_export(CPUI386 *cpu)
@@ -512,6 +535,12 @@ static bool aot_fast(CPUI386 *cpu, int n)
 #ifdef AOT_VERIFY
 #include "aot_verify.h"
 #endif
+#ifdef BART_PRIMARY_RV32
+#include "ne-blocks.h"
+#else
+#define ne_owns(cpu) false
+#define ne_exec(cpu, steps) 0
+#endif
 
 static inline const AotEntry *aot_enter(CPUI386 *cpu, u32 cs, u32 ip)
 {
@@ -589,6 +618,7 @@ static int aot_exec_(CPUI386 *cpu, int stepcount)
 	static long outside;
 	ftlb_check(cpu);
 	for (;;) {
+		if (ne_owns(cpu)) return 1;
 		if (kernel_memory && !kernel_shadow && cpu->intr && (cpu->flags & IF)) return 1;
         if (!kernel_shadow && unlikely(cpu->next_ip == 0x100 || cpu->seg[SEG_ES].base == cpu->seg[SEG_DS].base) && bart_at_dos_entry(cpu, cpu->next_ip)) return 1;
 		const AotEntry *e = aot_real(cpu) ? aot_find_entry(cpu, &outside) : NULL;
@@ -725,9 +755,11 @@ static int aot_exec(CPUI386 *cpu, int stepcount)
 	unsigned long deadline = cpu->cycle + stepcount;
     int r;
     for (;;) {
-        r = bart_boot(bart_active) ? boot_exec(cpu,stepcount) : bart && !bart_protected(bart_active) ? aot_exec_(cpu, stepcount) : fast_exec(cpu,stepcount);
-        if (!handoff || !r) break;
-        bart_check(cpu);
+        bool mine = ne_owns(cpu);
+        r = mine ? ne_exec(cpu, stepcount) : bart_boot(bart_active) ? boot_exec(cpu,stepcount) : bart && !bart_protected(bart_active) ? aot_exec_(cpu, stepcount) : fast_exec(cpu,stepcount);
+        if (!r) break;
+        if (handoff) bart_check(cpu);
+        else if (!mine && !ne_owns(cpu)) break;
         stepcount = (int)(deadline - cpu->cycle);
         if (stepcount <= 0 || cpu->stop || (cpu->intr && (cpu->flags & IF))) break;
     }

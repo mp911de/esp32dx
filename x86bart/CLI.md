@@ -102,7 +102,8 @@ $ clets --help
 Usage: clets [options] FILE
 
 Read a Guest program and write its CLE file.
-Unpacks LZEXE, PKLITE, EXEPACK and SLR.
+Unpacks LZEXE, PKLITE, EXEPACK and SLR. Reads the code segments
+of a Windows NE program.
 
   -o FILE          write the CLE file to FILE
   --format KIND    take FILE as com, exe or kernel, whatever its name.
@@ -210,14 +211,14 @@ Print what is in a CLE file or a Bartfile.
 
 | Part of this page | State |
 |---|---|
-| One parser, options in any position, `--help`, exit status 1, `-o` optional, `-v` with times | Built for `clets`, `qgen`, `lisa` and `frinc-dump`, in `cli/cli.c`. `qgen-emit` and `frinc` are not on this page and keep their old command lines |
+| One parser, options in any position, `--help`, exit status 1, `-o` optional, `-v` with times | Built for `clets`, `qgen`, `lisa` and `frinc-dump`, in `cli/cli.c`. `qgen-emit` is not on this page and keeps its old command line. `frinc` uses the parser for a CLE file and a Translation IR, and keeps its old command lines for the Python tools |
 | `clets` | Built |
 | `lisa` | Built: 246 Passes, 91 that change and 155 that report, in the Tiers above. It also takes `--base SEGMENT`, which this page does not have. Without `--tier` it needs `-o` |
 | `lisa` writes a report | Built |
 | One Tier with every Pass that changes | Not built. The six Tiers are applied one by one, or their Passes are named with `--passes` |
 | `frinc-dump` | Built for a CLE file. It cannot read a Bartfile |
 | `qgen` | Built |
-| CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Built. `clets` and `qgen` write them, and `frinc-dump` prints the first. No tool compares a pair yet |
-| `frinc` builds the Bartfile | Not built. The steps are `qgen-emit` and Python: `tests/ratio/modules.py`, `tools/dosblocks.py`, `modules/pack.py`, `tools/dosbanks.py`. The program named `frinc` reads files, which is the job of `clets` |
-| `--backend=c` | The steps exist, see the row above |
+| CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Built. `clets` and `qgen` write them, and `frinc-dump` prints the first. `frinc` refuses a pair that does not match |
+| `frinc` builds the Bartfile | Built for a program with segments, which is a Windows NE program. `-d` and the one-file form `frinc FILE` are not built. For every other program the steps are `qgen-emit` and Python: `tests/ratio/modules.py`, `tools/dosblocks.py`, `modules/pack.py`, `tools/dosbanks.py` |
+| `--backend=c` | Built for a program with segments, see the row above |
 | `--backend=direct` | Not built |

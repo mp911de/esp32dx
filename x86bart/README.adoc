@@ -31,7 +31,7 @@ For an executable embedded in another DOS file, run `x86bart/tests/workload-inve
 
 Use the x86bart QEMU generator `qgen`, ESP RISC-V GCC tools on PATH. The flags file is the P4 build's `toolchain/cflags`. The output is a module for the SD root, built for the version in `firmware/version.txt`. Modules built earlier with a signature are refused and must be rebuilt. Run `bart` on the USB console to refresh the catalog and start the original DOS executable. Removing the SD module and refreshing restores interpreted execution.
 
-The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622` and a Win16 NE code segment with `--ne-segment N`. Both modes generate RV32 modules from guest files.
+The SD producer also accepts the MS-DOS 6.22 kernel with `--msdos622`. It generates an RV32 module from the guest file.
 
 The producer also recognizes tested PKLITE and SLR Systems packed images. For a DOS MZ that runs with a short final page, `--dos-short-read` translates the bytes present through EOF. The default checks the full declared extent.
 

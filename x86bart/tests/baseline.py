@@ -129,7 +129,6 @@ def jobs(run):
         ("dos-primary", "dos", "DOS/MWAV.EXE", ["--full-blocks", "--dos-primary"]),
         ("dos-short-read", "dos", "DOS/SORT.EXE", ["--full-blocks", "--dos-short-read"]),
         ("mz-member", "dos", "DOS/DEFRAG.EXE", ["--full-blocks", "--mz-member", "4096"]),
-        ("ne-segment", "windows", "WINDOWS/WINHELP.EXE", ["--ne-segment", "23"]),
     ):
         found.append((f"{producer}/{Path(name).name}", translate, run.guest(image, name), *extra))
     kernel, boot = run.guest("dos", "MSDOS.SYS"), run.guest("dos", "IO.SYS")
@@ -141,27 +140,11 @@ def jobs(run):
                                 ("dos-boot", boot, ["--dos-boot", sector]),
                                 ("boot-body", boot, ["--dos-boot", sector, "--boot-body"])):
         found.append((f"{name}/{source.name}", translate, source, *extra))
-    version = run.guest("windows", "WINDOWS/WINVER.EXE")
-    single = run.out / "guest/ne-items/WINVER.EXE"
-    single.parent.mkdir(parents=True)
-    shutil.copyfile(version, single)
-    found.append(("ne-batch/WINVER.EXE", ne_batch, single))
-    found.append(("ne-bundle/WINVER.EXE", ne_bundle, version))
     found.append(("le-module/WIN386.INT13.2", le, "le_module.py",
                   run.guest("windows", "WINDOWS/SYSTEM/WIN386.EXE"), "INT13", "2"))
     found.append(("le32full/VPMTD.386._.2", le, "le32full.py",
                   run.guest("windows", "WINDOWS/SYSTEM/VPMTD.386"), "", "2"))
     return found
-
-
-def ne_batch(job, single):
-    r = job.r
-    signed(job, "ne-batch", "ne-batch.py", single.parent, job.work / "ne", "--flags", r.flags,
-           "--jobs", "1")
-
-
-def ne_bundle(job, source):
-    signed(job, "ne-bundle", "ne-bundle.py", source, job.work / "bundle.bin", "--generation", "1")
 
 
 def le(job, tool, source, member, ordinal):

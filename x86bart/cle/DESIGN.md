@@ -63,6 +63,15 @@ Little-endian. Covers the DOS programs that QGen reads today.
 | then | CRC-32 of the whole program file, as `clets` read it, before unpacking | 4 |
 | end | CRC-32 of everything before it | 4 |
 
+A Windows NE program has several code segments, and Windows gives each its own selector. Its CLE file differs in four places:
+
+| Field | In a file with segments |
+|---|---|
+| Offset 0 | `0x80000000` plus the number of segments of the NE program, in place of the origin |
+| After offset 16 | The size of each segment, 4 bytes each. 0 for a segment that is not code or cannot be read. The image follows and holds the segments one after another |
+| Fixups | Each is one byte that the Windows loader changes. In a DOS program each is a word |
+| Entries | Offset, then the number of the segment, counted from 1 as in the NE file |
+
 - A reader uses nothing from the file before the CRC has matched. Memory after the image reads as zero. Every entry is a `proc` start.
 - The last field is also the name of the CLE file. The Translation IR carries it. A CRC-32 over the whole file, its own CRC included, is the same number for every CLE file.
 - `tools/dosblocks.py` has no program file at hand and writes 0 as the program CRC.
@@ -73,9 +82,9 @@ Derived from a prototype in `firmware/build/bart-suite/cle-proto`, whose `prove.
 
 The CLE file of a DOS kernel has one entry, its startup code. The INT 21h functions are reached through a table in the image, and the file does not list them. QGen does not follow that table: the kernel calls INT 2Ah between the comparison of the index and the jump, and QGen takes the index as unknown after an interrupt. `qgen --starts` takes the functions.
 
-Not carried: the boot files. They need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. NE, LE and W3 wait until QGen reads them. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
+Not carried: the boot files. They need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. LE and W3 wait until QGen reads them. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
 
-Flat, MZ and the DOS kernel are built. NE, LE and W3 are design only.
+Flat, MZ, the DOS kernel and NE are built. LE and W3 are design only.
 
 ## Intent
 
@@ -97,7 +106,8 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_kernel(data, size, origin, entry, error)` | origin and entry of a DOS kernel file | header part of `dos622.layout` |
 | `cle_next_member(data, size, from, member)` | embedded MZ images | `mz_members.members` |
 | `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
-| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc)` | a CLE file | none |
+| `cle_ne(data, size, ne, error)` | the code segments of an NE program, the bytes its loader changes, and its entries: the entry table, the start address and the far addresses inside the program that its relocations name | none. It replaced `win16.code_segment` with the same bytes and fixups for all 1,567 code segments of the Windows for Workgroups 3.11 disk. It adds the three bytes `1E 58 90` or `8C D8 90` at an exported entry, which the loader changes |
+| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, segment, nsegment)` | a CLE file | none |
 | `cle_file_read(data, size, file)` | the parts of a CLE file, or the reason it is refused | none |
 
 Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,

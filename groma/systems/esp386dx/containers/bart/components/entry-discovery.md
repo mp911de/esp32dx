@@ -7,8 +7,6 @@ groma:
   parent: bart
   code:
     - scanner: python
-      file: x86bart/tools/ne_roots.py
-    - scanner: python
       file: x86bart/tools/dosdriver.py
 description: Derives translation starts from file structures.
 ---

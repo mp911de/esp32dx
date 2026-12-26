@@ -14,7 +14,6 @@ import dosboot
 import dosdriver
 import doskernel
 import frinc
-import win16
 from rvmodule import publish
 
 BART = Path(__file__).resolve().parents[1]
@@ -139,17 +138,14 @@ def translate(args, work):
             dosbanks.publish(args, work, BART / "runtime", loaded, additional, data)
             return
         sites = dosblocks.emit(args, work, BART / "runtime", loaded, additional)
-    elif args.ne_segment is not None or args.dos_driver:
+    elif args.dos_driver:
         data = args.input.read_bytes()
-        if args.dos_driver:
-            fixups = []
-            if args.dos_primary or data[:2] == b"MZ":
-                data, _, _, fixups = frinc.load(
-                    args.input, work, dos_primary=args.dos_primary
-                )
-            sites = dosdriver.emit(work, data, BASE, fixups)
-        else:
-            sites = win16.emit(work, data, args.ne_segment, BASE)
+        fixups = []
+        if args.dos_primary or data[:2] == b"MZ":
+            data, _, _, fixups = frinc.load(
+                args.input, work, dos_primary=args.dos_primary
+            )
+        sites = dosdriver.emit(work, data, BASE, fixups)
         shutil.copyfile(BART / "runtime/aot_gen.h", work / "aot_gen.h")
         (work / "aot_rt.c").touch()
     else:
@@ -161,8 +157,7 @@ def translate(args, work):
         args.flags,
         args.generation,
         args.output,
-        optimize=args.ne_segment is not None
-        or args.full_blocks
+        optimize=args.full_blocks
         or args.dos_boot is not None
         or args.msdos622_blocks,
     )
@@ -176,7 +171,7 @@ def translate(args, work):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build an SD module from a DOS executable, MS-DOS 6.22 kernel or Win16 NE segment."
+        description="Build an SD module from a DOS executable or the MS-DOS 6.22 kernel."
     )
     parser.add_argument("input", type=Path)
     parser.add_argument(
@@ -227,9 +222,6 @@ def main():
     mode.add_argument(
         "--msdos622", action="store_true", help="MS-DOS 6.22 resident kernel image"
     )
-    mode.add_argument(
-        "--ne-segment", type=int, help="Win16 NE code segment ordinal, starting at 1"
-    )
     parser.add_argument(
         "--flags", required=True, type=Path, help="firmware toolchain/cflags"
     )
@@ -246,14 +238,13 @@ def main():
     )
     args = parser.parse_args()
     if args.mz_member is not None and (
-        args.ne_segment is not None
-        or args.dos_boot
+        args.dos_boot
         or args.msdos622
         or args.msdos622_blocks
     ):
         parser.error("--mz-member selects the embedded DOS image")
     if args.dos_primary and (
-        args.dos_boot or args.msdos622 or args.msdos622_blocks or args.ne_segment is not None
+        args.dos_boot or args.msdos622 or args.msdos622_blocks
     ):
         parser.error("--dos-primary applies to MZ DOS code")
     if args.boot_body and not args.dos_boot:
@@ -263,12 +254,10 @@ def main():
         or args.dos_boot is not None
         or args.msdos622
         or args.msdos622_blocks
-        or args.ne_segment is not None
     ):
         parser.error("--dos-short-read applies to DOS executables")
     if (
-        args.ne_segment is None
-        and not args.msdos622
+        not args.msdos622
         and not args.dos_driver
         and not args.qgen
     ):

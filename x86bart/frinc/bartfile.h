@@ -1,0 +1,37 @@
+#ifndef BARTFILE_H
+#define BARTFILE_H
+
+#include <stdint.h>
+
+enum {
+    BARTFILE_MAGIC = 0x54524142,
+    BARTFILE_FORMAT = 3,
+    BARTFILE_CHECKED = 12,
+    BARTFILE_FIRMWARE = 32,
+    BARTFILE_ADDRESS = 0x4a000000,
+    BARTFILE_SERVICES = 64,
+    BARTFILE_SLOT = 0x9e3779b1u,
+    BARTFILE_PROBE = 16,
+};
+
+typedef struct {
+    uint32_t magic, format, crc, size;
+    uint32_t program;
+    char firmware[BARTFILE_FIRMWARE];
+    uint32_t nsegment, ncover, nslot, nfunction, address, bank;
+} BartfileHeader;
+
+typedef struct {
+    uint32_t size, crc, probe, cover, ncover;
+} BartfileSegment;
+
+typedef struct {
+    uint16_t offset, last;
+} BartfileCover;
+
+typedef struct {
+    uint32_t key;
+    uint16_t function, label;
+} BartfileSlot;
+
+#endif

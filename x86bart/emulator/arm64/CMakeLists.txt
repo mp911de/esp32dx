@@ -85,7 +85,7 @@ add_dependencies(emulator-core emulator-sources)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ROOT}/firmware/version.txt")
 file(STRINGS "${ROOT}/firmware/version.txt" version LIMIT_COUNT 1)
 target_sources(emulator-core PRIVATE "${runtime}/aot_rt.c")
-target_include_directories(emulator-core PRIVATE "${runtime}" "${BART}/modules")
+target_include_directories(emulator-core PRIVATE "${runtime}" "${BART}/modules" "${BART}/frinc")
 target_compile_definitions(emulator-core PRIVATE AOT_KEEP_CHECK NATIVE_PROGRAMS BART_PRIMARY_RV32 "BART_DIR=\".\""
         "BART_FIRMWARE=\"${version}\"")
 

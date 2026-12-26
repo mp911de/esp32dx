@@ -149,13 +149,7 @@ static void bart_print_site(const char *mode, const char *which, const BartSite 
 }
 static unsigned long long bart_full_retired,bart_full_traps,bart_full_misses;
 static unsigned long long le_retired,le_carry_commits,le_cross_commits;
-#ifndef BART_LINKED
-static void bundle_report(void);
-#endif
 static void bart_print_commits(void) {
-#ifndef BART_LINKED
-    bundle_report();
-#endif
     if (le_retired) printf("BART LE32 retired=%llu\n",le_retired);
     if (le_retired) printf("BART LE32 carry=%llu cross=%llu\n",le_carry_commits,le_cross_commits);
     if (bart_full_retired||bart_full_traps||bart_full_misses) printf("BART WIN16FULL retired=%llu fault=%llu fallback=%llu\n",bart_full_retired,bart_full_traps,bart_full_misses);
@@ -185,17 +179,7 @@ static void *bart_full_host_lib;
 #ifdef LE_FULL_CALL_H
 #include "le-full.h"
 #endif
-#ifndef BART_LINKED
-#include "ne-bundle.h"
-#endif
 static int bart_ne_dispatch(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 n) {
-#ifndef BART_LINKED
-    int bundle_action = bundle_step(cpu,ip,fetched,n);
-    if (bundle_action) {
-        if (bundle_action == 1) { insns_native++; bart_calls++; }
-        return bundle_action;
-    }
-#endif
     if (bart_ne_candidate(bart_active) && bart_ne_step(cpu, ip, fetched, n)) {
         insns_native++;
         bart_calls++;
@@ -275,9 +259,6 @@ static void bart_drop(void) {
 #ifdef AOT_VERIFY
     if (bart && bart->abi == 1) aot_summary();
 #endif
-#ifndef BART_LINKED
-    bundle_release();
-#endif
     kernel_release();
     if (bart && bart_is_full(bart_active)) {
         printf("BART owner module=%s generation=%u retired=%llu fault=%llu fallback=%llu\n",
@@ -328,10 +309,6 @@ static void bart_scan(void) {
     ncandidates = 0;
     ne_index_read();
     bart_has_ne = ne_count != 0;
-#ifndef BART_LINKED
-    bundle_clear();
-    unsigned bundle_left=BART_CATALOG_LIMIT;
-#endif
     bart_has_boot = false;
     bart_has_full = false;
     bart_has_le = false;
@@ -347,13 +324,6 @@ static void bart_scan(void) {
     for (struct dirent *e; (e = readdir(dir));) {
         const char *name = e->d_name;
         size_t n = strlen(name);
-#ifndef BART_LINKED
-        if (n > 4 && !strcasecmp(name+n-4,".neb")) {
-            bundle_discover(name,&bundle_left);
-            bart_has_ne |= ne_bundles != NULL;
-            continue;
-        }
-#endif
         if (n < 5 || n >= 54 || (name[0] != 'b' && name[0] != 'B') ||
             strcasecmp(name + n - 4, ".bin"))
             continue;
@@ -481,14 +451,6 @@ static void bart_check(CPUI386 *cpu) {
         bart_tried_handoff = true;
         bart_handoff_cycle = (u32)cpu->cycle;
     }
-#ifndef BART_LINKED
-    if (at == &bundle_request && bundle_pending) {
-        NeBundle *next=bundle_pending;
-        bundle_pending=NULL;
-        bundle_activate(next,(u32)cpu->cycle);
-        return;
-    }
-#endif
     if (bart_boot(at)) {
         boot_select(cpu,at);
         return;

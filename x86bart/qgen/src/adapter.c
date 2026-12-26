@@ -278,6 +278,7 @@ static void aot_add(uint32_t key, bool entry)
 }
 
 static uint8_t *aot_reloc;
+static bool aot_protected16;
 static unsigned aot_reloc_exits;
 
 static int aot_fixup_in(uint32_t pc, uint32_t end)
@@ -391,7 +392,7 @@ static int aot_translate_raw(CPUState *cpu, TCGContext *s, uint32_t key, int max
     uint32_t pc = LIN(key);
     uint32_t off = pc & 0xfff;
     tb.pc = pc - off; tb.cs_base = (key >> 16) * 16 - off;
-    tb.flags = HF_ADDSEG_MASK | HF_MP_MASK | HF_OSFXSR_MASK;
+    tb.flags = HF_ADDSEG_MASK | HF_MP_MASK | HF_OSFXSR_MASK | (aot_protected16 ? HF_PE_MASK | 3 << HF_CPL_SHIFT : 0);
     tb.cflags = CF_NOIRQ;
     tb_set_page_addr0(&tb, tb.pc); tb_set_page_addr1(&tb, -1);
     aot_start_pc = pc;
@@ -402,13 +403,13 @@ static int aot_translate_raw(CPUState *cpu, TCGContext *s, uint32_t key, int max
     gen_intermediate_code(cpu, &tb, &max, tb.pc, (void *)(aot_mem + pc));
     s->cpu = NULL;
     { TCGOp *o; QTAILQ_FOREACH(o, &s->ops, link) if (o->opc == INDEX_op_insn_start) o->args[0] += off; }
-    if (aot_reloc) aot_mark_sources(s, pc + tb.size);
+    if (aot_reloc && !aot_protected16) aot_mark_sources(s, pc + tb.size);
     tcg_optimize(s);
     reachable_code_pass(s);
     liveness_pass_0(s);
     liveness_pass_1(s);
     if (s->nb_indirects > 0 && liveness_pass_2(s)) liveness_pass_1(s);
-    if (aot_reloc) aot_mark_ljmp(s, pc + tb.size);
+    if (aot_reloc && !aot_protected16) aot_mark_ljmp(s, pc + tb.size);
     *end = pc + tb.size;
     *icount = tb.icount;
     return 0;
@@ -431,6 +432,7 @@ static bool aot_dynamic_insn(uint32_t pc, uint32_t end)
     if (end < pc || end - pc > 15 || aot_reloc[pc] == 2) return true;
     for (uint32_t at = pc; at < end; at++) {
         if (aot_reloc[at] != 1) continue;
+        if (aot_protected16) return true;
         int rep, seg, os;
         uint32_t opcode = pc + aot_prefix(pc, &rep, &seg, &os);
         if (opcode >= end || rep || (os & 1)) return true;
@@ -460,7 +462,7 @@ static uint32_t aot_dynamic_pc(TCGContext *s, Blk *b, uint32_t pc, uint32_t end)
 
 static uint32_t aot_wraps(TCGContext *s, Blk *b, uint32_t pc, uint32_t end)
 {
-    uint32_t top = aot_cs * 16 + 0xffff;
+    uint32_t top = aot_protected16 ? aot_hi : aot_cs * 16 + 0xffff;
     if (end <= top) return 0;
     if (b->kind == B_CODE) {
         TCGOp *op;
@@ -487,7 +489,7 @@ static void aot_block(CPUState *cpu, TCGContext *s, uint32_t key)
         b->kind = B_REP; end = pc + n + 1;
         OUT("rep %02x %d %s %d %x\n", op & ~1, op & 1 ? (os & 1 ? 4 : 2) : 1, aot_seg[seg < 0 ? R_DS : seg], rep == 0xf3, key & 0xffff);
         aot_jump(b, end - aot_cs * 16);
-    } else if (cls == 2 && !has(aot_bad, pc) && (aot_mem[pc] == 0x9d || aot_mem[pc] == 0xfb || aot_mem[pc] == 0xcf || (aot_mem[pc] == 0xcd && !aot_fpemu(pc)))) {
+    } else if (cls == 2 && !aot_protected16 && !has(aot_bad, pc) && (aot_mem[pc] == 0x9d || aot_mem[pc] == 0xfb || aot_mem[pc] == 0xcf || (aot_mem[pc] == 0xcd && !aot_fpemu(pc)))) {
         uint8_t op = aot_mem[pc];
         b->kind = B_REP; end = pc + (op == 0xcd ? 2 : 1);
         uint32_t ip = key & 0xffff, nx = (end - aot_cs * 16) & 0xffff;
@@ -526,13 +528,13 @@ again:
         g_free(b);
         return;
     }
-    uint32_t dynamic = aot_dynamic_pc(s, b, pc, end);
-    if (!dynamic && b->kind == B_CODE) dynamic = aot_unmarked(s, end);
+    uint32_t dynamic = aot_protected16 && b->kind == B_INTERP ? 0 : aot_dynamic_pc(s, b, pc, end);
+    if (!dynamic && b->kind == B_CODE && !aot_protected16) dynamic = aot_unmarked(s, end);
     if (dynamic) {
         aot_reloc_exits++;
         g_hash_table_add(aot_bad, P(dynamic));
-        g_hash_table_add(aot_hole, P(dynamic));
-        if (dynamic != pc) aot_add(key, false);
+        if (!aot_protected16) g_hash_table_add(aot_hole, P(dynamic));
+        if (dynamic != pc || aot_protected16) aot_add(key, false);
         g_string_free(b->c, true);
         g_array_free(b->jumps, true);
         g_free(b);
@@ -619,8 +621,14 @@ Ir *aot_program(CPUState *cpu, const QgenProgram *program, const char **why)
     aot_open = g_hash_table_new(NULL, NULL);
     aot_last = g_hash_table_new(NULL, NULL);
     aot_base = program->base;
+    aot_protected16 = program->protected16;
+    g_free(aot_reloc);
+    aot_reloc = NULL;
     for (size_t i = 0; i < program->nfixup; i++)
-        if (!aot_fixup(program->fixup[i], program->size)) {
+        if (aot_protected16 && program->fixup[i] < program->size) {
+            if (!aot_reloc) aot_reloc = g_malloc0(program->size);
+            aot_reloc[program->fixup[i]] = 1;
+        } else if (!aot_fixup(program->fixup[i], program->size)) {
             *why = "fixup outside the memory";
             return NULL;
         }

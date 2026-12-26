@@ -203,6 +203,7 @@ typedef struct Ir {
 	unsigned base;
 	bool has_cle;
 	uint32_t cle_crc;
+	unsigned segments;
 	IrBlock* block;
 	int nblock;
 } Ir;

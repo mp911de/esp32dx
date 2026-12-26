@@ -10,6 +10,7 @@
 enum { CLE_COM = 1, CLE_SHORT_FINAL_PAGE = 2, CLE_DOS_PRIMARY = 4 };
 enum cle_packer { CLE_LZEXE, CLE_PKLITE, CLE_EXEPACK, CLE_SLR };
 enum { CLE_HEADER = 16 };
+#define CLE_SEGMENTED 0x80000000u
 
 struct cle_file {
     uint32_t origin;
@@ -17,6 +18,15 @@ struct cle_file {
     uint32_t size;
     const uint8_t *image, *fixup, *entry;
     uint32_t program_crc, crc;
+    uint32_t nsegment;
+    const uint8_t *segment;
+};
+
+struct cle_ne {
+    uint8_t *image;
+    uint32_t size;
+    uint32_t *segment, *fixup, *entry;
+    uint32_t nsegment, nfixup, nentry;
 };
 
 struct cle_image {
@@ -53,7 +63,7 @@ static inline uint32_t cle_u32(const uint8_t *at)
 uint32_t cle_crc32(uint32_t crc, const uint8_t *data, size_t size);
 int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
                    const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry,
-                   uint32_t program_crc);
+                   uint32_t program_crc, const uint32_t *segment, uint32_t nsegment);
 const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out);
 
 int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_program *out, char error[CLE_ERROR]);
@@ -63,6 +73,8 @@ void cle_free(struct cle_program *program);
 int cle_lzexe(const uint8_t *data, size_t size, struct cle_image *out, uint16_t stack[2], char error[CLE_ERROR]);
 void cle_image_free(struct cle_image *image);
 
+int cle_ne(const uint8_t *data, size_t size, struct cle_ne *out, char error[CLE_ERROR]);
+void cle_ne_free(struct cle_ne *n);
 int cle_driver(const uint8_t *data, size_t size, uint16_t roots[2], char error[CLE_ERROR]);
 int cle_kernel(const uint8_t *data, size_t size, uint16_t *origin, uint16_t *entry, char error[CLE_ERROR]);
 int cle_next_member(const uint8_t *data, size_t size, size_t from, struct cle_member *out);

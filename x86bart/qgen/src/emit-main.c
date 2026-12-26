@@ -12,5 +12,5 @@ int main(int argc, char **argv)
         if (*argv[4] && !*end && value <= 0xffff) base = (long)value;
     }
     if (argc != 3 && base < 0) { fprintf(stderr, "usage: qgen-emit IR OUTDIR [--base SEGMENT]\n"); return 2; }
-    return qgen_emit(argv[1], argv[2], base);
+    return qgen_emit(argv[1], argv[2], base, false);
 }

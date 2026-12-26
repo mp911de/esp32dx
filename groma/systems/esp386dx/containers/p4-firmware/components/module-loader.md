@@ -7,13 +7,9 @@ groma:
   parent: p4-firmware
   code:
     - scanner: c
-      file: x86bart/modules/ne-bundle.h
-    - scanner: c
       file: x86bart/modules/p4/loader.c
     - scanner: c
       file: x86bart/modules/le-full-call.h
-    - scanner: c
-      file: x86bart/modules/ne-owner.h
     - scanner: c
       file: x86bart/modules/map.h
     - scanner: c

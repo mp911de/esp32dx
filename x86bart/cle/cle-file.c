@@ -27,13 +27,14 @@ static void put32(FILE *f, uint32_t *crc, uint32_t v)
 
 int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
                    const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry,
-                   uint32_t program_crc)
+                   uint32_t program_crc, const uint32_t *segment, uint32_t nsegment)
 {
     uint32_t crc = 0;
-    put32(f, &crc, origin);
+    put32(f, &crc, nsegment ? CLE_SEGMENTED | nsegment : origin);
     put32(f, &crc, size);
     put32(f, &crc, nfixup);
     put32(f, &crc, nentry);
+    for (uint32_t i = 0; i < nsegment; i++) put32(f, &crc, segment[i]);
     put(f, &crc, image, size);
     for (uint32_t i = 0; i < nfixup; i++) put32(f, &crc, fixup[i]);
     for (uint32_t i = 0; i < nentry; i++) put32(f, &crc, entry[i]);
@@ -51,22 +52,40 @@ const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out
     struct cle_file c = { .origin = cle_u32(data), .size = cle_u32(data + 4),
                           .nfixup = cle_u32(data + 8), .nentry = cle_u32(data + 12),
                           .program_crc = cle_u32(data + end - 4), .crc = crc };
-    uint64_t body = CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nfixup + c.nentry);
+    if (c.origin & CLE_SEGMENTED) {
+        c.nsegment = c.origin & 0xffff;
+        if (!c.nsegment || c.origin != (CLE_SEGMENTED | c.nsegment)) return "segment count is not valid";
+        c.origin = 0;
+    }
+    uint64_t body = CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nsegment + c.nfixup + c.nentry);
     if (c.nentry && body == end) return "made by an older clets without the program CRC, make it again";
     if (!c.nentry || body + 4 != end) return "sizes do not fit the file";
-    if (!c.size || c.origin > 0xffff || c.size > 0x100000) return "image does not fit real mode";
-    c.image = data + CLE_HEADER;
+    c.segment = data + CLE_HEADER;
+    if (c.nsegment) {
+        uint64_t sum = 0;
+        for (uint32_t i = 0; i < c.nsegment; i++) {
+            uint32_t each = cle_u32(c.segment + 4 * i);
+            if (each > 0x10000) return "segment larger than 64 KiB";
+            sum += each;
+        }
+        if (!c.size || sum != c.size) return "segment sizes do not add up to the image";
+    } else if (!c.size || c.origin > 0xffff || c.size > 0x100000) return "image does not fit real mode";
+    c.image = c.segment + 4 * (size_t)c.nsegment;
     c.fixup = c.image + c.size;
     c.entry = c.fixup + 4 * (size_t)c.nfixup;
     uint64_t from = 0;
     for (uint32_t i = 0; i < c.nfixup; i++) {
         uint32_t at = cle_u32(c.fixup + 4 * i);
-        if (at < from || (uint64_t)at + 2 > c.size) return "fixup outside the image or out of order";
-        from = (uint64_t)at + 2;
+        unsigned width = c.nsegment ? 1 : 2;
+        if (at < from || (uint64_t)at + width > c.size) return "fixup outside the image or out of order";
+        from = (uint64_t)at + width;
     }
     for (uint32_t i = 0; i < c.nentry; i++) {
         uint32_t e = cle_u32(c.entry + 4 * i), at = ((e >> 16) * 16 + (e & 0xffff)) & 0xfffff;
-        if (at < c.origin || at - c.origin >= c.size) return "entry outside the image";
+        if (c.nsegment) {
+            if (!(e >> 16) || e >> 16 > c.nsegment || (e & 0xffff) >= cle_u32(c.segment + 4 * ((e >> 16) - 1)))
+                return "entry outside its segment";
+        } else if (at < c.origin || at - c.origin >= c.size) return "entry outside the image";
     }
     *out = c;
     return NULL;

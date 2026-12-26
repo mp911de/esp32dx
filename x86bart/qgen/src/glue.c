@@ -52,6 +52,52 @@ static const char *read_starts(const char *path, uint16_t base, GArray *start, G
     return NULL;
 }
 
+static Ir *segments(const struct cle_file *c, const char **why)
+{
+    static char error[256];
+    const uint32_t lo = QGEN_SEGMENT * 16;
+    uint8_t *memory = g_malloc(MEMORY);
+    Ir *all = g_new0(Ir, 1);
+    *all = (Ir){ .hi = 0x10000, .segments = c->nsegment };
+    for (uint32_t i = 0, at = 0, size; i < c->nsegment; i++, at += size) {
+        size = cle_u32(c->segment + 4 * i);
+        g_autoptr(GArray) start = g_array_new(false, false, 4);
+        g_autoptr(GArray) proc = g_array_new(false, false, 1);
+        g_autoptr(GArray) fixup = g_array_new(false, false, 4);
+        for (uint32_t k = 0; k < c->nentry; k++) {
+            uint32_t e = cle_u32(c->entry + 4 * k);
+            if (e >> 16 == i + 1) add_start(start, proc, QGEN_SEGMENT, (uint16_t)e, true);
+        }
+        if (!size || !start->len) continue;
+        memset(memory, 0, MEMORY);
+        memcpy(memory + lo, c->image + at, size);
+        for (uint32_t k = 0; k < c->nfixup; k++) {
+            uint32_t f = cle_u32(c->fixup + 4 * k);
+            if (f >= at && f - at < size) {
+                f += lo - at;
+                g_array_append_val(fixup, f);
+            }
+        }
+        QgenProgram program = {
+            .memory = memory, .size = MEMORY, .lo = lo, .hi = lo + size, .base = QGEN_SEGMENT,
+            .fixup = (const uint32_t *)fixup->data, .nfixup = fixup->len,
+            .start = (const uint32_t *)start->data, .proc = (const uint8_t *)proc->data, .nstart = start->len,
+            .loop = true, .protected16 = true,
+        };
+        Ir *one = aot_program(first_cpu, &program, why);
+        if (!one) return NULL;
+        if (!ir_fill(one, i + 1, error, sizeof error)) {
+            *why = error;
+            return NULL;
+        }
+        all->block = g_renew(IrBlock, all->block, all->nblock + one->nblock);
+        memcpy(all->block + all->nblock, one->block, one->nblock * sizeof *one->block);
+        all->nblock += one->nblock;
+        all->reloc_exits += one->reloc_exits;
+    }
+    return all;
+}
+
 static int translate(int argc, char **argv)
 {
     static const char help[] =
@@ -84,13 +130,14 @@ static int translate(int argc, char **argv)
     struct cle_file c;
     const char *why = cle_file_read(data, size, &c);
     if (why) return cli_fail(&cli, input, why);
+    if (c.nsegment && list) return cli_fail(&cli, input, "--starts is not for a program with segments");
     uint32_t lo = base * 16 + c.origin;
-    if (lo + c.size > MEMORY) return cli_fail(&cli, input, "image does not fit at that segment");
+    if (!c.nsegment && lo + c.size > MEMORY) return cli_fail(&cli, input, "image does not fit at that segment");
 
     uint8_t *memory = g_malloc0(MEMORY);
-    memcpy(memory + lo, c.image, c.size);
+    if (!c.nsegment) memcpy(memory + lo, c.image, c.size);
     g_autofree uint32_t *fixup = g_new(uint32_t, c.nfixup + 1);
-    for (uint32_t i = 0; i < c.nfixup; i++) {
+    for (uint32_t i = 0; i < c.nfixup && !c.nsegment; i++) {
         fixup[i] = lo + cle_u32(c.fixup + 4 * i);
         uint8_t *at = memory + fixup[i];
         unsigned value = (at[0] | at[1] << 8) + base;
@@ -118,7 +165,7 @@ static int translate(int argc, char **argv)
     qemu_init(G_N_ELEMENTS(qemu) - 1, (char **)qemu);
     char error[512] = "cannot write";
     const char *file = input;
-    Ir *ir = aot_program(first_cpu, &program, &why);
+    Ir *ir = c.nsegment ? segments(&c, &why) : aot_program(first_cpu, &program, &why);
     if (ir) {
         ir->has_cle = true;
         ir->cle_crc = c.crc;

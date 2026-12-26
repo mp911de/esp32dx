@@ -36,6 +36,7 @@ typedef struct BartRv {
 	unsigned areas;
 	u32 x[32];
 	void* context;
+	bool loose;
 	bool (*call)(struct BartRv*, u32 pc);
 	u32 pc;
 } BartRv;
@@ -179,7 +180,7 @@ static RvOp rv_narrow(u32 v) {
 	return o;
 }
 static u8* rv_at(BartRv* m, u32 address, u32 width, bool write) {
-	if (address & (width - 1)) {
+	if (!m->loose && (address & (width - 1))) {
 		return NULL;
 	}
 	for (unsigned i = 0; i < m->areas; i++) {

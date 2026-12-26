@@ -14,6 +14,7 @@ typedef struct AotState {
 	u8 *mem;
 	void *cpu;
 	u32 vm, fault, done, code_lo, code_n, extra;
+	u32 ok[6][2][3];
 } AotState;
 int aot_code_store(AotState *, u32, u32);
 int aot_code_range(AotState *, u32, u32);
@@ -42,7 +43,13 @@ u32 aot_cc_all(u32, u32, u32, u32), aot_cc_c(u32, u32, u32, u32);
 typedef struct __attribute__((packed)) { u16 v; } AotU16;
 typedef struct __attribute__((packed)) { u32 v; } AotU32;
 typedef u16 __attribute__((may_alias)) aot_u16; typedef u32 __attribute__((may_alias)) aot_u32;
+#ifdef AOT_PAGED
+#define AOT_RAM 0u
+#define AOT_RAM3 0u
+#else
 #define AOT_RAM 0xa0000u
+#define AOT_RAM3 (AOT_RAM - 3)
+#endif
 #define AOT_NARROW_READ(expr, bits) ({ u32 value_ = (expr); \
 	if (value_ >> bits) { __builtin_unreachable(); } value_; })
 #ifdef AOT_LOG
@@ -81,13 +88,13 @@ AOT_ACCESS(32);
 #define AOT_SLOWV(f, ...) do { f(__VA_ARGS__); if (unlikely(s->fault)) goto fault; } while (0)
 #define LD8(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM) ? (u32)mem[a_] : AOT_NARROW_READ(AOT_SLOW(aot_ld8, s, a_), 8); })
 #define LDW8(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM) ? (u32)mem[a_] : AOT_NARROW_READ(AOT_SLOW(aot_ldw8, s, a_), 8); })
-#define LDW16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? (u32)AOT_M16(mem + a_) : AOT_NARROW_READ(AOT_SLOW(aot_ldw16, s, a_), 16); })
-#define LDW32(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? AOT_M32(mem + a_) : AOT_SLOW(aot_ldw32, s, a_); })
-#define LD16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? (u32)AOT_M16(mem + a_) : AOT_NARROW_READ(AOT_SLOW(aot_ld16, s, a_), 16); })
-#define LD32(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM - 3) ? AOT_M32(mem + a_) : AOT_SLOW(aot_ld32, s, a_); })
+#define LDW16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM3) ? (u32)AOT_M16(mem + a_) : AOT_NARROW_READ(AOT_SLOW(aot_ldw16, s, a_), 16); })
+#define LDW32(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM3) ? AOT_M32(mem + a_) : AOT_SLOW(aot_ldw32, s, a_); })
+#define LD16(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM3) ? (u32)AOT_M16(mem + a_) : AOT_NARROW_READ(AOT_SLOW(aot_ld16, s, a_), 16); })
+#define LD32(a) ({ u32 a_ = (a); likely(a_ < AOT_RAM3) ? AOT_M32(mem + a_) : AOT_SLOW(aot_ld32, s, a_); })
 #define ST8(a, v) do { u32 a_ = (a), v_ = (v); if (likely(a_ < AOT_RAM)) { AOT_SMC(a_, 1); mem[a_] = (u8)v_; } else AOT_SLOWV(aot_st8, s, a_, v_); } while (0)
-#define ST16(a, v) do { u32 a_ = (a), v_ = (v); if (likely(a_ < AOT_RAM - 3)) { AOT_SMC(a_, 2); AOT_M16(mem + a_) = (u16)v_; } else AOT_SLOWV(aot_st16, s, a_, v_); } while (0)
-#define ST32(a, v) do { u32 a_ = (a), v_ = (v); if (likely(a_ < AOT_RAM - 3)) { AOT_SMC(a_, 4); AOT_M32(mem + a_) = v_; } else AOT_SLOWV(aot_st32, s, a_, v_); } while (0)
+#define ST16(a, v) do { u32 a_ = (a), v_ = (v); if (likely(a_ < AOT_RAM3)) { AOT_SMC(a_, 2); AOT_M16(mem + a_) = (u16)v_; } else AOT_SLOWV(aot_st16, s, a_, v_); } while (0)
+#define ST32(a, v) do { u32 a_ = (a), v_ = (v); if (likely(a_ < AOT_RAM3)) { AOT_SMC(a_, 4); AOT_M32(mem + a_) = v_; } else AOT_SLOWV(aot_st32, s, a_, v_); } while (0)
 #endif
 #define AOT_M16(p) (*(aot_u16 *)(p))
 #define AOT_M32(p) (*(aot_u32 *)(p))
@@ -136,7 +143,11 @@ extern unsigned long long aot_ni;
 #else
 #define AOT_NI(n) ((void)0)
 #endif
-#ifdef AOT_VERIFY_EXACT
+#ifdef AOT_PAGED
+#define COUNT(n) ((void)0)
+#define FIP(ip, cc) do { fip_ = (ip); fcc_ = (cc); if (unlikely(steps <= 0)) { ret = AOT_LEAVE; goto access_exit; } steps--; } while (0)
+#define AOT_REFUND() (steps += ret == AOT_INTERP)
+#elif defined(AOT_VERIFY_EXACT)
 #define COUNT(n) ((void)0)
 #define FIP(ip, cc) (steps--, AOT_NI(1), fip_ = (ip), fcc_ = (cc))
 #define AOT_REFUND() (steps += ret == AOT_INTERP)
@@ -159,10 +170,19 @@ static inline bool aot_rep_overlaps(const AotState *s, u32 base, u32 di, u32 byt
 	return aot_store_overlaps(base + low, end - low, s->code_lo, s->code_n) ||
 		aot_store_overlaps(base, low + bytes - 0x10000, s->code_lo, s->code_n);
 }
-#ifdef AOT_NO_SMCCHECK
+#if defined(AOT_NO_SMCCHECK) || defined(AOT_PAGED)
 #define AOT_SMC(a, n) ((void)0)
 #else
 #define AOT_SMC(a, n) do { if (unlikely(aot_store_overlaps(a, n, s->code_lo, s->code_n)) && aot_code_store(s, a, n)) goto smc; } while (0)
+#endif
+#ifdef AOT_PAGED
+#define SEG(g, off, k, wr) do { if (unlikely((u32)(off) >= s->ok[g][wr][k])) goto smc; } while (0)
+#define SEG_NONE() goto smc
+#define TAIL(ip, n) do { if (unlikely(((cs_base + (ip)) & 0xfff) + (n) > 0xff0)) INTERP(ip); } while (0)
+#else
+#define TAIL(ip, n) ((void)0)
+#define SEG(g, off, k, wr) ((void)0)
+#define SEG_NONE() ((void)0)
 #endif
 #define FAULT_AT(ip) do { fip_ = (ip); fcc_ = 0; goto fault; } while (0)
 #define LEAVE() do { ret = AOT_LEAVE; goto out; } while (0)
@@ -243,6 +263,13 @@ u32 aot_lods(AotState *, u32 sb, u32 si, u32 n, u32 sz);
 u32 aot_stos(AotState *, u32 eb, u32 di, u32 n, u32 sz, u32 v);
 u32 aot_scan(AotState *, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 sz, int eq, int cmps, u32 *a, u32 *b);
 #define SET16(r, v) (r = R16 ? (u32)(u16)(v) : (r & ~0xffffu) | ((v) & 0xffff))
+#ifdef AOT_PAGED
+#define REP_A4(z, seg, e, ip) INTERP(ip)
+#define REP_AA(z, seg, e, ip) INTERP(ip)
+#define REP_AC(z, seg, e, ip) INTERP(ip)
+#define REP_A6(z, seg, e, ip) INTERP(ip)
+#define REP_AE(z, seg, e, ip) INTERP(ip)
+#else
 #define AOT_REP_STORE(s, base, di, n, size) (aot_rep_overlaps(s, base, di, (n) * (size), size) && aot_code_range(s, (s)->code_lo, 1))
 #define REP_A4(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_movs(s, seg, lo16(esi), es_base, lo16(edi), n, z); \
 	SET16(esi, esi + s->df * k * (z)); SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
@@ -256,4 +283,5 @@ u32 aot_scan(AotState *, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 sz, int eq, 
 	if (k) { cc_dst = a - b; cc_src = b; cc_op = OP_SUB + ((z) >> 1); } if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
 #define REP_A6(z, seg, e, ip) REP_SCAN(z, seg, e, 1, ip)
 #define REP_AE(z, seg, e, ip) REP_SCAN(z, seg, e, 0, ip)
+#endif
 #endif

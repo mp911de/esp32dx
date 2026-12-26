@@ -16,7 +16,8 @@ typedef struct {
 
 static Blk *blk; static int nblk;
 static char tmark[IR_MAX_TEMPS]; static char ttype[IR_MAX_TEMPS];
-static bool relocatable;
+static bool relocatable, segmented;
+static char owner[IR_MAX_TEMPS], kept[IR_MAX_TEMPS];
 
 static Blk *find(uint32_t k)
 {
@@ -74,6 +75,44 @@ static void jumpto(FILE *o, Blk *b, uint32_t k, bool moves)
 }
 
 #define O(...) fprintf(o, "    " __VA_ARGS__)
+static int base_of(const IrArg *a)
+{
+    static const char *const name[] = { "%es_base", "%cs_base", "%ss_base", "%ds_base", "%fs_base", "%gs_base" };
+    char text[32];
+    if (a->kind != IR_ARG_REG) return -1;
+    ir_arg_text(a, text, sizeof text);
+    for (int i = 0; i < 6; i++) if (!strcmp(text, name[i])) return i;
+    return -1;
+}
+
+static void follow(FILE *o, const IrOp *p)
+{
+    IrCode c = p->code;
+    int dest = ir_forms[c].dest;
+    if (c == IR_OP_LABEL) memset(owner, 0, sizeof owner);
+    if (c == IR_OP_LOAD || c == IR_OP_STORE) {
+        const IrArg *at = &p->args[2];
+        int bytes = c == IR_OP_STORE ? (int)p->args[3].value / 8 : 1 << p->args[3].value / 2;
+        int write = c == IR_OP_STORE || (p->n > 4 && p->args[4].kind == IR_ARG_RMW);
+        if (at->kind == IR_ARG_TEMP && owner[at->value] && bytes <= 4) O("SEG(%d, so%llu, %d, %d);\n", owner[at->value] - 1, (unsigned long long)at->value, bytes >> 1, write);
+        else O("SEG_NONE();\n");
+    }
+    if (dest < 0 || p->args[dest].kind != IR_ARG_TEMP) return;
+    unsigned long long d = p->args[dest].value;
+    int g = -1, other = 0;
+    if (c == IR_OP_ADD && (g = base_of(&p->args[3])) >= 0) other = 2;
+    else if (c == IR_OP_ADD && (g = base_of(&p->args[2])) >= 0) other = 3;
+    if (g >= 0) { O("so%llu = %s;\n", d, arg(&p->args[other])); owner[d] = (char)(g + 1); kept[d] = 1; return; }
+    const IrArg *from = &p->args[2];
+    if (c == IR_OP_MOV && from->kind == IR_ARG_TEMP && owner[from->value]) {
+        O("so%llu = so%llu;\n", d, (unsigned long long)from->value);
+        owner[d] = owner[from->value];
+        kept[d] = 1;
+        return;
+    }
+    owner[d] = 0;
+}
+
 static void op(FILE *o, Blk *b, const IrOp *p)
 {
     IrCode c = p->code;
@@ -81,6 +120,7 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     int w = ir_forms[c].flags & IR_SIZED ? (int)p->args[0].value : 32;
     const char *T = w == 64 ? "u64" : "u32", *S = w == 64 ? "s64" : "s32";
     int bits = w;
+    if (segmented) follow(o, p);
     static const struct { IrCode c; const char *s; } bin[] = { {IR_OP_ADD,"+"},{IR_OP_SUB,"-"},{IR_OP_MUL,"*"},{IR_OP_AND,"&"},{IR_OP_OR,"|"},{IR_OP_XOR,"^"} };
     for (int i = 0; i < 6; i++) if (c == bin[i].c) { O("%s = %s %s %s;\n", arg(&p->args[1]), arg(&p->args[2]), bin[i].s, arg(&p->args[3])); return; }
     if (c == IR_OP_INSN) O("FIP(0x%llx, %llu);\n", (unsigned long long)p->args[0].value, (unsigned long long)p->args[1].value);
@@ -159,10 +199,15 @@ static void body(FILE *o, Blk *b)
     char *buf = NULL; size_t cap = 0;
     FILE *ops = open_memstream(&buf, &cap);
     memset(tmark, 0, sizeof tmark);
+    memset(owner, 0, sizeof owner);
+    memset(kept, 0, sizeof kept);
     for (int i = 0; i < b->ir->nop; i++) op(ops, b, &b->ir->op[i]);
     fclose(ops);
     if (b->ir->kind == IR_CODE)
-        for (int i = 0; i < IR_MAX_TEMPS; i++) if (tmark[i]) fprintf(o, "    %s t%d;\n", ttype[i] == 'q' ? "u64" : "u32", i);
+        for (int i = 0; i < IR_MAX_TEMPS; i++) {
+            if (tmark[i]) fprintf(o, "    %s t%d;\n", ttype[i] == 'q' ? "u64" : "u32", i);
+            if (kept[i]) fprintf(o, "    u32 so%d;\n", i);
+        }
     fputs(buf, o);
     free(buf);
 }
@@ -214,7 +259,7 @@ int qgen_layout(const Ir *ir, int *fn, uint8_t *entry, int *first)
     return nf;
 }
 
-int qgen_emit(const char *path, const char *outdir, long base)
+int qgen_emit(const char *path, const char *outdir, long base, bool quiet)
 {
     char error[512];
     Ir *ir = ir_read(path, error, sizeof error);
@@ -225,6 +270,7 @@ int qgen_emit(const char *path, const char *outdir, long base)
     }
     nblk = ir->nblock;
     relocatable = ir->marked;
+    segmented = ir->segments != 0;
     blk = calloc(nblk + 1, sizeof *blk);
     for (int i = 0; i < nblk; i++) { blk[i].ir = &ir->block[i]; blk[i].key = ir->block[i].key; }
     int *first = malloc((nblk + 1) * sizeof *first), *fn = malloc((nblk + 1) * sizeof *fn);
@@ -268,6 +314,7 @@ int qgen_emit(const char *path, const char *outdir, long base)
             Blk *c = &blk[j];
             fprintf(o, "L%08x: {\n    \n", c->key);
             if (c->ir->kind == IR_CODE) fprintf(o, "    COUNT(%d);\n", c->ir->icount);
+            if (c->ir->kind == IR_CODE && segmented) fprintf(o, "    TAIL(0x%x, %u);\n", c->key & 0xffff, c->ir->next - c->key);
             body(o, c);
             fprintf(o, "}\n");
         }
@@ -280,7 +327,7 @@ int qgen_emit(const char *path, const char *outdir, long base)
     fprintf(f, "#define AOT_LO 0x%x\n#define AOT_HI 0x%x\n#define AOT_FUNCS %d\n#define AOT_ENTRIES %d\n", ir->lo, ir->hi, nf, entries);
     for (int i = 0; i < nf; i++) fprintf(f, "u32 aot_f%d(AotState *, u32);\n", i);
     out_close(f, outdir);
-    printf("functions %d blocks %d instructions %d interpreted blocks %d entries %d\n", nf, nblk, insns, interp, entries);
+    if (!quiet) printf("functions %d blocks %d instructions %d interpreted blocks %d entries %d\n", nf, nblk, insns, interp, entries);
     free(first);
     free(blk);
     ir_free(ir);
