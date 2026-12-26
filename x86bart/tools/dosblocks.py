@@ -1,4 +1,3 @@
-import os
 import re
 import shutil
 import struct
@@ -11,47 +10,21 @@ SEGMENT = 0x2000
 
 def generate(args, directory, image, lo, starts, delta, fixups, continuations=()):
     directory.mkdir()
-    lo += delta * 16
-    image = bytearray(image)
-    for off in fixups:
-        word = struct.unpack_from("<H", image, off)[0]
-        struct.pack_into("<H", image, off, (word + delta) & 65535)
-    ram = bytearray(0x110000)
-    ram[lo : lo + len(image)] = image
-    mem, seeds = directory / "mem.bin", directory / "seeds.txt"
-    mem.write_bytes(ram)
+    program, seeds, ir = (directory / name for name in ("program.cle", "starts.txt", "program.ir"))
+    starts = sorted(set(starts))
+    program.write_bytes(cle(image, lo - SEGMENT * 16, starts, fixups))
     seeds.write_text(
-        f"range {lo:x} {lo + len(image):x}\n"
-        + "".join(f"fixup {(lo + off) >> 4:x} {(lo + off) & 15:x}\n" for off in fixups)
-        + "".join(
-            f"{'entry' if (cs, ip) in continuations else 'proc'} {(cs + delta) & 65535:x} {ip:x}\n"
-            for cs, ip in sorted(set(starts))
+        "".join(
+            f"{'entry' if (cs, ip) in continuations else 'proc'} {(cs - SEGMENT) & 65535:x} {ip:x}\n"
+            for cs, ip in starts
         )
     )
-    subprocess.run(
-        [
-            args.qgen,
-            "-accel",
-            "tcg",
-            "-M",
-            "isapc",
-            "-cpu",
-            "486",
-            "-L",
-            args.bios,
-            "-display",
-            "none",
-            "-S",
-            "-nodefaults",
-        ],
-        env=dict(
-            os.environ, AOT_MEM=str(mem), AOT_LIST=str(seeds), AOT_OUT=str(directory)
-        ),
-        check=True,
-        timeout=120,
-    )
-    if (directory / "aot_image.bin").read_bytes() != image:
-        raise ValueError("qgen returned a different guest image")
+    subprocess.run([args.qgen, program, "--starts", seeds, "-o", ir], check=True, timeout=120)
+    return emit_c(args, ir, directory, "--base", str(SEGMENT + delta))
+
+
+def emit_c(args, ir, directory, *options):
+    subprocess.run([Path(args.qgen).with_name("qgen-emit"), ir, directory, *options], check=True, timeout=600)
     return "\n".join((directory / f"aot_gen{i}.c").read_text() for i in range(16))
 
 
@@ -96,8 +69,7 @@ def translate(args, directory, image, lo, entries, fixups):
     program, ir = directory / "program.cle", directory / "program.ir"
     program.write_bytes(cle(image, lo - SEGMENT * 16, list(dict.fromkeys(entries)), fixups))
     subprocess.run([args.qgen, program, "-o", ir], check=True, timeout=600)
-    subprocess.run([Path(args.qgen).with_name("qgen-emit"), ir, directory], check=True, timeout=600)
-    return "\n".join((directory / f"aot_gen{i}.c").read_text() for i in range(16))
+    return emit_c(args, ir, directory)
 
 
 def shadow_pairs(code):

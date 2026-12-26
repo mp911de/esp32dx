@@ -1,6 +1,4 @@
 import argparse
-import itertools
-import os
 import re
 import shutil
 import struct
@@ -23,136 +21,38 @@ BART = Path(__file__).resolve().parents[1]
 BASE = 0x2000
 
 
-def discovered_keys(source, instructions):
-    cs = None
-    for line in source.read_text().splitlines():
-        if label := re.match(r"^L([0-9a-f]{8}): \{", line):
-            key = int(label[1], 16)
-            cs = key >> 16
-            yield key
-        elif instructions and cs is not None and (ip := re.match(r"\s+FIP\(0x([0-9a-f]+),", line)):
-            yield (cs << 16) | int(ip[1], 16)
-
-
-def discover(args, work, image, lo, entry, protected):
-    memory = bytearray(0x110000)
-    memory[lo : lo + len(image)] = image
-    mem, seeds = work / "mem.bin", work / "seeds.txt"
-    mem.write_bytes(memory)
-    seeds.write_text(
-        f"range {lo:x} {lo + len(image):x}\nproc {entry[0]:x} {entry[1]:x}\n"
-        + "".join(
-            f"bad {(lo + i) // 16:x} {(lo + i) % 16:x}\n" for i in sorted(protected)
-        )
-    )
-    env = dict(os.environ, AOT_MEM=str(mem), AOT_LIST=str(seeds), AOT_OUT=str(work))
-    subprocess.run(
-        [
-            args.qgen,
-            "-accel",
-            "tcg",
-            "-M",
-            "isapc",
-            "-cpu",
-            "486",
-            "-L",
-            args.bios,
-            "-display",
-            "none",
-            "-S",
-            "-nodefaults",
-        ],
-        cwd=work,
-        env=env,
-        check=True,
-        timeout=120,
-    )
-    if (work / "aot_image.bin").read_bytes() != image:
-        raise ValueError("qgen returned a different guest image")
-    entries = {}
-    for source in work.glob("aot_gen*.c"):
-        for key in discovered_keys(source, args.dos_primary):
-            ip = key & 65535
-            offset = (key >> 16) * 16 + ip - lo
-            if not 0 <= offset < len(image) or not 0xB0 <= image[offset] <= 0xBF:
-                continue
-            size = 2 if image[offset] < 0xB8 else 3
-            if ip + size >= 65536 or offset + size > len(image):
-                continue
-            if protected.isdisjoint(range(offset, offset + size)):
-                entries[key] = (offset, size)
-    if not entries:
-        raise ValueError("no reachable plain MOV r8/r16, immediate sites")
-    if len(entries) > 65536:
-        raise ValueError("guest exceeds the 16-bit native dispatch label limit")
-    return sorted(entries.items())
-
-
 def array(declaration, values):
     return declaration + "[]={\n" + ",\n".join(map(str, values)) + "\n};\n"
 
 
-def emit(
-    work, image, lo, fixups, protected, entries, signature=None, activation_cs=None,
-    primary=False
-):
-    hma = signature is not None
-    if not hma:
-        positions = (i for _, (i, _) in entries)
-        if primary:
-            positions = itertools.chain(positions, range(len(image) - 31))
-        signature = next(
-            (
-                i
-                for i in positions
-                if i + 32 <= len(image)
-                if len(set(image[i : i + 32])) > 12
-                and protected.isdisjoint(range(i, i + 32))
-            ),
-            None,
-        )
-    if signature is None:
-        raise ValueError("no relocation-free 32-byte module signature")
+def emit(work, image, lo, entries, signature):
     slots = max(4, 1 << (2 * len(entries) - 1).bit_length())
     shift = 32 - (slots.bit_length() - 1)
     table = ["{0}"] * slots
     ranges = [f"{{{lo + signature},{lo + signature + 32}}}"]
-    segs = [entries[0][0] >> 16 if activation_cs is None else activation_cs]
+    segs = [entries[0][0] >> 16]
     body = [
         '#include "aot_gen.h"',
         "u32 move(AotState *s, u32 entry) {",
         "    if (s->steps <= 0 || (s->eflags & 0x10100) || s->base[1] != s->sel[1] * 16u)",
         "        return AOT_INTERP;",
+        "    const u8 *p=s->mem+s->base[1]+s->eip;",
         "    switch (entry) {",
     ]
-    if hma:
-        body.insert(-1, "    const u8 *p=s->mem+s->base[1]+s->eip;")
     for index, (key, (offset, size)) in enumerate(entries):
         pos = ((key * 0x9E3779B1) & 0xFFFFFFFF) >> shift
         while table[pos] != "{0}":
             pos = (pos + 1) % slots
-        fn = 0 if activation_cs is not None else index + 1
-        table[pos] = f"{{0x{key:x},{fn},{index}}}"
-        if activation_cs is None:
-            ranges.append(f"{{{lo + offset},{lo + offset + size}}}")
-            segs.append(key >> 16)
+        table[pos] = f"{{0x{key:x},{index + 1},{index}}}"
+        ranges.append(f"{{{lo + offset},{lo + offset + size}}}")
+        segs.append(key >> 16)
         op = image[offset]
         test = " || ".join(f"p[{i}] != {image[offset + i]}" for i in range(size))
         body.append(f"    case {index}: {{")
-        if hma:
-            body.append(
-                f"        if (s->eip != {key & 65535} || {test}) return AOT_INTERP;"
-            )
-        else:
-            body.extend(
-                [
-                    f"        if (s->eip != {key & 65535} || s->base[1] > AOT_RAM - {size} - {key & 65535})",
-                    "            return AOT_INTERP;",
-                    "        const u8 *p = s->mem + s->base[1] + s->eip;",
-                    f"        if ({test}) return AOT_INTERP;",
-                ]
-            )
-        if hma and op == 0xFA:
+        body.append(
+            f"        if (s->eip != {key & 65535} || {test}) return AOT_INTERP;"
+        )
+        if op == 0xFA:
             body.extend(
                 [
                     "        if (s->base[1] + s->eip < 0x100000u || (s->vm && (s->eflags & 0x3000u) != 0x3000u)) return AOT_INTERP;",
@@ -182,7 +82,7 @@ def emit(
     (work / "aot_cfg.h").write_text(
         f"#define AOT_LO {lo}\n#define AOT_HI {lo + len(image)}\n#define AOT_FUNCS {len(segs)}\n"
         f"#define AOT_HASH_N {slots}\n#define AOT_HASH_SHIFT {shift}\n#define AOT_SIGNATURE 0\n"
-        + ("#define AOT_MODE 1\n" if hma else "")
+        "#define AOT_MODE 1\n"
     )
     (work / "aot_tab.c").write_text(
         '#include "aot_gen.h"\nextern AotFn move;\n'
@@ -190,7 +90,7 @@ def emit(
         + array("AotFn *const aot_fn", ["move"] * len(segs))
         + array("const AotRange aot_range", ranges)
         + array("const u16 aot_segs", segs)
-        + array("const u32 aot_reloc", [*fixups, 0x7FFFFFFF])
+        + array("const u32 aot_reloc", [0x7FFFFFFF])
         + array(
             "const u8 aot_image",
             [",".join(map(str, image[i : i + 32])) for i in range(0, len(image), 32)],
@@ -252,28 +152,9 @@ def translate(args, work):
             sites = win16.emit(work, data, args.ne_segment, BASE)
         shutil.copyfile(BART / "runtime/aot_gen.h", work / "aot_gen.h")
         (work / "aot_rt.c").touch()
-    elif args.msdos622:
-        image, lo, entries, signature = dos622.resident(args.input.read_bytes(), BASE)
-        emit(work, image, lo, [], set(), entries, signature)
-        sites = len(entries)
     else:
-        image, lo, entry, fixups = frinc.load(
-            args.input, work,
-            short_final_page=args.dos_short_read, dos_primary=args.dos_primary,
-        )
-        protected = set(fixups) | {i + 1 for i in fixups}
-        entries = discover(args, work, image, lo, entry, protected)
-        compact = len(entries) > 1023 or len({key >> 16 for key, _ in entries}) > 51
-        emit(
-            work,
-            image,
-            lo,
-            fixups,
-            protected,
-            entries,
-            activation_cs=entry[0] if compact else None,
-            primary=args.dos_primary,
-        )
+        image, lo, entries, signature = dos622.resident(args.input.read_bytes(), BASE)
+        emit(work, image, lo, entries, signature)
         sites = len(entries)
     publish(
         work,
@@ -306,10 +187,7 @@ def main():
     parser.add_argument(
         "--qgen", type=Path, help="qgen executable for DOS COM/MZ"
     )
-    parser.add_argument(
-        "--bios", type=Path, help="qgen PC BIOS directory for DOS COM/MZ"
-    )
-    mode = parser.add_mutually_exclusive_group()
+    mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dos-banks", action="store_true", help="publish DOS full blocks as module files in a new output directory")
     mode.add_argument(
         "--full-blocks",
@@ -392,10 +270,10 @@ def main():
         args.ne_segment is None
         and not args.msdos622
         and not args.dos_driver
-        and (not args.qgen or not args.bios)
+        and not args.qgen
     ):
-        parser.error("DOS COM/MZ requires --qgen and --bios")
-    for name in ("input", "output", "qgen", "bios", "flags", "dos_boot"):
+        parser.error("DOS COM/MZ requires --qgen")
+    for name in ("input", "output", "qgen", "flags", "dos_boot"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve())
     if (

@@ -12,7 +12,7 @@ import dosblocks
 import rvmodule
 
 qemu = Path(sys.argv[1]).resolve() / "_deps/qemu-src"
-tools = SimpleNamespace(qgen=qemu / "build/qgen", bios=qemu / "pc-bios")
+tools = SimpleNamespace(qgen=qemu / "build/qgen")
 if not shutil.which("riscv32-esp-elf-gcc"):
     gcc = max((Path.home() / ".espressif/tools/riscv32-esp-elf").glob("*/*/bin/riscv32-esp-elf-gcc"))
     os.environ["PATH"] = str(gcc.parent) + os.pathsep + os.environ["PATH"]

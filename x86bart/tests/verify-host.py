@@ -27,7 +27,7 @@ for name in ("store.cle", "store.ir", "filled.ir"):
     (work / name).unlink(missing_ok=True)
 run(build / "frinc/cle/clets", "store.com", "-o", "store.cle")
 run(qemu / "qgen", "store.cle", "-o", "store.ir")
-run(build / "lisa/lisa", "store.ir", "filled.ir", "--tier", "0", "--base", "0x2000")
+run(build / "lisa/lisa", "store.ir", "-o", "filled.ir", "--tier", "0", "--base", "0x2000")
 ir = (work / "filled.ir").read_text()
 if ir.count("insn 102 ") != 1:
     raise SystemExit("Missing store restart point")

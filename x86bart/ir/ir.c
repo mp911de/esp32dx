@@ -668,12 +668,7 @@ Ir* ir_read(const char* path, char* error, size_t size) {
 	return NULL;
 }
 
-bool ir_write(const Ir* ir, const char* path, char* error, size_t size) {
-	Publish p;
-	if (!publish_open(&p, path)) {
-		return fail(error, size, "cannot write", strerror(errno));
-	}
-	FILE* f = p.file;
+bool ir_print(const Ir* ir, FILE* f) {
 	if (ir->marked) {
 		(void)fprintf(f, IR_MARKED_HEADER "\nbase %x\n", ir->base);
 	} else {
@@ -699,7 +694,15 @@ bool ir_write(const Ir* ir, const char* path, char* error, size_t size) {
 		(void)fputs("end\n", f);
 	}
 	(void)fprintf(f, "blocks %d\n", ir->nblock);
-	if (!publish_close(&p, true)) {
+	return !fflush(f) && !ferror(f);
+}
+
+bool ir_write(const Ir* ir, const char* path, char* error, size_t size) {
+	Publish p;
+	if (!publish_open(&p, path)) {
+		return fail(error, size, "cannot write", strerror(errno));
+	}
+	if (!publish_close(&p, ir_print(ir, p.file))) {
 		return fail(error, size, "cannot write", path);
 	}
 	return true;

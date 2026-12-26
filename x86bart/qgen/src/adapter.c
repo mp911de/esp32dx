@@ -13,15 +13,13 @@ typedef struct {
     GString *c;
     GArray *jumps;
     int icount;
-    uint32_t unmarked;
 } Blk;
 
-static GHashTable *aot_hole, *aot_blk, *aot_proc, *aot_split, *aot_bad, *aot_entry, *aot_cut;
+static GHashTable *aot_hole, *aot_blk, *aot_proc, *aot_split, *aot_bad, *aot_entry;
 static GQueue *aot_work;
-static uint32_t aot_cs, aot_start_pc, aot_lo = 0xa0000, aot_hi;
+static uint32_t aot_cs, aot_start_pc, aot_lo, aot_hi;
 static int aot_fail_insn;
-static bool aot_loud = true;
-static char aot_fail_why[128];
+static char aot_error[1024];
 
 #define LIN(k) (((k) >> 16) * 16 + ((k) & 0xffff))
 #define P(k) GUINT_TO_POINTER(k)
@@ -93,7 +91,7 @@ static unsigned aot_base;
 
 static int aot_mark_of(TCGTemp *t)
 {
-    return aot_marked ? GPOINTER_TO_INT(g_hash_table_lookup(aot_marked, t)) : 0;
+    return GPOINTER_TO_INT(g_hash_table_lookup(aot_marked, t));
 }
 
 static const char *ir_arg(TCGContext *s, TCGArg a)
@@ -123,12 +121,10 @@ static const char *ir_env(intptr_t off)
     return NULL;
 }
 
-static bool aot_fail(const char *why) { snprintf(aot_fail_why, sizeof aot_fail_why, "%s", why); return false; }
-
 static void aot_jump_key(Blk *b, uint32_t k, bool relative)
 {
-    if (relative || !aot_marked) g_array_append_val(b->jumps, k);
-    g_string_append_printf(b->c, "jump %08x%s\n", k, relative && aot_marked ? "!" : "");
+    if (relative) g_array_append_val(b->jumps, k);
+    g_string_append_printf(b->c, "jump %08x%s\n", k, relative ? "!" : "");
 }
 
 static void aot_jump(Blk *b, uint32_t ip) { aot_jump_key(b, aot_cs << 16 | (ip & 0xffff), true); }
@@ -148,18 +144,18 @@ static bool aot_call(TCGContext *s, TCGOp *op, Blk *b)
     else if (!strcmp(n, "read_eflags")) OUT("read_eflags %s\n", A(0));
     else if (!strncmp(n, "div", 3) || !strncmp(n, "idiv", 4)) {
         char sz = n[n[0] == 'i' ? 4 : 3];
-        if (sz == 'q') return aot_fail(n);
+        if (sz == 'q') return false;
         OUT("%s %c %s\n", n[0] == 'i' ? "idiv" : "div", sz, A(o + 1));
     }
     else if (!strcmp(n, "aam") || !strcmp(n, "aad")) OUT("%s %s\n", n, A(o + 1));
     else if (!strcmp(n, "aaa") || !strcmp(n, "aas") || !strcmp(n, "daa") || !strcmp(n, "das")) OUT("%s\n", n);
     else if (!strncmp(n, "rcl", 3) || !strncmp(n, "rcr", 3)) {
-        if (n[3] == 'q') return aot_fail(n);
+        if (n[3] == 'q') return false;
         OUT("%.3s %c %s %s %s\n", n, n[3], A(0), A(o + 1), A(o + 2));
     }
     else if (!strcmp(n, "lcall_real")) {
         TCGTemp *sh = arg_temp(op->args[o + 3]);
-        if (sh->kind != TEMP_CONST || sh->val != 0) return aot_fail("lcall32");
+        if (sh->kind != TEMP_CONST || sh->val != 0) return false;
         TCGTemp *cs = arg_temp(op->args[o + 1]), *ip = arg_temp(op->args[o + 2]);
         if (cs->kind == TEMP_CONST && ip->kind == TEMP_CONST) {
             aot_far = (uint32_t)cs->val << 16 | (ip->val & 0xffff);
@@ -167,7 +163,7 @@ static bool aot_call(TCGContext *s, TCGOp *op, Blk *b)
         }
         OUT("lcall16 %s %s %s\n", A(o + 1), A(o + 2), A(o + 4));
     }
-    else return aot_fail(n);
+    else return false;
     return true;
 }
 
@@ -236,11 +232,11 @@ static bool aot_emit(TCGContext *s, Blk *b)
         case INDEX_op_ctz_i32: OUT("ctz %d %s %s %s\n", w, A(0), A(1), A(2)); break;
         case INDEX_op_ld_i32: case INDEX_op_ld16u_i32: case INDEX_op_ld8u_i32: {
             const char *n = ir_env(a[2]);
-            if (!n) { char e[60]; sprintf(e, "env load %ld", (long)a[2]); aot_fail_insn = insn; return aot_fail(e); }
+            if (!n) { aot_fail_insn = insn; return false; }
             OUT("getenv %s %s %d\n", A(0), n, op->opc == INDEX_op_ld16u_i32 ? 16 : op->opc == INDEX_op_ld8u_i32 ? 8 : 32); break; }
         case INDEX_op_st_i32: case INDEX_op_st16_i32: {
             const char *n = ir_env(a[2]);
-            if (!n) { char e[60]; sprintf(e, "env store %ld", (long)a[2]); aot_fail_insn = insn; return aot_fail(e); }
+            if (!n) { aot_fail_insn = insn; return false; }
             if (a[2] == offsetof(CPUX86State, segs[R_CS].selector))
                 target_cs = arg_temp(a[0])->kind == TEMP_CONST ? (int32_t)(uint16_t)arg_temp(a[0])->val : -1,
                 target_relative = aot_mark_of(arg_temp(a[0])) != 0;
@@ -248,12 +244,12 @@ static bool aot_emit(TCGContext *s, Blk *b)
         case INDEX_op_qemu_ld_i32: case INDEX_op_qemu_ld_i64: {
             MemOp m = get_memop(a[2]);
             int sz = 8 << (m & MO_SIZE);
-            if (sz == 64) { aot_fail_insn = insn; return aot_fail("ld64"); }
+            if (sz == 64) { aot_fail_insn = insn; return false; }
             OUT("load %d %s %s %d%c%s\n", w, A(0), A(1), sz, m & MO_SIGN ? 's' : 'u', aot_rmw(op) ? " rmw" : "");
             break; }
         case INDEX_op_qemu_st_i32: case INDEX_op_qemu_st_i64: {
             int sz = 8 << (get_memop(a[2]) & MO_SIZE);
-            if (sz == 64) { aot_fail_insn = insn; return aot_fail("st64"); }
+            if (sz == 64) { aot_fail_insn = insn; return false; }
             OUT("store %d %s %s %d\n", w, A(0), A(1), sz); break; }
         case INDEX_op_call:
             if (!aot_call(s, op, b)) { aot_fail_insn = insn; return false; }
@@ -266,7 +262,7 @@ static bool aot_emit(TCGContext *s, Blk *b)
             else if (eip_known && target_cs >= 0) aot_jump_key(b, (uint32_t)target_cs << 16 | (eip_val & 0xffff), target_relative);
             else OUT("leave\n");
             break;
-        default: aot_fail_insn = insn; return aot_fail(d->name);
+        default: aot_fail_insn = insn; return false;
         }
     }
     return true;
@@ -379,7 +375,7 @@ static bool aot_insn_marked(TCGOp *start, TCGOp *end)
 static uint32_t aot_unmarked(TCGContext *s, uint32_t endpc)
 {
     TCGOp *start;
-    if (!aot_marked || !aot_reloc) return 0;
+    if (!aot_reloc) return 0;
     QTAILQ_FOREACH(start, &s->ops, link) {
         if (start->opc != INDEX_op_insn_start) continue;
         TCGOp *end = aot_insn_end(start);
@@ -406,31 +402,28 @@ static int aot_translate_raw(CPUState *cpu, TCGContext *s, uint32_t key, int max
     gen_intermediate_code(cpu, &tb, &max, tb.pc, (void *)(aot_mem + pc));
     s->cpu = NULL;
     { TCGOp *o; QTAILQ_FOREACH(o, &s->ops, link) if (o->opc == INDEX_op_insn_start) o->args[0] += off; }
-    if (aot_marked && aot_reloc) aot_mark_sources(s, pc + tb.size);
+    if (aot_reloc) aot_mark_sources(s, pc + tb.size);
     tcg_optimize(s);
     reachable_code_pass(s);
     liveness_pass_0(s);
     liveness_pass_1(s);
     if (s->nb_indirects > 0 && liveness_pass_2(s)) liveness_pass_1(s);
-    if (aot_marked && aot_reloc) aot_mark_ljmp(s, pc + tb.size);
+    if (aot_reloc) aot_mark_ljmp(s, pc + tb.size);
     *end = pc + tb.size;
     *icount = tb.icount;
     return 0;
 }
 
-static int aot_translate(CPUState *cpu, TCGContext *s, uint32_t key, int max, uint32_t *end, int *icount, bool *cut)
+static int aot_translate(CPUState *cpu, TCGContext *s, uint32_t key, int max, uint32_t *end, int *icount)
 {
-    uint32_t start = LIN(key), p = start, fits = start, e;
+    uint32_t start = LIN(key), p = start, e;
     int n = 0, ic;
     while (n < max) {
         if (n > 0 && aot_stop(p)) break;
         if (aot_translate_raw(cpu, s, (key & 0xffff0000u) | ((p - (key >> 16) * 16) & 0xffff), 1, &e, &ic) < 0 || e <= p) break;
         n++; p = e;
-        if (p - start <= TARGET_PAGE_SIZE) fits = p;
     }
-    int status = aot_translate_raw(cpu, s, key, n ? n : 1, end, icount);
-    *cut = status == 0 && p - start > TARGET_PAGE_SIZE && *end == fits;
-    return status;
+    return aot_translate_raw(cpu, s, key, n ? n : 1, end, icount);
 }
 
 static bool aot_dynamic_insn(uint32_t pc, uint32_t end)
@@ -488,7 +481,6 @@ static void aot_block(CPUState *cpu, TCGContext *s, uint32_t key)
     b->key = key; aot_cs = key >> 16; b->c = g_string_new(""); b->jumps = g_array_new(false, false, 4);
     uint32_t pc = LIN(key), end = 0;
     int ic = 1, cls = aot_class(pc), rep, seg, os;
-    bool cut = false;
     if (cls == 1) {
         int n = aot_prefix(pc, &rep, &seg, &os);
         uint8_t op = aot_mem[pc + n];
@@ -508,17 +500,15 @@ static void aot_block(CPUState *cpu, TCGContext *s, uint32_t key)
     } else if (cls == 2) {
 interp:
         b->kind = B_INTERP; g_string_truncate(b->c, 0); g_array_set_size(b->jumps, 0);
-        if (aot_translate(cpu, s, key, 1, &end, &ic, &cut) < 0) end = pc + 1;
+        if (aot_translate(cpu, s, key, 1, &end, &ic) < 0) end = pc + 1;
         OUT("interp %x\n", key & 0xffff);
     } else {
         int max = 400;
 again:
         g_string_truncate(b->c, 0); g_array_set_size(b->jumps, 0);
-        if (aot_translate(cpu, s, key, max, &end, &ic, &cut) < 0) { max = max / 2; if (max) goto again; goto interp; }
+        if (aot_translate(cpu, s, key, max, &end, &ic) < 0) { max = max / 2; if (max) goto again; goto interp; }
         if (!aot_emit(s, b)) {
             if (aot_fail_insn <= 1) {
-                if (aot_loud)
-                    fprintf(stderr, "interp %04x:%04x %s (%02x %02x %02x)\n", aot_cs, key & 0xffff, aot_fail_why, aot_mem[pc], aot_mem[pc + 1], aot_mem[pc + 2]);
                 g_hash_table_add(aot_bad, P(pc));
                 goto interp;
             }
@@ -537,12 +527,7 @@ again:
         return;
     }
     uint32_t dynamic = aot_dynamic_pc(s, b, pc, end);
-    if (!dynamic && b->kind == B_CODE) {
-        b->unmarked = aot_unmarked(s, end);
-        dynamic = b->unmarked;
-        if (dynamic && aot_loud)
-            fprintf(stderr, "unmarked %04x:%04x fixup value folded, interpreted\n", aot_cs, (dynamic - aot_cs * 16) & 0xffff);
-    }
+    if (!dynamic && b->kind == B_CODE) dynamic = aot_unmarked(s, end);
     if (dynamic) {
         aot_reloc_exits++;
         g_hash_table_add(aot_bad, P(dynamic));
@@ -554,7 +539,6 @@ again:
         return;
     }
     b->icount = ic;
-    if (cut) g_hash_table_add(aot_cut, P(key));
     b->next = aot_cs << 16 | ((end - aot_cs * 16) & 0xffff);
     g_hash_table_insert(aot_blk, P(key), b);
     for (guint i = 0; i < b->jumps->len; i++) aot_add(g_array_index(b->jumps, uint32_t, i), false);
@@ -578,7 +562,7 @@ again:
                 uint32_t k = g_array_index(b->jumps, uint32_t, i);
                 g_hash_table_add(aot_proc, P(k)); aot_add(k, true);
             }
-            if (o == 0x9a && (!aot_marked || (aot_reloc && aot_reloc[last + n + 3] == 1))) {
+            if (o == 0x9a && aot_reloc && aot_reloc[last + n + 3] == 1) {
                 uint32_t k = (uint32_t)lduw_le_p(aot_mem + last + n + 3) << 16 | lduw_le_p(aot_mem + last + n + 1);
                 if (LIN(k) >= aot_lo && LIN(k) < aot_hi) { g_hash_table_add(aot_proc, P(k)); aot_add(k, true); }
             }
@@ -611,7 +595,6 @@ static void aot_tables(void)
 {
     aot_blk = g_hash_table_new(NULL, NULL); aot_proc = g_hash_table_new(NULL, NULL); aot_split = g_hash_table_new(NULL, NULL);
     aot_hole = g_hash_table_new(NULL, NULL); aot_bad = g_hash_table_new(NULL, NULL); aot_entry = g_hash_table_new(NULL, NULL); aot_work = g_queue_new();
-    aot_cut = g_hash_table_new(NULL, NULL);
     aot_reloc_exits = 0;
 }
 
@@ -623,78 +606,31 @@ static bool aot_fixup(uint32_t at, size_t len)
     return true;
 }
 
-static int aot_write_ir(CPUState *cpu, GArray *seeds, const char *path);
 static Ir *aot_collect(CPUState *cpu, GArray *seeds);
-static int aot_loop(CPUState *cpu, GArray *entries, const char *path);
+static Ir *aot_loop(CPUState *cpu, GArray *entries);
 
-int aot_main(CPUState *cpu, const char *mem, const char *list, const char *outdir)
-{
-    gchar *data; gsize len;
-    if (!g_file_get_contents(mem, &data, &len, NULL)) return 1;
-    aot_mem = (const uint8_t *)data;
-    aot_tables();
-    FILE *f = fopen(list, "r");
-    if (!f) { perror(list); return 1; }
-    char what[16]; unsigned x, y;
-    GArray *seeds = g_array_new(false, false, 4);
-    while (fscanf(f, "%15s %x %x", what, &x, &y) == 3) {
-        uint32_t k = x << 16 | y;
-        if (!strcmp(what, "range")) { aot_lo = x; aot_hi = y; continue; }
-        if (!strcmp(what, "fixup")) {
-            if (!aot_fixup(LIN(k), len)) return 1;
-            continue;
-        }
-        if (!strcmp(what, "bad")) { g_hash_table_add(aot_bad, P(LIN(k))); g_hash_table_add(aot_hole, P(LIN(k))); continue; }
-        if (!strcmp(what, "proc")) g_hash_table_add(aot_proc, P(k));
-        g_array_append_val(seeds, k);
-    }
-    fclose(f);
-    if (aot_lo >= aot_hi || aot_hi > len) {
-        fprintf(stderr, "%s: range %x %x outside the %zu byte dump\n", list, aot_lo, aot_hi, (size_t)len);
-        return 1;
-    }
-    g_autofree char *p = g_strdup_printf("%s/aot.ir", outdir);
-    if (aot_write_ir(cpu, seeds, p)) return 1;
-
-    g_autofree char *im = g_strdup_printf("%s/aot_image.bin", outdir);
-    f = fopen(im, "wb");
-    if (!f) { perror(im); return 1; }
-    bool written = fwrite(aot_mem + aot_lo, 1, aot_hi - aot_lo, f) == aot_hi - aot_lo;
-    if (fclose(f) || !written) { fprintf(stderr, "%s: write failed\n", im); return 1; }
-    return qgen_emit(p, outdir, -1);
-}
-
-int aot_program(CPUState *cpu, const QgenProgram *program, const char *path)
+Ir *aot_program(CPUState *cpu, const QgenProgram *program, const char **why)
 {
     aot_mem = program->memory;
     aot_lo = program->lo;
     aot_hi = program->hi;
     aot_tables();
-    aot_loud = !program->loop;
     aot_marked = g_hash_table_new(NULL, NULL);
     aot_base = program->base;
     for (size_t i = 0; i < program->nfixup; i++)
-        if (!aot_fixup(program->fixup[i], program->size)) return 1;
+        if (!aot_fixup(program->fixup[i], program->size)) {
+            *why = "fixup outside the memory";
+            return NULL;
+        }
     GArray *seeds = g_array_new(false, false, 4);
     for (size_t i = 0; i < program->nstart; i++) {
         uint32_t k = program->start[i];
         if (program->proc[i]) g_hash_table_add(aot_proc, P(k));
         g_array_append_val(seeds, k);
     }
-    return program->loop ? aot_loop(cpu, seeds, path) : aot_write_ir(cpu, seeds, path);
-}
-
-static int aot_save(const Ir *ir, const char *path)
-{
-    char error[512];
-    if (!ir_write(ir, path, error, sizeof error)) { fprintf(stderr, "%s: %s\n", path, error); return 1; }
-    return 0;
-}
-
-static int aot_write_ir(CPUState *cpu, GArray *seeds, const char *path)
-{
-    Ir *ir = aot_collect(cpu, seeds);
-    return ir ? aot_save(ir, path) : 1;
+    Ir *ir = program->loop ? aot_loop(cpu, seeds) : aot_collect(cpu, seeds);
+    if (!ir) *why = aot_error;
+    return ir;
 }
 
 static bool aot_shadows(const Ir *ir, GHashTable *continuation)
@@ -716,7 +652,7 @@ static bool aot_shadows(const Ir *ir, GHashTable *continuation)
                 if (ir->block[j].key == k) t = j;
         }
         if (t < 0 || (fn[t] == fn[i] && k <= b->key)) {
-            fprintf(stderr, "qgen: unresolved interrupt shadow at %08x\n", b->key);
+            snprintf(aot_error, sizeof aot_error, "unresolved interrupt shadow at %08x", b->key);
             return false;
         }
         g_hash_table_add(continuation, P((b->key & 0xffff0000u) | (k & 0xffff)));
@@ -758,22 +694,20 @@ static Ir *aot_again(CPUState *cpu, GArray *keys, GHashTable *continuation)
     return aot_collect(cpu, keys);
 }
 
-static int aot_loop(CPUState *cpu, GArray *entries, const char *path)
+static Ir *aot_loop(CPUState *cpu, GArray *entries)
 {
     Ir *ir = aot_collect(cpu, entries);
-    if (!ir) return 1;
+    if (!ir) return NULL;
     GHashTable *continuation = g_hash_table_new(NULL, NULL);
-    if (!aot_shadows(ir, continuation)) return 1;
+    if (!aot_shadows(ir, continuation)) return NULL;
     GArray *keys = g_array_new(false, false, 4);
     for (int i = 0; i < ir->nblock; i++) g_array_append_val(keys, ir->block[i].key);
     if (keys->len > 1024) {
         ir = aot_again(cpu, keys, continuation);
-        if (!ir) return 1;
+        if (!ir) return NULL;
         aot_layout_continuations(ir, continuation);
     }
-    aot_loud = true;
-    ir = aot_again(cpu, keys, continuation);
-    return ir ? aot_save(ir, path) : 1;
+    return aot_again(cpu, keys, continuation);
 }
 
 static Ir *aot_collect(CPUState *cpu, GArray *seeds)
@@ -795,23 +729,20 @@ static Ir *aot_collect(CPUState *cpu, GArray *seeds)
     }
     keys = aot_keys(aot_blk);
     Ir *ir = g_new0(Ir, 1);
-    *ir = (Ir){ .lo = aot_lo, .hi = aot_hi, .reloc_exits = aot_reloc_exits, .marked = aot_marked, .base = aot_base,
+    *ir = (Ir){ .lo = aot_lo, .hi = aot_hi, .reloc_exits = aot_reloc_exits, .marked = true, .base = aot_base,
                 .block = g_new0(IrBlock, keys->len), .nblock = (int)keys->len };
     for (guint i = 0; i < keys->len; i++) {
         uint32_t k = g_array_index(keys, uint32_t, i);
         Blk *b = g_hash_table_lookup(aot_blk, P(k));
         IrBlock *o = &ir->block[i];
-        if (b->unmarked) {
-            fprintf(stderr, "qgen: unmarked fixup value at %05x\n", b->unmarked);
-            return NULL;
-        }
         *o = (IrBlock){ .key = k, .next = b->next, .kind = (IrKind)b->kind, .icount = b->icount,
                         .proc = has(aot_proc, k), .seed = has(aot_entry, k) };
         for (char *line = b->c->str, *end; (end = strchr(line, '\n')); line = end + 1) {
             *end = 0;
-            if (!ir_add_op(o, line)) return NULL;
+            if (ir_add_op(o, line)) continue;
+            snprintf(aot_error, sizeof aot_error, "block %08x: bad operation %s", k, line);
+            return NULL;
         }
-        if (aot_loud && has(aot_cut, k)) fprintf(stderr, "split %04x:%04x block over %d bytes\n", k >> 16, k & 0xffff, (int)TARGET_PAGE_SIZE);
     }
     return ir;
 }

@@ -23,12 +23,6 @@ groma:
       file: x86bart/tools/seal.py
     - scanner: python
       file: x86bart/tools/dosblocks.py
-    - scanner: python
-      file: x86bart/tools/glue.py
-    - scanner: python
-      file: x86bart/tools/merge.py
-    - scanner: python
-      file: x86bart/tools/topbench/merge.py
 description: Python tools that drive the Translation of DOS programs, drivers, kernel and boot code.
 ---
 

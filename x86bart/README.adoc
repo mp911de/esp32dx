@@ -9,7 +9,7 @@ The decision and the rejected options are in link:../docs/adr/0009-x86-translati
 
 == Install a partial translation on SD
 
-The experimental link:tools/translate-mov.py[file-only producer] accepts flat DOS COM and MZ executables, including tested LZ91 and Microsoft EXEPACK variants. The default emits immediate-to-register MOV instructions. Use `--full-blocks` for reachable DOS basic blocks or `--dos-driver` for a raw or MZ device driver's strategy and interrupt entries. The original guest files stay on the DOS disk. Instructions outside the installed translation run in tiny386. Wolf3D and TopBench use the legacy generation path.
+The experimental link:tools/translate-mov.py[file-only producer] accepts flat DOS COM and MZ executables, including tested LZ91 and Microsoft EXEPACK variants. Use `--full-blocks` for reachable DOS basic blocks or `--dos-driver` for a raw or MZ device driver's strategy and interrupt entries. The original guest files stay on the DOS disk. Instructions outside the installed translation run in tiny386.
 
 The producer reads DOS programs with the `frinc` program named in `FRINC`. Build it once and export its path.
 
@@ -22,8 +22,8 @@ export FRINC="$FRINC_BUILD/frinc"
 
 [source,sh]
 ----
-python3 x86bart/tools/translate-mov.py GAME.EXE bgame.bin \
-  --qgen "$QGEN" --bios "$QEMU_PC_BIOS" --flags "$P4_CFLAGS"
+python3 x86bart/tools/translate-mov.py GAME.EXE bgame.bin --full-blocks \
+  --qgen "$QGEN" --flags "$P4_CFLAGS"
 edx storage upload bgame.bin /bgame.bin
 ----
 
@@ -132,28 +132,23 @@ Each switch costs time because the runtime copies registers, flags and segment i
 
 |Unpack |Extract the DOS executable's load image and relocation list. The list starts with `entry` and `stack`, then gives one `segment offset` pair per line. |`cle/lzexe.c`, `frinc/unlz.c` |Built
 |Trace |Run the program on the Mac. Save guest RAM in `mem.bin` and executed addresses in `trace.txt`. |`qgen/run.sh` with a `trace` binary |Built. Build flags unknown.
-|Seeds |Load the image twice. Relocate the second copy by `0xd` paragraphs. Use the trace to identify `proc` and `entry` addresses. |`tools/seeds.py` |Built with Wolf3D constants
-|Front end |QEMU 8.0.5 decodes each x86 block into TCG operations, then runs `tcg_optimize` and its liveness passes. |`qgen/build.sh`, `qgen/gen.sh` |Built
+|Front end |QEMU 8.0.5 decodes each x86 block into TCG operations, then runs `tcg_optimize` and its liveness passes. |`qgen/build.sh` |Built
 |Intermediate model |Represent the program in x86bart between TCG and C. |None |Planned
 |Optimizers |Optimize the intermediate model. |None |Planned
-|C generation |Write the blocks as the text IR `aot.ir`, then generate C from it and group blocks into functions. Repeat for the second image. |`qgen/src/adapter.c`, `qgen/src/emit.c` |Built
-|Merge |Compare both outputs token by token. Mark constants that differ by the relocation offset. Group functions by execution frequency and write the lookup tables. |`tools/merge.py` |Built with Wolf3D constants
-|Runtime |Copy the runtime alongside the generated C and mark blocks that start with `IRET`. |`tools/glue.py` |Built
-|Mac check |Clang compiles the generated C for the Mac. With `-DAOT_VERIFY`, the runtime compares each translated block against the interpreter. |`qgen/aot.sh`, `qgen/native.sh` |Built
+|C generation |Write the blocks as the text IR `aot.ir`, then generate C from it and group blocks into functions. |`qgen/src/adapter.c`, `qgen/src/emit.c` |Built
 |===
 
 Today QEMU optimizes the TCG operations and GCC optimizes the generated C.
 
 ==== Generated files and runtime interface
 
-The generator and `merge.py` write four groups of files.
+`tools/dosblocks.py` writes these files next to a copy of the runtime.
 
 [cols="1,3",options="header"]
 |===
 |File |Contents
 
-|`aot_hot0.c` to `aot_hot3.c` |Functions `u32 aot_fN(AotState *s, u32 entry)` of the hottest segment, compiled with `-O2`.
-|`aot_cold0.c` to `aot_cold9.c` |All other functions, compiled with `-Os`.
+|`aot_cold0.c` |Functions `u32 aot_fN(AotState *s, u32 entry)`.
 |`aot_tab.c` |`aot_hash[]` from `cs << 16 \| ip` to function and label, `aot_fn[]`, `aot_range[]`, `aot_segs[]`, `aot_reloc[]` and `aot_image[]`, the expected program bytes.
 |`aot_cfg.h` |`AOT_LO`, `AOT_HI`, `AOT_FUNCS`, `AOT_ENTRIES`, the hash size and the signature function.
 |===
@@ -203,25 +198,20 @@ Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_ST
 |`NATIVE` |Native Mac build directory
 |`T386` |tiny386 source tree
 |`BIOS` |Directory containing `bios.bin` and `vgabios.bin`
-|`WOLF_IMG`, `BASELINE_IMG`, `WOLF_FD` |Wolf3D hard disk, baseline hard disk and Wolf3D floppy images
+|`WOLF_IMG` |Wolf3D hard disk image
 |===
 
 [source,bash]
 ----
 cmake -S qgen -B "$BUILD" -G Ninja -DVENV="$VENV" && cmake --build "$BUILD"
 export QEMU="$BUILD/_deps/qemu-src"
-"$BUILD/frinc/frinc" unlz WOLF3D.EXE "$WORK/wolf.bin" "$WORK/wolf.rel"
-qgen/real.sh trace t1
-python3 tools/seeds.py "$WORK/run/t1/mem.bin" "$WORK/run/t1/trace.txt"
-qgen/gen.sh
-python3 tools/merge.py
-python3 tools/glue.py "$WORK/out"
-qgen/aot.sh verify -DAOT_VERIFY
-qgen/emm.sh verify v1
+"$BUILD/frinc/cle/clets" WOLF3D.EXE -o "$WORK/WOLF3D.EXE.cle"
+"$QEMU/build/qgen" "$WORK/WOLF3D.EXE.cle" -o "$WORK/WOLF3D.EXE.ir"
+mkdir "$WORK/code"
+"$QEMU/build/qgen-emit" "$WORK/WOLF3D.EXE.ir" "$WORK/code"
 ----
 
-TopBench used `qgen/topbench-gen.sh` with `tools/topbench/seeds.py` and `tools/topbench/merge.py`.
-`qgen/pfbuild.sh` builds and checks the page fault test in `tests/pf`.
+`qgen/pfbuild.sh` builds the page fault test in `tests/pf` and runs it in the interpreter.
 
 == Benchmarks
 

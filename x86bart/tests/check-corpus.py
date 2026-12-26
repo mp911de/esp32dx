@@ -258,7 +258,7 @@ int main(void) {
             self.assertEqual(run("-", stdin=com), (1, b""))
             self.assertEqual(run("-", "--format", "com", stdin=b""), (1, b""))
             self.assertEqual(run("-", "--format", "com", stdin=bytes(0xFF01)), (1, b""))
-            self.assertEqual(run(t / "a.com", "--format", "bin"), (2, b""))
+            self.assertEqual(run(t / "a.com", "--format", "bin"), (1, b""))
 
     def test_failed_clets_publish(self):
         clets = Path(os.environ["FRINC"]).parent / "cle/clets"

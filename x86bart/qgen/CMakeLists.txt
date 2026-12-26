@@ -16,13 +16,14 @@ add_custom_command(OUTPUT qemu.built
     COMMAND "${CMAKE_COMMAND}" -E env "QEMU=${qemu_SOURCE_DIR}" "VENV=${VENV}" "${CMAKE_CURRENT_SOURCE_DIR}/conf.sh"
     COMMAND "${NINJA}" -C "${build}" qemu-system-i386
     COMMAND "${CMAKE_COMMAND}" -E touch qemu.built
-    DEPENDS "${CMAKE_BINARY_DIR}/_deps/qemu.stamp" conf.sh
+    DEPENDS "${ESP386_DEPS}/qemu.stamp" conf.sh
     USES_TERMINAL VERBATIM)
 add_custom_command(OUTPUT "${build}/qgen"
     COMMAND "${CMAKE_COMMAND}" -E env "QEMU=${qemu_SOURCE_DIR}" "IR_LIB=$<TARGET_FILE:ir>"
             "${CMAKE_CURRENT_SOURCE_DIR}/build.sh"
     DEPENDS qemu.built build.sh src/adapter.c src/glue.c src/emit.c src/qgen.h ir ../ir/ir.h
             ../cle/cle-file.c ../cle/file.c ../cle/cle.h ../cle/file.h ../cle/publish.h
+            ../cli/cli.c ../cli/cli.h
     VERBATIM)
 add_custom_target(qgen-program DEPENDS "${build}/qgen")
 add_custom_target(emitter ALL)

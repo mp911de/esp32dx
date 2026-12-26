@@ -10,7 +10,7 @@ target_compile_features(lisa PUBLIC c_std_11)
 target_compile_options(lisa PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(lisa PUBLIC ir)
 
-add_executable(lisa-cli main.c)
+add_executable(lisa-cli main.c ../cli/cli.c)
 target_link_libraries(lisa-cli PRIVATE lisa)
 target_compile_options(lisa-cli PRIVATE -Wall -Wextra -Werror)
 set_target_properties(lisa-cli PROPERTIES OUTPUT_NAME lisa)
@@ -99,6 +99,12 @@ target_include_directories(lisa-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/genera
 set_tests_properties(${tests} PROPERTIES LABELS pass TIMEOUT 60 ENVIRONMENT UBSAN_OPTIONS=halt_on_error=1
     FAIL_REGULAR_EXPRESSION "Tested: 0 ")
 set_tests_properties(${proof_tests} PROPERTIES LABELS proof TIMEOUT 300)
+
+set(starts [=[set -e; rm -f program.*; cp "$1" program.ir; out=$("$0" --tier flags program.ir 2>&1); [[ -z "$out" ]]
+[[ $(echo program.*) == "program.flags.ir program.flags.report.txt program.ir" ]]; grep -x "$2" program.flags.report.txt]=])
+add_test(NAME lisa.program COMMAND bash -c "${starts}" $<TARGET_FILE:lisa-cli>
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-less.in.ir" "pass qemu-less matches 1 ops 8 7" WORKING_DIRECTORY "${work}")
+set_tests_properties(lisa.program PROPERTIES LABELS program TIMEOUT 10)
 
 add_test(NAME lisa.items COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check-lisa.py")
 set_tests_properties(lisa.items PROPERTIES LABELS items TIMEOUT 10)

@@ -3,7 +3,9 @@
 #include "sysemu/sysemu.h"
 #include "hw/core/cpu.h"
 #include "cle.h"
+#include "cli.h"
 #include "file.h"
+#include "ir.h"
 #include "qgen.h"
 
 #define MEMORY 0x110000u
@@ -24,19 +26,6 @@ static void finish(int status)
     _exit(status);
 }
 
-static void usage(void)
-{
-    fprintf(stderr, "usage: qgen IN.cle [--starts LIST] -o OUT.ir\n"
-                    "       AOT_MEM=FILE AOT_LIST=FILE AOT_OUT=DIR qgen QEMU-ARGUMENT...\n");
-    exit(2);
-}
-
-static void reject(const char *input, const char *why)
-{
-    fprintf(stderr, "qgen: %s: %s\n", input, why);
-    exit(1);
-}
-
 static void add_start(GArray *start, GArray *proc, uint16_t segment, uint16_t offset, bool is_proc)
 {
     uint32_t key = (uint32_t)segment << 16 | offset;
@@ -45,44 +34,58 @@ static void add_start(GArray *start, GArray *proc, uint16_t segment, uint16_t of
     g_array_append_val(proc, flag);
 }
 
-static void read_starts(const char *path, uint16_t base, GArray *start, GArray *proc)
+static const char *read_starts(const char *path, uint16_t base, GArray *start, GArray *proc)
 {
     FILE *f = strcmp(path, "-") ? fopen(path, "r") : stdin;
-    if (!f) reject(path, "cannot read the start list");
+    if (!f) return "cannot read the start list";
     char line[128];
     while (fgets(line, sizeof line, f)) {
         char what[8], extra;
         unsigned segment, offset;
         if (sscanf(line, "%7s %x %x %c", what, &segment, &offset, &extra) != 3 ||
             (strcmp(what, "proc") && strcmp(what, "entry")) || segment > 0xffff || offset > 0xffff)
-            reject(path, "expected lines of proc or entry, segment and offset");
+            return "expected lines of proc or entry, segment and offset";
         add_start(start, proc, (uint16_t)(segment + base), (uint16_t)offset, !strcmp(what, "proc"));
     }
-    if (ferror(f) || !start->len) reject(path, "no starts in the list");
+    if (ferror(f) || !start->len) return "no starts in the list";
     if (f != stdin) fclose(f);
+    return NULL;
 }
 
 static int translate(int argc, char **argv)
 {
+    static const char help[] =
+        "Translate the code of a CLE file into Translation IR.\n\n"
+        "  -o FILE          write the Translation IR to FILE\n"
+        "  --starts LIST    start at the entries in LIST and not at those of the CLE file\n"
+        "  -v               print how long it took and the file written\n"
+        "  --help           print this help\n";
     const char *input = NULL, *output = NULL, *list = NULL;
-    for (int i = 1; i < argc; i++) {
-        bool more = i + 1 < argc;
-        if (!strcmp(argv[i], "-o") && more && !output) output = argv[++i];
-        else if (!strcmp(argv[i], "--starts") && more && !list) list = argv[++i];
-        else if (!input && (argv[i][0] != '-' || !argv[i][1])) input = argv[i];
-        else usage();
+    bool verbose = false;
+    const CliOption option[] = { { "-o", &output, NULL }, { "--starts", &list, NULL },
+                                 { "-v", NULL, &verbose }, { NULL, NULL, NULL } };
+    const Cli cli = { "qgen", "qgen [options] FILE.cle", help, option, &input, 1 };
+    int parsed = cli_parse(&cli, argc, argv);
+    if (parsed >= 0) return parsed;
+    double since = cli_clock();
+    char name[PATH_MAX];
+    if (!output) {
+        if (!strcmp(input, "-")) return cli_fail(&cli, input, "standard input needs -o");
+        if (!cli_name(name, sizeof name, input, true, ".ir")) return cli_fail(&cli, input, "cannot name the output");
+        output = name;
     }
-    if (!input || !output || (list && !strcmp(list, "-") && !strcmp(input, "-"))) usage();
+    if (list && !strcmp(list, "-") && !strcmp(input, "-")) return cli_fail(&cli, input, "is both the input and the start list");
+    bool piped = !strcmp(output, "-");
     const uint32_t base = QGEN_SEGMENT;
 
     size_t size;
     uint8_t *data = strcmp(input, "-") ? read_file(input, &size) : read_stream(stdin, &size);
-    if (!data) reject(input, "cannot read the input");
+    if (!data) return cli_fail(&cli, input, "cannot read the input");
     struct cle_file c;
     const char *why = cle_file_read(data, size, &c);
-    if (why) reject(input, why);
+    if (why) return cli_fail(&cli, input, why);
     uint32_t lo = base * 16 + c.origin;
-    if (lo + c.size > MEMORY) reject(input, "image does not fit at that segment");
+    if (lo + c.size > MEMORY) return cli_fail(&cli, input, "image does not fit at that segment");
 
     uint8_t *memory = g_malloc0(MEMORY);
     memcpy(memory + lo, c.image, c.size);
@@ -95,8 +98,10 @@ static int translate(int argc, char **argv)
         at[1] = (uint8_t)(value >> 8);
     }
     GArray *start = g_array_new(false, false, 4), *proc = g_array_new(false, false, 1);
-    if (list) read_starts(list, base, start, proc);
-    else
+    if (list) {
+        why = read_starts(list, base, start, proc);
+        if (why) return cli_fail(&cli, list, why);
+    } else
         for (uint32_t i = 0; i < c.nentry; i++) {
             uint32_t e = cle_u32(c.entry + 4 * i);
             add_start(start, proc, (uint16_t)((e >> 16) + base), (uint16_t)e, true);
@@ -111,20 +116,21 @@ static int translate(int argc, char **argv)
     const char *qemu[] = { argv[0], "-accel", "tcg", "-M", "isapc", "-cpu", "486", "-L", QGEN_BIOS,
                      "-display", "none", "-S", "-nodefaults", NULL };
     qemu_init(G_N_ELEMENTS(qemu) - 1, (char **)qemu);
-    int status = aot_program(first_cpu, &program, strcmp(output, "-") ? output : "/dev/stdout");
-    struct stat from, to;
-    bool same = !stat(input, &from) && !stat(output, &to) && from.st_dev == to.st_dev && from.st_ino == to.st_ino;
-    if (status && strcmp(output, "-") && !same) unlink(output);
-    return status;
+    char error[512] = "cannot write";
+    const char *file = input;
+    Ir *ir = aot_program(first_cpu, &program, &why);
+    if (ir && !(piped ? ir_print(ir, stdout) : ir_write(ir, output, error, sizeof error))) {
+        file = output;
+        why = error;
+    }
+    if (!why) {
+        cli_step(&cli, verbose, output, since);
+        return 0;
+    }
+    return cli_fail(&cli, file, why);
 }
 
 int main(int argc, char **argv)
 {
-    const char *mem = getenv("AOT_MEM"), *list = getenv("AOT_LIST"), *out = getenv("AOT_OUT");
-    bool named = false;
-    for (int i = 1; i < argc; i++) named |= !strcmp(argv[i], "-o");
-    if (named) finish(translate(argc, argv));
-    if (!mem || !list || !out) usage();
-    qemu_init(argc, argv);
-    finish(aot_main(first_cpu, mem, list, out));
+    finish(translate(argc, argv));
 }

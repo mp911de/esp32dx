@@ -1,6 +1,8 @@
 #ifndef BART_TIER_H
 #define BART_TIER_H
 
+#include <stdio.h>
+
 #include "pass.h"
 
 typedef struct {
@@ -13,7 +15,8 @@ const PassInfo* pass_find(const char* name, size_t length);
 
 Tier* tier_find(const char* name);
 Tier* tier_build(const char* names, char* error, size_t size);
-bool tier_apply(const Tier* tier, Ir* ir, char* error, size_t size);
+bool pass_apply(const PassInfo* pass, Ir* ir, FILE* report, char* error,
+				size_t size);
 void tier_free(Tier* tier);
 
 #endif

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #define IR_HEADER "bart-ir 1"
 #define IR_MARKED_HEADER "bart-ir 2"
@@ -212,6 +213,7 @@ int ir_arg_text(const IrArg* arg, char* text, size_t size);
 Ir* ir_read(const char* path, char* error, size_t size);
 bool ir_validate(const Ir* ir, char* error, size_t size);
 bool ir_fill(Ir* ir, unsigned base, char* error, size_t size);
+bool ir_print(const Ir* ir, FILE* f);
 bool ir_write(const Ir* ir, const char* path, char* error, size_t size);
 void ir_free(Ir* ir);
 

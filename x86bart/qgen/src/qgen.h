@@ -18,5 +18,4 @@ typedef struct {
     int loop;
 } QgenProgram;
 
-int aot_main(struct CPUState *cpu, const char *mem, const char *list, const char *outdir);
-int aot_program(struct CPUState *cpu, const QgenProgram *program, const char *path);
+struct Ir *aot_program(struct CPUState *cpu, const QgenProgram *program, const char **why);

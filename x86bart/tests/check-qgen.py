@@ -10,7 +10,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import time
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -19,14 +18,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path[:0] = [str(ROOT / "x86bart/tools"), str(ROOT / "firmware/native")]
-import dosblocks  # noqa: E402
-
 gather = runpy.run_path(str(HERE / "check-cle.py"), run_name="gather")["gather"]
 SEGMENT = 0x2000
-SEGMENTS = (SEGMENT, 0x3900, 0x6B70)
-HIGH = 0xF000
-FILES = [f"aot_gen{i}.c" for i in range(16)] + ["aot_tab.inc", "aot_cfg.h"]
 FLAGS = ([], ["--short-final-page"], ["--dos-primary"], ["--short-final-page", "--dos-primary"])
 
 
@@ -75,76 +68,6 @@ def described(cle):
     return good, bytearray(cle[16:at]), origin, entries, fixups
 
 
-def environment(args, folder, memory, rows):
-    folder.mkdir(parents=True)
-    (folder / "mem").write_bytes(memory)
-    (folder / "list").write_text("\n".join(rows) + "\n")
-    env = dict(os.environ, AOT_MEM=str(folder / "mem"), AOT_LIST=str(folder / "list"), AOT_OUT=str(folder))
-    done = run([args.qgen, "-accel", "tcg", "-M", "isapc", "-cpu", "486", "-L", args.bios, "-display", "none", "-S", "-nodefaults"], env=env)
-    if done.returncode:
-        return None
-    return (folder / "aot.ir").read_bytes()
-
-
-def driver_loop(args, work, loaded, segment):
-    image, origin, entries, fixups = loaded
-    lo = segment * 16 + origin
-    memory = bytearray(0x110000)
-    memory[lo : lo + len(image)] = image
-    for at in fixups:
-        word = struct.unpack_from("<H", memory, lo + at)[0]
-        struct.pack_into("<H", memory, lo + at, (word + segment) & 65535)
-    head = [f"range {lo:x} {lo + len(image):x}"] + [f"fixup {(lo + f) >> 4:x} {(lo + f) & 15:x}" for f in fixups]
-    given = [("proc", (s + segment) & 65535, o) for s, o in entries]
-    first = environment(args, work / "discover", memory, head + [f"{k} {s:x} {o:x}" for k, s, o in given])
-    if first is None:
-        return None
-    code = "\n".join((work / "discover" / f"aot_gen{i}.c").read_text() for i in range(16))
-    keys = sorted({int(k, 16) for k in re.findall(r"^L([0-9a-f]{8}):", code, re.MULTILINE)})
-    try:
-        continuations = {target for _, target in dosblocks.shadow_pairs(code)}
-    except ValueError:
-        return None
-
-    def rows():
-        return [("entry" if k in continuations else "proc", k >> 16, k & 65535) for k in keys]
-
-    def lines(found):
-        return head + [f"{k} {s:x} {o:x}" for k, s, o in found]
-
-    if len(keys) > 1024:
-        if environment(args, work / "layout", memory, lines(rows())) is None:
-            return None
-        found, spans = [], {}
-        for line in (work / "layout/aot_tab.inc").read_text().splitlines():
-            values = [int(v, 0) for v in re.findall(r"0x[0-9a-f]+|\d+", line)]
-            if line[0] == "E":
-                found.append(values)
-            else:
-                spans[values[0]] = values[1:]
-        previous = (None, None)
-        for key, function, _ in sorted(found):
-            if (key >> 16, spans[function][0]) == previous:
-                continuations.add(key)
-            previous = (key >> 16, spans[function][1])
-    final = environment(args, work / "code", memory, lines(rows()))
-    if final is None:
-        return None
-    return {"entries": (given, first), "final": (rows(), final), "blocks": len(keys)}
-
-
-def filled(args, marked, segment, out):
-    done = run([args.lisa, marked, out, "--tier", "0", "--base", hex(segment)])
-    return None if done.returncode else out.read_bytes()
-
-
-def emitted(args, marked, segment, folder):
-    folder.mkdir()
-    if run([args.emit, marked, folder, "--base", hex(segment)]).returncode:
-        return None
-    return [(folder / name).read_bytes() for name in FILES]
-
-
 def program(code, fixup):
     header = struct.pack("<2s13H", b"MZ", (32 + len(code)) % 512, 1, 1, 2, 0, 0xFFFF, 0, 0x100, 0, 0, 0, 28, 0)
     return header + struct.pack("<HH", fixup, 0) + code
@@ -153,12 +76,12 @@ def program(code, fixup):
 def fallback(args, work):
     count, failures = collections.Counter(), []
     cases = (
-        ("xor ax,ax / mov ax,SEG", "31c0b8050050f4", 3, 0, 0),
-        ("xor eax,eax / mov ax,SEG", "6631c0b8050050f4", 4, 1, 1),
-        ("xor eax,eax / mov eax,SEG", "6631c066b80500000050f4", 5, 1, 0),
-        ("mov ax,SEG that wraps", "b8003050f4", 1, 0, 0),
+        ("xor ax,ax / mov ax,SEG", "31c0b8050050f4", 3, 0),
+        ("xor eax,eax / mov ax,SEG", "6631c0b8050050f4", 4, 1),
+        ("xor eax,eax / mov eax,SEG", "6631c066b80500000050f4", 5, 1),
+        ("mov ax,SEG that wraps", "b8003050f4", 1, 0),
     )
-    for index, (name, code, at, exits, folded) in enumerate(cases):
+    for index, (name, code, at, exits) in enumerate(cases):
         folder = work / f"case{index}"
         folder.mkdir()
         data = program(bytes.fromhex(code), at)
@@ -171,21 +94,12 @@ def fallback(args, work):
             failures.append(f"{name}: qgen exit {done.returncode} {done.stderr.decode()[-200:]}")
             continue
         text = marked.read_text()
-        lines = [line for line in done.stderr.decode().splitlines() if line.startswith("unmarked")]
-        if f"\nreloc_exits {exits}\n" not in text or len(lines) != folded:
-            failures.append(f"{name}: expected {exits} interpreted and {folded} from the fallback")
+        if f"\nreloc_exits {exits}\n" not in text:
+            failures.append(f"{name}: expected {exits} reloc_exits")
         if exits:
             count["fallback programs sent to the interpreter"] += 1
             if re.search(r"\$[0-9a-f]*005\b", text):
                 failures.append(f"{name}: a segment value is in the IR without a mark")
-            continue
-        loaded = layout(args, data, ".exe", folder)
-        for segment in (*SEGMENTS, HIGH):
-            reference = driver_loop(args, folder / f"{segment:x}", loaded, segment)
-            if reference is None or filled(args, marked, segment, folder / "filled.ir") != reference["final"][1]:
-                failures.append(f"{name} {segment:x}: filled IR differs")
-            else:
-                count["fallback programs filled IR compared"] += 1
     return count, failures
 
 
@@ -262,13 +176,13 @@ def guards(args, work):
     folder = work / "publish"
     out = folder / "junk.ir"
     for value in ("123junk", "0x10000", ""):
-        done = subprocess.run([str(args.lisa), str(marked), str(out), "--tier", "0", "--base", value], capture_output=True, timeout=600)
+        done = subprocess.run([str(args.lisa), str(marked), "-o", str(out), "--tier", "0", "--base", value], capture_output=True, timeout=600)
         count["bad segments"] += 1
         if not done.returncode or out.exists():
             failures.append(f"lisa --base {value!r}: accepted")
         out.unlink(missing_ok=True)
     for name, source, command in (
-        ("lisa", marked, lambda p: [args.lisa, p, p, "--tier", "0"]),
+        ("lisa", marked, lambda p: [args.lisa, p, "-o", p, "--tier", "0"]),
         ("qgen", cle, lambda p: [args.qgen, p, "-o", p]),
         ("clets", folder / "program.exe", lambda p: [args.clets, p, "-o", p]),
     ):
@@ -311,50 +225,14 @@ def check(args, item):
         done = run([args.qgen, cle, "-o", marked])
         text = marked.read_text() if not done.returncode else ""
         identity = work / "identity.ir"
-        if not text or run([args.lisa, marked, identity, "--tier", "0"]).returncode or identity.read_bytes() != marked.read_bytes():
+        if not text or run([args.lisa, marked, "-o", identity, "--tier", "0"]).returncode or identity.read_bytes() != marked.read_bytes():
             return count, [f"{name}: QGen or tier 0 identity failed, {done.stderr[-200:]!r}"], large
         count["tier 0 identities"] += 1
         count["IR instructions"] += sum(int(line.split()[4]) for line in text.splitlines() if line.startswith("block "))
-        for line in done.stderr.decode(errors="replace").splitlines():
-            if line.startswith("unmarked"):
-                count["instructions the fallback sends to the interpreter"] += 1
-                large.append((0, f"{name}: {line}", number))
-        wrong = work / "wrong.ir"
-        wrong.write_text(re.sub(r"(\$[0-9a-f]+)!", r"\1", text, count=1))
-        for segment in SEGMENTS:
-            here = work / f"{segment:x}"
-            reference = driver_loop(args, here, loaded, segment)
-            if reference is None:
-                count["loads the driver loop cannot finish"] += 1
-                failures.append(f"{name} {segment:x}: driver loop did not finish")
-                continue
-            count["loop IR compared"] += 1
-            if not text or filled(args, marked, segment, work / "filled.ir") != reference["final"][1]:
-                failures.append(f"{name} {segment:x}: filled IR differs from the loop IR")
-            if segment != SEGMENT and re.search(r"\$[0-9a-f]+!", text):
-                count["wrong marks tried"] += 1
-                changed = filled(args, wrong, segment, work / "wrongly.ir")
-                if changed is None:
-                    failures.append(f"{name} {segment:x}: removed-mark control failed to load")
-                elif changed == reference["final"][1]:
-                    failures.append(f"{name} {segment:x}: a removed mark was not noticed")
-                else:
-                    count["wrong marks caught"] += 1
-            if segment == SEGMENTS[1]:
-                count["emitted C trees compared"] += 1
-                if emitted(args, marked, segment, work / "emit") != [(here / "code" / f).read_bytes() for f in FILES]:
-                    failures.append(f"{name} {segment:x}: qgen-emit output differs")
-            if reference["blocks"] > 1024 and segment == SEGMENT:
-                large.append((reference["blocks"], name, number))
-            for label in ("entries", "final"):
-                rows, expected = reference[label]
-                starts = work / "starts"
-                starts.write_text("".join(f"{k} {(s - segment) & 65535:x} {o:x}\n" for k, s, o in rows))
-                given = work / "given.ir"
-                done = run([args.qgen, cle, "--starts", starts, "-o", given])
-                count["given start IR compared"] += 1
-                if done.returncode or filled(args, given, segment, work / "filled.ir") != expected:
-                    failures.append(f"{name} {segment:x}: IR with {label} starts differs, exit {done.returncode}")
+        count["blocks cut at a relocated value"] += int(re.search(r"^reloc_exits (\d+)$", text, re.M)[1])
+        blocks = len(re.findall(r"^block ", text, re.M))
+        if blocks > 1024:
+            large.append((blocks, name))
         good = cle.read_bytes()
 
         def flipped(at):
@@ -372,11 +250,10 @@ def check(args, item):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check CLE files, the start loop of qgen and the load-address marks")
+    parser = argparse.ArgumentParser(description="Check CLE files and the Translation IR of qgen")
     parser.add_argument("--clets", required=True, type=Path)
     parser.add_argument("--frinc", required=True, type=Path)
     parser.add_argument("--qgen", required=True, type=Path)
-    parser.add_argument("--bios", required=True, type=Path)
     parser.add_argument("--lisa", required=True, type=Path)
     parser.add_argument("--emit", required=True, type=Path, help="qgen-emit program")
     parser.add_argument("--accepted", type=Path, help="required program names relative to software/")
@@ -384,7 +261,7 @@ def main():
     parser.add_argument("--out", type=Path, default=ROOT / "firmware/build/check-qgen")
     parser.add_argument("inputs", nargs="+", type=Path)
     args = parser.parse_args()
-    for key in ("clets", "frinc", "qgen", "bios", "lisa", "emit", "damage", "out"):
+    for key in ("clets", "frinc", "qgen", "lisa", "emit", "damage", "out"):
         if getattr(args, key):
             setattr(args, key, getattr(args, key).resolve())
     shutil.rmtree(args.out, ignore_errors=True)
@@ -432,35 +309,14 @@ def main():
         actual = {names[n] for n in readable}
         failures.extend(f"missing accepted program {name}" for name in sorted(expected - actual))
         failures.extend(f"unreviewed accepted program {name}" for name in sorted(actual - expected))
-        for label, per_program in (("tier 0 identities", 1), ("loop IR compared", len(SEGMENTS)),
-                                   ("given start IR compared", 2 * len(SEGMENTS)), ("emitted C trees compared", 1),
-                                   ("damaged or non-CLE inputs", 8)):
+        for label, per_program in (("tier 0 identities", 1), ("damaged or non-CLE inputs", 8)):
             if count[label] != len(expected) * per_program:
                 failures.append(f"incomplete {label}: {count[label]} of {len(expected) * per_program}")
     for key, value in sorted(count.items()):
         print(f"{value:8} {key}")
-    for _, line, _ in [x for x in large if not x[0]]:
-        print("         " + line.removeprefix(str(ROOT) + "/"))
-    large = [x for x in large if x[0]]
     print(f"{len(large):8} programs above 1,024 blocks")
-    for blocks, name, _ in sorted(large, reverse=True):
+    for blocks, name in sorted(large, reverse=True):
         print(f"         {blocks} blocks {name.removeprefix(str(ROOT) + '/')}")
-
-    if large:
-        blocks, name, number = max(large)
-        _, _, suffix, data = items[number]
-        with tempfile.TemporaryDirectory(dir=args.out) as folder:
-            work = Path(folder)
-            loaded = layout(args, data, suffix, work)
-            start = time.monotonic()
-            reference = driver_loop(args, work / "loop", loaded, SEGMENT)
-            old = time.monotonic() - start
-            start = time.monotonic()
-            run([args.qgen, args.out / "cle" / f"{number}.cle", "-o", work / "one.ir"], check=True)
-            new = time.monotonic() - start
-            if not reference or filled(args, work / "one.ir", SEGMENT, work / "filled.ir") != reference["final"][1]:
-                failures.append(f"{name}: timed translation differs")
-        print(f"largest program {name}, {blocks} blocks: driver loop {old:.2f} s, one qgen run {new:.2f} s, {blocks/new:.0f} blocks/s")
 
     if args.damage:
         done = run([args.damage, *sorted((args.out / "cle").glob("*.cle"))])

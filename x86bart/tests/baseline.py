@@ -41,12 +41,9 @@ class Run:
     def __init__(self, args):
         self.out = args.out.resolve()
         self.inputs = args.inputs.resolve()
-        self.captures = self.inputs / "captures"
         source = args.source.resolve()
         self.source = source
         self.tools = source / "tools"
-        self.modules = source / "modules"
-        self.runtime = source / "runtime"
         build = args.tools.resolve()
         self.qemu = build / "_deps/qemu-src"
         self.qgen = self.qemu / "build/qgen"
@@ -108,23 +105,10 @@ class Job:
                 target.write_bytes(path.read_bytes()[80 if sealed else 0:])
 
 
-def emitter(job, seeds, memory):
-    r = job.r
-    status, text = job.call("qgen", [r.qgen, "-accel", "tcg", "-M", "isapc", "-cpu", "486", "-L",
-                                     r.qemu / "pc-bios", "-display", "none", "-S", "-nodefaults"],
-                            AOT_MEM=r.captures / memory, AOT_LIST=r.captures / seeds, AOT_OUT=job.out)
-    summary = [x for x in text.splitlines() if x.startswith("functions ")]
-    if summary:
-        job.lines[-1] = f"qgen\texit {status}\t{summary[-1]}"
-    (job.out / "aot_image.bin").unlink(missing_ok=True)
-    (job.out / "aot.ir").unlink(missing_ok=True)
-
-
 def translate(job, source, *extra):
     r = job.r
     job.call("translate", [*PY, r.tools / "translate-mov.py", source, job.work / "b.bin", "--qgen", r.qgen,
-                           "--bios", r.qemu / "pc-bios", "--flags", r.flags,
-                           "--work", job.work / "work", *extra])
+                           "--flags", r.flags, "--work", job.work / "work", *extra])
     job.keep(job.work)
     job.sizes(job.work)
 
@@ -135,118 +119,11 @@ def signed(job, label, tool, *args):
     job.sizes(job.work)
 
 
-def size_module(job, generated, label):
-    r = job.r
-    build = job.work / f"size-{label}"
-    shutil.copytree(generated, build)
-    for name in ("aot_gen.h", "aot_run.h", "aot_verify.h", "aot_rt.c"):
-        if not (build / name).exists():
-            shutil.copy(r.runtime / name, build / name)
-    flags = ["@" + str(r.flags), "-ffunction-sections", "-fdata-sections", "-fno-jump-tables",
-             "-fno-tree-switch-conversion", "-std=gnu23", "-fzero-init-padding-bits=all",
-             "-fno-malloc-dce", "-w", "-fno-strict-aliasing"]
-    sources = sorted(p for p in build.glob("aot_*.c") if re.fullmatch(r"aot_(cold\d+|hot\d+|extra|rt|tab)\.c", p.name))
-    for s in sources:
-        status, _ = job.call(f"{label}-gcc", ["riscv32-esp-elf-gcc", *flags,
-                                              "-Os" if s.name.startswith("aot_cold") else "-O2",
-                                              "-c", s.name, "-o", s.name + ".obj"], build)
-        if status:
-            return
-        job.lines.pop()
-    job.call(f"{label}-ar", ["riscv32-esp-elf-ar", "rcs", "libmachine.a", *[s.name + ".obj" for s in sources]], build)
-    job.call(f"{label}-pack", [*PY, r.modules / "pack.py", build / "libmachine.a", build, build / "module",
-                               "--flags", r.flags], build)
-    job.sizes(build, f"{label}/")
-
-
-def qemu_tree(job):
-    fake = job.work / "qemu"
-    (fake / "build").mkdir(parents=True)
-    (fake / "build/qgen").symlink_to(job.r.qgen)
-    (fake / "pc-bios").symlink_to(job.r.qemu / "pc-bios")
-    return fake
-
-
-def copy(source, target, *names):
-    target.mkdir(parents=True, exist_ok=True)
-    for name in names:
-        shutil.copy(source / name, target / name)
-
-
-def generated(job, work, env, folders):
-    job.call("merge", [*PY, job.r.tools / "merge.py"], WORK=work, **env)
-    out = work / env.get("O", "out")
-    job.call("glue", [*PY, job.r.tools / "glue.py", out], WORK=work, **env)
-    for name in folders:
-        job.keep(work / name, name)
-    size_module(job, out, "module")
-
-
-def wolf(job, program):
-    r, work = job.r, job.work / "w"
-    copy(r.captures / "wolfaot/run/t1", work / "run/t1", "mem.bin", "trace.txt")
-    job.call("unlz", [r.frinc, "unlz", program, work / "wolf.bin", work / "wolf.rel"])
-    job.call("seeds", [*PY, r.tools / "seeds.py", work / "run/t1/mem.bin", work / "run/t1/trace.txt"], WORK=work)
-    job.call("gen", [r.source / "qgen/gen.sh"], QEMU=qemu_tree(job), WORK=work)
-    generated(job, work, {}, ("g/gen", "g/gen2", "out"))
-
-
-def pftest(job):
-    r, work = job.r, job.work / "w"
-    copy(r.source / "tests/pf", work / "pf", "pftest.asm", "none.rel")
-    copy(r.captures / "wolfaot/run/pft", work / "run/pft", "mem.bin", "trace.txt")
-    env = {"PF": 1, "G": "gpf", "O": "outpf"}
-    job.call("nasm", ["nasm", "-f", "bin", "-l", "pf.lst", "-o", "PFTEST.COM", "pftest.asm"], work / "pf")
-    job.call("seeds", [*PY, r.tools / "seeds.py", work / "run/pft/mem.bin", work / "run/pft/trace.txt"],
-             WORK=work, **env)
-    job.call("gen", [r.source / "qgen/gen.sh"], QEMU=qemu_tree(job), WORK=work, G="gpf")
-    generated(job, work, env, ("gpf/gen", "gpf/gen2", "outpf"))
-
-
-def topbench(job):
-    r, work = job.r, job.work / "w"
-    for name in ("menu", "loop", "disk2"):
-        copy(r.captures / "aot/run" / name, work / "run" / name, "mem.bin", "trace.txt")
-    copy(r.captures / "aot", work, "hot.txt", "bad.txt")
-    job.call("topbench-gen", [r.source / "qgen/topbench-gen.sh"], QEMU=qemu_tree(job), WORK=work)
-    for name in ("gen", "gen2", "out"):
-        job.keep(work / name, name)
-    size_module(job, work / "out", "module")
-
-
-def wolf_irq(job):
-    r, work = job.r, job.work / "w"
-    night, old = work / "night", work / "wolfaot"
-    shutil.copytree(r.captures / "night/src/wolfaot", night / "src/wolfaot")
-    library = "wfw-wolfaot/build/wolfaot/esp-idf/machine/libmachine.a"
-    copy(r.captures / "night" / Path(library).parent, night / Path(library).parent, "libmachine.a")
-    shutil.copytree(r.captures / "wolfaot/g", old / "g", ignore=shutil.ignore_patterns("gen*"))
-    copy(r.captures / "wolfaot/run/t1", old / "run/t1", "trace.txt")
-    copy(r.captures / "wolfaot", old, "wolf.rel")
-    (old / "qgen").mkdir()
-    (old / "qgen/gen").symlink_to(r.qgen)
-    (work / "aot/qemu").mkdir(parents=True)
-    (work / "aot/qemu/pc-bios").symlink_to(r.qemu / "pc-bios")
-    irq, segments = work / "irq", work / "segments"
-    job.call("wolf_irq", [*PY, r.modules / "wolf_irq.py", night, irq, "--flags", r.flags])
-    functions = "260 241 242 238 244 245 25 259 258 263 247 520 264 364 558".split()
-    job.call("segments", [*PY, r.modules / "segments.py", irq, segments, "--flags", r.flags, "--functions", *functions])
-    for label, folder in (("irq", irq), ("segments", segments)):
-        job.keep(folder / "generated", label)
-        if (folder / "wolf.a").is_file():
-            job.call(f"{label}-pack", [*PY, r.modules / "pack.py", folder / "wolf.a", folder / "generated",
-                                       folder / "module", "--flags", r.flags])
-            job.sizes(folder, f"{label}/")
-
-
 def jobs(run):
-    found = [
-        ("emitter/j1", emitter, "wolfaot/gpf/seeds2.txt", "wolfaot/gpf/mem2.bin"),
-        ("emitter/j3", emitter, "wolfaot/g/seeds2.txt", "wolfaot/g/mem2.bin"),
-    ]
+    found = []
     for producer, image, name, extra in (
-        ("flat", "dos", "DOS/MORE.COM", []),
         ("full-blocks", "dos", "DOS/RAMDRIVE.SYS", ["--full-blocks"]),
+        ("full-blocks", "dos", "DOS/MORE.COM", ["--full-blocks"]),
         ("dos-banks", "alleycat", "CAT.EXE", ["--dos-banks"]),
         ("dos-driver", "dos", "DOS/RAMDRIVE.SYS", ["--dos-driver"]),
         ("dos-primary", "dos", "DOS/MWAV.EXE", ["--full-blocks", "--dos-primary"]),
@@ -274,8 +151,6 @@ def jobs(run):
                   run.guest("windows", "WINDOWS/SYSTEM/WIN386.EXE"), "INT13", "2"))
     found.append(("le32full/VPMTD.386._.2", le, "le32full.py",
                   run.guest("windows", "WINDOWS/SYSTEM/VPMTD.386"), "", "2"))
-    found += [("chain/wolf", wolf, run.guest("wolf", "WOLF3D.EXE")), ("chain/pftest", pftest),
-              ("chain/topbench", topbench), ("chain/wolf-irq", wolf_irq)]
     return found
 
 

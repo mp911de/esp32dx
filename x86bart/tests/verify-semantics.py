@@ -76,13 +76,8 @@ def discovery():
     sites(roots, 0x2000, [0x100, 0x102], 0x103)
     marked = translate("far.exe", fixtures["far.exe"])
     low = work / "far-low.ir"
-    run(args.lisa, marked, low, "--tier", "0", "--base", "0x1000")
+    run(args.lisa, marked, "-o", low, "--tier", "0", "--base", "0x1000")
     sites(low, 0x1000, [0, 2], 7)
-    reference = checks["driver_loop"](args, work / "low", (far, 0, [(0, 0)], [5]), 0x1000)
-    if reference is None:
-        raise SystemExit("far.exe at 1000 failed direct translation")
-    if low.read_bytes() != reference["final"][1]:
-        raise SystemExit("far.exe at 1000 differs from direct translation of the relocated image")
 
 
 def execute(source, data, base="0x2000", starts=None):
@@ -96,7 +91,7 @@ def execute(source, data, base="0x2000", starts=None):
         if [int(v, 16) for v in roots.split()] != [10, 271] or entries != [(0, 10), (0, 271)]:
             raise SystemExit(f"Expected driver offsets 000a,010f. FRINC {roots!r}, CLE {entries}")
     filled = folder / "filled.ir"
-    run(args.lisa, marked, filled, "--tier", "0", "--base", base)
+    run(args.lisa, marked, "-o", filled, "--tier", "0", "--base", base)
     run(args.emit, filled, folder)
     sources = [folder / "aot_gen0.c", tests / "verify-semantics.c"]
     if name == "driver":
@@ -113,7 +108,7 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     (work / "cle").mkdir()
     args = SimpleNamespace(out=work, clets=build / "frinc/cle/clets", frinc=build / "frinc/frinc",
                            qgen=qemu / "build/qgen", emit=qemu / "build/qgen-emit",
-                           bios=qemu / "pc-bios", lisa=build / "lisa/lisa")
+                           lisa=build / "lisa/lisa")
     discovery()
     for control in ("plain_far", "fallback"):
         _, failures = checks[control](args, work)

@@ -1,6 +1,5 @@
 #include "tier.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -129,28 +128,26 @@ static bool unchanged(const Ir* ir, Snapshot copy) {
 	return same;
 }
 
-bool tier_apply(const Tier* tier, Ir* ir, char* error, size_t size) {
-	for (const PassInfo* const* at = tier->pass; *at; at++) {
-		const PassInfo* pass = *at;
-		char detail[400] = "failed";
-		unsigned matches = 0, before = ir_ops(ir);
-		bool report = pass->kind == PASS_REPORT;
-		Snapshot copy = report ? snapshot(ir) : (Snapshot){0};
-		bool ran = pass->run(ir, &matches, detail, sizeof detail);
-		bool kept = !report || unchanged(ir, copy);
-		if (!ran || !ir_validate(ir, detail, sizeof detail)) {
-			(void)snprintf(error, size, "pass %s: %s", pass->name, detail);
-			return false;
-		}
-		unsigned after = ir_ops(ir);
-		(void)fprintf(stderr, "pass %s matches %u ops %u %u\n", pass->name,
-					  matches, before, after);
-		if (!kept) {
-			(void)snprintf(error, size,
-						   "pass %s: a reporting pass changed the IR",
-						   pass->name);
-			return false;
-		}
+bool pass_apply(const PassInfo* pass, Ir* ir, FILE* report, char* error,
+				size_t size) {
+	char detail[400] = "failed";
+	unsigned matches = 0, before = ir_ops(ir);
+	bool reports = pass->kind == PASS_REPORT;
+	Snapshot copy = reports ? snapshot(ir) : (Snapshot){0};
+	bool ran = pass->run(ir, &matches, detail, sizeof detail);
+	bool kept = !reports || unchanged(ir, copy);
+	if (!ran || !ir_validate(ir, detail, sizeof detail)) {
+		(void)snprintf(error, size, "pass %s: %s", pass->name, detail);
+		return false;
+	}
+	if (!kept) {
+		(void)snprintf(error, size,
+					   "pass %s: a reporting pass changed the IR", pass->name);
+		return false;
+	}
+	if (report) {
+		(void)fprintf(report, "pass %s matches %u ops %u %u\n", pass->name,
+					  matches, before, ir_ops(ir));
 	}
 	return true;
 }

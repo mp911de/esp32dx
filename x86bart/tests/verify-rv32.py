@@ -32,7 +32,7 @@ for _ in range(5):
     start = time.monotonic()
     run(build / "frinc/cle/clets", "regs.com", "-o", "regs.cle")
     run(qemu / "qgen", "regs.cle", "-o", "regs.ir")
-    run(build / "lisa/lisa", "regs.ir", "filled.ir", "--tier", "0", "--base", "0x2000")
+    run(build / "lisa/lisa", "regs.ir", "-o", "filled.ir", "--tier", "0", "--base", "0x2000")
     run(qemu / "qgen-emit", "filled.ir", ".")
     run(gcc, "-march=rv32i", "-mabi=ilp32", "-Os", "-nostdlib", *includes,
         "-Wl,-Ttext=0x4a000000,-e,aot_f0", "aot_gen0.c", "-o", "regs.elf")

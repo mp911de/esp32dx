@@ -7,7 +7,7 @@ The contract for every BART tool. The last section says what is built.
 ```sh
 clets WOLF3D.EXE
 qgen WOLF3D.EXE.cle
-frinc WOLF3D.EXE.cle WOLF3D.EXE.ir
+frinc WOLF3D.EXE
 ```
 
 This writes `WOLF3D.EXE.bart`. With a Tier applied first:
@@ -40,11 +40,12 @@ The CLE file and the Translation IR are two files on purpose. One CLE file can h
 | Output | `-o FILE` names it. Without `-o` the name comes from the input, in the current folder. An existing file is replaced. |
 | Options | In any position, before or after the input. One parser for all tools. |
 | Success | Prints nothing. Exit status 0. |
-| `-v` | Names each file written, on standard error. |
+| `-v` | Progress on standard error: each step, how long it took, and each file written. Nothing else. |
+| Results | Counts, tables and findings go into a file, never to the screen. `frinc-dump` is the one tool whose result is its printed text. |
 | Failure | One line on standard error: `tool: file: reason`. Exit status 1. The output is not written. |
 | No arguments | The usage line and `Try 'tool --help'.` on standard error. Exit status 1. |
 | `--help` | The full help on standard output. Exit status 0. |
-| `-` | Standard input as the input, standard output with `-o -`. Not for a folder. |
+| `-` | Standard input as the input, standard output with `-o -`. Not for a folder, and not for the report of `lisa`. |
 | Environment | No tool reads its inputs from environment variables. |
 
 ## Output names
@@ -55,7 +56,8 @@ The CLE file and the Translation IR are two files on purpose. One CLE file can h
 |---|---|---|
 | `WOLF3D.EXE` | `clets` | `WOLF3D.EXE.cle` |
 | `WOLF3D.EXE.cle` | `qgen` | `WOLF3D.EXE.ir` |
-| `WOLF3D.EXE.ir` | `lisa --tier flags` | `WOLF3D.EXE.flags.ir` |
+| `WOLF3D.EXE.ir` | `lisa --tier flags` | `WOLF3D.EXE.flags.ir` and `WOLF3D.EXE.flags.report.txt` |
+| `WOLF3D.EXE.ir` | `lisa --tier none` or `--tier 0` | `WOLF3D.EXE.none.ir` and `WOLF3D.EXE.none.report.txt` |
 | `WOLF3D.EXE.ir` | `lisa --passes ...` | none, `-o` is required |
 | `WOLF3D.EXE.cle` and any of its IR files | `frinc` | `WOLF3D.EXE.bart` |
 
@@ -63,7 +65,8 @@ The CLE file and the Translation IR are two files on purpose. One CLE file can h
 
 ```text
 $ frinc
-Usage: frinc [options] FILE.cle FILE.ir
+Usage: frinc [options] FILE
+       frinc [options] FILE.cle FILE.ir
 Try 'frinc --help'.
 ```
 
@@ -82,7 +85,7 @@ Translation IR. The two files must belong together.
   --backend=NAME   c (default, the cross compiler) or direct
   -j N             run N compile jobs
   -n               print the steps and run nothing
-  -v               print each step and each file written
+  -v               print each step, how long it took, and each file written
   --help           print this help
 ```
 
@@ -103,7 +106,7 @@ Unpacks LZEXE, PKLITE, EXEPACK and SLR.
 
   -o FILE          write the CLE file to FILE
   --format KIND    take FILE as com or exe, whatever its name
-  -v               name the file written
+  -v               print how long it took and the file written
   --help           print this help
 ```
 
@@ -123,9 +126,11 @@ Translate the code of a CLE file into Translation IR.
 
   -o FILE          write the Translation IR to FILE
   --starts LIST    start at the entries in LIST and not at those of the CLE file
-  -v               name the file written
+  -v               print how long it took and the file written
   --help           print this help
 ```
+
+`qgen` writes no report. What it found is in the Translation IR: a block that stays with the interpreter has the kind `interp`, and `reloc_exits` counts the blocks cut at a relocated value.
 
 A start list has one line for each start: `proc` or `entry`, then segment and offset. The segment counts from the load segment.
 
@@ -143,15 +148,16 @@ Usage: lisa [options] FILE.ir
 
 Apply a Tier, or a list of Passes, to Translation IR.
 
-  -o FILE          write the Translation IR to FILE
+  -o FILE          write the Translation IR to FILE, defaults to FILE.<tier>.ir
   --tier NAME      Tier from lisa/tiers.def, none applies no Pass, 0 means none
   --passes LIST    apply the Passes in LIST, in that order, and no Tier.
                    LIST is Pass names with commas between them.
-  -v               name the file written, and print one line for each Pass
+  --report FILE    write the report to FILE
+  -v               print each Pass, how long it took, and the files written
   --help           print this help
 ```
 
-The line for a Pass is `pass NAME matches N ops BEFORE AFTER`: its Matches, and the operations in the Translation IR before and after it.
+`lisa` writes a report with every run. Without `--report` its name is the name of the output with `.report.txt` in place of `.ir`. With `-o -` it is required. The report is text with one line for each Pass, in the order applied: `pass NAME matches N ops BEFORE AFTER`. These are its Matches, and the operations in the Translation IR before and after it.
 
 | Tier | Passes | What they do |
 |---|---|---|
@@ -199,17 +205,14 @@ Print what is in a CLE file or a Bartfile.
 
 | Part of this page | State |
 |---|---|
-| `clets` reads a program and writes the CLE file | Built |
-| `qgen` reads the CLE file and writes the Translation IR | Built |
-| `lisa` applies a Tier or a list of Passes | Built: 246 Passes, 91 that change and 155 that report, in the Tiers above. It also takes `--base SEGMENT`, which this page does not have |
+| One parser, options in any position, `--help`, exit status 1, `-o` optional, `-v` with times | Built for `clets`, `qgen`, `lisa` and `frinc-dump`, in `cli/cli.c`. `qgen-emit` and `frinc` are not on this page and keep their old command lines |
+| `clets` | Built |
+| `lisa` | Built: 246 Passes, 91 that change and 155 that report, in the Tiers above. It also takes `--base SEGMENT`, which this page does not have. Without `--tier` it needs `-o` |
+| `lisa` writes a report | Built |
 | One Tier with every Pass that changes | Not built. The six Tiers are applied one by one, or their Passes are named with `--passes` |
-| The line for each Pass only with `-v` | Not built. `lisa` prints it always |
-| Output name from the input, `-o` optional | Not built. `clets` and `qgen` require `-o`, `lisa` takes the output as second name |
-| Options in any position, one parser | Not built |
-| `--help`, exit status 1 for wrong use | Not built. `--help` prints the usage line, wrong use exits with 2 |
-| `qgen` takes its input only from the command line | Not built. A second form reads `AOT_MEM`, `AOT_LIST`, `AOT_OUT` |
+| `frinc-dump` | Built for a CLE file. It cannot read a Bartfile |
+| `qgen` | Built |
 | CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Not built |
 | `frinc` builds the Bartfile | Not built. The steps are `qgen-emit` and Python: `tests/ratio/modules.py`, `tools/dosblocks.py`, `modules/pack.py`, `tools/dosbanks.py`. The program named `frinc` reads files, which is the job of `clets` |
 | `--backend=c` | The steps exist, see the row above |
 | `--backend=direct` | Not built |
-| `frinc-dump` | Not built |

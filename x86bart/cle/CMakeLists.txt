@@ -6,7 +6,8 @@ target_include_directories(cle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(cle PUBLIC c_std_11)
 target_compile_options(cle PRIVATE -Wall -Wextra -Werror)
 
-add_executable(clets clets.c)
+add_executable(clets clets.c ../cli/cli.c)
+target_include_directories(clets PRIVATE ../cli)
 target_link_libraries(clets PRIVATE cle)
 target_compile_options(clets PRIVATE -Wall -Wextra -Werror)
 

@@ -11,7 +11,7 @@ from pathlib import Path
 tests = Path(__file__).resolve().parent
 root = tests.parents[1]
 parser = argparse.ArgumentParser(description="Run x86bart Mac verification")
-parser.add_argument("scope", nargs="?", choices=("focused", "full", "historical"), default="full")
+parser.add_argument("scope", nargs="?", choices=("focused", "full"), default="full")
 parser.add_argument("--build", type=Path, default=root / "firmware/build/bart-verify/mac")
 parser.add_argument("--ratios", type=Path, metavar="INPUTS", help="include the five private ratio workloads")
 args = parser.parse_args()
@@ -45,7 +45,7 @@ def gate(name, budget, *commands):
             if status:
                 break
     seconds = time.monotonic() - start
-    state = "BLOCKED" if name == "emitter" and status == 2 else "FAIL" if status else "PASS"
+    state = "FAIL" if status else "PASS"
     results.append(state)
     record(f"{state:7} {name:12} {seconds:6.2f}s / {budget}s")
     if status:
@@ -84,18 +84,14 @@ else:
     inputs = sorted(p for p in media.glob("[!.]*"))
     if gate("translation", 145, [*python, tests / "check-qgen.py", "--clets", build / "frinc/cle/clets",
                                   "--frinc", build / "frinc/frinc", "--qgen", qemu / "build/qgen",
-                                  "--bios", qemu / "pc-bios", "--lisa", build / "lisa/lisa",
+                                  "--lisa", build / "lisa/lisa",
                                   "--emit", qemu / "build/qgen-emit", "--out", build / "check",
                                   "--accepted", tests / "accepted.txt", *inputs, media / ".bart-corpus-v1"]):
         gate("damage", 25, [*python, tests / "verify-damage.py", build])
     else:
         record("Damage sweep blocked by failed translation.")
-if args.scope == "historical":
-    gate("emitter", 45, [*python, tests / "verify-emitter.py", build])
-else:
-    record("Historical parity excluded. Use historical for the separate 2,130-job claim.")
 elapsed = time.monotonic() - started
 limit = 30 if focused else 300
-status = 1 if "FAIL" in results else 2 if "BLOCKED" in results else 3 if elapsed > limit else 0
+status = 1 if "FAIL" in results else 3 if elapsed > limit else 0
 record(f"Mac {elapsed:.2f}s / {limit}s, exit {status}. P4 not run.")
 sys.exit(status)

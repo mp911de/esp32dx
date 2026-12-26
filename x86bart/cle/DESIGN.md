@@ -20,8 +20,8 @@ without a recording of a real run is open, see
 
 ## clets
 
-`clets IN -o OUT [--format com|exe]` reads one program and writes its CLE file. `-` is stdin or
-stdout.
+`clets [options] FILE` reads one program and writes its CLE file. The command line is in
+[CLI.md](../CLI.md).
 
 - A rejected input gives exit 1, `clets: IN: reason` on stderr and no output
   file.
@@ -119,9 +119,7 @@ tested. The repro scripts are in `firmware/build/bart-suite/container/reviewers/
 ## Proof
 
 `x86bart/tests/check-qgen.py` compares every CLE file with what `frinc load`
-gives for the same program. It fills the marked IR that `qgen` writes from it
-for three load addresses with `lisa`, and compares each with the IR from the
-memory image at that address.
+gives for the same program.
 
 `x86bart/tests/check-cle.py` compares a new `frinc` with one built before
 the change, on every distinct file it is given, in all four flag combinations,

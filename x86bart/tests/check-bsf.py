@@ -46,7 +46,7 @@ def check(args):
     subprocess.run(["nasm", "-f", "bin", HERE / "bsf.asm", "-o", com], check=True)
     work = args.output / "work"
     subprocess.run([sys.executable, BART / "tools/translate-mov.py", com, args.output / "bm.bin", "--full-blocks",
-                    "--qgen", args.qgen, "--bios", args.bios, "--flags", args.flags,
+                    "--qgen", args.qgen, "--flags", args.flags,
                     "--work", work], check=True, stdout=subprocess.DEVNULL, timeout=200)
     planted = args.output / "planted"
     shutil.copytree(work, planted)
@@ -79,6 +79,6 @@ def check(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description="BSF and BSR with source 0 keep the destination")
-    for option in ("native", "host", "verify-host", "disk", "qgen", "bios", "flags", "output"):
+    for option in ("native", "host", "verify-host", "disk", "qgen", "flags", "output"):
         cli.add_argument("--" + option, required=True, type=lambda s: Path(s).resolve())
     sys.exit(check(cli.parse_args()))

@@ -117,7 +117,7 @@ One analysis or one change of the Translation IR in LISA.
 _Avoid_: Rewrite, optimization, transform
 
 **Match**:
-One place in the IR where a Pass finds its pattern. A Pass that changes the IR rewrites each Match, a Pass that reports only counts them. LISA prints the count per Pass as `pass qemu-less matches 3`.
+One place in the IR where a Pass finds its pattern. A Pass that changes the IR rewrites each Match, a Pass that reports only counts them. LISA writes the count per Pass to its report.
 _Avoid_: Site, hit
 
 **Tier**:

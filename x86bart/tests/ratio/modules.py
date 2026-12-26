@@ -15,6 +15,7 @@ BART = Path(__file__).resolve().parents[2]
 RUNTIME = BART / "runtime"
 PACK = BART / "modules/pack.py"
 TOOLS = BART / "tools"
+SOFTWARE = BART.parent / "software"
 PYTHON = [sys.executable, "-B"]
 
 
@@ -58,9 +59,9 @@ def generate(fixture, dest, qemu):
             "run/menu/trace.txt",
         ]
         scripts = [
-            BART / "qgen/topbench-gen.sh",
-            TOOLS / "topbench/seeds.py",
-            TOOLS / "topbench/merge.py",
+            SOFTWARE / "topbench/build.sh",
+            SOFTWARE / "topbench/mkstarts.py",
+            SOFTWARE / "topbench/mkreloc.py",
         ]
     elif name == "WOLF3D":
         files = [
@@ -71,7 +72,7 @@ def generate(fixture, dest, qemu):
             "g/seeds.txt",
             "g/seeds2.txt",
         ]
-        scripts = [BART / "qgen/gen.sh", TOOLS / "merge.py", TOOLS / "glue.py"]
+        scripts = [SOFTWARE / "wolf3d/translate.sh", SOFTWARE / "wolf3d/mkreloc.py", SOFTWARE / "wolf3d/fixup-iret.py"]
     else:
         files = ["input.cle"]
         scripts = [
