@@ -141,8 +141,8 @@ bool pass_apply(const PassInfo* pass, Ir* ir, FILE* report, char* error,
 		return false;
 	}
 	if (!kept) {
-		(void)snprintf(error, size,
-					   "pass %s: a reporting pass changed the IR", pass->name);
+		(void)snprintf(error, size, "pass %s: a reporting pass changed the IR",
+					   pass->name);
 		return false;
 	}
 	if (report) {

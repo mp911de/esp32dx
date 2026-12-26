@@ -22,9 +22,7 @@ static const char help[] =
 	"written\n"
 	"  --help           print this help\n";
 
-static bool standard(const char* path) {
-	return !strcmp(path, "-");
-}
+static bool standard(const char* path) { return !strcmp(path, "-"); }
 
 static bool same_file(const char* a, const char* b) {
 	struct stat x, y;
@@ -60,8 +58,8 @@ static int run(const Cli* cli, const Tier* tier, Ir* ir, const char* input,
 			cli_step(cli, verbose, what, since);
 		}
 	}
-	done = done &&
-		   (base < 0 || ir_fill(ir, (unsigned)base, error, sizeof error));
+	done =
+		done && (base < 0 || ir_fill(ir, (unsigned)base, error, sizeof error));
 	if (done && fflush(p.file)) {
 		(void)snprintf(error, sizeof error, "%s", strerror(errno));
 		file = report;
@@ -94,9 +92,9 @@ int main(int argc, char** argv) {
 	const char *report = NULL, *segment = NULL;
 	bool verbose = false;
 	const CliOption options[] = {
-		{"-o", &output, NULL},		 {"--tier", &name, NULL},
+		{"-o", &output, NULL},       {"--tier", &name, NULL},
 		{"--passes", &passes, NULL}, {"--report", &report, NULL},
-		{"--base", &segment, NULL},	 {"-v", NULL, &verbose},
+		{"--base", &segment, NULL},  {"-v", NULL, &verbose},
 		{NULL, NULL, NULL},
 	};
 	const Cli cli = {"lisa", "lisa [options] FILE.ir", help, options, &input,
