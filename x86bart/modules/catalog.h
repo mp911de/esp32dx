@@ -32,7 +32,7 @@ int bart_bind(void *payload, size_t bytes) {
         !bart_contains(m->reloc, sizeof(u32), bytes) ||
         !bart_contains(m->image, m->hi - m->lo, bytes))
         return -1;
-    memcpy(m->abi, abi, sizeof(abi));
+    memcpy(m->table, abi, sizeof(abi));
     return 0;
 }
 #elif defined(BART_LINKED)
