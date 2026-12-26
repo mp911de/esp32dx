@@ -30,19 +30,19 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | A fix shows its check failing on the base and passing with the fix. | Review, from the builder's report |
 | Before a fix, write "Root cause: X because Y" from evidence, with file and line. A workaround that hides the problem does not count. | Review |
 | A goal ends with its result, or with a stop request that Mark accepts. See Finishing in `~/.claude/skills/investigate/SKILL.md`. | Claude and Codex Stop hooks run `tools/hook-stop.py`, which rejects a stop request without a valid ledger. Host check hook-stop.unit. Giving up without the marker is a judgment call |
-| Status is reported against the stage table in `docs/way-of-working.adoc`, in the owner's stages. | Nothing yet |
+| Status is reported against the stage table in `docs/way-of-working.adoc`, in the owner's stages. | Mark |
 | Launch agent background jobs with `tools/guard.py start COMMAND ...`. After five minutes only manual `tools/guard.py ping ID` renewals keep them alive. Check progress before each ping, less than 60 seconds apart. | Claude and Codex PreToolUse hooks reject direct background launches. The guard owns the process group and deadline. Host check guard.unit |
 | The baseline Translation needs at most 8 RISC-V instructions per x86 instruction, run and in the module. With Tiers at most 4. | `x86bart/tests/ratio/check.py limit`, red until every program is within the limit. It prints QEMU's operations from each module's IR for reference. The ratio Gate in focused holds today's figures as ceilings. See [SUITE.md](x86bart/SUITE.md#baseline-ratio-gates) |
 | Call a trial Variant 3 only when all five programs use in-place RAM access and the translated-byte lookup. Measure oversized candidates on the Mac and report slot overflow separately. | Check the linked RAM loads and stores, map and absence of shared access calls before interpreting `check.py limit`. |
 | Size and speed of a Translation are measured by the ratio Gate only. Nobody builds another comparison. The question whether QEMU or our pipeline causes the growth is closed: QGen adds no operation, our runtime adds the rest. Wrong: a new study folder under `firmware/build` that counts instructions its own way. | Review. The figures and the one command are in `x86bart/SUITE.md` |
 | Agents share one 2 GiB scratch budget for x86bart optimization experiments. Reuse the Mac build and original inputs. Keep only a compact decision record. Never accumulate trial recordings, disk copies or build trees. Ask Mark before removing existing artifacts. | Use [experiment.py](x86bart/tests/ratio/experiment.py) for trials. Check peak and retained bytes after every run, including failures. Stop before exceeding the budget. No disk images for enforcing the budget. |
-| `baseline.img` on the card changes only when Mark approves that change. | Nothing yet |
+| `baseline.img` on the card changes only when Mark approves that change. | Mark |
 | A change to the emulator, the display or an image is measured on the board before and after, with the same work. A slower result is not delivered. | Review. Mark wants no speed check files |
 | A cause is stated as fact only with the file, log or measurement that shows it. Look through your own earlier evidence first. Anything else is called a guess. | Review. No check can tell a true claim from a false one |
 | No explanatory comments in our code. | Nothing automatic. The last comment pass found none |
-| The agent shell is zsh. A command with a loop over a variable, `set -- $x`, or an unquoted `*` in an argument goes into `bash <<'B' ... B`. | Nothing yet |
-| Never change the title or description of an existing ticket. No `--title`, `--description` or `--desc` on `backlog task edit`, and no edit of the task file. Add a comment or notes instead. | Nothing yet |
-| An agent creates a task only when Mark asks for one. Before any work, search the whole board for the task that owns it, with `backlog search`, and work there. | Nothing yet |
+| The agent shell is zsh. A command with a loop over a variable, `set -- $x`, or an unquoted `*` in an argument goes into `bash <<'B' ... B`. | Mark|
+| Never change the title or description of an existing ticket. No `--title`, `--description` or `--desc` on `backlog task edit`, and no edit of the task file. Add a comment or notes instead. | Mark |
+| An agent creates a task only when Mark asks for one. Before any work, search the whole board for the task that owns it, with `backlog search`, and work there. | Mark |
 | A check you repeat while working rebuilds only what its changed inputs affect. A full rebuild runs once, before the work is called done. | Review |
 | No diaries. A document says what exists. Dated runs, what was tried and old plans stay out of the repo. | Review |
 
