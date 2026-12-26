@@ -32,11 +32,11 @@ def header():
                 text += f"#define {op}(a,v) do{{u32 rec_addr=(a), rec_val=(v); RAW{op}(rec_addr,rec_val); {log}}}while(0)\n"
             else:
                 text += f"#define {op}(a) ({{u32 rec_addr=(a), rec_val=RAW{op}(rec_addr); {log} rec_val;}})\n"
-    services = (modules.BART / "modules/services.h").read_text().strip().split(", ")
+    abi = (modules.BART / "modules/abi.h").read_text().strip().split(", ")
     for index, count in ((0, 2), (1, 2), (11, 4), (12, 6), (13, 10), (14, 5)):
         args = "ABCDEFGHIJ"[:count]
         params = ",".join(["P", *args])
-        fn = services[index]
+        fn = abi[index]
         values = "".join(f"hit({arg});" for arg in args[:8])
         if index == 13:
             values += "hit(*(I));hit(*(J));"

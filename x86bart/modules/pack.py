@@ -5,7 +5,7 @@ from pathlib import Path
 
 b = Path(__file__).parent.resolve()
 tool = "riscv32-esp-elf-"
-services = (b / "services.h").read_text().strip().split(", ")
+abi = (b / "abi.h").read_text().strip().split(", ")
 
 
 def sections(src, profile, insert):
@@ -87,7 +87,7 @@ def pack(d, src, generation, archive, flags, reverse, profile, insert):
         "0",
     ]
     asm = '.section .header,"a"\n.long ' + ",".join(head) + "\n.space 192\n.text\n"
-    for i, name in enumerate(services):
+    for i, name in enumerate(abi):
         asm += f".globl {name}\n{name}:\n lui t0,0x4a000\n lw t0,{64 + 4 * i}(t0)\n jr t0\n"
     (d / "bind.S").write_text(asm)
     order = sorted(objects)

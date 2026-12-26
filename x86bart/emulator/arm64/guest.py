@@ -23,7 +23,7 @@ TOOLCHAIN = max((Path.home() / ".espressif/tools/riscv32-esp-elf").glob("*/*/bin
 FLAGS = ["-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f"]
 JOBS = os.cpu_count()
 TRANSLATORS = [*sorted((BART / "tools").glob("*.py")), *sorted((BART / "runtime").glob("*.[ch]")),
-               *(BART / "modules" / name for name in ("le-ops.h", "le-frame.h", "pack.py", "services.h")),
+               *(BART / "modules" / name for name in ("le-ops.h", "le-frame.h", "pack.py", "abi.h")),
                BART.parent / "firmware/version.txt"]
 SUITE = BART.parent / "firmware/build/bart-verify/mac"
 CLETS, QGEN, LISA, FRINC = (SUITE / name for name in ("frinc/cle/clets", "_deps/qemu-src/build/qgen", "lisa/lisa", "frinc/frinc"))

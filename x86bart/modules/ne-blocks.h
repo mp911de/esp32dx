@@ -86,7 +86,7 @@ static bool ne_load(const char *name) {
     }
     for (u32 i = 0; i < 16; i++) {
         const u32 to = NE_CALLS + 4 * i;
-        memcpy(f->bank + BARTFILE_SERVICES + 4 * i, &to, 4);
+        memcpy(f->bank + BARTFILE_ABI + 4 * i, &to, 4);
     }
     snprintf(f->name, sizeof f->name, "%s", name);
     f->next = ne_files;
@@ -244,7 +244,7 @@ static const BartfileSlot *ne_entry(const NeFile *f, u32 key) {
     }
 }
 
-static bool ne_service(BartRv *m, u32 pc) {
+static bool ne_abi(BartRv *m, u32 pc) {
     AotState *s = m->context;
     u32 *a = m->x + 11, n = (pc - NE_CALLS) / 4, r = 0;
     switch (pc - NE_CALLS < 64 ? n : 16) {
@@ -268,7 +268,7 @@ static u32 ne_call(NeFile *f, AotState *s, u32 function, u32 label) {
     BartRv m = {
         .payload = f->bank, .size = f->head.bank, .ops = f->ops, .areas = 1,
         .area = {{RV_RAM, sizeof ne_state, (u8 *)ne_state, true}},
-        .context = s, .call = ne_service, .loose = true,
+        .context = s, .call = ne_abi, .loose = true,
     };
     memcpy(ne_state, s, 124);
     ne_state[132 / 4] = s->flags_mask;

@@ -189,7 +189,7 @@ def build(inputs: Path, work: Path, mac: Path) -> None:
             for task in tasks:
                 task.result()
             mod = dest / "mod"
-            deps = [*objects, PACK, PACK.with_name("services.h"), dest / "src"]
+            deps = [*objects, PACK, PACK.with_name("abi.h"), dest / "src"]
             if not any(stale(mod / f, deps) for f in ("module.bin", "module.elf")):
                 continue
             with TemporaryDirectory(dir=dest) as tmp:

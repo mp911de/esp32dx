@@ -136,6 +136,10 @@ _Avoid_: Module, payload, plugin, binary
 One part of a Bartfile that the Device makes ready to run at one time. A Bartfile holds one or more Banks.
 _Avoid_: Chunk, unit, module, segment
 
+**Runtime ABI**:
+The fixed set of functions that the code in a Bank calls on the Device, each by its place in one table. Through them a Translation reads and writes Guest memory.
+_Avoid_: Service table, services, API, entry points
+
 **CLE file**:
 The file that holds one Guest program made ready for Translation: its bytes unpacked and placed as the Guest would load them, where it can be entered, and which bytes depend on the load address. It carries the name of that program with `.cle` added. CLE writes it and QGen reads it.
 _Avoid_: Load file, load map, image, dump

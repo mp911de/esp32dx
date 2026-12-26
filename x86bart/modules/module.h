@@ -36,7 +36,7 @@ typedef struct {
     const u32 *reloc;
     const u8 *image;
     u32 bytes;
-    const void *services[16];
+    const void *abi[16];
     BartHint hint;
 } Bart;
 static const Bart *bart;

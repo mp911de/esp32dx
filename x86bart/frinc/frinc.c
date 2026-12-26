@@ -13,7 +13,7 @@
 #include "qgen.h"
 
 enum { UNITS = 16 };
-static const char *const service[] = { "aot_code_store", "aot_code_range", "aot_ld8", "aot_ld16", "aot_ld32",
+static const char *const abi[] = { "aot_code_store", "aot_code_range", "aot_ld8", "aot_ld16", "aot_ld32",
                                        "aot_ldw8", "aot_ldw16", "aot_ldw32", "aot_st8", "aot_st16", "aot_st32",
                                        "aot_lods", "aot_movs", "aot_scan", "aot_stos" };
 static const char *const machine[] = { "-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f" };
@@ -119,9 +119,9 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
     sprintf(t, "};\n");
     char *s = stubs;
     s += sprintf(s, ".section .header,\"a\"\n.long frinc_fn\n.space 124\n.text\n");
-    for (size_t i = 0; i < sizeof service / sizeof *service; i++)
-        s += sprintf(s, ".globl %s\n%s:\n lui t0,0x4a000\n lw t0,%u(t0)\n jr t0\n", service[i], service[i],
-                     (unsigned)(BARTFILE_SERVICES + 4 * i));
+    for (size_t i = 0; i < sizeof abi / sizeof *abi; i++)
+        s += sprintf(s, ".globl %s\n%s:\n lui t0,0x4a000\n lw t0,%u(t0)\n jr t0\n", abi[i], abi[i],
+                     (unsigned)(BARTFILE_ABI + 4 * i));
     if (!text("frinc_tab.c", table) || !text("frinc_bind.S", stubs) ||
         !text("frinc.ld", "SECTIONS {\n . = 0x4a000000;\n .header : { KEEP(*(.header)) }\n .text : { *(.text .text.*) }\n"
                           " .rodata : { *(.rodata .rodata.* .srodata .srodata.*) }\n"

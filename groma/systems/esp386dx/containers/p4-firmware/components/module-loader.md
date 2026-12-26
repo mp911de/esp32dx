@@ -42,7 +42,7 @@ groma:
     - scanner: c
       file: x86bart/modules/catalog.h
     - scanner: c
-      file: x86bart/modules/services.h
+      file: x86bart/modules/abi.h
     - scanner: c
       file: x86bart/modules/le-host.h
       symbol: bart_le_load

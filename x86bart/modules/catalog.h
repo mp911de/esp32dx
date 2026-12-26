@@ -17,8 +17,8 @@ int bart_full_bind(void *payload,size_t bytes) {
 }
 int bart_bind(void *payload, size_t bytes) {
     Bart *m = payload;
-    const void *services[] = {
-#include "services.h"
+    const void *abi[] = {
+#include "abi.h"
     };
     if (bytes < sizeof(*m) || bytes > 0x300000 || m->magic != 0x54524142 ||
         m->abi != 1 || !bart_known_mode(m->hint.segs[52]) || bytes != m->bytes || m->functions > MAX_FUNCTIONS ||
@@ -32,7 +32,7 @@ int bart_bind(void *payload, size_t bytes) {
         !bart_contains(m->reloc, sizeof(u32), bytes) ||
         !bart_contains(m->image, m->hi - m->lo, bytes))
         return -1;
-    memcpy(m->services, services, sizeof(services));
+    memcpy(m->abi, abi, sizeof(abi));
     return 0;
 }
 #elif defined(BART_LINKED)
