@@ -26,6 +26,10 @@ typedef struct {
 	uint64_t step_end;
 	uint64_t event_clock;
 	uint64_t time_base_ns;
+#ifdef MACHINE_TIME_FROM_STEPS
+	uint64_t rate_ns;
+	uint64_t rate_clock;
+#endif
 	uint64_t wall_us;
 	uint64_t lag_us;
 	uint64_t lag_since_us;

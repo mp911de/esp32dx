@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 26 Dec 2026 23:00:00 +0100
+Subject: [PATCH] i8254: hold a tick until the Guest took the last one
+
+When the host kept the Guest from running for longer than one timer
+period, the timer raised every overdue tick in a row before the Guest
+ran again. The interrupt controller holds one request for a line, so
+all but one were lost and a program that counts ticks fell behind for
+good.
+
+The timer now waits with a tick while the last one still stands in the
+interrupt controller, unmasked, and the Guest has not run an
+instruction since. It tries again after a quarter of the period, at
+most 100 us, and keeps its schedule, so the ticks that waited follow
+until the timer is on time again. A Guest that ran with interrupts off
+loses its ticks as before.
+
+Verified with a host program around i8254.c and i8259.c: a 1 kHz timer
+for 10 s with a pause every 500 ms. With pauses of 1.5, 2.5 and 6.5 ms
+it took 9994, 9975 and 9899 of 10001 ticks before and all 10001 now.
+
+Gate: check-build.sh
+---
+diff --git a/i8254.c b/i8254.c
+--- a/i8254.c
++++ b/i8254.c
+@@ -27,8 +27,10 @@
+ 
+ #include <stdio.h>
+ #include "i8254.h"
++#include "i8259.h"
+ //#define DEBUG_PIT
+ 
++#define PIT_HOLD_NS 100000
+ #define RW_STATE_LSB 1
+ #define RW_STATE_MSB 2
+ #define RW_STATE_WORD0 3
+@@ -59,6 +61,9 @@ struct PITState {
+ 	PITChannelState channels[3];
+ 	GuestTimer timer;
+ 	unsigned phase;
++	uint64_t due;
++	long raised_at;
++	int raised;
+ 	void *pic;
+ 	void (*set_irq)(void *pic, int irq, int level);
+ };
+@@ -140,13 +145,21 @@ static void pit_schedule(PITState *pit)
+ 	PITChannelState *s = pit->channels;
+ 	uint64_t ticks = (uint64_t)s->count * 1000000000 + pit->phase;
+ 	pit->phase = ticks % PIT_FREQ;
+-	timer_mod(&pit->timer, clock_now(s->clock) + ticks / PIT_FREQ);
++	pit->due += ticks / PIT_FREQ;
++	timer_mod(&pit->timer, pit->due);
+ }
+ 
+ static void pit_interrupt(void *opaque)
+ {
+ 	PITState *pit = opaque;
+ 	PITChannelState *s = pit->channels;
++	if (pit->raised && *s->clock->counter == pit->raised_at && i8259_waiting(pit->pic, s->irq)) {
++		uint64_t hold = (uint64_t)s->count * 250000000 / PIT_FREQ;
++		timer_mod(&pit->timer, clock_now(s->clock) + (hold < PIT_HOLD_NS ? hold + 1 : PIT_HOLD_NS));
++		return;
++	}
++	pit->raised = 1;
++	pit->raised_at = *s->clock->counter;
+ 	pit->set_irq(pit->pic, s->irq, 1);
+ 	pit->set_irq(pit->pic, s->irq, 0);
+ 	if (pit_mode(s) == 2 || pit_mode(s) == 3)
+@@ -162,6 +175,8 @@ static inline void pit_load_count(PITState *pit, PITChannelState *s, int val)
+ 	s->count = val;
+ 	if (s->irq != -1 && pit_mode(s) != 1 && pit_mode(s) != 5) {
+ 		pit->phase = PIT_FREQ - 1;
++		pit->due = s->count_load_time;
++		pit->raised = 0;
+ 		pit_schedule(pit);
+ 	}
+ }
+diff --git a/i8259.c b/i8259.c
+--- a/i8259.c
++++ b/i8259.c
+@@ -133,6 +133,12 @@ void i8259_set_irq(PicState2 *s, int irq, int level)
+ }
+ 
+ /* acknowledge interrupt 'irq' */
++int i8259_waiting(PicState2 *s, int irq)
++{
++	PicState *pic = &s->pics[irq >> 3];
++	return (pic->irr & ~pic->imr) >> (irq & 7) & 1;
++}
++
+ static inline void pic_intack(PicState *s, int irq)
+ {
+ 	if (s->auto_eoi) {
+diff --git a/i8259.h b/i8259.h
+--- a/i8259.h
++++ b/i8259.h
+@@ -9,5 +9,6 @@ uint32_t i8259_ioport_read(PicState2 *s, uint32_t addr1);
+ void i8259_ioport_write(PicState2 *s, uint32_t addr, uint32_t val);
+ int i8259_read_irq(PicState2 *s);
+ void i8259_set_irq(PicState2 *s, int irq, int level);
++int i8259_waiting(PicState2 *s, int irq);
+ 
+ #endif /* I8259_H */

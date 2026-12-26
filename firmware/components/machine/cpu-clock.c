@@ -36,8 +36,9 @@ static uint64_t read_clock(void* opaque) {
 	const uint64_t clocks = cpu_clock(&machine->cpu);
 	const uint64_t hz = machine->cpu.hz;
 #ifdef MACHINE_TIME_FROM_STEPS
-	return machine->cpu.time_base_ns + clocks / hz * 1000000000 +
-		   clocks % hz * 1000000000 / hz;
+	const uint64_t ran = clocks - machine->cpu.rate_clock;
+	return machine->cpu.time_base_ns + machine->cpu.rate_ns +
+		   ran / hz * 1000000000 + ran % hz * 1000000000 / hz;
 #else
 	(void)clocks;
 	(void)hz;
@@ -47,8 +48,8 @@ static uint64_t read_clock(void* opaque) {
 
 static uint64_t deadline(const MachineCpu* cpu, uint64_t due) {
 #ifdef MACHINE_TIME_FROM_STEPS
-	const uint64_t base = cpu->time_base_ns;
-	const uint64_t clocks = 0;
+	const uint64_t base = cpu->time_base_ns + cpu->rate_ns;
+	const uint64_t clocks = cpu->rate_clock;
 #else
 	const uint64_t base = cpu->time_base_ns + cpu_elapsed_us(cpu) * 1000;
 	const uint64_t clocks = cpu_clock(cpu);
@@ -226,6 +227,9 @@ void cpu_clock_reset(Machine* machine, uint64_t hz) {
 	machine->cpu.nominal_hz = hz;
 	set_slice_clocks(&machine->cpu, hz);
 	machine->cpu.cycles = machine->cpu.step_clock = machine->cpu.step_end = 0;
+#ifdef MACHINE_TIME_FROM_STEPS
+	machine->cpu.rate_ns = machine->cpu.rate_clock = 0;
+#endif
 	machine->cpu.slice_end = machine->cpu.slice_end_fraction =
 		machine->cpu.slices = 0;
 	timers->opaque = machine;
@@ -234,6 +238,17 @@ void cpu_clock_reset(Machine* machine, uint64_t hz) {
 	timers->start = (uint32_t)*timers->counter;
 	timer_deadline_changed(machine);
 }
+
+#ifdef MACHINE_TIME_FROM_STEPS
+void machine_set_rate(Machine* machine, uint64_t hz) {
+	MachineCpu* cpu = &machine->cpu;
+	cpu->rate_ns = clock_now(&cpu->timers) - cpu->time_base_ns;
+	cpu->rate_clock = cpu_clock(cpu);
+	cpu->nominal_hz = hz;
+	set_slice_clocks(cpu, hz);
+	timer_deadline_changed(machine);
+}
+#endif
 
 void cpu_clock_start(Machine* machine) {
 	active_cpu = &machine->cpu;

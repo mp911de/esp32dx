@@ -89,6 +89,9 @@ const MachineStop* machine_stop(const Machine* machine);
 typedef void MachineLine(void* context, const char* line);
 void machine_faults(Machine* machine, MachineLine* write, void* context);
 void machine_reset(Machine* machine);
+#ifdef MACHINE_TIME_FROM_STEPS
+void machine_set_rate(Machine* machine, uint64_t hz);
+#endif
 MachineBootResult machine_boot(Machine* machine, MachineBoot boot);
 int machine_sound_card(void);
 enum { MACHINE_SOUND_FRAMES = 128 };

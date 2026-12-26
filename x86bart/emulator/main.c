@@ -579,6 +579,13 @@ static bool command(char* line) {
 		show_text();
 	} else if (strcmp(line, "reset") == 0) {
 		machine_reset(machine);
+	} else if (strcmp(line, "speed") == 0) {
+		const uint64_t hz = strtoull(rest, NULL, 10);
+		if (hz == 0) {
+			say("ERROR", "script", "no speed %s", rest);
+			return false;
+		}
+		machine_set_rate(machine, hz);
 	} else {
 		say("ERROR", "script", "unknown command %s", line);
 		return false;
