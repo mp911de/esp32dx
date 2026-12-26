@@ -7,13 +7,9 @@ groma:
   parent: p4-firmware
   code:
     - scanner: c
-      file: x86bart/modules/p4/loader.c
-    - scanner: c
       file: x86bart/modules/le-full-call.h
     - scanner: c
       file: x86bart/modules/map.h
-    - scanner: c
-      file: x86bart/modules/p4/timing.h
     - scanner: c
       file: x86bart/modules/le-format.h
     - scanner: c
@@ -28,7 +24,7 @@ groma:
     - scanner: c
       file: x86bart/modules/envelope.h
     - scanner: c
-      file: x86bart/modules/le-rv32.h
+      file: x86bart/modules/rv32.h
     - scanner: c
       file: x86bart/modules/ne-index.h
     - scanner: c
@@ -62,7 +58,7 @@ groma:
     - scanner: c
       file: x86bart/modules/full-format.h
       symbol: bart_full_valid
-description: Picks the Translation of a Guest program from the SD card and checks version and CRC before binding.
+description: Recognises, checks and binds translated code for the runtime. The Device firmware does not contain it yet.
 ---
 
 The files it loads today are the modules that x86bart/modules/pack.py writes. ADR 0010 names the Bartfile, written by FRINC, as their successor.
@@ -71,5 +67,5 @@ The files it loads today are the modules that x86bart/modules/pack.py writes. AD
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [x86bart/modules/p4/loader.c](../../../../../../x86bart/modules/p4/loader.c) | [x86bart/runtime/aot_run.h](../../../../../../x86bart/runtime/aot_run.h) | Binds compatible module | BART |
 | [x86bart/modules/catalog.h](../../../../../../x86bart/modules/catalog.h) | [firmware/components/storage/storage-idf.c](../../../../../../firmware/components/storage/storage-idf.c) | Searches card | Mounted SD filesystem |
+| [x86bart/modules/catalog.h](../../../../../../x86bart/modules/catalog.h) | [x86bart/runtime/aot_run.h](../../../../../../x86bart/runtime/aot_run.h) | Binds a compatible module | BART |

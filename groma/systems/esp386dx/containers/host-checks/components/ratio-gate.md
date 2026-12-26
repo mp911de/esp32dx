@@ -7,10 +7,6 @@ groma:
   parent: host-checks
   code:
     - scanner: python
-      file: x86bart/tests/ratio/record.py
-    - scanner: python
-      file: x86bart/tests/ratio/experiment.py
-    - scanner: python
       file: x86bart/tests/ratio/check.py
     - scanner: python
       file: x86bart/tests/ratio/modules.py

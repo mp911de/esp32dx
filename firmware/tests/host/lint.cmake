@@ -8,6 +8,5 @@ add_test(NAME lint.shellcheck COMMAND shellcheck -x --source-path=SCRIPTDIR ${sc
 foreach(rule gates pins hashes patches psram)
     add_test(NAME lint.${rule} COMMAND "${CMAKE_CURRENT_LIST_DIR}/rules.py" ${rule} "${FIRMWARE}")
 endforeach()
-add_test(NAME lint.overlays COMMAND python3 -B "${FIRMWARE}/../x86bart/tests/check-overlays.py")
-set_tests_properties(lint.ruff lint.shellcheck lint.gates lint.pins lint.hashes lint.patches lint.psram lint.overlays
+set_tests_properties(lint.ruff lint.shellcheck lint.gates lint.pins lint.hashes lint.patches lint.psram
         PROPERTIES LABELS lint TIMEOUT 5)

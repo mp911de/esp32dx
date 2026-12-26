@@ -1,4 +1,4 @@
-#include "le-rv32.h"
+#include "le-rv.h"
 #include "envelope.h"
 static u8 *bart_le_buffer;
 static void *bart_le_load(const char *path, size_t *bytes) {

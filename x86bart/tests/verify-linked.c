@@ -84,7 +84,7 @@ __attribute__((retain)) const char *verify(AotState *s, u32 mode)
 #include <string.h>
 typedef uint32_t u32;
 typedef uint8_t u8;
-#include "le-rv32.h"
+#include "rv32.h"
 
 int main(int argc, char **argv)
 {

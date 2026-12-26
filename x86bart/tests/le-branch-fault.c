@@ -1,6 +1,6 @@
 #include "i386.c"
 #include "../modules/le-format.h"
-#include "../modules/le-rv32.h"
+#include "../modules/le-rv.h"
 
 typedef struct {
   CPUI386_State state;

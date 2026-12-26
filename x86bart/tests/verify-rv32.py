@@ -43,7 +43,7 @@ for _ in range(5):
         raise SystemExit("RV32 text changed between builds")
     code = bytearray(binary)
 print(f"COM to RV32 text, 5 runs, median {statistics.median(samples):.4f}s, range {min(samples):.4f} to {max(samples):.4f}s")
-runner = (bart / "modules/le-rv32.h").read_text()
+runner = (bart / "modules/rv32.h").read_text()
 if runner.count("pc = next;") != 1:
     raise SystemExit("Missing RV32I retirement point")
 (work / "counted.h").write_text(runner.replace("pc = next;", "retired++; pc = next;"))

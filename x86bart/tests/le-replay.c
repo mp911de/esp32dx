@@ -6,7 +6,7 @@
 typedef uint8_t u8;
 typedef uint32_t u32;
 #include "../modules/le-format.h"
-#include "../modules/le-rv32.h"
+#include "../modules/le-rv.h"
 
 int main(int argc, char **argv) {
   bool all = argc == 4 && !strcmp(argv[3], "--all");

@@ -28,6 +28,7 @@ ADR 0010 makes FRINC the driver that runs the other parts, cuts the native code 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
 | [x86bart/frinc/load.c](../../../../../../x86bart/frinc/load.c) | [x86bart/cle/cle.h](../../../../../../x86bart/cle/cle.h) | Reads Guest programs | CLE library |
+| [x86bart/frinc/main.c](../../../../../../x86bart/frinc/main.c) | [x86bart/modules/catalog.h](../../../../../../x86bart/modules/catalog.h) | Delivers the Bartfile that the catalog binds | Bartfile |
 
 ## Draft relationships
 
@@ -37,4 +38,3 @@ ADR 0010 makes FRINC the driver that runs the other parts, cuts the native code 
 | [x86bart/frinc/main.c](../../../../../../x86bart/frinc/main.c) | [x86bart/lisa/main.c](../../../../../../x86bart/lisa/main.c) | Runs a Tier | Translation IR file |
 | [x86bart/frinc/main.c](../../../../../../x86bart/frinc/main.c) | [x86bart/qgen/src/emit-main.c](../../../../../../x86bart/qgen/src/emit-main.c) | Runs IR to C | qgen-emit |
 | [x86bart/frinc/main.c](../../../../../../x86bart/frinc/main.c) | [RISC V GCC](../../../../../externals/risc-v-gcc.md "risc-v-gcc") | Compiles generated C | RV32 |
-| [x86bart/frinc/main.c](../../../../../../x86bart/frinc/main.c) | [x86bart/modules/p4/loader.c](../../../../../../x86bart/modules/p4/loader.c) | Delivers the Bartfile | SD card |

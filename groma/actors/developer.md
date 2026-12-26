@@ -17,7 +17,6 @@ Builds firmware and translations and examines verification evidence.
 | [Developer](developer.md "developer") | [light-eye/eye.py](../../light-eye/eye.py) | Collects readings | Python |
 | [Developer](developer.md "developer") | [x86bart/tools/translate-mov.py](../../x86bart/tools/translate-mov.py) | Selects DOS executable | CLI |
 | [Developer](developer.md "developer") | [x86bart/lisa/main.c](../../x86bart/lisa/main.c) | Runs optional IR stage | CLI |
-| [Developer](developer.md "developer") | [x86bart/modules/build.py](../../x86bart/modules/build.py) | Prepares BART variant | Python |
 | [Developer](developer.md "developer") | [x86bart/tests/ratio/check.py](../../x86bart/tests/ratio/check.py) | Checks translation ratios | Python |
 | [Developer](developer.md "developer") | [Repository checks](../systems/esp386dx/containers/host-checks/components/project-rules.md "project-rules") | Checks repository conventions | Python |
 
@@ -26,3 +25,4 @@ Builds firmware and translations and examines verification evidence.
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
 | [Developer](developer.md "developer") | [x86bart/frinc/main.c](../../x86bart/frinc/main.c) | Translates a Guest program | CLI |
+| [Developer](developer.md "developer") | [BART firmware feature](../systems/esp386dx/containers/p4-firmware/components/bart-firmware-feature.md "bart-firmware-feature") | Builds the firmware with the feature +bart | CMake workflow |

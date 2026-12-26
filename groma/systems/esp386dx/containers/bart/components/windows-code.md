@@ -12,9 +12,7 @@ groma:
       file: x86bart/tools/le.py
     - scanner: python
       file: x86bart/tools/le_module.py
-    - scanner: python
-      file: x86bart/tools/win16.py
-description: Python tools that translate NE segments and LE objects.
+description: Python tools that translate LE objects of Windows 386 drivers.
 ---
 
 ## Relationships

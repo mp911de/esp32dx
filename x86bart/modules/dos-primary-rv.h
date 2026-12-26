@@ -1,5 +1,5 @@
 static bool bart_file_sealed(FILE *, unsigned);
-#include "le-rv32.h"
+#include "rv32.h"
 
 enum { PRIMARY_GUEST = 0x48000000, PRIMARY_BYTES = 0x110000 };
 static u8 *primary_packet;
