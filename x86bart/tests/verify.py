@@ -59,7 +59,9 @@ configure = ["cmake", "-S", tests.parent / "qgen", "-B", build, "-G", "Ninja", "
 for key in ("VENV", "ESP386_CACHE"):
     if os.getenv(key):
         configure.append(f"-D{key}={os.environ[key]}")
-if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all", "cle-damage"]):
+lisa = ["cmake", "-S", tests.parent / "lisa", "-B", build / "lisa", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
+if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all", "cle-damage"],
+            lisa, ["cmake", "--build", build / "lisa", "--target", "lisa-cli"]):
     sys.exit(1)
 gate("corpus", 3, [*python, tests / "check-corpus.py", *(["--focused"] if focused else [])],
      [*python, tests / "check-pklite.py"])

@@ -9,11 +9,7 @@ groma:
     - scanner: c
       file: x86bart/lisa/tier.c
     - scanner: c
-      file: x86bart/lisa/ir.h
-    - scanner: c
       file: x86bart/lisa/tier.h
-    - scanner: c
-      file: x86bart/lisa/ir.c
     - scanner: c
       file: x86bart/lisa/main.c
       symbol: main

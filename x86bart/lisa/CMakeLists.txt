@@ -2,20 +2,18 @@ cmake_minimum_required(VERSION 3.24)
 project(lisa C)
 
 file(GLOB passes CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/passes/*.c")
-set(sources ir.c pass.c place.c registry.c tier.c ${passes})
+set(sources pass.c place.c registry.c tier.c ${passes})
+add_subdirectory(../ir ir)
 add_library(lisa STATIC ${sources})
 target_include_directories(lisa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(lisa PUBLIC c_std_11)
 target_compile_options(lisa PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(lisa PUBLIC ir)
 
 add_executable(lisa-cli main.c)
 target_link_libraries(lisa-cli PRIVATE lisa)
 target_compile_options(lisa-cli PRIVATE -Wall -Wextra -Werror)
 set_target_properties(lisa-cli PROPERTIES OUTPUT_NAME lisa)
-
-if(NOT PROJECT_IS_TOP_LEVEL)
-    return()
-endif()
 
 option(LISA_TIDY "Stop the configure when clang-tidy is missing" OFF)
 find_program(CLANG_TIDY_EXECUTABLE NAMES clang-tidy)
@@ -23,7 +21,7 @@ if(CLANG_TIDY_EXECUTABLE)
     execute_process(COMMAND "${CMAKE_C_COMPILER}" -dumpmachine OUTPUT_VARIABLE triple OUTPUT_STRIP_TRAILING_WHITESPACE
         COMMAND_ERROR_IS_FATAL ANY)
     set(tidy "${CLANG_TIDY_EXECUTABLE}" "--config-file=${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/.clang-tidy"
-        "--header-filter=/x86bart/lisa/[^/]+\\.h$" "--extra-arg=--target=${triple}")
+        "--header-filter=/x86bart/(ir|lisa)/[^/]+\\.h$" "--extra-arg=--target=${triple}")
     if(APPLE)
         execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE sdk OUTPUT_STRIP_TRAILING_WHITESPACE
             COMMAND_ERROR_IS_FATAL ANY)
@@ -43,8 +41,8 @@ set_target_properties(criterion PROPERTIES IMPORTED_LOCATION "${CRITERION_LIBRAR
     INTERFACE_INCLUDE_DIRECTORIES "${CRITERION_INCLUDE}")
 
 set(sanitize -fsanitize=address,undefined -fno-omit-frame-pointer -g)
-add_library(lisa-sanitized STATIC ${sources})
-target_include_directories(lisa-sanitized PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+add_library(lisa-sanitized STATIC ../ir/ir.c ${sources})
+target_include_directories(lisa-sanitized PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" ../ir)
 target_compile_features(lisa-sanitized PUBLIC c_std_11)
 target_compile_options(lisa-sanitized PRIVATE -Wall -Wextra -Werror PUBLIC ${sanitize})
 target_link_options(lisa-sanitized PUBLIC ${sanitize})
@@ -57,7 +55,7 @@ add_executable(lisa-proof-input proofs/input.c)
 target_link_libraries(lisa-proof-input PRIVATE lisa)
 target_compile_options(lisa-proof-input PRIVATE -Wall -Wextra -Werror)
 if(CLANG_TIDY_EXECUTABLE)
-    set_target_properties(lisa lisa-cli lisa-test lisa-proof-input PROPERTIES C_CLANG_TIDY "${tidy}")
+    set_target_properties(ir lisa lisa-cli lisa-test lisa-proof-input PROPERTIES C_CLANG_TIDY "${tidy}")
 endif()
 
 set(work "${CMAKE_CURRENT_BINARY_DIR}/test-output")

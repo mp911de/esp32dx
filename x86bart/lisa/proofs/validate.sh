@@ -23,5 +23,5 @@ solver=()
 if grep -q 'sem_mul(' "$work/input.h"; then
     solver=(--z3)
 fi
-cbmc "${solver[@]}" --no-standard-checks -I"$work" -I"$lisa" "$lisa/proofs/validate.c" \
+cbmc "${solver[@]}" --no-standard-checks -I"$work" -I"$lisa" -I"$lisa/../ir" "$lisa/proofs/validate.c" \
     --unwind 64 --unwinding-assertions "$@"

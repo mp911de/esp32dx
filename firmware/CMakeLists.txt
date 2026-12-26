@@ -26,6 +26,8 @@ file(GLOB_RECURSE ESP386_FORMAT_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/components/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/components/*.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/components/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../x86bart/ir/*.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../x86bart/ir/*.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/../x86bart/lisa/*.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/../x86bart/lisa/*.h")
 
