@@ -24,6 +24,14 @@ Compares to somewhere around 386 at 16 to 40 MHz.
 
 See link:PERFORMANCE.adoc[]
 
+== Wallpapers
+
+image::docs/wallpaper/ball64l.png[width=200]
+
+image::docs/wallpaper/chip96h.png[width=200]
+
+See link:docs/wallpaper/[]
+
 === Serviceability
 
 * Console commands for UART debugging
