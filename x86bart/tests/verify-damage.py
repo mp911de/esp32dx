@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 build = Path(sys.argv[1]).resolve()
-tool = build / "frinc/cle/cle-damage"
+tool = build / "frinc/cle/cle-fuzz"
 files = sorted((build / "check/cle").glob("*.cle"))
 seeds = subprocess.check_output([tool, "--seeds", *files], text=True, timeout=30).splitlines()
 

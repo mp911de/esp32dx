@@ -26,8 +26,11 @@ replace() {
 replace tcg/tcg.c adapter.c
 replace softmmu/main.c glue.c
 cc -O2 -Wall -I "$I" -c "$S/emit.c" -o "$tmp/emit.o"
+cc -O2 -Wall -I "$I" -c "$S/table.c" -o "$tmp/table.o"
+cc -O2 -Wall -I "$I" -c "$S/value.c" -o "$tmp/value.o"
+cc -O2 -Wall -I "$I" -c "$S/vector.c" -o "$tmp/vector.o"
 cc -O2 -Wall -c "$C/cle-file.c" -o "$tmp/cle-file.o"
 cc -O2 -Wall -c "$C/file.c" -o "$tmp/file.o"
 cc -O2 -Wall -c "$L/cli.c" -o "$tmp/cli.o"
-link=${link/-o qemu-system-i386-unsigned/-o $(printf '%q' "$out") $(printf '%q' "$tmp/emit.o") $(printf '%q' "$IR_LIB") $(printf '%q' "$tmp/cle-file.o") $(printf '%q' "$tmp/file.o") $(printf '%q' "$tmp/cli.o")}
+link=${link/-o qemu-system-i386-unsigned/-o $(printf '%q' "$out") $(printf '%q' "$tmp/emit.o") $(printf '%q' "$tmp/table.o") $(printf '%q' "$tmp/value.o") $(printf '%q' "$tmp/vector.o") $(printf '%q' "$IR_LIB") $(printf '%q' "$tmp/cle-file.o") $(printf '%q' "$tmp/file.o") $(printf '%q' "$tmp/cli.o")}
 eval "$link"

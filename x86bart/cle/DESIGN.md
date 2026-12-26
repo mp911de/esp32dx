@@ -34,7 +34,16 @@ without a recording of a real run is open, see
   stdin is rejected.
 - `--format` overrides the file name and the content. `com` takes 1 to 65,280
   bytes as they are, also when they start with `MZ`. `exe` rejects a file that
-  does not start with `MZ`.
+  does not start with `MZ`. `kernel` takes a DOS kernel file.
+- A DOS kernel file starts with a near jump, `E9` and a 16-bit distance, then a
+  word with the origin. The whole file is the image. The entry is the origin
+  plus the target of the jump. The target has to lie after the origin word and
+  inside the file, the origin has to be on a paragraph, and origin plus size has
+  to fit in 64 KiB. IO.SYS of MS-DOS 6.22 reads the same word and subtracts it
+  from the load segment in paragraphs.
+- A DOS kernel is not detected without `--format kernel`. The header has no
+  signature. Eight `.DRV` files of `temim` and several COM files pass the same
+  checks and would get a wrong origin.
 - A program embedded in a file is not reached. Cut it out first, at the offset
   and size that `frinc members` prints.
 
@@ -51,17 +60,22 @@ Little-endian. Covers the DOS programs that QGen reads today.
 | 16 | Image, unpacked, not relocated | image size |
 | then | Fixups: image offsets, ascending | 4 each |
 | then | Entries: offset, then segment relative to the load segment | 2 + 2 each |
+| then | CRC-32 of the whole program file, as `clets` read it, before unpacking | 4 |
 | end | CRC-32 of everything before it | 4 |
 
 - A reader uses nothing from the file before the CRC has matched. Memory after the image reads as zero. Every entry is a `proc` start.
-- There is no magic and no version, by owner decision. A later change of the layout has to come with all its readers.
+- The last field is also the name of the CLE file. The Translation IR carries it. A CRC-32 over the whole file, its own CRC included, is the same number for every CLE file.
+- `tools/dosblocks.py` has no program file at hand and writes 0 as the program CRC.
+- There is no magic and no version, by owner decision. A later change of the layout has to come with all its readers. A file without the program CRC, as an older `clets` wrote it, is known by its sizes and its CRC. The reader refuses it and says that it has to be made again.
 - A start that QGen finds in its own output is not in the file. That loop belongs in QGen.
 
 Derived from a prototype in `firmware/build/bart-suite/cle-proto`, whose `prove.sh` now builds and checks this library and `clets`. 172 of 172 programs gave the same QGen output through the file as without it, at two load addresses. Of the 2,130 recorded emitter jobs, 1,344 are identical. The others hold facts that are not in the program file. This shows that the file loses nothing. It does not show that a Translation runs correctly.
 
-Not carried: the DOS kernel, whose starts are of another kind. The boot files need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. NE, LE and W3 wait until QGen reads them. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
+The CLE file of a DOS kernel has one entry, its startup code. The INT 21h functions are reached through a table in the image, and the file does not list them. QGen does not follow that table: the kernel calls INT 2Ah between the comparison of the index and the jump, and QGen takes the index as unknown after an interrupt. `qgen --starts` takes the functions.
 
-Flat and MZ are built. NE, LE and W3 are design only.
+Not carried: the boot files. They need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. NE, LE and W3 wait until QGen reads them. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
+
+Flat, MZ and the DOS kernel are built. NE, LE and W3 are design only.
 
 ## Intent
 
@@ -80,8 +94,10 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_place(program, segment, start, error)` | the load rules: entry and image limits, sorted non-overlapping fixups, relocated image | rest of `load_image` |
 | `cle_lzexe(data, size, image, stack, error)` | LZEXE 0.91 image, relocations, entry, stack | `frinc unlz` |
 | `cle_driver(data, size, roots, error)` | strategy and interrupt offsets | `dosdriver.entry_points` |
+| `cle_kernel(data, size, origin, entry, error)` | origin and entry of a DOS kernel file | header part of `dos622.layout` |
 | `cle_next_member(data, size, from, member)` | embedded MZ images | `mz_members.members` |
-| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry)` | a CLE file | none |
+| `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
+| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc)` | a CLE file | none |
 | `cle_file_read(data, size, file)` | the parts of a CLE file, or the reason it is refused | none |
 
 Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
@@ -93,11 +109,12 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
 - With `CLE_DOS_PRIMARY` the result is the DOS program in front of an NE, LE or
   W3 header. Without it such a file is rejected.
 - A file without `MZ` is only accepted as COM. A device driver is read with
-  `cle_driver`.
+  `cle_driver`, a DOS kernel with `cle_kernel`.
 - `tools/frinc.py` adds a SHA-256 per member for the inventory. No producer
   input depends on it, so the library does not compute it.
-- MS-DOS kernel and boot file layouts (`dos622.py`, `dosboot.py`) are not
-  container formats and stay with their producers.
+- The end of the resident part of the DOS kernel (`dos622.py`) and the boot file
+  layouts (`dosboot.py`) are not container formats and stay with their
+  producers.
 
 `frinc load`, `frinc driver`, `frinc members` and `frinc unlz` use the library.
 
@@ -126,9 +143,17 @@ the change, on every distinct file it is given, in all four flag combinations,
 and on damaged copies of the packed ones. Device driver entries are also
 compared with `dosdriver.entry_points`.
 
-`x86bart/tests/cle-damage.c` damages good CLE files and fails if
-`cle_file_read` accepts one. Build it with the `cle-damage` target and give it
-CLE files.
+`x86bart/tests/cle-fuzz.c` damages good CLE files and fails if
+`cle_file_read` accepts one. Give it CLE files.
+
+`x86bart/tests/check-clets-crc.sh` makes the CLE file of a small MZ program. It checks
+the program CRC in it, and runs `cle-fuzz` on it. It also
+checks the reason for refusing a CLE file without the program CRC. `ctest` in the
+build folder of `cle` runs it.
+
+`x86bart/tests/check-clets-kernel.sh` gives `clets` small DOS kernel files, one good
+and six damaged. It checks the CLE file of the good one, and the reason and exit
+status for the others. `ctest` in the build folder of `cle` runs it.
 
 ## Order
 

@@ -104,7 +104,12 @@ set(starts [=[set -e; rm -f program.*; cp "$1" program.ir; out=$("$0" --tier fla
 [[ $(echo program.*) == "program.flags.ir program.flags.report.txt program.ir" ]]; grep -x "$2" program.flags.report.txt]=])
 add_test(NAME lisa.program COMMAND bash -c "${starts}" $<TARGET_FILE:lisa-cli>
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-less.in.ir" "pass qemu-less matches 1 ops 8 7" WORKING_DIRECTORY "${work}")
-set_tests_properties(lisa.program PROPERTIES LABELS program TIMEOUT 10)
+set(named [=[set -e; { head -n 1 "$1"; echo "cle 0badc0de"; tail -n +2 "$1"; } > named.ir; rm -f named.*.ir
+"$0" --tier flags -o plain.flags.ir "$1"; "$0" --tier flags named.ir
+diff <(head -n 1 plain.flags.ir; echo "cle 0badc0de"; tail -n +2 plain.flags.ir) named.flags.ir]=])
+add_test(NAME lisa.cle COMMAND bash -c "${named}" $<TARGET_FILE:lisa-cli>
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-less.in.ir" WORKING_DIRECTORY "${work}")
+set_tests_properties(lisa.program lisa.cle PROPERTIES LABELS program TIMEOUT 10)
 
 add_test(NAME lisa.items COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check-lisa.py")
 set_tests_properties(lisa.items PROPERTIES LABELS items TIMEOUT 10)

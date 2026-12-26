@@ -63,7 +63,7 @@ def described(cle):
     origin, size, nfixup, nentry = struct.unpack_from("<4I", cle)
     at = 16 + size
     fixups = list(struct.unpack_from(f"<{nfixup}I", cle, at))
-    entries = [(s, o) for o, s in struct.iter_unpack("<HH", cle[at + 4 * nfixup : -4])]
+    entries = [(s, o) for o, s in struct.iter_unpack("<HH", cle[at + 4 * nfixup : -8])]
     good = zlib.crc32(cle[:-4]) == struct.unpack("<I", cle[-4:])[0] and nentry == len(entries)
     return good, bytearray(cle[16:at]), origin, entries, fixups
 
@@ -257,7 +257,7 @@ def main():
     parser.add_argument("--lisa", required=True, type=Path)
     parser.add_argument("--emit", required=True, type=Path, help="qgen-emit program")
     parser.add_argument("--accepted", type=Path, help="required program names relative to software/")
-    parser.add_argument("--damage", type=Path, help="cle-damage program to run on every CLE file")
+    parser.add_argument("--damage", type=Path, help="cle-fuzz program to run on every CLE file")
     parser.add_argument("--out", type=Path, default=ROOT / "firmware/build/check-qgen")
     parser.add_argument("inputs", nargs="+", type=Path)
     args = parser.parse_args()
@@ -322,7 +322,7 @@ def main():
         done = run([args.damage, *sorted((args.out / "cle").glob("*.cle"))])
         print(done.stdout.decode().rstrip())
         if done.returncode:
-            failures.append("cle-damage accepted a damaged file")
+            failures.append("cle-fuzz accepted a damaged file")
     for failure in failures[:20]:
         print("FAIL", failure[:300])
     print(f"{len(failures)} failures")

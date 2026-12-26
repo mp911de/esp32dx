@@ -61,6 +61,7 @@ def cle(image, origin, entries, fixups):
     data = struct.pack("<4I", origin, len(stored), len(fixups), len(entries)) + stored
     data += b"".join(struct.pack("<I", off) for off in sorted(fixups))
     data += b"".join(struct.pack("<HH", ip, (cs - SEGMENT) & 65535) for cs, ip in entries)
+    data += bytes(4)
     return data + struct.pack("<I", zlib.crc32(data))
 
 

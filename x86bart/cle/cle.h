@@ -16,6 +16,7 @@ struct cle_file {
     uint32_t nfixup, nentry;
     uint32_t size;
     const uint8_t *image, *fixup, *entry;
+    uint32_t program_crc, crc;
 };
 
 struct cle_image {
@@ -49,8 +50,10 @@ static inline uint32_t cle_u32(const uint8_t *at)
     return at[0] | (uint32_t)at[1] << 8 | (uint32_t)at[2] << 16 | (uint32_t)at[3] << 24;
 }
 
+uint32_t cle_crc32(uint32_t crc, const uint8_t *data, size_t size);
 int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
-                   const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry);
+                   const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry,
+                   uint32_t program_crc);
 const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out);
 
 int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_program *out, char error[CLE_ERROR]);
@@ -61,6 +64,7 @@ int cle_lzexe(const uint8_t *data, size_t size, struct cle_image *out, uint16_t 
 void cle_image_free(struct cle_image *image);
 
 int cle_driver(const uint8_t *data, size_t size, uint16_t roots[2], char error[CLE_ERROR]);
+int cle_kernel(const uint8_t *data, size_t size, uint16_t *origin, uint16_t *entry, char error[CLE_ERROR]);
 int cle_next_member(const uint8_t *data, size_t size, size_t from, struct cle_member *out);
 
 #endif

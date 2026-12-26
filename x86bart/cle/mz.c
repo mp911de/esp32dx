@@ -163,6 +163,19 @@ int cle_driver(const uint8_t *data, size_t size, uint16_t roots[2], char error[C
     return 0;
 }
 
+int cle_kernel(const uint8_t *data, size_t size, uint16_t *origin, uint16_t *entry, char error[CLE_ERROR])
+{
+    enum { HEADER = 5 };
+    if (size < HEADER || data[0] != 0xe9) return cle_fail(error, "expected a DOS kernel: a near jump, then its origin");
+    unsigned target = (3 + cle_u16(data + 1)) & 0xffff, base = cle_u16(data + 3);
+    if (target < HEADER || target >= size) return cle_fail(error, "DOS kernel entry outside the image");
+    if (base & 15) return cle_fail(error, "DOS kernel origin not on a paragraph");
+    if (base + size > 0x10000) return cle_fail(error, "DOS kernel does not fit its segment at its origin");
+    *origin = (uint16_t)base;
+    *entry = (uint16_t)(base + target);
+    return 0;
+}
+
 static bool member_at(const uint8_t *data, size_t size, size_t offset, struct cle_member *out)
 {
     if (!offset || offset + 28 > size || memcmp(data + offset, "MZ", 2)) return false;

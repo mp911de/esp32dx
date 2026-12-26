@@ -22,7 +22,7 @@ def guest(folder):
         return lo, image
     cle = (fresh / "input.cle").read_bytes()
     origin, length, count, entries = struct.unpack_from("<4I", cle)
-    if not length or len(cle) != 20 + length + 4 * (count + entries):
+    if not length or len(cle) != 24 + length + 4 * (count + entries):
         raise ValueError(f"{folder.name}: incomplete CLE")
     image = bytearray(cle[16:16 + length])
     for offset in struct.unpack_from(f"<{count}I", cle, 16 + length):

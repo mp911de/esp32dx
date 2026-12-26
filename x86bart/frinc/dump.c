@@ -17,6 +17,7 @@ static void print_image(const uint8_t *image, uint32_t size)
 
 static void print_cle(const struct cle_file *c, bool verbose)
 {
+    printf("Program CRC-32: %08x\n", (unsigned)c->program_crc);
     printf("Origin: 0x%x\n", (unsigned)c->origin);
     printf("Image size: %u\n", (unsigned)c->size);
     printf("Number of fixups: %u\n", (unsigned)c->nfixup);

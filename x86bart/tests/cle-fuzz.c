@@ -40,7 +40,8 @@ int main(int argc, char **argv)
         uint8_t *d = read_file(argv[a], &n);
         if (!d || !(d = realloc(d, n + 64))) return 1;
         struct cle_file c;
-        if (cle_file_read(d, n, &c)) return printf("%s: good file rejected\n", argv[a]), 1;
+        const char *reason = cle_file_read(d, n, &c);
+        if (reason) return printf("%s: %s\n", argv[a], reason), 1;
         size_t table = CLE_HEADER + c.size;
         if (seeds) {
             printf("%u\n", state);

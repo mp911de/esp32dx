@@ -24,7 +24,7 @@ The owner made these. The records are [requirements.adoc](../docs/requirements.a
 | QEMU | QEMU 8.0.5 decodes the x86 code. Its code is not changed. Our glue links against it. An upgrade is not planned. |
 | Translation IR | A stored text file. It carries no QEMU types. It may carry QEMU's `cc_op` numbers and register names. |
 | CLE file | Binary, with no magic and no version. The layout is in [DESIGN.md](cle/DESIGN.md). |
-| FRINC | It takes the CLE file and the Translation IR. The Translation IR names its CLE file by CRC, and FRINC refuses a pair that does not match. |
+| FRINC | It takes the CLE file and the Translation IR. The Translation IR names its CLE file by CRC. No tool compares the two yet. |
 | Back end | A switch on `frinc`: `--backend=c` through the cross compiler, or `--backend=direct`. |
 | Tiers | LISA applies Passes in Tiers, Fusion included. The Tiers are named in `lisa/tiers.def`. Tier `none` applies no Pass, and `--tier 0` selects it. The baseline comes first. |
 | Pass acceptance | Each Pass is accepted on all inputs by the rules of ADR 0011. |
@@ -55,8 +55,8 @@ Checked against the code. The state of each command against its contract is in t
 
 | Thing | State | Where |
 |---|---|---|
-| CLE | Built for COM and MZ, with LZEXE, PKLITE, EXEPACK and SLR. NE, LE and W3 are not built. | `cle/`, program `cle/clets.c` |
-| QGen, x86 to Translation IR | Built for 16-bit real mode. No QEMU patch is applied. | `qgen/src/glue.c`, `qgen/src/adapter.c` |
+| CLE | Built for COM and MZ, with LZEXE, PKLITE, EXEPACK and SLR, and for the DOS kernel with `--format kernel`. The CLE file holds the CRC-32 of the program file. NE, LE and W3 are not built. | `cle/`, program `cle/clets.c` |
+| QGen, x86 to Translation IR | Built for 16-bit real mode. No QEMU patch is applied. The line `cle` of the Translation IR, before `range`, holds the CRC-32 of the CLE file in eight hex digits, the value in the last 4 bytes of that file. QGen always writes it and LISA keeps it. The reader of the library `ir` also takes a file without it, such as the fixtures of LISA. | `qgen/src/glue.c`, `qgen/src/adapter.c` |
 | QGen, Translation IR to C | Built as the program `qgen-emit`. CLI.md has no such tool. | `qgen/src/emit.c`, `qgen/src/emit-main.c` |
 | Translation IR format | Built as the library `ir`. QGen and LISA link it. | `ir/` |
 | LISA | Built. 246 Passes: 91 change the Translation IR, 155 only report. Six Tiers hold the Passes that change, eleven survey Tiers the ones that report. No Tier holds all Passes that change. No Translation with a Tier has been measured. | `lisa/passes/`, `lisa/passes.def`, `lisa/tiers.def`, `lisa/tier.c` |
@@ -70,7 +70,7 @@ Checked against the code. The state of each command against its contract is in t
 | Loader on the Device | Built as an experiment. One slot of 3 MiB at one fixed address, mapped in pages of 64 KiB. | `modules/p4/loader.c` |
 | Firmware | The firmware build does not contain the runtime. `modules/build.py` builds a firmware of its own from the patches in `patches`. | `modules/build.py`, `patches/` |
 | Protected mode | Not built in QGen. Three Python translators cover it and stay until QGen does. | `tools/win16full.py`, `tools/le32full.py`, `tools/translate-mov.py` |
-| Code starts | QGen follows the code from the entries of the CLE file, or from a start list. It reads no recorded run. The tools that built Wolf3D and TopBench modules from recordings are deleted, so no module of them can be built. | `qgen/src/glue.c` |
+| Code starts | QGen follows the code from the entries of the CLE file, or from a start list. It also follows a near jump or call through a table of offsets in the code segment, when every path to it compares the index with a constant upper limit. It reads back over jumps, moves, pushed values and memory cells. After an interrupt it takes every register as unknown but SP, SS and CS. A value that the code pushed before the interrupt and pops after it is still known. INT 25h and 26h leave one word on the stack. After a call it takes AX and SP as unknown, because the called code may end with `ret n`. A value pushed before a call and popped after it is therefore not followed. It assumes that a call changes no other register, and that neither a call nor an interrupt changes a value on the stack that the code reads back through BP or a pop. The table entries within that limit become starts. A handler becomes a start when the code stores its constant offset into an interrupt vector. Its segment is the one the same block stores. A handler also becomes a start when the code sets it with INT 21h, a known AH of 25h and a constant DX. Its segment is DS. When either segment cannot be read, it is the CS of that block. Vectors that the PC defines as data pointers are left out. QGen does not read on after INT 20h, or after INT 21h with a known AH of 00h, 31h or 4Ch. It reads no recorded run. The tools that built Wolf3D and TopBench modules from recordings are deleted, so no module of them can be built. | `qgen/src/glue.c`, `qgen/src/adapter.c`, `qgen/src/table.c`, `qgen/src/vector.c` |
 | Back end `direct` | Not built. | |
 | Ratio Gate | The code is there. Its inputs are gone, so it does not run. | `tests/ratio/` |
 
@@ -96,7 +96,7 @@ All of these were measured on the Mac. The inputs are gone, and no figure is rep
 |---|---|
 | How the limits are measured | The inputs of the ratio Gate are gone. `tests/ratio` still holds the code. No method is agreed. |
 | Baseline back end | Whether the direct emitter becomes the baseline is not decided. |
-| Code discovery | QGen takes data for code. How code starts are found without a recorded run is [issue 0003](docs/issues/0003-find-code-starts-without-a-recording.md). |
+| Code discovery | QGen takes data for code. It does not follow a table when the limit comes from a mask or from data, or is a signed compare. It does not follow a table in another segment or a table of far addresses. It does not follow a table when a call or an interrupt between the comparison and the jump makes the index unknown. The INT 21h dispatch of the DOS kernel is such a table, so `--starts` has to list its functions. It takes a wrong start when a handler lies in another segment that QGen cannot read. How code starts are found without a recorded run is [issue 0003](docs/issues/0003-find-code-starts-without-a-recording.md). |
 | Small programs | Entering and leaving translated code costs the utilities most of their run figure. |
 | tiny386 CPU structure | A change is the owner's call. None is decided. |
 | Tools | The tools are not built to CLI.md. Its State table lists each gap. |

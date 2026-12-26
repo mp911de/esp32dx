@@ -15,7 +15,7 @@ typedef struct {
     int icount;
 } Blk;
 
-static GHashTable *aot_hole, *aot_blk, *aot_proc, *aot_split, *aot_bad, *aot_entry;
+static GHashTable *aot_hole, *aot_blk, *aot_proc, *aot_split, *aot_bad, *aot_entry, *aot_open, *aot_last;
 static GQueue *aot_work;
 static uint32_t aot_cs, aot_start_pc, aot_lo, aot_hi;
 static int aot_fail_insn;
@@ -542,7 +542,7 @@ again:
     b->next = aot_cs << 16 | ((end - aot_cs * 16) & 0xffff);
     g_hash_table_insert(aot_blk, P(key), b);
     for (guint i = 0; i < b->jumps->len; i++) aot_add(g_array_index(b->jumps, uint32_t, i), false);
-    if (cls == 2 && b->kind == B_REP) { if (aot_mem[pc] != 0xcf) aot_add(b->next, true); return; }
+    if (cls == 2 && b->kind == B_REP) { if (aot_mem[pc] != 0xcf && !has(aot_last, key)) aot_add(b->next, true); return; }
     if (b->kind == B_INTERP) {
         int n = aot_prefix(pc, &rep, &seg, &os);
         uint8_t op = aot_mem[pc + n];
@@ -616,6 +616,8 @@ Ir *aot_program(CPUState *cpu, const QgenProgram *program, const char **why)
     aot_hi = program->hi;
     aot_tables();
     aot_marked = g_hash_table_new(NULL, NULL);
+    aot_open = g_hash_table_new(NULL, NULL);
+    aot_last = g_hash_table_new(NULL, NULL);
     aot_base = program->base;
     for (size_t i = 0; i < program->nfixup; i++)
         if (!aot_fixup(program->fixup[i], program->size)) {
@@ -626,6 +628,7 @@ Ir *aot_program(CPUState *cpu, const QgenProgram *program, const char **why)
     for (size_t i = 0; i < program->nstart; i++) {
         uint32_t k = program->start[i];
         if (program->proc[i]) g_hash_table_add(aot_proc, P(k));
+        g_hash_table_add(aot_open, P(k));
         g_array_append_val(seeds, k);
     }
     Ir *ir = program->loop ? aot_loop(cpu, seeds) : aot_collect(cpu, seeds);
@@ -710,10 +713,81 @@ static Ir *aot_loop(CPUState *cpu, GArray *entries)
     return aot_again(cpu, keys, continuation);
 }
 
-static Ir *aot_collect(CPUState *cpu, GArray *seeds)
+static bool aot_calls(const IrBlock *b)
+{
+    if (b->kind != IR_CODE) return false;
+    uint32_t ip = 0;
+    int rep, seg, os;
+    for (int i = 0; i < b->nop; i++) if (b->op[i].code == IR_OP_INSN) ip = (uint32_t)b->op[i].args[0].value;
+    uint32_t pc = (b->key >> 16) * 16 + ip;
+    pc += aot_prefix(pc, &rep, &seg, &os);
+    int group = (aot_mem[pc + 1] >> 3) & 7;
+    return aot_mem[pc] == 0xe8 || aot_mem[pc] == 0x9a || (aot_mem[pc] == 0xff && (group == 2 || group == 3));
+}
+
+static void aot_start(uint32_t key, bool proc)
+{
+    uint32_t l = LIN(key);
+    if (l < aot_lo || l >= aot_hi) return;
+    if (proc) g_hash_table_add(aot_proc, P(key));
+    g_hash_table_add(aot_open, P(key));
+    aot_add(key, true);
+}
+
+static void aot_handler(uint32_t key) { aot_start(key, true); }
+
+static void aot_end(uint32_t key) { g_hash_table_add(aot_last, P(key)); }
+
+static void aot_known(const Ir *ir, uint8_t *calls, uint8_t *open)
+{
+    for (int i = 0; i < ir->nblock; i++) {
+        calls[i] = aot_calls(&ir->block[i]) ? CALLS : has(aot_last, ir->block[i].key) ? ENDS : 0;
+        open[i] = has(aot_open, ir->block[i].key);
+    }
+}
+
+static void aot_table(const Ir *ir, int block, const uint8_t *used)
+{
+    const IrBlock *b = &ir->block[block];
+    bool call = aot_calls(b);
+    uint32_t first = 0, stop = 0x10000;
+    while (first < 0xffff && !used[first]) first++;
+    for (int i = 0; i < ir->nblock; i++) {
+        uint32_t at = LIN(ir->block[i].key) - (b->key >> 16) * 16;
+        if (at > first && at < stop) stop = at;
+    }
+    for (uint32_t at = first; at + 1 < stop; at++) {
+        uint32_t l = (b->key >> 16) * 16 + at;
+        if (!used[at] || l < aot_lo || l + 1 >= aot_hi || (aot_reloc && (aot_reloc[l] || aot_reloc[l + 1]))) continue;
+        uint32_t target = lduw_le_p(aot_mem + l);
+        if (target > first && target < stop) stop = target;
+        aot_start((b->key & 0xffff0000u) | target, call);
+    }
+}
+
+static bool aot_follow(const Ir *ir)
+{
+    guint known = g_hash_table_size(aot_entry);
+    g_autofree uint8_t *calls = g_new0(uint8_t, ir->nblock + 1), *open = g_new0(uint8_t, ir->nblock + 1);
+    aot_known(ir, calls, open);
+    qgen_tables(ir, calls, open, aot_table);
+    aot_known(ir, calls, open);
+    qgen_vectors(ir, calls, open, aot_handler);
+    return g_hash_table_size(aot_entry) > known;
+}
+
+static gboolean aot_cut(gpointer key, gpointer block, gpointer unused)
+{
+    const Blk *b = block;
+    uint32_t end = LIN(b->next);
+    bool cut = end <= LIN(b->key);
+    for (uint32_t pc = LIN(b->key) + 1; pc < end && !cut; pc++) cut = has(aot_split, pc) || has(aot_bad, pc);
+    return cut;
+}
+
+static Ir *aot_build(CPUState *cpu)
 {
     TCGContext *s = tcg_ctx;
-    for (guint i = 0; i < seeds->len; i++) aot_add(g_array_index(seeds, uint32_t, i), true);
     aot_drain(cpu, s);
 
     GArray *keys = aot_keys(aot_blk);
@@ -723,7 +797,7 @@ static Ir *aot_collect(CPUState *cpu, GArray *seeds)
             uint32_t k = g_array_index(keys, uint32_t, i);
             g_hash_table_add(aot_split, P(LIN(k)));
         }
-        g_hash_table_remove_all(aot_blk);
+        g_hash_table_foreach_remove(aot_blk, aot_cut, NULL);
         for (guint i = 0; i < keys->len; i++) aot_add(g_array_index(keys, uint32_t, i), false);
         aot_drain(cpu, s);
     }
@@ -739,10 +813,48 @@ static Ir *aot_collect(CPUState *cpu, GArray *seeds)
                         .proc = has(aot_proc, k), .seed = has(aot_entry, k) };
         for (char *line = b->c->str, *end; (end = strchr(line, '\n')); line = end + 1) {
             *end = 0;
-            if (ir_add_op(o, line)) continue;
+            if (ir_add_op(o, line)) {
+                *end = '\n';
+                continue;
+            }
             snprintf(aot_error, sizeof aot_error, "block %08x: bad operation %s", k, line);
             return NULL;
         }
     }
     return ir;
+}
+
+static void aot_restore(GHashTable *h, const GArray *keys)
+{
+    g_hash_table_remove_all(h);
+    for (guint i = 0; i < keys->len; i++) g_hash_table_add(h, P(g_array_index(keys, uint32_t, i)));
+}
+
+static Ir *aot_grow(CPUState *cpu, GArray *seeds)
+{
+    for (guint i = 0; i < seeds->len; i++) aot_add(g_array_index(seeds, uint32_t, i), true);
+    Ir *ir = aot_build(cpu);
+    while (ir && aot_follow(ir)) {
+        ir_free(ir);
+        ir = aot_build(cpu);
+    }
+    return ir;
+}
+
+static Ir *aot_collect(CPUState *cpu, GArray *seeds)
+{
+    g_autoptr(GArray) proc = aot_keys(aot_proc), open = aot_keys(aot_open);
+    for (;;) {
+        Ir *ir = aot_grow(cpu, seeds);
+        if (!ir) return NULL;
+        guint known = g_hash_table_size(aot_last);
+        g_autofree uint8_t *calls = g_new0(uint8_t, ir->nblock + 1), *open_blocks = g_new0(uint8_t, ir->nblock + 1);
+        aot_known(ir, calls, open_blocks);
+        qgen_ends(ir, calls, open_blocks, aot_end);
+        if (g_hash_table_size(aot_last) == known) return ir;
+        ir_free(ir);
+        aot_tables();
+        aot_restore(aot_proc, proc);
+        aot_restore(aot_open, open);
+    }
 }

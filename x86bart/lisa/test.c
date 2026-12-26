@@ -87,3 +87,42 @@ static void negative(const PassInfo* pass) {
 	Test(symbol, idempotent) { idempotent(&(symbol)); }
 #include "changes.def"
 #undef CHANGE
+
+static Ir* parsed(const char* bytes, char* error, size_t size) {
+	const char* path = "cle.in.ir";
+	FILE* file = fopen(path, "wb");
+	cr_assert(file);
+	cr_assert(ge(int, fputs(bytes, file), 0));
+	cr_assert(eq(int, fclose(file), 0));
+	return ir_read(path, error, size);
+}
+
+#define CLE_TAIL "range 20000 20010\nreloc_exits 0\nblocks 0\n"
+
+Test(ir, cle) {
+	const char* const good[] = {
+		"bart-ir 1\ncle 0000beef\n" CLE_TAIL,
+		"bart-ir 2\nbase 2000\ncle 0000beef\n" CLE_TAIL,
+	};
+	char error[512];
+	for (size_t i = 0; i < sizeof good / sizeof *good; i++) {
+		Ir* ir = parsed(good[i], error, sizeof error);
+		cr_assert(ir, "%s", error);
+		cr_assert(ir->has_cle);
+		cr_assert(eq(u32, ir->cle_crc, 0xbeef));
+		cr_assert(ir_write(ir, "cle.out.ir", error, sizeof error), "%s", error);
+		char* got = text("cle.out.ir");
+		cr_assert(eq(str, got, (char*)good[i]));
+		free(got);
+		ir_free(ir);
+	}
+	const char* const bad[] = {
+		"bart-ir 1\ncle beef\n" CLE_TAIL,
+		"bart-ir 1\ncle 0000beefs\n" CLE_TAIL,
+		"bart-ir 1\ncle 0000beef\ncle 0000beef\n" CLE_TAIL,
+		"bart-ir 2\ncle 0000beef\nbase 2000\n" CLE_TAIL,
+	};
+	for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+		cr_assert(not(parsed(bad[i], error, sizeof error)));
+	}
+}

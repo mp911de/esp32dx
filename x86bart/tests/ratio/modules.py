@@ -33,7 +33,7 @@ def utility(fixture, out, qgen):
     fixups = struct.unpack_from(f"<{count}I", cle, offset)
     entries = [
         (cs + 0x2000, ip)
-        for ip, cs in struct.iter_unpack("<HH", cle[offset + 4 * count : -4])
+        for ip, cs in struct.iter_unpack("<HH", cle[offset + 4 * count : -8])
     ]
     loaded = image, base, entries[0], fixups
     dos = runpy.run_path(str(TOOLS / "dosblocks.py"))

@@ -6,7 +6,7 @@
 #include "file.h"
 #include "publish.h"
 
-static uint32_t entry[8], nentry;
+static uint32_t entry[8], nentry, program_crc;
 static const char *input, *output, *format;
 static bool verbose;
 static double started;
@@ -24,7 +24,8 @@ static const Cli cli = {
             "Unpacks LZEXE, PKLITE, EXEPACK and SLR.\n"
             "\n"
             "  -o FILE          write the CLE file to FILE\n"
-            "  --format KIND    take FILE as com or exe, whatever its name\n"
+            "  --format KIND    take FILE as com, exe or kernel, whatever its name.\n"
+            "                   A DOS kernel is read only with --format kernel.\n"
             "  -v               print how long it took and the file written\n"
             "  --help           print this help\n",
     .option = option,
@@ -51,7 +52,8 @@ static int save(uint32_t origin, const uint8_t *image, size_t size,
     bool piped = !strcmp(output, "-");
     Publish p = { .file = stdout };
     if (!piped && !publish_open(&p, output)) return cli_fail(&cli, output, "cannot open the output");
-    int bad = cle_file_write(p.file, origin, image, (uint32_t)size, fixup, (uint32_t)nfixup, entry, nentry);
+    int bad = cle_file_write(p.file, origin, image, (uint32_t)size, fixup, (uint32_t)nfixup, entry, nentry,
+                             program_crc);
     if (!(piped ? !fclose(stdout) && !bad : publish_close(&p, !bad)))
         return cli_fail(&cli, output, "cannot write the output");
     cli_step(&cli, verbose, output, started);
@@ -63,7 +65,8 @@ int main(int argc, char **argv)
     int status = cli_parse(&cli, argc, argv);
     if (status >= 0) return status;
     started = cli_clock();
-    if (format && strcmp(format, "com") && strcmp(format, "exe")) return cli_fail(&cli, input, "--format takes com or exe");
+    if (format && strcmp(format, "com") && strcmp(format, "exe") && strcmp(format, "kernel"))
+        return cli_fail(&cli, input, "--format takes com, exe or kernel");
     char name[FILENAME_MAX];
     if (!output) {
         if (!strcmp(input, "-")) return cli_fail(&cli, input, "standard input needs -o");
@@ -73,16 +76,23 @@ int main(int argc, char **argv)
     size_t size;
     uint8_t *data = strcmp(input, "-") ? read_file(input, &size) : read_stream(stdin, &size);
     if (!data) return cli_fail(&cli, input, "cannot read the input");
+    program_crc = cle_crc32(0, data, size);
     if (format && !strcmp(format, "com")) {
         if (!size || size > 0xff00) return cli_fail(&cli, input, "a flat COM file is 1..65280 bytes");
         add(0x100);
         return save(0x100, data, size, NULL, 0);
     }
+    char error[CLE_ERROR], first[CLE_ERROR];
+    if (format && !strcmp(format, "kernel")) {
+        uint16_t origin, start;
+        if (cle_kernel(data, size, &origin, &start, error)) return cli_fail(&cli, input, error);
+        add(start);
+        return save(origin, data, size, NULL, 0);
+    }
     if (format && (size < 2 || memcmp(data, "MZ", 2))) return cli_fail(&cli, input, "expected an MZ file");
     const char *dot = strrchr(input, '.');
     unsigned base = !format && dot && !strcasecmp(dot, ".com") ? CLE_COM : 0;
     uint16_t roots[2];
-    char error[CLE_ERROR], first[CLE_ERROR];
 
     if (!cle_driver(data, size, roots, error)) {
         add(roots[0]);

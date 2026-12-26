@@ -237,7 +237,7 @@ int main(void) {
             return done.returncode, done.stdout
 
         def flat(data):
-            body = struct.pack("<4I", 0x100, len(data), 0, 1) + data + struct.pack("<HH", 0x100, 0)
+            body = struct.pack("<4I", 0x100, len(data), 0, 1) + data + struct.pack("<HHI", 0x100, 0, zlib.crc32(data))
             return 0, body + struct.pack("<I", zlib.crc32(body))
 
         with tempfile.TemporaryDirectory() as tmp:

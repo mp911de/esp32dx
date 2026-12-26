@@ -21,7 +21,7 @@ add_custom_command(OUTPUT qemu.built
 add_custom_command(OUTPUT "${build}/qgen"
     COMMAND "${CMAKE_COMMAND}" -E env "QEMU=${qemu_SOURCE_DIR}" "IR_LIB=$<TARGET_FILE:ir>"
             "${CMAKE_CURRENT_SOURCE_DIR}/build.sh"
-    DEPENDS qemu.built build.sh src/adapter.c src/glue.c src/emit.c src/qgen.h ir ../ir/ir.h
+    DEPENDS qemu.built build.sh src/adapter.c src/glue.c src/emit.c src/table.c src/value.c src/value.h src/vector.c src/qgen.h ir ../ir/ir.h
             ../cle/cle-file.c ../cle/file.c ../cle/cle.h ../cle/file.h ../cle/publish.h
             ../cli/cli.c ../cli/cli.h
     VERBATIM)

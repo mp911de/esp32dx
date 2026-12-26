@@ -31,7 +31,7 @@ frinc WOLF3D.EXE.cle WOLF3D.EXE.flags.ir
 
 `frinc` does everything after the Translation IR: it writes the code, compiles, links and packs. These steps have no tools of their own. Their files go to the working folder.
 
-The CLE file and the Translation IR are two files on purpose. One CLE file can have several Translation IR files, one for each Tier. The Translation IR names the CLE file it was made from, by its CRC. `frinc` refuses a pair that does not match.
+The CLE file and the Translation IR are two files on purpose. One CLE file can have several Translation IR files, one for each Tier. The Translation IR names the CLE file it was made from, by its CRC, in the line `cle`. `lisa` keeps that line. No tool compares the two files yet.
 
 ## Rules for every tool
 
@@ -105,10 +105,13 @@ Read a Guest program and write its CLE file.
 Unpacks LZEXE, PKLITE, EXEPACK and SLR.
 
   -o FILE          write the CLE file to FILE
-  --format KIND    take FILE as com or exe, whatever its name
+  --format KIND    take FILE as com, exe or kernel, whatever its name.
+                   A DOS kernel is read only with --format kernel.
   -v               print how long it took and the file written
   --help           print this help
 ```
+
+A DOS kernel, such as `MSDOS.SYS`, needs `--format kernel`. Its header is a near jump and the origin, with no signature. COM files and some drivers start the same way, so `clets` does not guess.
 
 ## qgen
 
@@ -131,6 +134,8 @@ Translate the code of a CLE file into Translation IR.
 ```
 
 `qgen` writes no report. What it found is in the Translation IR: a block that stays with the interpreter has the kind `interp`, and `reloc_exits` counts the blocks cut at a relocated value.
+
+`qgen` follows the code from its starts: direct jumps and calls, jumps and calls through a table in the code segment, and handlers that the code writes into the interrupt vectors or sets through DOS. It follows a table only when every path to it compares the index with a constant upper limit. It takes the entries within that limit whose targets lie inside the image. The table ends where one of its own targets, or code already found, begins. It does not read on after a DOS call that ends the program. This holds with `--starts` too.
 
 A start list has one line for each start: `proc` or `entry`, then segment and offset. The segment counts from the load segment.
 
@@ -212,7 +217,7 @@ Print what is in a CLE file or a Bartfile.
 | One Tier with every Pass that changes | Not built. The six Tiers are applied one by one, or their Passes are named with `--passes` |
 | `frinc-dump` | Built for a CLE file. It cannot read a Bartfile |
 | `qgen` | Built |
-| CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Not built |
+| CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Built. `clets` and `qgen` write them, and `frinc-dump` prints the first. No tool compares a pair yet |
 | `frinc` builds the Bartfile | Not built. The steps are `qgen-emit` and Python: `tests/ratio/modules.py`, `tools/dosblocks.py`, `modules/pack.py`, `tools/dosbanks.py`. The program named `frinc` reads files, which is the job of `clets` |
 | `--backend=c` | The steps exist, see the row above |
 | `--backend=direct` | Not built |

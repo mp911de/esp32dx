@@ -201,6 +201,8 @@ typedef struct Ir {
 	unsigned reloc_exits;
 	bool marked;
 	unsigned base;
+	bool has_cle;
+	uint32_t cle_crc;
 	IrBlock* block;
 	int nblock;
 } Ir;

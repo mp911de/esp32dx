@@ -16,7 +16,7 @@ def signed(data):
 
 def record(origin=0, image=b"1234", fixups=(0, 2), entries=(0, 3)):
     header = words(origin, len(image), len(fixups), len(entries))
-    return signed(header + image + words(*fixups, *entries))
+    return signed(header + image + words(*fixups, *entries, 0))
 
 
 def flip(data, bit):
@@ -55,7 +55,7 @@ def cases():
         "fixup overflow": record(fixups=(0xFFFFFFFF,)),
         "before image": record(1, entries=(0,)),
         "after image": record(entries=(0, 4)),
-        "large entry damage": flip(large, (len(large) - 5) * 8),
+        "large entry damage": flip(large, (len(large) - 9) * 8),
         "large image damage": flip(large, 66000 * 8),
     }
     for name, data in malformed.items():

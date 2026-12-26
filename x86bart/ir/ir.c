@@ -571,6 +571,17 @@ static bool parse(Ir* ir, char* at, char* error, size_t size) {
 		}
 		line = next_line(&at);
 	}
+	ir->has_cle = line && !strncmp(line, "cle ", 4);
+	if (ir->has_cle) {
+		if (sscanf(line, "cle %x", &ir->cle_crc) != 1) {
+			return fail(error, size, "bad cle line", line);
+		}
+		(void)snprintf(expect, sizeof expect, "cle %08x", ir->cle_crc);
+		if (strcmp(line, expect)) {
+			return fail(error, size, "bad cle line", line);
+		}
+		line = next_line(&at);
+	}
 	if (!line || sscanf(line, "range %x %x", &ir->lo, &ir->hi) != 2) {
 		return fail(error, size, "bad range line", line);
 	}
@@ -673,6 +684,9 @@ bool ir_print(const Ir* ir, FILE* f) {
 		(void)fprintf(f, IR_MARKED_HEADER "\nbase %x\n", ir->base);
 	} else {
 		(void)fputs(IR_HEADER "\n", f);
+	}
+	if (ir->has_cle) {
+		(void)fprintf(f, "cle %08x\n", ir->cle_crc);
 	}
 	(void)fprintf(f, "range %x %x\nreloc_exits %u\n", ir->lo, ir->hi,
 				  ir->reloc_exits);

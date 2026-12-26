@@ -119,6 +119,10 @@ static int translate(int argc, char **argv)
     char error[512] = "cannot write";
     const char *file = input;
     Ir *ir = aot_program(first_cpu, &program, &why);
+    if (ir) {
+        ir->has_cle = true;
+        ir->cle_crc = c.crc;
+    }
     if (ir && !(piped ? ir_print(ir, stdout) : ir_write(ir, output, error, sizeof error))) {
         file = output;
         why = error;

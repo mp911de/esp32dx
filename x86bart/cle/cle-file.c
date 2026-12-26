@@ -1,6 +1,6 @@
 #include "cle.h"
 
-static uint32_t crc32(uint32_t crc, const uint8_t *data, size_t size)
+uint32_t cle_crc32(uint32_t crc, const uint8_t *data, size_t size)
 {
     static uint32_t table[256];
     if (!table[1])
@@ -17,7 +17,7 @@ static uint32_t crc32(uint32_t crc, const uint8_t *data, size_t size)
 static void put(FILE *f, uint32_t *crc, const uint8_t *data, size_t size)
 {
     fwrite(data, 1, size, f);
-    *crc = crc32(*crc, data, size);
+    *crc = cle_crc32(*crc, data, size);
 }
 
 static void put32(FILE *f, uint32_t *crc, uint32_t v)
@@ -26,7 +26,8 @@ static void put32(FILE *f, uint32_t *crc, uint32_t v)
 }
 
 int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
-                   const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry)
+                   const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry,
+                   uint32_t program_crc)
 {
     uint32_t crc = 0;
     put32(f, &crc, origin);
@@ -36,6 +37,7 @@ int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size
     put(f, &crc, image, size);
     for (uint32_t i = 0; i < nfixup; i++) put32(f, &crc, fixup[i]);
     for (uint32_t i = 0; i < nentry; i++) put32(f, &crc, entry[i]);
+    put32(f, &crc, program_crc);
     put32(f, &crc, crc);
     return ferror(f);
 }
@@ -44,11 +46,14 @@ const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out
 {
     if (size < CLE_HEADER + 9) return "too short";
     size_t end = size - 4;
-    if (crc32(0, data, end) != cle_u32(data + end)) return "checksum differs";
+    uint32_t crc = cle_u32(data + end);
+    if (cle_crc32(0, data, end) != crc) return "checksum differs";
     struct cle_file c = { .origin = cle_u32(data), .size = cle_u32(data + 4),
-                          .nfixup = cle_u32(data + 8), .nentry = cle_u32(data + 12) };
-    if (!c.nentry || CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nfixup + c.nentry) != end)
-        return "sizes do not fit the file";
+                          .nfixup = cle_u32(data + 8), .nentry = cle_u32(data + 12),
+                          .program_crc = cle_u32(data + end - 4), .crc = crc };
+    uint64_t body = CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nfixup + c.nentry);
+    if (c.nentry && body == end) return "made by an older clets without the program CRC, make it again";
+    if (!c.nentry || body + 4 != end) return "sizes do not fit the file";
     if (!c.size || c.origin > 0xffff || c.size > 0x100000) return "image does not fit real mode";
     c.image = data + CLE_HEADER;
     c.fixup = c.image + c.size;
