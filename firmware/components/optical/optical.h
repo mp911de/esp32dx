@@ -22,7 +22,7 @@ void optical_detach(uint8_t address);
 int optical_locked(void);
 void optical_retry_unlock(void);
 bool optical_eject(void);
-enum { OPTICAL_REPLY = 3072 };
+enum { OPTICAL_REPLY = 3072, OPTICAL_LATER = 1 };
 int optical_query(uint32_t generation, const uint8_t* cdb, uint8_t length,
 				  uint8_t* data, unsigned size);
 bool optical_name(char target[32]);

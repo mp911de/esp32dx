@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 26 Dec 2026 19:00:00 +0100
+Subject: [PATCH] ide: let a disc reader answer later
+
+A disc reader had to return the sector before the port access ended. A
+reader that waits for a real drive stopped the whole Guest for that time.
+
+A reader may now return IDE_CD_LATER. The drive reports busy and the Guest
+keeps running. The host calls ide_resume_cd() and the drive asks the reader
+again. A reset or a new command ends the wait.
+
+Gate: check-build.sh
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -372,6 +372,7 @@
+     uint32_t raw_left;
+     uint16_t byte_limit;
+     uint8_t cdrom_changed;
++    uint8_t cd_later;
+     int64_t packet_transfer_size;
+     int io_buffer_index;
+     int lba;
+@@ -1173,6 +1174,11 @@
+             if (s->cd_sector_size == 2048)
+                 bf_expect(s->bs, (s->packet_transfer_size + 2047) / 2048 * 4);
+             ret = cd_read_sector(s->bs, s->lba, s->io_buffer, s->cd_sector_size);
++            if (ret == IDE_CD_LATER) {
++                s->cd_later = 1;
++                s->status = READY_STAT | SEEK_STAT | BUSY_STAT;
++                return;
++            }
+             if (ret < 0) {
+                 ide_transfer_stop2(s);
+                 ide_atapi_io_error(s, ret);
+@@ -1281,6 +1287,7 @@
+ 
+ static void ide_cd_reset(IDEState *s)
+ {
++    s->cd_later = 0;
+     s->locked = 0;
+     if (s->cd_locked && s->cd_locked()) {
+         const uint8_t allow[ATAPI_PACKET_SIZE] = {GPCMD_PREVENT_ALLOW_MEDIUM_REMOVAL};
+@@ -1821,6 +1828,7 @@
+ #if defined(DEBUG_IDE)
+     printf("idecd: exec_cmd=0x%02x\n", val);
+ #endif
++    s->cd_later = 0;
+     switch(val) {
+     case WIN_DEVICE_RESET:
+         ide_transfer_stop2(s);
+@@ -2905,6 +2913,16 @@
+     s->media_event = media_present(s) ? 2 : 3;
+     ide_set_irq(s);
+     return 0;
++}
++
++void ide_resume_cd(IDEIFState *sif, int drive)
++{
++    IDEState *s = sif->drives[drive];
++    if (!s || !s->cd_later)
++        return;
++    s->cd_later = 0;
++    s->status = READY_STAT | SEEK_STAT;
++    ide_atapi_cmd_reply_end(s);
+ }
+ 
+ int ide_change_cd(IDEIFState *sif, int drive, const char *filename)
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -43,6 +43,8 @@
+                           uint32_t count);
+ int ide_change_cd_reader(IDEIFState *sif, int drive, IDECDReadFunc *read,
+                          void *opaque, uint32_t sectors);
++enum { IDE_CD_LATER = 1 };
++void ide_resume_cd(IDEIFState *sif, int drive);
+ 
+ enum {
+     IDE_CD_REPLY_SIZE = 3072,

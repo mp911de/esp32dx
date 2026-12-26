@@ -21,6 +21,8 @@ enum {
 
 _Static_assert(OPTICAL_REPLY <= (int)IDE_CD_REPLY_SIZE,
 			   "Optical reply exceeds IDE buffer");
+_Static_assert(OPTICAL_LATER == (int)IDE_CD_LATER,
+			   "Optical and IDE disagree on a read that answers later");
 static OpticalMedia disc;
 static uint32_t position;
 static bool stop_at_track;
@@ -305,6 +307,7 @@ static int read_data(void* context, uint32_t lba, uint8_t* data,
 
 void optical_drive_update(IDEIFState* ide) {
 	if (disc.generation == optical_generation()) {
+		ide_resume_cd(ide, PHYSICAL);
 		return;
 	}
 	OpticalMedia next;
@@ -317,6 +320,7 @@ void optical_drive_update(IDEIFState* ide) {
 		position = 0;
 		ide_set_cd_profile(ide, PHYSICAL, disc.profile);
 	}
+	ide_resume_cd(ide, PHYSICAL);
 }
 
 void optical_drive_attach(IDEIFState* ide) {

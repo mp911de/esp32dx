@@ -20,6 +20,7 @@ enum {
 	POLL_MS = 1000,
 	AUDIO_MS = 10,
 	GUEST_WAIT_MS = 3000,
+	READ_LIMIT_MS = 5000,
 	TYPE_OPTICAL = 5,
 	PROFILE_DVD = 0x10,
 	NO_DISC = 0x023A,
@@ -44,6 +45,11 @@ static struct {
 	uint32_t next;
 	uint32_t damaged;
 } read_ahead = {.damaged = UINT32_MAX - AHEAD};
+static struct {
+	uint32_t sector;
+	uint32_t count;
+	TickType_t since;
+} reading;
 static atomic_bool locked;
 static atomic_uint unlock_generation;
 static int failure;
@@ -56,7 +62,8 @@ static uint8_t mounted;
 static atomic_bool eject;
 static void (*on_eject)(void);
 static atomic_bool pending;
-static atomic_bool expired;
+enum { FREE, READING, ABANDONED };
+static atomic_int state;
 static StaticSemaphore_t completion;
 static SemaphoreHandle_t finished;
 
@@ -260,17 +267,17 @@ static bool read_audio(uint32_t sector, unsigned count) {
 		   exact(cdb, sizeof(cdb), count * AUDIO_SECTOR) && optical_connected();
 }
 
-int optical_query(uint32_t generation, const uint8_t* cdb, uint8_t length,
-				  uint8_t* data, unsigned size) {
+static int queue_command(uint32_t generation, const uint8_t* cdb,
+						 uint8_t length, unsigned size) {
 	read_ahead.count = 0;
 	if (size > sizeof(sector_data) || length > sizeof(request.cdb)) {
 		return -0x052400;
 	}
-	if (atomic_load(&expired)) {
+	if (atomic_load(&state) != FREE) {
 		if (!xSemaphoreTake(finished, 0)) {
 			return -0x020401;
 		}
-		atomic_store(&expired, false);
+		atomic_store(&state, FREE);
 	}
 	portENTER_CRITICAL(&lock);
 	const bool queued = mounted && generation == media.generation;
@@ -287,10 +294,19 @@ int optical_query(uint32_t generation, const uint8_t* cdb, uint8_t length,
 		return -0x023a00;
 	}
 	optical_wake();
+	return 0;
+}
+
+int optical_query(uint32_t generation, const uint8_t* cdb, uint8_t length,
+				  uint8_t* data, unsigned size) {
+	const int refused = queue_command(generation, cdb, length, size);
+	if (refused) {
+		return refused;
+	}
 	const unsigned timeout =
 		cdb[0] == 0x1b || cdb[0] == 0x2f ? OPTICAL_TIMEOUT_MS : GUEST_WAIT_MS;
 	if (!xSemaphoreTake(finished, pdMS_TO_TICKS(timeout))) {
-		atomic_store(&expired, true);
+		atomic_store(&state, ABANDONED);
 		return -0x040800;
 	}
 	if (request.result > 0 && data != NULL) {
@@ -299,13 +315,18 @@ int optical_query(uint32_t generation, const uint8_t* cdb, uint8_t length,
 	return request.result;
 }
 
-static int read_blocks(uint32_t generation, uint32_t sector, uint8_t* data,
-					   uint32_t count) {
+static int read_blocks(uint32_t generation, uint32_t sector, uint32_t count) {
 	const uint8_t cdb[10] = {0x28,        0,      sector >> 24, sector >> 16,
 							 sector >> 8, sector, [8] = count};
-	const int n =
-		optical_query(generation, cdb, sizeof(cdb), data, count * SECTOR);
-	return n < 0 ? n : n == (int)(count * SECTOR) ? 0 : -0x031100;
+	const int refused =
+		queue_command(generation, cdb, sizeof(cdb), count * SECTOR);
+	if (refused) {
+		return refused;
+	}
+	atomic_store(&state, READING);
+	reading.sector = sector;
+	reading.count = count;
+	return OPTICAL_LATER;
 }
 
 int optical_read(uint32_t generation, uint32_t sector, uint8_t* data,
@@ -313,36 +334,53 @@ int optical_read(uint32_t generation, uint32_t sector, uint8_t* data,
 	if (count != 1) {
 		return -0x052400;
 	}
+	portENTER_CRITICAL(&lock);
+	const uint32_t blocks =
+		mounted && generation == media.generation ? media.blocks : 0;
+	portEXIT_CRITICAL(&lock);
 	const bool follows = read_ahead.next == sector;
 	read_ahead.next = sector + 1;
-	portENTER_CRITICAL(&lock);
-	const bool present = mounted && generation == media.generation;
-	const uint32_t blocks = media.blocks;
-	portEXIT_CRITICAL(&lock);
-	if (present && read_ahead.generation == generation &&
+	if (blocks && read_ahead.generation == generation &&
 		sector - read_ahead.sector < read_ahead.count) {
 		memcpy(data, sector_data + (sector - read_ahead.sector) * SECTOR,
 			   SECTOR);
 		return 0;
 	}
-	if (present && follows && sector < blocks &&
-		sector - read_ahead.damaged >= AHEAD) {
-		const uint32_t left = blocks - sector;
-		const uint32_t wanted = left < AHEAD ? left : AHEAD;
-		if (read_blocks(generation, sector, NULL, wanted) == 0) {
+	if (atomic_load(&state) == READING && reading.sector == sector &&
+		request.generation == generation) {
+		if (!xSemaphoreTake(finished, 0)) {
+			if (xTaskGetTickCount() - reading.since <
+				pdMS_TO_TICKS(READ_LIMIT_MS)) {
+				return OPTICAL_LATER;
+			}
+			atomic_store(&state, ABANDONED);
+			if (reading.count > 1) {
+				read_ahead.damaged = sector;
+			}
+			return -0x040800;
+		}
+		atomic_store(&state, FREE);
+		if (request.result == (int)(reading.count * SECTOR)) {
 			read_ahead.generation = generation;
 			read_ahead.sector = sector;
-			read_ahead.count = wanted;
+			read_ahead.count = reading.count;
 			memcpy(data, sector_data, SECTOR);
 			return 0;
 		}
-		read_ahead.damaged = sector;
-		if (atomic_load(&expired) &&
-			xSemaphoreTake(finished, pdMS_TO_TICKS(OPTICAL_TIMEOUT_MS))) {
-			atomic_store(&expired, false);
+		if (reading.count == 1) {
+			return request.result < 0 ? request.result : -0x031100;
 		}
+		read_ahead.damaged = sector;
+		return read_blocks(generation, sector, 1);
 	}
-	return read_blocks(generation, sector, data, 1);
+	const bool ahead =
+		follows && sector < blocks && sector - read_ahead.damaged >= AHEAD;
+	const uint32_t left = blocks - sector;
+	reading.since = xTaskGetTickCount();
+	return read_blocks(generation, sector,
+					   !ahead         ? 1
+					   : left < AHEAD ? left
+									  : AHEAD);
 }
 
 static int unload_disc(bool immediate) {
@@ -363,7 +401,7 @@ static void service_guest(unsigned* handled_unlock) {
 	}
 	request.result = -0x023a00;
 	if (optical_connected() && request.generation == media.generation &&
-		!atomic_load(&expired)) {
+		atomic_load(&state) != ABANDONED) {
 		const uint8_t* cdb = request.cdb;
 		if (cdb[0] == 0x1b && (cdb[4] & 3) == 2) {
 			if (!atomic_load(&locked)) {
