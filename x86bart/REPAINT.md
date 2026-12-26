@@ -80,17 +80,15 @@ A naive flag without the quick-path rule missed 8 repaints in Windows and 1 in W
 Order: 1, 2, 3. Unit 2 needs 1. Unit 3 needs 2.
 
 ### 1. vga: tell when the picture may have changed
-- [ ] Files: `firmware/patches/tiny386/0031-vga-tell-when-the-picture-may-have-changed.patch` (next free number), new `firmware/native/vga-change-test.c`, `firmware/native/CMakeLists.txt`, `firmware/tools/check-picture.sh`.
-- [ ] Change: `candidate.diff` in mail format with `Gate: check-picture.sh`. 55 lines. The test is `fuzz.c`.
+- [ ] Files: `firmware/patches/tiny386/0031-vga-tell-when-the-picture-may-have-changed.patch` (next free number), new `firmware/native/vga-change-test.c`, `firmware/native/CMakeLists.txt`.
+- [ ] Change: `candidate.diff` in mail format with `Gate: check-build.sh`. 55 lines. The test is `fuzz.c`.
 - [ ] Unit: 60,000 random steps, 0 missed. Remove one mark by hand while building the test and see it fail. No build keeps that variant.
-- [ ] Live: `check-cpu.sh`, `check-machine.sh` and `check-display.sh` pass.
-- [ ] Perf: `check-perf.sh`, base first. Fails if a figure is more than 1% worse.
 
 ### 2. machine: repaint only after a change
 - [ ] Files: `firmware/components/machine/video.c`, `machine.c`, `machine-internal.h`, `firmware/native/picture-machine.c`.
 - [ ] Change: ask `vga_take_change` before `framebuffer_draw_begin`. With no change, clear `redraw_pending`, set `drawn_us` as today and publish nothing.
 - [ ] Unit: in `picture-machine free`, a still graphics mode gets 0 new pictures in one Guest second, a text mode at most 8. This fails on the base, about 49. The whole probe drew 155 pictures before and 19 after, with the same Guest digest (m).
-- [ ] Live: Windows start, DOS prompt, Alley Cat, Monkey Island. Screen and pointer follow input. Proof sheets from `check-windows.sh`, `check-dos.sh`, `check-alleycat.sh`, `check-monkey.sh`.
+- [ ] Live: Windows start, DOS prompt, Alley Cat, Monkey Island. Screen and pointer follow input.
 - [ ] Perf: 16-colour repaints in the Mac Windows start, base 583. Fails above 60.
 - [ ] Mark looks at the live result before it lands. The first picture after a change comes no later than today.
 

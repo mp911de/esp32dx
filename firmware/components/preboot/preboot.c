@@ -65,19 +65,6 @@ static const uint16_t PALETTE[16] = {
 	0x0000, 0x0015, 0x0540, 0x0555, 0xA800, 0xA815, 0xAAA0, 0xAD55,
 	0x52AA, 0x52BF, 0x57EA, 0x57FF, 0xFAAA, 0xFABF, 0xFFEA, 0xFFFF};
 
-typedef struct {
-	const char* label;
-	const char* speed;
-} Clock;
-
-static const Clock CLOCKS[] = {
-#ifdef I386_TIMING
-	{"16 MHz", "16mhz"},
-	{"33 MHz", "33mhz"},
-	{"40 MHz", "40mhz"},
-#endif
-	{"Full speed", "default"}};
-
 static const char* const PROCESSORS[] = {"386", "386 with 387"};
 
 static const struct {
@@ -85,8 +72,7 @@ static const struct {
 	int left;
 	int width;
 } FRAMES[PREBOOT_LISTS] = {[PREBOOT_PROCESSOR] = {"Processor", 2, 16},
-						   [PREBOOT_CLOCK] = {"Clock", 22, 14},
-						   [PREBOOT_DISK] = {"Disk image", 40, 36}};
+						   [PREBOOT_DISK] = {"Disk image", 22, 54}};
 
 extern const uint8_t vgafont16[];
 
@@ -94,8 +80,6 @@ static int entries(const Preboot* screen, PrebootList list) {
 	switch (list) {
 		case PREBOOT_PROCESSOR:
 			return (int)(sizeof(PROCESSORS) / sizeof(PROCESSORS[0]));
-		case PREBOOT_CLOCK:
-			return (int)(sizeof(CLOCKS) / sizeof(CLOCKS[0]));
 		default:
 			return screen->setup.images_count +
 				   (screen->setup.no_disk_entry ? 1 : 0);
@@ -109,16 +93,6 @@ static void reveal(Preboot* screen, PrebootList list) {
 	} else if (cursor >= screen->top[list] + LIST_ROWS) {
 		screen->top[list] = cursor - LIST_ROWS + 1;
 	}
-}
-
-static int clock_index(const char* speed) {
-	const int count = (int)(sizeof(CLOCKS) / sizeof(CLOCKS[0]));
-	for (int index = 0; index < count; index++) {
-		if (speed != NULL && strcmp(CLOCKS[index].speed, speed) == 0) {
-			return index;
-		}
-	}
-	return count - 1;
 }
 
 static int image_index(const Preboot* screen, const char* name) {
@@ -141,17 +115,11 @@ static void point(Preboot* screen, const char* name) {
 	reveal(screen, PREBOOT_DISK);
 }
 
-static bool same(const char* left, const char* right) {
-	return left == right ||
-		   (left != NULL && right != NULL && strcmp(left, right) == 0);
-}
-
 void preboot_show(Preboot* screen, const PrebootSetup* setup, uint32_t now_ms) {
 	memset(screen, 0, sizeof(*screen));
 	screen->setup = *setup;
 	screen->focus = PREBOOT_PROCESSOR;
 	screen->cursor[PREBOOT_PROCESSOR] = setup->fpu ? 1 : 0;
-	screen->cursor[PREBOOT_CLOCK] = clock_index(setup->speed);
 	point(screen, setup->active);
 	screen->counting = !setup->blocked && setup->countdown_s > 0;
 	screen->left_s = setup->countdown_s;
@@ -185,10 +153,6 @@ void preboot_update(Preboot* screen, const PrebootSetup* setup) {
 	bool outside = setup->blocked != screen->setup.blocked;
 	if (setup->fpu != screen->setup.fpu) {
 		screen->cursor[PREBOOT_PROCESSOR] = setup->fpu ? 1 : 0;
-		outside = true;
-	}
-	if (!same(setup->speed, screen->setup.speed)) {
-		screen->cursor[PREBOOT_CLOCK] = clock_index(setup->speed);
 		outside = true;
 	}
 	if (strcmp(setup->active, screen->setup.active) != 0) {
@@ -259,10 +223,6 @@ PrebootStep preboot_tick(Preboot* screen, uint32_t now_ms) {
 
 bool preboot_fpu(const Preboot* screen) {
 	return screen->cursor[PREBOOT_PROCESSOR] == 1;
-}
-
-const char* preboot_speed(const Preboot* screen) {
-	return CLOCKS[screen->cursor[PREBOOT_CLOCK]].speed;
 }
 
 const PrebootImage* preboot_image(const Preboot* screen) {
@@ -379,8 +339,6 @@ static void list(const Preboot* screen, PrebootCells cells, PrebootList which) {
 		const char* label = NULL;
 		if (which == PREBOOT_PROCESSOR) {
 			label = PROCESSORS[index];
-		} else if (which == PREBOOT_CLOCK) {
-			label = CLOCKS[index].label;
 		} else if (index < screen->setup.images_count) {
 			label = screen->setup.images[index].name;
 			say(size, sizeof(size), "",

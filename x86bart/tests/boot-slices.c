@@ -4,7 +4,6 @@
 
 static void setup(CPUI386 *cpu, unsigned ip, int wait, bool reverse) {
   cpui386_reset(cpu);
-  cpui386_boot(cpu, wait, wait);
   u32 cs = bart->hint.segs[1];
   for (int i = 0; i < 6; i++)
     assert(set_seg(cpu, i, i == SEG_CS ? cs : i == SEG_ES ? 0x3000 : 0x2000));

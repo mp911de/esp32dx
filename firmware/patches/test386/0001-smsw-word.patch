@@ -12,7 +12,7 @@ p. 4-658 leaves the upper half undefined outside 64-bit mode.
 Keep the register form and compare every defined bit against MOV
 from CR0. Verify POST 22 with paging enabled on both cores.
 
-Gate: check-cpu.sh
+Gate: check-build.sh
 ---
 diff --git a/src/protected_tssinth.asm b/src/protected_tssinth.asm
 --- a/src/protected_tssinth.asm

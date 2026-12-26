@@ -14,16 +14,8 @@ enum {
 	BOOT_DISK_FIRST = 0x12,
 	BOOT_FLOPPY_FIRST = 0x21
 };
-#define MHZ(mhz, read, write) \
-	{#mhz "mhz", (mhz) * 1000000ULL, {read, write}, ((mhz) * 3 + 7) / 8 - 2}
-
-static const MachineSpeed speeds[] = {{"default", 58000000ULL, {0, 0}, 0},
-#ifdef I386_TIMING
-									  MHZ(16, 0, 1),
-									  MHZ(25, 0, 0),
-									  MHZ(33, 0, 0),
-									  MHZ(40, 0, 1)
-#endif
+static const MachineSpeed speeds[] = {
+	{"default", 58000000ULL},
 };
 
 const MachineSpeed* machine_speed(const char* name) {
@@ -174,8 +166,6 @@ const MachineSpeed* machine_clock(const Machine* machine) {
 	return machine->boot.clock;
 }
 
-MemoryWaits machine_waits(const Machine* machine) { return machine->waits; }
-
 uint64_t machine_clocks(const Machine* machine) { return machine->cpu.cycles; }
 
 bool machine_halted(const Machine* machine) { return machine->cpu.halted; }
@@ -187,8 +177,6 @@ static void start_boot(void* argument) {
 	if (!boot.clock) {
 		boot.clock = &speeds[0];
 	}
-	machine->waits = boot.memory ? *boot.memory : boot.clock->memory;
-	boot.memory = &machine->waits;
 	machine->boot = boot;
 	cpu_clock_reset(machine, boot.clock->clock_hz);
 	audio_reset(machine);
@@ -200,9 +188,7 @@ static void start_boot(void* argument) {
 		pc->cmos, CMOS_BOOT_ORDER,
 		(uint8_t)(machine->boot_order ? machine->boot_order : floppy_or_disk));
 	i8254_ioport_write(pc->pit, PIT_CONTROL, PIT_POST_BEEP_CHANNEL2);
-	pc_boot(pc, machine->cpu.hz, machine->waits.read_wait,
-			machine->waits.write_wait, boot.fpu, machine->fill_cmos);
-	cpui386_set_vram_wait(pc->cpu, boot.clock->video_wait);
+	pc_boot(pc, boot.fpu, machine->fill_cmos);
 	pc->boot_start_time = (uint32_t)(machine->cpu.time_base_ns / 1000);
 	pc->reset_request = pc->shutdown_state = 0;
 	machine->disk_error = NULL;

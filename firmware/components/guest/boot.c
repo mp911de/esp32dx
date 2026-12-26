@@ -151,10 +151,6 @@ static void collect_setup(PrebootSetup* setup) {
 	*setup = *storage_cache;
 	xSemaphoreGive(cache_lock);
 	setup->fpu = stored.fpu;
-#ifdef I386_TIMING
-	const MachineSpeed* speed = machine_speed(stored.speed);
-	setup->speed = speed != NULL ? speed->name : NULL;
-#endif
 	setup->countdown_s = stored.countdown_s;
 	setup->no_keyboard = keyboard != NULL && !keyboard();
 	if (address != NULL) {
@@ -249,23 +245,13 @@ static esp_err_t put_settings(const ConsoleSettings* value) {
 }
 #endif
 
-static bool save_selection(const MachineSpeed* speed, bool fpu,
-						   const char* image) {
+static bool save_selection(bool fpu, const char* image) {
 	bool saved = true;
 	ConsoleSettings chosen = console_settings();
-#ifdef I386_TIMING
-	if (chosen.fpu != fpu || strcmp(chosen.speed, speed->name) != 0) {
-		chosen.fpu = fpu;
-		(void)snprintf(chosen.speed, sizeof(chosen.speed), "%s", speed->name);
-		saved = put_settings(&chosen) == ESP_OK;
-	}
-#else
-	(void)speed;
 	if (chosen.fpu != fpu) {
 		chosen.fpu = fpu;
 		saved = put_settings(&chosen) == ESP_OK;
 	}
-#endif
 	if (!disk_fixed && strcmp(preboot->screen.setup.active, image) != 0) {
 		saved = storage_choose(image) == 0 && saved;
 	}
@@ -284,9 +270,9 @@ static void boot_machine(void) {
 		preboot->screen.setup.blocked) {
 		return;
 	}
-	const MachineSpeed* speed = machine_speed(preboot_speed(&preboot->screen));
+	const MachineSpeed* speed = machine_speed("default");
 	const bool fpu = preboot_fpu(&preboot->screen);
-	if (!save_selection(speed, fpu, image)) {
+	if (!save_selection(fpu, image)) {
 		service_console_printf("The choice could not be saved.");
 		if (!save_failed && !preboot->screen.setup.no_keyboard) {
 			save_failed = true;
@@ -345,7 +331,6 @@ static void boot_machine(void) {
 	service_console_printf(
 		"  RAM:    %u MB",
 		(unsigned)(guest.settings.hardware.mem_size / (1024 * 1024)));
-	service_console_printf("  Speed:  %s", console_speed_label(speed->name));
 	service_console_printf("  387:    %s", fpu ? "Present" : "Absent");
 }
 

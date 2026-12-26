@@ -153,7 +153,7 @@ static u32 kernel_step(AotState *s, AotFn *fn, u32 label) {
 static bool kernel_interrupt(CPUI386 *cpu, u32 vector) {
   cpu->ip = cpu->next_ip;
   cpu->next_ip += 2;
-  CLK(clk386[0xcd] + clk386_pm(cpu, 0xcd));
+  COUNT_STEPS(1);
   INT(vector, , );
   return true;
 }

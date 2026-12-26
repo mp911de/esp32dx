@@ -15,7 +15,6 @@ static const Bart* load(const char* file, Candidate* candidate) {
 }
 static void reset(CPUI386* c, unsigned ip) {
 	cpui386_reset(c);
-	cpui386_boot(c, 0, 0);
 	u32 cs = bart->hint.segs[1];
 	for (int i = 0; i < 6; i++) {
 		assert(set_seg(c, i, i == SEG_CS ? cs : 0x8000));

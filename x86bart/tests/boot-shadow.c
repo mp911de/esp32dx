@@ -7,7 +7,6 @@ static int irq(void* pic) { return 8; }
 static void init(CPUI386* c, unsigned ip, unsigned mask, int wait,
 				 bool pending) {
 	cpui386_reset(c);
-	cpui386_boot(c, wait, wait);
 	u32 cs = bart->hint.segs[1];
 	for (int i = 0; i < 6; i++) {
 		assert(set_seg(c, i, i == SEG_CS ? cs : i == SEG_SS ? 0x9f45 : 0));

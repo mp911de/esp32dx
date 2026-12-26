@@ -20,8 +20,7 @@ typedef struct {
 	bool (*apply)(const char* argument);
 } Command;
 
-static const ConsoleSettings defaults = {.speed = "default",
-										 .countdown_s = CONSOLE_COUNTDOWN_S};
+static const ConsoleSettings defaults = {.countdown_s = CONSOLE_COUNTDOWN_S};
 static ConsoleSettings settings;
 static ConsoleConfig configuration;
 static const ServiceSystem* guest;
@@ -29,26 +28,8 @@ static ServiceSystem wrapped;
 static SemaphoreHandle_t lock;
 static TickType_t boot_tick;
 
-const char* console_speed_label(const char* speed) {
-	static const struct {
-		const char* name;
-		const char* label;
-	} speeds[] = {{"default", "Full"},
-				  {"16mhz", "16 MHz"},
-				  {"33mhz", "33 MHz"},
-				  {"40mhz", "40 MHz"}};
-	for (size_t i = 0; i < sizeof(speeds) / sizeof(speeds[0]); i++) {
-		if (strcmp(speed, speeds[i].name) == 0) {
-			return speeds[i].label;
-		}
-	}
-	return NULL;
-}
-
 bool console_settings_valid(const ConsoleSettings* value) {
-	return value->countdown_s <= CONSOLE_COUNTDOWN_MAX_S &&
-		   memchr(value->speed, '\0', sizeof(value->speed)) != NULL &&
-		   console_speed_label(value->speed) != NULL;
+	return value->countdown_s <= CONSOLE_COUNTDOWN_MAX_S;
 }
 
 static void save(ConsoleSettings value, const char* when) {
@@ -65,7 +46,6 @@ static void save(ConsoleSettings value, const char* when) {
 
 static void show_settings(void) {
 	service_console_printf("Settings:");
-	service_console_printf("  Speed: %s", console_speed_label(settings.speed));
 	service_console_printf("  387: %s", settings.fpu ? "on" : "off");
 	service_console_printf("  Safe mode: %s", settings.safe ? "on" : "off");
 	service_console_printf("  Pre-boot screen: %s",
@@ -138,22 +118,6 @@ static void eject(void) {
 	if (configuration.eject == NULL || !configuration.eject()) {
 		service_console_printf("USB optical drive unavailable or locked.");
 	}
-}
-
-static bool speed(const char* argument) {
-	ConsoleSettings value = settings;
-	if (*argument == '\0') {
-		show_settings();
-		return true;
-	}
-	const int length =
-		snprintf(value.speed, sizeof(value.speed), "%s", argument);
-	if (length < 0 || (size_t)length >= sizeof(value.speed) ||
-		!console_settings_valid(&value)) {
-		return false;
-	}
-	save(value, AT_GUEST_RESET);
-	return true;
 }
 
 static bool toggle(const char* argument, bool* value) {
@@ -293,7 +257,6 @@ static const Command commands[] = {
 	{"uptime", .run = uptime},
 	{"reboot", "[force]", .run = reboot, .apply = reboot_now},
 	{"eject", .run = eject},
-	{"speed", "default|16mhz|33mhz|40mhz", .apply = speed},
 	{"387", "on|off", .apply = fpu},
 	{"safe", "on|off", .apply = safe},
 	{"preboot", "on|off", .apply = preboot},

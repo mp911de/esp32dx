@@ -35,7 +35,7 @@ typedef struct {
 static bool bart_copy_words(CPUI386 *cpu,int repeated,unsigned long deadline) {
     OptAddr meml;
     int curr_seg=SEG_DS,adsz16=true,rep=repeated;
-    REP_CLK(-3,cpu->mem_clocks.movs,MOVS_helper(16))
+    REP_STRING(MOVS_STEPS,MOVS_helper(16))
     return true;
 }
 
@@ -56,18 +56,16 @@ static bool bart_string(CPUI386 *cpu, unsigned form, unsigned long deadline) {
     int rep = form == 1 || form == 2;
     switch (form) {
     case 0:
-        REP_CLK(-3,cpu->mem_clocks.movs,MOVS_helper(16))
+        REP_STRING(MOVS_STEPS,MOVS_helper(16))
         break;
     case 1:
-        CLK(clk386[0xa4]+clk386_pm(cpu,0xa4));
         MOVSb()
         break;
     case 2:
-        CLK(clk386[0xae]+clk386_pm(cpu,0xae));
         SCASb()
         break;
     case 3:
-        REP_CLK(0,5,LODS_helper(16))
+        REP_STRING(5,LODS_helper(16))
         break;
     default:
         return false;
@@ -81,7 +79,6 @@ static int bart_full_read(NeFrame *f,N32 seg,N32 a,N32 n,N32 *out) {
     if (n==259) {
         OptAddr operand;
         if (!translate16(cpu,&operand,1,seg,a)) return 0;
-        CLK(16+11-CLK_RR);
         *out=load16(cpu,&operand);
         return 1;
     }
@@ -110,13 +107,11 @@ static int bart_full_write(NeFrame *f,N32 seg,N32 a,N32 n,N32 v) {
 static int bart_full_control(NeFrame *f,N32 kind,N32 a,N32 b) {
     CPUI386 *cpu=f->cookie;
     if (kind==7) {
-        if (a==0) { CLK(16+11-CLK_RR);return 1; }
-        if (a==1) { CLK(clk386_imul(b)-CLK_RR);return 1; }
+        if (a<2) return 1;
         if (a==2) { cpu->excno=EX_DE;cpu->next_ip=f->ip; }
         return 0;
     }
-    if (kind==6) { CLK((a ? CLK_MEM : 0)+(b ? clk386[b]+clk386_pm(cpu,b) : 0)); return 1; }
-    if (kind==13 && a==1) { CLK(clk386_mul(b)-CLK_RR);return 1; }
+    if (kind==6 || (kind==13 && a==1)) return 1;
     cpu->next_ip=f->ip;
     if (kind==8) {
         unsigned src=a&7,dst=(a>>3)&7;
@@ -125,15 +120,10 @@ static int bart_full_control(NeFrame *f,N32 kind,N32 a,N32 b) {
     }
     if (kind==9) {
         if (a>1) return 0;
-        if (a) CLK(clk386[0xa5]+clk386_pm(cpu,0xa5));
         return bart_copy_words(cpu,a,((BartFullCall *)f)->deadline);
     }
     if (kind==10) {
         if (a>2) return 0;
-        if (a) {
-            u8 op=a==1 ? 0xa6 : 0xae;
-            CLK(clk386[op]+clk386_pm(cpu,op));
-        }
         return bart_compare_bytes(cpu,a,((BartFullCall *)f)->deadline);
     }
     if (kind==15) return bart_string(cpu,a,((BartFullCall *)f)->deadline);
@@ -143,28 +133,17 @@ static int bart_full_control(NeFrame *f,N32 kind,N32 a,N32 b) {
             !translate16(cpu,&selector,1,a,b+2)) return 0;
         a=load16(cpu,&offset);
         b=load16(cpu,&selector);
-        if (kind==14) {
-            CLK(38-34+17-CLK_RR-CLK_MEM);
-            kind=1;
-        } else {
-            CLK(31-27+12-CLK_RR-CLK_MEM);
-            kind=11;
-        }
+        kind=kind==14 ? 1 : 11;
     }
-    int cpl0=cpu->cpl;u32 flags0=cpu->flags;
     if (kind==1) {
         if (!pmcall(cpu,true,a,b,false)) return 0;
-        CLK(clk386_transfer(cpu,CLK386_CALLF,cpl0,flags0));
     } else if (kind==11) {
         if (!pmcall(cpu,true,a,b,true)) return 0;
-        CLK(clk386_transfer(cpu,CLK386_JMPF,cpu->cpl,cpu->flags));
     } else if (kind==2) {
         bool took=false; cpu->ip=cpu->next_ip;
         if (!call_isr(cpu,a,false,0,&took)) return 0;
-        CLK(clk386_transfer(cpu,CLK386_INT,cpl0,flags0));
     } else if (kind==3) {
         if (!pmret(cpu,true,a,false)) return 0;
-        CLK(clk386_transfer(cpu,CLK386_RETF,cpl0,flags0));
     } else if (kind==5) {
         if (a!=0 && a!=3 && a!=256 && a!=259) return 0;
         if (!set_seg(cpu,a&255,b)) return 0;

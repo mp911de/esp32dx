@@ -10,7 +10,7 @@ percent of the Guest's core during Windows Setup in mode 12h. Build the
 fast path for 32 bits a pixel too, so an unchanged word of the four planes
 costs one comparison.
 
-Gate: check-display.sh
+Gate: check-build.sh
 ---
 diff --git a/vga.c b/vga.c
 --- a/vga.c

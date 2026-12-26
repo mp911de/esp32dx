@@ -37,7 +37,6 @@ static unsigned run(CPUI386* cpu, unsigned ip) {
 
 static void prepare(CPUI386* cpu, const u8* code, size_t size) {
 	cpui386_reset(cpu);
-	cpui386_boot(cpu, 0, 0);
 	assert(set_seg(cpu, SEG_CS, 0x1000));
 	assert(set_seg(cpu, SEG_DS, 0x3000));
 	assert(set_seg(cpu, SEG_ES, 0x1000));

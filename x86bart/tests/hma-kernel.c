@@ -104,7 +104,6 @@ int main(int argc, char **argv) {
   assert(cpu->flags & CF);
   puts("x86 executed STC after changing the last byte of a 12-byte "
        "instruction.");
-  cpui386_boot(cpu, 0, 0);
   setup(cpu, 0x456f);
   cpu->gprx[1].r16 = 37;
   cpu->gprx[6].r16 = 0x200;
@@ -157,9 +156,6 @@ int main(int argc, char **argv) {
        "and its interrupt-shadow follower.");
 
   setup(cpu, 0x456f);
-  cpu->mem_clocks.read = 9;
-  assert(!aot_enter(cpu, cs, 0x456f));
-  cpu->mem_clocks.read = 0;
   assert(aot_enter(cpu, cs, 0x456f));
   cpu->flags |= IF;
   cpu->intr = true;

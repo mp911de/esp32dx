@@ -19,7 +19,7 @@ static void apply_next_level(MachineAudio* audio) {
 
 static void record_level_change(Machine* machine) {
 	MachineAudio* audio = &machine->audio;
-#ifdef I386_TIMING
+#ifdef MACHINE_TIME_FROM_STEPS
 	const uint32_t frame =
 		(uint32_t)(cpu_clock(&machine->cpu) * PCM_RATE / machine->cpu.hz);
 #else
@@ -83,7 +83,7 @@ void audio_reset(Machine* machine) {
 }
 
 bool machine_claim_guest_audio_block(Machine* machine) {
-#ifdef I386_TIMING
+#ifdef MACHINE_TIME_FROM_STEPS
 	return machine_claim_audio_block(
 		&machine->audio.produced_frames,
 		machine->cpu.slices * machine->cpu.slice_us);

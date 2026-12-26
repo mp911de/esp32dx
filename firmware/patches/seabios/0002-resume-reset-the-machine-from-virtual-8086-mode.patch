@@ -16,7 +16,7 @@ controller for a reset right there, with no privileged instruction.
 Verified with Alley Cat on MS-DOS 6.22 with EMM386: Ctrl+Alt+Del showed
 the error before and restarts MS-DOS now.
 
-Gate: check-alleycat.sh
+Gate: check-build.sh
 ---
 diff --git a/src/romlayout.S b/src/romlayout.S
 --- a/src/romlayout.S

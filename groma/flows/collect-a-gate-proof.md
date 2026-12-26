@@ -5,7 +5,7 @@ groma:
   id: collect-a-gate-proof
 ---
 
-A frame Gate such as firmware/tools/check-dos.sh invokes the proof helper on exit.
+A frame Gate invokes the proof helper on exit.
 
 ## Steps
 

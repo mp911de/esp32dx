@@ -22,10 +22,6 @@ _Avoid_: VM, target, client
 The kind of CPU the Guest has: a 386, with or without a 387.
 _Avoid_: CPU mode, Guest mode
 
-**Clock**:
-The rate of the Processor in megahertz.
-_Avoid_: Speed, speed mode, turbo
-
 **Guest reset**:
 The Guest starts again from its power-on state. The Guest software or a person can ask for it.
 _Avoid_: Reboot, restart, warm boot
@@ -39,7 +35,7 @@ The LEDs of a Razer Basilisk V3 mouse on USB. They show the bar of the Splash sc
 _Avoid_: RGB, Chroma, ambient light
 
 **Pre-boot screen**:
-The screen the Device shows before the Guest starts and after every Guest reset. A person at the keyboard chooses Processor, Clock and Active image there.
+The screen the Device shows before the Guest starts and after every Guest reset. A person at the keyboard chooses Processor and Active image there.
 _Avoid_: Boot menu, BIOS setup, setup screen
 
 **PS/2 bridge**:

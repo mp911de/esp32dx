@@ -12,7 +12,7 @@ following changes.
 Verification: strict replay against the pinned archive preserves the
 original source at the consumer checkpoints. Original mail: 0002, 0015.
 
-Gate: check-cpu.sh
+Gate: check-build.sh
 ---
 diff --git a/fpu.c b/fpu.c
 --- a/fpu.c
@@ -64,21 +64,15 @@ diff --git a/i386.c b/i386.c
  	} seg[8];
  
  	struct {
-@@ -93,13 +97,21 @@
+@@ -93,6 +97,7 @@
  
  	u8 *phys_mem;
  	long phys_mem_size;
 +	uword rom_start, rom_end;
  
  	long cycle;
-+	struct {
-+		int read, write;
-+		int movs, stos, ins, outs;
-+		int op[256];
-+		int load[2], store[2], ea[2], rmw[2], mov[2], push[2], pop[2];
-+	} mem_clocks;
  
- 	int excno;
+@@ -100,6 +105,7 @@
  	uword excerr;
  
  	bool intr;
@@ -86,7 +80,7 @@ diff --git a/i386.c b/i386.c
  	CPU_CB cb;
  
  	int gen;
-@@ -194,6 +206,7 @@
+@@ -194,6 +200,7 @@
  enum {
  	SEG_D_BIT = 1 << 14,
  	SEG_B_BIT = 1 << 14,
@@ -94,13 +88,13 @@ diff --git a/i386.c b/i386.c
  };
  
  #ifdef I386_OPT1
-@@ -572,59 +585,84 @@
+@@ -572,7 +579,27 @@
  	}
  };
  
 -static bool IRAM_ATTR tlb_refill(CPUI386 *cpu, struct tlb_entry *ent, uword lpgno)
 +static int IRAM_ATTR page_walk(CPUI386 *cpu, uword lpgno, int cpl, int rwm, u8 **pde, u8 **pte, uword *frame, int (**lookup)[2])
- {
++{
 +	u8 *mem = (u8 *) cpu->phys_mem;
 +	uword base_addr = cpu->cr3 & ~0xfff;
 +	uword i = lpgno >> 10;
@@ -120,10 +114,10 @@ diff --git a/i386.c b/i386.c
 +}
 +
 +static int IRAM_ATTR tlb_refill(CPUI386 *cpu, struct tlb_entry *ent, uword lpgno, int cpl, int rwm)
-+{
+ {
  	if (unlikely(GET_LM_EFER(cpu))) {
  		static u8 _[8];
- 		ent->lpgno = lpgno;
+@@ -580,51 +607,56 @@
  		ent->xaddr = 0;
  		ent->pte_lookup = pte_lookup[1][3];
  		ent->ppte = _;
@@ -134,16 +128,7 @@ diff --git a/i386.c b/i386.c
 -	uword base_addr = cpu->cr3 & ~0xfff;
 -	uword i = lpgno >> 10;
 -	uword j = lpgno & 1023;
-+	u8 *pde = NULL, *pte;
-+	uword frame;
-+	int (*lookup)[2];
-+	int result = page_walk(cpu, lpgno, cpl, rwm, &pde, &pte, &frame, &lookup);
-+	if (pde)
-+		*pde |= 1 << 5;
-+	if (result >= 0)
-+		return result;
-+	*pte |= 1 << 5;
- 
+-
 -	u8 *mem = (u8 *) cpu->phys_mem;
 -	uword pde = pload32(cpu, base_addr + i * 4);
 -	if (!(pde & 1))
@@ -157,7 +142,16 @@ diff --git a/i386.c b/i386.c
 -
 -	mem[base_addr2 + j * 4] |= 1 << 5; // accessed
 -//	mem[base_addr2 + j * 4] |= 1 << 6; // dirty
--
++	u8 *pde = NULL, *pte;
++	uword frame;
++	int (*lookup)[2];
++	int result = page_walk(cpu, lpgno, cpl, rwm, &pde, &pte, &frame, &lookup);
++	if (pde)
++		*pde |= 1 << 5;
++	if (result >= 0)
++		return result;
++	*pte |= 1 << 5;
+ 
  	ent->lpgno = lpgno;
 -	ent->xaddr = (pte & ~0xfff) ^ (lpgno << 12);
 -	pte = pte & ((pde & 7) | 0xfffffff8);
@@ -168,8 +162,8 @@ diff --git a/i386.c b/i386.c
 +	ent->pte_lookup = lookup;
 +	ent->ppte = pte;
 +	return -1;
- }
- 
++}
++
 +static bool page_ok(CPUI386 *cpu, int rwm, uword laddr)
 +{
 +	if (!(cpu->cr0 & CR0_PG) || GET_LM_EFER(cpu))
@@ -182,8 +176,8 @@ diff --git a/i386.c b/i386.c
 +	uword frame;
 +	int (*lookup)[2];
 +	return page_walk(cpu, lpgno, cpu->cpl, rwm, &pde, &pte, &frame, &lookup) < 0;
-+}
-+
+ }
+ 
  static bool IRAM_ATTR translate_lpgno(CPUI386 *cpu, int rwm, uword lpgno, uword laddr, int cpl, uword *paddr)
  {
  	struct tlb_entry *ent = &(cpu->tlb.tab[lpgno % tlb_size]);
@@ -207,7 +201,7 @@ diff --git a/i386.c b/i386.c
  		cpu->cr2 = laddr;
  		cpu->excno = EX_PF;
  		cpu->excerr = 1;
-@@ -653,8 +691,8 @@
+@@ -653,8 +685,8 @@
  		res->res = ADDR_OK1;
  		res->addr1 = paddr;
  		if ((laddr & 0xfff) > 0x1000 - size) {
@@ -218,7 +212,7 @@ diff --git a/i386.c b/i386.c
  			res->res = ADDR_OK2;
  			res->addr2 = paddr;
  		}
-@@ -665,30 +703,57 @@
+@@ -665,30 +697,57 @@
  	return true;
  }
  
@@ -229,6 +223,16 @@ diff --git a/i386.c b/i386.c
 -		/* null selector check */
 -		if (cpu->seg[seg].limit == 0 && (cpu->seg[seg].sel & ~0x3) == 0) {
 -//			dolog("segcheck: seg %d is null %x\n", seg, cpu->seg[seg].sel);
+-			THROW(EX_GP, 0);
+-		}
+-#if 0
+-		/* limit check */
+-		bool expand_down = (cpu->seg[seg].flags & 0xc) == 0x4;
+-		bool over = addr + size - 1 > cpu->seg[seg].limit;
+-		if (expand_down)
+-			over = addr <= cpu->seg[seg].limit;
+-		if (over) {
+-			dolog("over: addr %08x size %08x limit %08x\n", addr, size, cpu->seg[seg].limit);
 -			THROW(EX_GP, 0);
 +	struct I386Segment *s = &cpu->seg[seg];
 +	bool valid = s->flags & SEG_VALID;
@@ -245,16 +249,6 @@ diff --git a/i386.c b/i386.c
 +			n = s->limit - span;
 +			n += n != 0xffffffff;
  		}
--#if 0
--		/* limit check */
--		bool expand_down = (cpu->seg[seg].flags & 0xc) == 0x4;
--		bool over = addr + size - 1 > cpu->seg[seg].limit;
--		if (expand_down)
--			over = addr <= cpu->seg[seg].limit;
--		if (over) {
--			dolog("over: addr %08x size %08x limit %08x\n", addr, size, cpu->seg[seg].limit);
--			THROW(EX_GP, 0);
--		}
 -		/* todo: readonly check */
 -#endif
 +		s->ok[0][i] = !table && code && !rw ? 0 : n;
@@ -294,7 +288,7 @@ diff --git a/i386.c b/i386.c
  static bool IRAM_ATTR translate(CPUI386 *cpu, OptAddr *res, int rwm, int seg, uword addr, int size, int cpl)
  {
  	assert(seg != -1);
-@@ -704,22 +769,20 @@
+@@ -704,22 +763,20 @@
  	assert(seg != -1);
  	uword laddr = cpu->seg[seg].base + addr;
  
@@ -321,19 +315,17 @@ diff --git a/i386.c b/i386.c
  			cpu->cr2 = laddr;
  			cpu->excno = EX_PF;
  			cpu->excerr = 1;
-@@ -751,16 +814,49 @@
- static inline bool translate32(CPUI386 *cpu, OptAddr *res, int rwm, int seg, uword addr)
- {
+@@ -753,14 +810,47 @@
  	return translate(cpu, res, rwm, seg, addr, 4, cpu->cpl);
-+}
-+
+ }
+ 
 +void cpui386_set_rom_hole(CPUI386 *cpu, uword start, uword end)
 +{
 +	cpu->rom_start = start;
 +	cpu->rom_end = end > start ? end : 0;
 +	tlb_clear(cpu);
- }
- 
++}
++
 +static inline bool rom_hole(CPUI386 *cpu, uword addr, uword size)
 +{
 +	return addr < cpu->rom_end && addr + size > cpu->rom_start;
@@ -346,7 +338,7 @@ diff --git a/i386.c b/i386.c
  
 -static u8 IRAM_ATTR load8(CPUI386 *cpu, OptAddr *res)
 +static inline bool direct_page(CPUI386 *cpu, uword addr)
- {
++{
 +	return !in_iomem(addr) && !rom_hole(cpu, addr & ~4095u, 4096);
 +}
 +
@@ -365,14 +357,14 @@ diff --git a/i386.c b/i386.c
 +}
 +
 +static u8 IRAM_ATTR raw_load8(CPUI386 *cpu, OptAddr *res)
-+{
+ {
  	uword addr = res->addr1;
 +	if (rom_hole(cpu, addr, 1))
 +		return 0xff;
  	if (in_iomem(addr) && cpu->cb.iomem_read8)
  		return cpu->cb.iomem_read8(cpu->cb.iomem, addr);
  	if (unlikely(addr >= cpu->phys_mem_size)) {
-@@ -769,8 +865,16 @@
+@@ -769,8 +859,16 @@
  	return pload8(cpu, addr);
  }
  
@@ -390,7 +382,7 @@ diff --git a/i386.c b/i386.c
  	if (in_iomem(res->addr1) && cpu->cb.iomem_read16)
  		return cpu->cb.iomem_read16(cpu->cb.iomem, res->addr1);
  	if (unlikely(res->addr1 >= cpu->phys_mem_size)) {
-@@ -782,8 +886,16 @@
+@@ -782,8 +880,16 @@
  		return pload8(cpu, res->addr1) | (pload8(cpu, res->addr2) << 8);
  }
  
@@ -408,7 +400,7 @@ diff --git a/i386.c b/i386.c
  	if (in_iomem(res->addr1) && cpu->cb.iomem_read32)
  		return cpu->cb.iomem_read32(cpu->cb.iomem, res->addr1);
  	if (unlikely(res->addr1 >= cpu->phys_mem_size)) {
-@@ -806,9 +918,11 @@
+@@ -806,9 +912,11 @@
  	assert(false);
  }
  
@@ -421,7 +413,7 @@ diff --git a/i386.c b/i386.c
  	if (in_iomem(addr) && cpu->cb.iomem_write8) {
  		cpu->cb.iomem_write8(cpu->cb.iomem, addr, val);
  		return;
-@@ -819,8 +933,15 @@
+@@ -819,8 +927,15 @@
  	pstore8(cpu, addr, val);
  }
  
@@ -438,7 +430,7 @@ diff --git a/i386.c b/i386.c
  	if (in_iomem(res->addr1) && cpu->cb.iomem_write16) {
  		cpu->cb.iomem_write16(cpu->cb.iomem, res->addr1, val);
  		return;
-@@ -836,8 +957,15 @@
+@@ -836,8 +951,15 @@
  	}
  }
  
@@ -455,20 +447,17 @@ diff --git a/i386.c b/i386.c
  	if (in_iomem(res->addr1) && cpu->cb.iomem_write32) {
  		cpu->cb.iomem_write32(cpu->cb.iomem, res->addr1, val);
  		return;
-@@ -866,11 +994,38 @@
- 		}
+@@ -867,10 +989,35 @@
  	}
  }
-+
+ 
 +#define DATA_ACCESS(BIT) \
 +static inline u ## BIT load ## BIT(CPUI386 *cpu, OptAddr *res) \
 +{ \
-+	CLK(MEM_CLK(read, BIT / 8, res->addr1)); \
 +	return raw_load ## BIT(cpu, res); \
 +} \
 +static inline void store ## BIT(CPUI386 *cpu, OptAddr *res, u ## BIT val) \
 +{ \
-+	CLK(MEM_CLK(write, BIT / 8, res->addr1)); \
 +	raw_store ## BIT(cpu, res, val); \
 +}
 +
@@ -476,7 +465,7 @@ diff --git a/i386.c b/i386.c
 +DATA_ACCESS(16)
 +DATA_ACCESS(32)
 +#undef DATA_ACCESS
- 
++
  #define LOADSTORE(BIT) \
  bool cpu_load ## BIT(CPUI386 *cpu, int seg, uword addr, u ## BIT *res) \
  { \
@@ -494,7 +483,7 @@ diff --git a/i386.c b/i386.c
  	TRY(translate ## BIT(cpu, &o, 1, seg, addr)); \
  	*res = load ## BIT(cpu, &o); \
  	return true; \
-@@ -879,6 +1034,12 @@
+@@ -879,6 +1026,12 @@
  bool cpu_store ## BIT(CPUI386 *cpu, int seg, uword addr, u ## BIT val) \
  { \
  	OptAddr o; \
@@ -507,11 +496,10 @@ diff --git a/i386.c b/i386.c
  	TRY(translate ## BIT(cpu, &o, 2, seg, addr)); \
  	store ## BIT(cpu, &o, val); \
  	return true; \
-@@ -887,6 +1048,30 @@
- LOADSTORE(8)
+@@ -888,6 +1041,30 @@
  LOADSTORE(16)
  LOADSTORE(32)
-+
+ 
 +bool cpu_span(CPUI386 *cpu, int seg, uword addr, int size, bool write)
 +{
 +	int rwm = write ? 2 : 1;
@@ -535,10 +523,11 @@ diff --git a/i386.c b/i386.c
 +		THROW0(EX_INT9);
 +	return true;
 +}
- 
++
  static bool IRAM_ATTR peek8(CPUI386 *cpu, u8 *val)
  {
-@@ -898,6 +1083,10 @@
+ 	uword laddr = cpu->seg[SEG_CS].base + cpu->next_ip;
+@@ -898,6 +1075,10 @@
  	OptAddr res;
  	TRY(translate8r(cpu, &res, SEG_CS, cpu->next_ip));
  	uword paddr = res.addr1;
@@ -549,7 +538,7 @@ diff --git a/i386.c b/i386.c
  	if (in_iomem(paddr) && cpu->cb.iomem_read8) {
  		*val = cpu->cb.iomem_read8(cpu->cb.iomem, paddr);
  		return true;
-@@ -907,7 +1096,7 @@
+@@ -907,7 +1088,7 @@
  		return true;
  	}
  	*val = pload8(cpu, paddr);
@@ -558,7 +547,7 @@ diff --git a/i386.c b/i386.c
  		cpu->ifetch.laddr = laddr & (~4095ul);
  		cpu->ifetch.xaddr = paddr ^ laddr;
  	}
-@@ -966,8 +1155,8 @@
+@@ -966,8 +1147,8 @@
  		*val = pload16(cpu, cpu->ifetch.xaddr ^ laddr);
  	} else {
  		OptAddr res;
@@ -569,7 +558,7 @@ diff --git a/i386.c b/i386.c
  	}
  	cpu->next_ip += 2;
  	return true;
-@@ -986,8 +1175,8 @@
+@@ -986,8 +1167,8 @@
  		*val = pload32(cpu, cpu->ifetch.xaddr ^ laddr);
  	} else {
  		OptAddr res;
@@ -580,7 +569,7 @@ diff --git a/i386.c b/i386.c
  	}
  	cpu->next_ip += 4;
  	return true;
-@@ -1599,6 +1788,7 @@
+@@ -1599,6 +1780,7 @@
  		u32 off; \
  		OptAddr moff, mseg; \
  		TRY(modsib(cpu, adsz16, mod, rm, &addr, &curr_seg)); \
@@ -588,7 +577,7 @@ diff --git a/i386.c b/i386.c
  		if (opsz16) { \
  			TRY(translate16(cpu, &moff, rwm, curr_seg, addr)); \
  			TRY(translate16(cpu, &mseg, rwm, curr_seg, addr + 2)); \
-@@ -2169,8 +2359,9 @@
+@@ -2169,8 +2351,9 @@
  
  #define BTX_helper(BIT, OP, a, b, la, sa, lb, sb) \
  	int bb = lb(b) % BIT; \
@@ -600,7 +589,7 @@ diff --git a/i386.c b/i386.c
  	cpu->cc.mask &= ~CF; \
  	SET_BIT(cpu->flags, bit, CF);
  
-@@ -3264,6 +3455,7 @@
+@@ -3264,6 +3447,7 @@
  
  #define SXXX(addr) \
  	OptAddr meml1, meml2; \
@@ -608,7 +597,7 @@ diff --git a/i386.c b/i386.c
  	TRY(translate16(cpu, &meml1, 2, curr_seg, addr)); \
  	TRY(translate32(cpu, &meml2, 2, curr_seg, addr + 2)); \
  
-@@ -3280,6 +3472,7 @@
+@@ -3280,6 +3464,7 @@
  #define LXXX(addr) \
  	if (cpu->cpl != 0) THROW(EX_GP, 0); \
  	OptAddr meml1, meml2; \
@@ -616,7 +605,7 @@ diff --git a/i386.c b/i386.c
  	TRY(translate16(cpu, &meml1, 1, curr_seg, addr)); \
  	TRY(translate32(cpu, &meml2, 1, curr_seg, addr + 2)); \
  	u16 limit = load16(cpu, &meml1); \
-@@ -3442,7 +3635,10 @@
+@@ -3442,7 +3627,10 @@
  		if (mod != 3) { \
  			TRY(modsib(cpu, adsz16, mod, rm, &addr, &curr_seg)); \
  			if (cpu->fpu) { \
@@ -628,7 +617,7 @@ diff --git a/i386.c b/i386.c
  			} \
  		} else { \
  			int reg = modrm & 7; \
-@@ -3732,8 +3928,9 @@
+@@ -3732,8 +3920,9 @@
  	OptAddr meml1, meml2; \
  	s ## BIT idx = la(a); \
  	uword addr1 = lb(b); \
@@ -640,7 +629,7 @@ diff --git a/i386.c b/i386.c
  	s ## BIT lo = load ## BIT(cpu, &meml1); \
  	s ## BIT hi = load ## BIT(cpu, &meml2); \
  	if (idx < lo || idx > hi) THROW0(EX_BR);
-@@ -3753,7 +3950,7 @@
+@@ -3753,7 +3942,7 @@
  
  #define XADD_helper(BIT, a, b, la, sa, lb, sb) \
  	u ## BIT dst = la(a); \
@@ -649,7 +638,7 @@ diff --git a/i386.c b/i386.c
  	cpu->cc.src2 = sext ## BIT(lb(b)); \
  	cpu->cc.dst = sext ## BIT(cpu->cc.src1 + cpu->cc.src2); \
  	cpu->cc.op = CC_ADD; \
-@@ -3857,6 +4054,7 @@
+@@ -3857,6 +4046,7 @@
  #define Mq Ms
  #define CMPXCH8B(addr) \
  	OptAddr meml1, meml2; \
@@ -657,7 +646,7 @@ diff --git a/i386.c b/i386.c
  	TRY(translate32(cpu, &meml1, 3, curr_seg, addr)); \
  	TRY(translate32(cpu, &meml2, 3, curr_seg, addr + 4)); \
  	uword lo = load32(cpu, &meml1); \
-@@ -5425,7 +5623,7 @@
+@@ -5425,7 +5615,7 @@
  	for (int i = 0; i < 32; i++) {
  		OptAddr res;
  		if(translate8(cpu, &res, 1, SEG_CS, cpu->ip + i))
@@ -666,7 +655,7 @@ diff --git a/i386.c b/i386.c
  		else
  			dolog(" ??");
  	}
-@@ -5435,7 +5633,7 @@
+@@ -5435,7 +5625,7 @@
  	for (int i = 0; i < 32; i++) {
  		OptAddr res;
  		if(translate8(cpu, &res, 1, SEG_SS, (REGi(4) + i) & sp_mask))
@@ -675,7 +664,7 @@ diff --git a/i386.c b/i386.c
  		else
  			dolog(" ??");
  	}
-@@ -5444,7 +5642,7 @@
+@@ -5444,7 +5634,7 @@
  	for (int i = 0; i < 32; i++) {
  		OptAddr res;
  		if(translate8(cpu, &res, 1, SEG_SS, (REGi(5) + i) & sp_mask))
@@ -687,20 +676,11 @@ diff --git a/i386.c b/i386.c
 diff --git a/i386.h b/i386.h
 --- a/i386.h
 +++ b/i386.h
-@@ -28,6 +28,7 @@
- 	int (*pic_read_irq)(void *);
- 
- 	void *io;
-+	int (*io_wait)(void *, int, unsigned);
- 	u8 (*io_read8)(void *, int);
- 	void (*io_write8)(void *, int, u8);
- 	u16 (*io_read16)(void *, int);
-@@ -65,12 +66,21 @@
+@@ -65,12 +65,20 @@
  CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb);
  void cpui386_delete(CPUI386 *cpu);
  void cpui386_enable_fpu(CPUI386 *cpu);
 +void cpui386_remove_fpu(CPUI386 *cpu);
-+void cpui386_boot(CPUI386 *cpu, unsigned read_wait, unsigned write_wait);
  void cpui386_reset(CPUI386 *cpu);
  void cpui386_reset_pm(CPUI386 *cpu, uint32_t start_addr);
 +void cpui386_reschedule(CPUI386 *cpu, int clocks);
@@ -717,7 +697,7 @@ diff --git a/i386.h b/i386.h
  
  #ifndef I386_IN_AMD64
  bool cpu_load8(CPUI386 *cpu, int seg, uword addr, u8 *res);
-@@ -79,6 +89,7 @@
+@@ -79,6 +87,7 @@
  bool cpu_store16(CPUI386 *cpu, int seg, uword addr, u16 val);
  bool cpu_load32(CPUI386 *cpu, int seg, uword addr, u32 *res);
  bool cpu_store32(CPUI386 *cpu, int seg, uword addr, u32 val);

@@ -125,7 +125,7 @@ static noinline u32 aot_load(CPUI386 *cpu, u32 lin, int size)
 		return size == 1 ? *host : size == 2 ? (u32)(host[0] | host[1] << 8)
 				 : (u32)host[0] | (u32)host[1] << 8 | (u32)host[2] << 16 | (u32)host[3] << 24;
 	if (where == 2)
-		return fast_io_load(cpu, paddr, size);
+		return fast_io_read(cpu, paddr, size);
 	if (size == 1)
 		return 0xff;
 	size >>= 1;
@@ -153,7 +153,7 @@ static noinline void aot_store(CPUI386 *cpu, u32 lin, int size, u32 v)
 	if (where == 1) {
 		for (int i = 0; i < size; i++, v >>= 8) host[i] = v;
 	} else if (where == 2) {
-		fast_io_store(cpu, paddr, size, v);
+		fast_io_write(cpu, paddr, size, v);
 	} else if (size > 1) {
 		size >>= 1;
 		aot_store(cpu, lin, size, size == 1 ? v & 0xff : v & 0xffff);
@@ -563,8 +563,6 @@ static inline const AotEntry *aot_enter(CPUI386 *cpu, u32 cs, u32 ip)
         if (cpu->cr0 & CR0_PG)
             for (u32 pg=pc>>12; pg<=(pc+n-1)>>12; pg++)
                 if (!bart_hma_page(cpu,pg<<12,true)) return NULL;
-        if ((cpu->mem_clocks.read > 4 || cpu->mem_clocks.write > 4) &&
-            (memchr(aot_image+offset,0xf2,n) || memchr(aot_image+offset,0xf3,n))) return NULL;
         if (cpu->cpl > get_IOPL(cpu) || (!(cpu->cr0 & 1) && cpu->idt.limit < 0x3ff))
             return NULL;
         return e;

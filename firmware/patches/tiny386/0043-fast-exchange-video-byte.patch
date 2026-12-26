@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sat, 19 Dec 2026 00:00:00 +0100
+Subject: [PATCH] fast: exchange a byte with video memory
+
+A byte exchange with video memory fell back to the interpreter. Resolve
+the device address and perform the read and write through its callbacks.
+
+Verification: strict replay against the pinned archive preserves the
+original source at the consumer checkpoints. Original mail: 0043.
+
+Gate: check-build.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -752,6 +752,14 @@
+ 	FV_SKIP;
+ 	fast_io_write(cpu, pa, msize, mval);
+ 	NEXT; }
++mmio_xchg: {
++	uword pa = fast_mmio_addr(cpu, mlin, 1, 1);
++	if (pa == (uword) -1) goto slow;
++	FV_SKIP;
++	u8 v = fast_io_read(cpu, pa, 1);
++	fast_io_write(cpu, pa, 1, fr8(mreg));
++	fw8(mreg, v);
++	NEXT; }
+ mmio_mov:
+ mmio_ld: {
+ 	uword pa = fast_mmio_addr(cpu, mlin, msize, 0);
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -72,7 +72,13 @@
+ 	NEXT; }
+ FL(op_86): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) { XCHGb(rm, r, fr8, fw8, fr8, fw8) }
+-	else { u8 *p; EA_PTR(p, m, 1, 1); XCHGb(p, r, fm8, fs8, fr8, fw8) }
++	else {
++		EA_OFF(off, m)
++		mreg = r;
++		u8 *p;
++		FPTR_IO(p, seg, off, 1, 1, mmio_xchg);
++		XCHGb(p, r, fm8, fs8, fr8, fw8)
++	}
+ 	NEXT; }
+ FL(op_87): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
+ 	if (m >= 0xc0) {

@@ -16,12 +16,7 @@ enum {
 	PREBOOT_FACT_COLUMNS = 2,
 };
 
-typedef enum {
-	PREBOOT_PROCESSOR,
-	PREBOOT_CLOCK,
-	PREBOOT_DISK,
-	PREBOOT_LISTS
-} PrebootList;
+typedef enum { PREBOOT_PROCESSOR, PREBOOT_DISK, PREBOOT_LISTS } PrebootList;
 
 typedef enum { PREBOOT_WAIT, PREBOOT_START } PrebootStep;
 
@@ -32,7 +27,6 @@ typedef struct {
 
 typedef struct {
 	bool fpu;
-	const char* speed;
 	PrebootImage images[PREBOOT_IMAGES];
 	int images_count;
 	int images_total;
@@ -73,7 +67,6 @@ void preboot_say(Preboot* screen, const char* sentence);
 PrebootStep preboot_key(Preboot* screen, int code);
 PrebootStep preboot_tick(Preboot* screen, uint32_t now_ms);
 bool preboot_fpu(const Preboot* screen);
-const char* preboot_speed(const Preboot* screen);
 const PrebootImage* preboot_image(const Preboot* screen);
 void preboot_cells(const Preboot* screen, PrebootCells cells);
 void preboot_notice(PrebootCells cells, const char* sentence);

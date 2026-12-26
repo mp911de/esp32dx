@@ -19,7 +19,7 @@ PATCH_RUN = re.compile(r"COMMAND\s+\"?\$\{[A-Z_]*PATCH[A-Z_]*\}|\bpatch\s+-p\d")
 PATCH_NAME = re.compile(r"(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.patch")
 GATE = re.compile(r"^Gate: (\S+)$", re.MULTILINE)
 FIXED_TIME = re.compile(r"--(?:at-ms|pause)\b")
-FIXED_TIME_BUDGET = 133
+FIXED_TIME_BUDGET = 0
 HASH = re.compile(
     r"\b[0-9a-f]{64}\b|\.sha256\b(?!\s*\()|"
     r"\bsha(?:256)?sum\s+(?:-a\s+256\s+)?(?:-c|--check)\s+[^\s|;&<-]", re.IGNORECASE)

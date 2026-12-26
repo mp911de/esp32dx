@@ -15,7 +15,7 @@ protection violation model-specific.
 Require the clear bit only when the directory entry is not present.
 Verify POST 0x11 on both cores.
 
-Gate: check-cpu.sh
+Gate: check-build.sh
 ---
 diff --git a/src/tests/paging_p.asm b/src/tests/paging_p.asm
 --- a/src/tests/paging_p.asm

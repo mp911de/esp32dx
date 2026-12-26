@@ -7,7 +7,7 @@ uint64_t cpu_clock(const MachineCpu* cpu) {
 		   ((uint32_t)*cpu->timers.counter - cpu->timers.start);
 }
 
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 enum { CATCH_UP_DIVISOR = 8, DRAWING_LAG_US = 40000 };
 
 static uint64_t lag_at(const MachineCpu* cpu, uint64_t now_us) {
@@ -35,7 +35,7 @@ static uint64_t read_clock(void* opaque) {
 	const Machine* machine = opaque;
 	const uint64_t clocks = cpu_clock(&machine->cpu);
 	const uint64_t hz = machine->cpu.hz;
-#ifdef I386_TIMING
+#ifdef MACHINE_TIME_FROM_STEPS
 	return machine->cpu.time_base_ns + clocks / hz * 1000000000 +
 		   clocks % hz * 1000000000 / hz;
 #else
@@ -46,7 +46,7 @@ static uint64_t read_clock(void* opaque) {
 }
 
 static uint64_t deadline(const MachineCpu* cpu, uint64_t due) {
-#ifdef I386_TIMING
+#ifdef MACHINE_TIME_FROM_STEPS
 	const uint64_t base = cpu->time_base_ns;
 	const uint64_t clocks = 0;
 #else
@@ -91,7 +91,7 @@ static void set_slice_clocks(MachineCpu* cpu, uint64_t hz) {
 	cpu->slice_remainder = slice % 1000000;
 }
 
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 enum { SLOWEST_CPU_DIVISOR = 64 };
 
 static void follow_cpu_speed(MachineCpu* cpu, uint64_t clocks, uint64_t us) {
@@ -135,7 +135,7 @@ void cpu_run_slice(void* argument) {
 		}
 		machine_reset(machine);
 	}
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 	uint64_t ran_clocks = 0;
 	uint64_t ran_us = 0;
 	timer_deadline_changed(machine);
@@ -162,7 +162,7 @@ void cpu_run_slice(void* argument) {
 		machine->cpu.step_clock = machine->cpu.cycles;
 		machine->cpu.timers.start = (uint32_t)*machine->cpu.timers.counter;
 		update_cpu_clock_limit(&machine->cpu);
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 		const uint64_t began_us = machine_clock_us();
 #endif
 		cpui386_step(pc->cpu, (int)(end - machine->cpu.cycles));
@@ -175,7 +175,7 @@ void cpu_run_slice(void* argument) {
 			(uint32_t)*machine->cpu.timers.counter - machine->cpu.timers.start;
 		machine->cpu.cycles = done ? machine->cpu.cycles + done : end;
 		machine->cpu.halted = done == 0;
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 		if (done != 0) {
 			ran_clocks += done;
 			ran_us += machine_clock_us() - began_us;
@@ -189,7 +189,7 @@ void cpu_run_slice(void* argument) {
 		machine_draw(machine);
 	}
 	sb16_dma_sync(pc->sb16);
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 	follow_cpu_speed(&machine->cpu, ran_clocks, ran_us);
 #endif
 }
@@ -198,7 +198,7 @@ enum { MACHINE_LAG_US = 10000, HALT_WAIT_US = 1000 };
 
 void cpu_wait_for_slice(Machine* machine, uint64_t sliced) {
 	machine->cpu.slices++;
-#ifdef I386_TIMING
+#ifdef MACHINE_TIME_FROM_STEPS
 	const uint64_t due_us =
 		machine->cpu.start_us + machine->cpu.slices * machine->cpu.slice_us;
 	if (sliced > due_us + MACHINE_LAG_US) {

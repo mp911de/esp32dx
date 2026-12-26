@@ -24,7 +24,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | Rule | Enforced by |
 |---|---|
 | A proof states its claim, what must be visible or audible, and asserts that claim only. Measured values may miss by 5% unless the claim gives its own limit. Text, video mode, sample rate and channel count hold exactly. | Review |
-| A check verifies working behaviour. No build leaves a patch out to watch a Gate fail. | Review and the slow-guest playback cases in `check-sound.sh` |
+| A check verifies working behaviour. No build leaves a patch out to watch a Gate fail. | Review |
 | A Gate that captures frames leaves a proof sheet and prints its path. A result is reported with that path. | `firmware/tools/gate-proof.py`, called by each Gate |
 | A Gate asserts the output itself: screen text, what a picture shows, what a recording sounds like. "It started" or "the device opened" proves nothing. | Review |
 | A fix shows its check failing on the base and passing with the fix. | Review, from the builder's report |

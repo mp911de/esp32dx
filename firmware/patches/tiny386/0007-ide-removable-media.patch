@@ -93,8 +93,6 @@ out the sector it holds and ends the READ. A front end uses it to
 change the disc at a named sector of a named READ. No watcher is set
 unless a caller asks for one.
 
-Additional verification scripts include check-startup.sh, check-device.sh.
-
 ide: end a CD-ROM read when the disc changes
 
 A READ in PIO mode fetches one sector at a time, each when the host
@@ -128,7 +126,7 @@ once", because the FreeDOS drivers take the sense key from the Error
 register and never send REQUEST SENSE. The additional sense code 3Ah
 of the ended READ is therefore not returned.
 
-Gate: check-exchange.sh
+Gate: check-build.sh
 ---
 --- a/ide.c
 +++ b/ide.c

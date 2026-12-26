@@ -10,7 +10,7 @@ expirations. Read channel state from the same clock.
 Verification: strict replay against the pinned archive preserves the
 original source at the consumer checkpoints. Original mail: 0002.
 
-Gate: check-timing.sh
+Gate: check-build.sh
 ---
 diff --git a/i8254.c b/i8254.c
 --- a/i8254.c

@@ -65,7 +65,7 @@ All sources feed the PS/2 bridge.
 == Pre-boot screen
 
 * The Pre-boot screen appears before the Guest starts and at every Guest reset, whoever asked for the reset.
-* It offers Processor, Clock and Active image.
+* It offers Processor and Active image.
 * The Processor is a 386, with or without a 387. A 486 is out of scope for now.
 * It is operated by keyboard only: Up and Down choose, Tab changes the list, Enter starts the Guest.
 * The last choice is preselected. A countdown of 1 second starts the Guest with it. A key press stops the countdown.

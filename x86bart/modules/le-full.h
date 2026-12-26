@@ -202,6 +202,12 @@ static LeFull *lef_find(CPUI386 *cpu, u32 ip, const u8 *at)
 }
 
 
+static void lef_skip(void)
+{
+    lef_skipped += lef_expect.pending;
+    lef_expect.pending = false;
+}
+
 static void lef_compare(CPUI386 *cpu, u32 ip, long cycle)
 {
     lef_expect.pending = false;
@@ -383,7 +389,7 @@ static bool lef_string(CPUI386 *cpu, LeCall *call, int *steps, int ins_steps)
     bool two = kind < 2, write = kind == 0 || kind == 2;
     u32 count = rep ? f->r[1] : 1, si = f->r[6], di = f->r[7];
     static const int costs[] = {0, 9, 0, 0, 8};
-    int each = kind == 0 ? cpu->mem_clocks.movs : kind == 2 ? cpu->mem_clocks.stos : costs[kind];
+    int each = kind == 0 ? MOVS_STEPS : kind == 2 ? STOS_STEPS : costs[kind];
     int left = rep ? ins_steps - (cpu->repeating ? 0 : 5) : *steps;
     if (rep && (int64_t)count * each > left)
         return false;
@@ -449,7 +455,7 @@ static bool lef_interrupt(CPUI386 *cpu, u32 ip, u32 next, u8 number)
     TRY(fetch8pf(cpu, &opcode));
     cpu->ip = ip;
     cpu->next_ip = next;
-    CLK(clk386[0xcd]);
+    COUNT_STEPS(1);
     const bool opsz16 = false;
     INT(number, limm, 0)
     return true;

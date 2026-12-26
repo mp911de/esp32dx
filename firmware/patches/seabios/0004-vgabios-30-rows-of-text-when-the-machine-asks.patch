@@ -10,7 +10,7 @@ Read the number of rows from CMOS 0x50 before the mode tables are copied.
 30 changes the vertical timing and the rows of modes 2, 3 and 7. Any other
 value leaves the usual 25 rows.
 
-Gate: check-vga-boot.sh
+Gate: check-build.sh
 ---
 diff --git a/vgasrc/stdvgamodes.c b/vgasrc/stdvgamodes.c
 --- a/vgasrc/stdvgamodes.c

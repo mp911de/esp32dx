@@ -1,7 +1,7 @@
-diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
---- t0/fast/fast.h	2026-12-26 14:13:02
-+++ t/fast/fast.h	2026-12-26 15:15:01
-@@ -40,6 +40,25 @@
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -40,6 +40,25 @@ static uword ftlb_cr0 = -1, ftlb_cr3;
  static unsigned ftlb_gen;
  static CPUI386 *ftlb_cpu;           /* the CPU and RAM it maps for (one TLB for all CPUs) */
  static const void *ftlb_mem;
@@ -27,7 +27,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  /* without paging, linear = physical in real and protected mode alike */
  #define FTLB_CR0 (CR0_PG | CR0_WP)
  
-@@ -97,8 +116,15 @@
+@@ -97,8 +116,15 @@ static noinline u8 *ftlb_miss(CPUI386 *cpu, uword lin, int size, int write)
  		e->wtag = -1;
  	e->delta = delta;
  	e->rtag = pg;
@@ -45,26 +45,36 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  	return (u8 *) (uintptr_t) (lin + delta);
  }
  
-@@ -181,7 +207,7 @@
+@@ -181,6 +207,10 @@ static noinline int fat_count(CPUI386 *cpu, uword ip, int *zeros)
  	return n;
  }
  
--#ifdef I386_TIMING
-+#if defined(I386_TIMING) || defined(NATIVE_PROGRAMS)
- #define fast_copy_key(cpu, ip) ((void) 0)
- #define fast_find_end(cpu, ip) ((void) 0)
- #else
-@@ -778,7 +804,23 @@
++#ifdef NATIVE_PROGRAMS
++#define fast_copy_key(cpu, ip) ((void) 0)
++#define fast_find_end(cpu, ip) ((void) 0)
++#else
+ static bool fast_code_is(CPUI386 *cpu, uword lin, const u8 *want, uword size)
+ {
+ 	while (size) {
+@@ -298,6 +328,7 @@ static noinline void fast_find_end(CPUI386 *cpu, uword ip)
+ 	cpu->gprx[0].r32 = left - i;
+ 	cpu->cc.src1 = cpu->cc.dst = sext8(s[i - 1]);
+ }
++#endif
+ 
+ /* MMIO (VGA memory): physical address of an access within one page, or -1 */
+ static noinline uword fast_mmio_addr(CPUI386 *cpu, uword lin, int size, int write)
+@@ -686,7 +717,23 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  #define COUNT_DONE (cpu->cycle = deadline - steps - PD_STEPS)
  #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
  	/* each handler dispatches the next instruction itself */
--#define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; OP_CLK(op_clocks[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
+-#define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; steps--; FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
 +#ifdef NATIVE_PROGRAMS
 +#define LEF_OWNS (unlikely(lef_on) && !cpu->cpl && !cpu->code16)
 +#else
 +#define LEF_OWNS 0
 +#endif
-+#define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; if (LEF_OWNS) FAR(lef); insns_interp++; OP_CLK(op_clocks[*pc]); FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
++#define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; if (LEF_OWNS) FAR(lef); insns_interp++; steps--; FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
 +#if defined(NATIVE_PROGRAMS)
 +#define BART_NE(n) do { \
 +    if (opsz16 && unlikely(bart_has_ne) && cpu->cpl == 3 && pc == ins + 1) { \
@@ -79,7 +89,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  #define FAR(label) do { __asm__ volatile("" : : "i"(__COUNTER__)); goto label; } while (0)
  #define NEXT do { \
  		FV_END(EIP_OF(pc)); \
-@@ -816,6 +858,7 @@
+@@ -714,6 +761,7 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  #define FPTR(p, sg, off, size, wr) do { \
  		if (FAST_DIRECT && (size) <= 4 && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
@@ -87,7 +97,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
-@@ -831,6 +874,7 @@
+@@ -729,6 +777,7 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
  		if (FAST_DIRECT && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
@@ -95,7 +105,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
-@@ -904,6 +948,14 @@
+@@ -794,6 +843,14 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  	cpu->ifetch.paddr = 0;
  	ftlb_check(cpu);
  reload:   /* after mode, CS or segments changed outside the handlers; eip: the next instruction */
@@ -110,8 +120,8 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  	code16 = cpu->code16;
  	pfx0 = code16 ? 3 : 0;
  	ops_cur = code16 ? ops_16 : ops_32;
-@@ -922,6 +974,118 @@
- 	CLK(fast_m(pc, code16));
+@@ -811,6 +868,116 @@ jump_window:
+ 	WINDOW(eip);
  	NEXT;
  
 +lef: {
@@ -140,7 +150,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +	if (!rc) goto lef_classic;
 +	if ((rc == LE_IN || rc == LE_OUT) && cpu->cpl > get_IOPL(cpu)) goto lef_classic;
 +	insns_native++;
-+	OP_CLK(op_clocks[*ins]);
++	steps--;
 +	switch (rc) {
 +	case LE_DONE:
 +		lef_commit(cpu, &call);
@@ -158,7 +168,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +		if (cpu->intr && (cpu->flags & IF)) goto out;
 +		LEF_NEXT;
 +	case LE_LOADSEG:
-+		if (!FAST_LOAD_SEG(g->a, g->b, 0)) break;
++		if (!FAST_LOAD_SEG(g->a, g->b)) break;
 +		lef_commit(cpu, &call);
 +		lef_count(owner, true);
 +		LEF_NEXT;
@@ -169,7 +179,6 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +	case LE_IN:
 +		lef_count(owner, true);
 +		cpu->ip = EIP_OF(ins);
-+		CLK(io_wait(cpu, g->a, g->b * 8));
 +		COUNT_DONE;
 +		if (g->b == 1) fw8(0, cpu->cb.io_read8(cpu->cb.io, g->a));
 +		else if (g->b == 2) sreg16(0, cpu->cb.io_read16(cpu->cb.io, g->a));
@@ -178,7 +187,6 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +	case LE_OUT:
 +		lef_count(owner, true);
 +		cpu->ip = EIP_OF(ins);
-+		CLK(io_wait(cpu, g->a, g->b * 8));
 +		COUNT_DONE;
 +		if (g->b == 1) cpu->cb.io_write8(cpu->cb.io, g->a, fr8(0));
 +		else if (g->b == 2) cpu->cb.io_write16(cpu->cb.io, g->a, lreg16(0));
@@ -191,19 +199,19 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +	case LE_IRET:
 +		lef_count(owner, true);
 +		pc = (const u8 *) (ipd + g->ip);
-+		PM_FAR(pmret(cpu, g->c, 0, true), CLK386_IRET);
++		PM_FAR(pmret(cpu, g->c, 0, true));
 +	case LE_RETF:
 +		lef_count(owner, true);
 +		pc = (const u8 *) (ipd + g->ip);
-+		PM_FAR(pmret(cpu, g->c, g->a, false), CLK386_RETF);
++		PM_FAR(pmret(cpu, g->c, g->a, false));
 +	case LE_CALLF:
 +		lef_count(owner, true);
 +		pc = (const u8 *) (ipd + g->ip);
-+		PM_FAR(pmcall(cpu, g->c, g->a, g->b, false), CLK386_CALLF);
++		PM_FAR(pmcall(cpu, g->c, g->a, g->b, false));
 +	case LE_JMPF:
 +		lef_count(owner, true);
 +		pc = (const u8 *) (ipd + g->ip);
-+		PM_FAR(pmcall(cpu, g->c, g->a, g->b, true), CLK386_JMPF);
++		PM_FAR(pmcall(cpu, g->c, g->a, g->b, true));
 +	case LE_INT:
 +		lef_count(owner, true);
 +		steps = ins_steps;
@@ -221,7 +229,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +	pc = ins;
 +lef_classic:
 +	insns_interp++;
-+	OP_CLK(op_clocks[*pc]);
++	steps--;
 +	goto *ops_32[*pc++];
 +#endif
 +	}
@@ -229,7 +237,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  #define FAST_SFX _g
  #include "fast_ops.h"
  #undef FAST_SFX
-@@ -1045,6 +1209,7 @@
+@@ -930,6 +1097,7 @@ fault:	/* an exception at the current instruction (cpu->excno): counted with it,
  	return false;
  
  slow:	/* the current instruction goes to tiny386, which counts its clocks */
@@ -237,24 +245,16 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  	eip = EIP_OF(ins);
  	steps = ins_steps;
  slow_eip:
-@@ -1097,23 +1262,43 @@
+@@ -982,16 +1150,35 @@ slow_eip:
  #undef REP_BEGIN
  #undef REP_MARK
  #undef ins_steps
 +#undef BART_NE
  #undef REP_DONE
  }
- #pragma pop_macro("CLK")
  #pragma pop_macro("THROW0")
  
 +void bart_refresh(void);
- void cpui386_boot(CPUI386 *cpu, unsigned read_wait, unsigned write_wait)
- {
- 	ftlb_cr0 = -1;
-+	bart_refresh();
- 	tiny386_boot(cpu, read_wait, write_wait);
- }
- 
  void cpui386_reset(CPUI386 *cpu)
  {
  	ftlb_cr0 = -1;
@@ -281,8 +281,11 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  /* tiny386's cpui386_step, with fast_exec for cpu_exec1 */
  void cpui386_step(CPUI386 *cpu, int stepcount)
  {
-@@ -1130,6 +1315,9 @@
+@@ -1006,8 +1193,12 @@ again:
+ 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
+ 		cpu->ip = cpu->next_ip;
  		unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
++		lef_skip();
  		if (!deliver(cpu, no, true))
  			return;
 +#ifdef NATIVE_PROGRAMS
@@ -291,12 +294,20 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  		stepcount = (int)(deadline - cpu->cycle);
  		if (stepcount <= 0)
  			return;
-diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
---- t0/fast/fast_ops.h	2026-12-26 14:13:02
-+++ t/fast/fast_ops.h	2026-12-26 14:13:02
-@@ -103,13 +103,26 @@
+@@ -1028,6 +1219,7 @@ again:
+ 	cpu->ifetch.paddr = 0;
+ 	if (!ret) {
+ 		cpu->next_ip = cpu->ip;
++		lef_skip();
+ 		deliver(cpu, cpu->excno, false);
+ 	}
+ 	stepcount = (int)(until - (unsigned long)cpu->cycle);
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -102,13 +102,26 @@ FL(op_8a): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
  	if (m >= 0xc0) fw8(r, fr8(rm));
- 	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 1, 0, mmio_mov); fw8(r, (CLK(FAST_MEM_CLK(mov, 1, p)), raw_fm8(p))); }
+ 	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 1, 0, mmio_mov); fw8(r, fm8(p)); }
  	NEXT; }
 +#if defined(NATIVE_PROGRAMS)
 +#define BART_LOAD(p) do { \
@@ -304,7 +315,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
 +        (m >= 192 || (m < 128 && rm != 4 && !(m < 64 && rm == 5)))) { \
 +        int action = bart_le_memory(cpu, EIP_OF(ins), ins, p); \
 +        if (action == 2) { insns_interp--; steps = ins_steps; cpu->next_ip = EIP_OF(ins); goto out_ip; } \
-+        if (action == 1) { if (p) CLK(FAST_MEM_CLK(mov, 4, p)); insns_interp--; NEXT; } \
++        if (action == 1) { insns_interp--; NEXT; } \
 +    } \
 +} while (0)
 +#else
@@ -315,15 +326,15 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  		if (opsz16) sreg16(r, lreg16(rm));
 -		else sreg32(r, lreg32(rm));
 +		else { BART_LOAD(NULL); sreg32(r, lreg32(rm)); }
- 	} else if (opsz16) { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 2, 0, mmio_mov); sreg16(r, (CLK(FAST_MEM_CLK(mov, 2, p)), raw_fm16(p))); }
--	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); sreg32(r, (CLK(FAST_MEM_CLK(mov, 4, p)), raw_fm32(p))); }
-+	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); BART_LOAD(p); sreg32(r, (CLK(FAST_MEM_CLK(mov, 4, p)), raw_fm32(p))); }
+ 	} else if (opsz16) { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 2, 0, mmio_mov); sreg16(r, fm16(p)); }
+-	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); sreg32(r, fm32(p)); }
++	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); BART_LOAD(p); sreg32(r, fm32(p)); }
  	NEXT; }
 +#undef BART_LOAD
  FL(op_8c): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;   // MOV Ew,Sw
  	if (r > 5) FAR(slow);
  	if (m >= 0xc0) {
-@@ -161,7 +174,15 @@
+@@ -160,7 +173,15 @@ FL(op_8f): { u8 m = *pc++; int rm = m & 7;   // POP Ev
  
  	// MOV r,imm; MOV E,imm; MOV with a direct offset
  FL(op_mov_rb): { int r = pc[-1] & 7; fw8(r, *pc++); NEXT; }
@@ -340,7 +351,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  	if (opsz16) { sreg16(r, *(u16a *) pc); pc += 2; }
  	else { sreg32(r, *(u32a *) pc); pc += 4; }
  	NEXT; }
-@@ -367,9 +388,20 @@
+@@ -366,9 +387,20 @@ FL(op_popf): {
  	NEXT; }
  FL(op_sahf): { SAHF() NEXT; }
  FL(op_lahf): { LAHF() NEXT; }
@@ -364,7 +375,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  FL(op_cld): { CLD() NEXT; }
  FL(op_std): { STD() NEXT; }
  FL(op_cli): {
-@@ -383,12 +415,12 @@
+@@ -382,12 +414,12 @@ FL(op_sti): {
  	if (cpu->intr || steps < 1) SET_BUDGET(1);   // interrupts after the next instruction
  	NEXT; }
  FL(op_nop): NEXT;
@@ -380,7 +391,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  FL(op_xlat): {
  	uword off = adsz16 ? (uword) ((lreg16(3) + fr8(0)) & 0xffff) : lreg32(3) + fr8(0);
  	u8 *p; FPTR(p, DATA_SEG, off, 1, 0);
-@@ -396,7 +428,15 @@
+@@ -395,7 +427,15 @@ FL(op_xlat): {
  	NEXT; }
  
  	// jumps, calls, returns, loops
@@ -397,19 +408,26 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  	if (fast_cond(cpu, pc[-2] & 15)) {
  		if (unlikely(d == -74) && pc[-2] == 0x75 && adsz16 && opsz16) fast_copy_key(cpu, EIP_OF(pc));
  		else if (unlikely(d == -10) && pc[-2] == 0x75 && !adsz16 && !opsz16) fast_find_end(cpu, EIP_OF(pc));
-@@ -442,7 +482,7 @@
- 	else { u8 *s; STACK_PTR(s, 0, 4, 0); SP_ADD(4 + n); JUMP_ABS(pop32(s)); }
+@@ -441,6 +481,7 @@ FL(op_ret_iw): { u16 n = *(u16a *) pc; pc += 2;
+ 	else { u8 *s; STACK_PTR(s, 0, 4, 0); SP_ADD(4 + n); JUMP_ABS(fm32(s)); }
  	NEXT; }
  FL(op_loop): { s8 d = *pc++;
--#ifndef I386_TIMING
-+#if !defined(I386_TIMING) && !defined(NATIVE_PROGRAMS)
++#ifndef NATIVE_PROGRAMS
  	if (d == -11 && adsz16 && opsz16) {
  		int zeros, n = fat_count(cpu, EIP_OF(pc), &zeros);
  		if (n) {
-@@ -510,6 +550,11 @@
+@@ -449,6 +490,7 @@ FL(op_loop): { s8 d = *pc++;
+ 			sreg16(2, lreg16(2) + zeros);
+ 		}
+ 	}
++#endif
+ 	if (adsz16) { u16 c = lreg16(1) - 1; sreg16(1, c); if (c) JUMP_REL(d); }
+ 	else { u32 c = lreg32(1) - 1; sreg32(1, c); if (c) JUMP_REL(d); }
+ 	NEXT; }
+@@ -507,6 +549,11 @@ FL(op_jmpf): {
  	if (opsz16) { off = *(u16a *) pc; pc += 2; } else { off = *(u32a *) pc; pc += 4; }
  	u16 sel = *(u16a *) pc;
- 	if (PROTECTED) { pc += 2; PM_FAR(pmcall(cpu, opsz16, off, sel, true), CLK386_JMPF); }
+ 	if (PROTECTED) { pc += 2; PM_FAR(pmcall(cpu, opsz16, off, sel, true)); }
 +#ifdef NATIVE_PROGRAMS
 +    if(opsz16 && bart_boot_jump(cpu,EIP_OF(ins),sel,off)) {
 +        LOAD_CS(sel);cpu->next_ip=off;goto out_ip;
@@ -418,10 +436,10 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  	LOAD_CS(sel);
  	eip = off;
  	RELOAD; }
-diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
---- t0/i386.c	2026-12-26 14:13:02
-+++ t/i386.c	2026-12-26 15:15:01
-@@ -249,8 +249,46 @@
+diff --git a/i386.c b/i386.c
+--- a/i386.c
++++ b/i386.c
+@@ -243,8 +243,46 @@ static inline u8 pload8(CPUI386 *cpu, uword addr)
  	return cpu->phys_mem[addr];
  }
  
@@ -468,7 +486,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	cpu->phys_mem[addr] = val;
  }
  
-@@ -275,6 +313,7 @@
+@@ -269,6 +307,7 @@ static inline u32 pload32(CPUI386 *cpu, uword addr)
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
@@ -476,7 +494,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	struct { u16 v; } __attribute__((packed))
  		*q = (void *) &(cpu->phys_mem[addr]);
  	q->v = val;
-@@ -282,6 +321,7 @@
+@@ -276,6 +315,7 @@ static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  
  static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
  {
@@ -484,7 +502,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	struct { u32 v; } __attribute__((packed))
  		*q = (void *) &(cpu->phys_mem[addr]);
  	q->v = val;
-@@ -299,11 +339,13 @@
+@@ -293,11 +333,13 @@ static inline u32 pload32(CPUI386 *cpu, uword addr)
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
@@ -498,7 +516,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	*(u32 *)&(cpu->phys_mem[addr]) = val;
  }
  #endif
-@@ -323,12 +365,14 @@
+@@ -317,12 +359,14 @@ static inline u32 pload32(CPUI386 *cpu, uword addr)
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
@@ -513,7 +531,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	cpu->phys_mem[addr] = val;
  	cpu->phys_mem[addr + 1] = val >> 8;
  	cpu->phys_mem[addr + 2] = val >> 16;
-@@ -711,6 +755,7 @@
+@@ -566,6 +610,7 @@ typedef struct {
  } OptAddr;
  
  static unsigned tlb_gen; /* counts TLB clears (fast/fast.h keeps a TLB of its own) */
@@ -521,7 +539,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
  void cpui386_unmap_iomem(CPUI386 *cpu)
  {
-@@ -2267,7 +2312,7 @@
+@@ -2104,7 +2149,7 @@ GEN___GE_helper(32)
  #define LOP0_helper(NAME, BIT, OP, a, b, la, sa, lb, sb) \
  	cpu->cc.dst = sext ## BIT(la(a) OP lb(b)); \
  	cpu->cc.op = CC_ ## NAME; \
@@ -530,7 +548,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
  #define AOP_helper(NAME1, BIT, OP, a, b, la, sa, lb, sb) \
  	AOP0_helper(NAME1, BIT, OP, a, b, la, sa, lb, sb) \
-@@ -2292,8 +2337,14 @@
+@@ -2129,8 +2174,14 @@ GEN___GE_helper(32)
  	cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
  	sa(a, cpu->cc.dst);
  
@@ -545,7 +563,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	if (likely(cpu->ifetch.paddr)) {
  		u8 op = pload8(cpu, cpu->ifetch.paddr);
  		// catches ~60%
-@@ -2362,7 +2413,7 @@
+@@ -2199,7 +2250,7 @@ noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
  		cpu->cc.dst = sext ## BIT(x << y); \
  		cpu->cc.dst2 = ((x >> (BIT - y)) & 1); \
  		cpu->cc.op = CC_SHL; \
@@ -554,7 +572,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2456,7 +2507,7 @@
+@@ -2293,7 +2344,7 @@ noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
  		cpu->cc.dst = sext ## BIT(x >> y); \
  		cpu->cc.dst2 = (x >> (y - 1)) & 1; \
  		cpu->cc.op = CC_SHR; \
@@ -563,7 +581,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2481,7 +2532,7 @@
+@@ -2318,7 +2369,7 @@ noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
  			cpu->cc.dst2 = sext ## BIT((x << (count - 1)) | (count == 1 ? 0 : (y >> (BIT - (count - 1))))); \
  		} \
  		cpu->cc.op = CC_SHLD; \
@@ -572,7 +590,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2505,7 +2556,7 @@
+@@ -2342,7 +2393,7 @@ noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
  			cpu->cc.dst2 = sext ## BIT((x >> (count - 1)) | (y << (BIT - (count - 1)))); \
  		} \
  		cpu->cc.op = CC_SHRD; \
@@ -581,7 +599,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2520,7 +2571,7 @@
+@@ -2357,7 +2408,7 @@ noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
  		cpu->cc.dst = x >> y; \
  		cpu->cc.dst2 = (x >> (y - 1)) & 1; \
  		cpu->cc.op = CC_SAR; \
@@ -590,15 +608,15 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -3582,6 +3633,7 @@
+@@ -3388,6 +3439,7 @@ static inline bool rep_yield(CPUI386 *cpu, uword ip)
  			if (count > cx - stop_cx) count = cx - stop_cx; \
  			if (ABIT == 16 && offset + count * dir > 65536) count = (65536 - offset + dir - 1) / dir; \
  			done = cpu->cb.io_read_string(cpu->cb.io, lreg16(2), cpu->phys_mem + addr, dir, count); \
 +			if (done > 0) bart_write(addr, done * (BIT / 8)); \
  		} \
  		if (done > 0) { \
- 			CLK(done * each); \
-@@ -4698,6 +4750,12 @@
+ 			COUNT_STEPS(done * each); \
+@@ -4492,6 +4544,12 @@ static bool lock_allowed(CPUI386 *cpu)
  	return true;
  }
  
@@ -611,12 +629,12 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount, unsigned long deadline)
  {
  #ifndef I386_OPT2
-@@ -4728,7 +4786,13 @@
+@@ -4522,7 +4580,13 @@ static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount, unsigned
  
  	cpu->ip = cpu->next_ip;
  	TRY(fetch8pf(cpu, &b1));
 +	insns_interp++;
- 	CLK(clk386[b1] + (cpu->cr0 & 1 ? clk386_pm(cpu, b1) : 0));
+ 	COUNT_STEPS(1);
 +    if (unlikely(bart_has_full) && cpu->cpl==3) {
 +        int rc=bart_full_step(cpu,b1,deadline);
 +        if (rc>0) continue;
@@ -625,7 +643,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
  #ifndef I386_OPT1
  	if (verbose) {
-@@ -5407,6 +5471,7 @@
+@@ -5197,6 +5261,7 @@ static bool inner_stack(CPUI386 *cpu, uword ss, uword sp, int pl, int width, int
  {
  	struct I386Segment oldss = cpu->seg[SEG_SS];
  	uword oldmask = cpu->sp_mask, oldflags = cpu->flags;
@@ -633,10 +651,10 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	cpu->flags &= ~VM;
  	if (!stack_seg(cpu, ss, pl, EX_TS)) {
  		if (cpu->excno != EX_PF)
-diff -ruN -x *.orig -x *.rej t0/i8257.c t/i8257.c
---- t0/i8257.c	2026-12-26 14:13:02
-+++ t/i8257.c	2026-12-26 14:13:02
-@@ -466,6 +466,8 @@
+diff --git a/i8257.c b/i8257.c
+--- a/i8257.c
++++ b/i8257.c
+@@ -466,6 +466,8 @@ int i8257_dma_read_memory(IsaDma *obj, int nchan, void *buf, int pos,
      return len;
  }
  
@@ -645,7 +663,7 @@ diff -ruN -x *.orig -x *.rej t0/i8257.c t/i8257.c
  int i8257_dma_write_memory(IsaDma *obj, int nchan, void *buf, int pos,
                             int len)
  {
-@@ -476,6 +478,7 @@
+@@ -476,6 +478,7 @@ int i8257_dma_write_memory(IsaDma *obj, int nchan, void *buf, int pos,
          return len;
      }
  
@@ -653,10 +671,10 @@ diff -ruN -x *.orig -x *.rej t0/i8257.c t/i8257.c
      uint8_t *p = buf;
      for (int i = 0; i < len; i++) {
          hwaddr addr = i8257_address(d, r, pos + i);
-diff -ruN -x *.orig -x *.rej t0/pc.c t/pc.c
---- t0/pc.c	2026-12-26 14:13:02
-+++ t/pc.c	2026-12-26 14:13:02
-@@ -847,6 +847,13 @@
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -823,6 +823,13 @@ static void video_drawn(void *opaque)
  	}
  }
  
@@ -670,10 +688,10 @@ diff -ruN -x *.orig -x *.rej t0/pc.c t/pc.c
  static bool iomem_write_string(void *iomem, uword addr, uint8_t *buf, int len)
  {
  	PC *pc = iomem;
-diff -ruN -x *.orig -x *.rej t0/vga.c t/vga.c
---- t0/vga.c	2026-12-26 14:13:02
-+++ t/vga.c	2026-12-26 14:13:02
-@@ -2134,6 +2134,10 @@
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -2134,6 +2134,10 @@ void vga_ioport_write(VGAState *s, uint32_t addr, uint32_t val)
  #ifdef DEBUG_VGA_REG
          printf("vga: write CR%x = 0x%02x\n", s->cr_index, val);
  #endif
@@ -684,12 +702,10 @@ diff -ruN -x *.orig -x *.rej t0/vga.c t/vga.c
          /* handle CR0-7 protection */
          if ((s->cr[0x11] & 0x80) && s->cr_index <= 7) {
              /* can always write bit 4 of CR7 */
-@@ -2694,6 +2698,27 @@
-         return false;
-     write_planes(s, addr, val, len);
+@@ -2696,6 +2700,27 @@ bool vga_mem_fill(VGAState *s, uint32_t addr, uint8_t val, uint32_t len)
      return true;
-+}
-+
+ }
+ 
 +uint8_t *vga_text_window(VGAState *s, uint32_t addr, uint32_t len, int write)
 +{
 +    if (!(s->msr & MSR_RAM_ENABLE) || (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
@@ -709,6 +725,8 @@ diff -ruN -x *.orig -x *.rej t0/vga.c t/vga.c
 +    if (addr >= 0x8000 || len > 0x8000 - addr || (addr + len) * 2 > s->vga_ram_size)
 +        return NULL;
 +    return s->vga_ram + addr * 2;
- }
- 
++}
++
  uint8_t vga_mem_read(VGAState *s, uint32_t addr)
+ {
+     int memory_map_mode, plane;

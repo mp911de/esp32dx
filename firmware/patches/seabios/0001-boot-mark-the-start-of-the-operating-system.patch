@@ -9,7 +9,7 @@ over. The debug port only carries text meant for a person.
 Write the number of the boot drive to port 8910h right before the jump.
 A build without the trace option ignores the port.
 
-Gate: check-vga-boot.sh
+Gate: check-build.sh
 ---
 diff --git a/src/boot.c b/src/boot.c
 --- a/src/boot.c

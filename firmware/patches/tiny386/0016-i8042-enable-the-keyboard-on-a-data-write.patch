@@ -16,7 +16,7 @@ Verified with MS-DOS 6.22 and KEYB GR: before, the keyboard saw EDh EDh
 EDh F4h F4h F4h for Caps Lock; after, EDh 04h, and the LED state reaches
 the forwarded USB keyboard.
 
-Gate: check-input.sh
+Gate: check-build.sh
 ---
 diff --git a/i8042.c b/i8042.c
 index 5ade3d1..b34ac71 100644

@@ -115,7 +115,6 @@ struct Machine {
 	int fill_cmos;
 	GuestPort network;
 	MachineBoot boot;
-	MemoryWaits waits;
 	int boot_order;
 	bool floppy_inserted;
 	bool hold_reset;
@@ -132,7 +131,7 @@ struct Machine {
 };
 
 uint64_t cpu_clock(const MachineCpu* cpu);
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 uint64_t cpu_elapsed_us(const MachineCpu* cpu);
 bool cpu_is_far_behind(const MachineCpu* cpu);
 void cpu_stood_still(MachineCpu* cpu, uint64_t since_us);

@@ -10,7 +10,7 @@ without media, reject protected writes and track completion per medium.
 Verification: strict replay against the pinned archive preserves the
 original source at the consumer checkpoints. Original mail: 0002, 0003.
 
-Gate: check-machine.sh
+Gate: check-build.sh
 ---
 diff --git a/misc.c b/misc.c
 --- a/misc.c

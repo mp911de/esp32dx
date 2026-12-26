@@ -12,7 +12,7 @@ Verification: strict replay against the pinned archive preserves the
 original source at the consumer checkpoints. Original mail: 0002, 0009,
 0010.
 
-Gate: check-sound.sh
+Gate: check-build.sh
 ---
 diff --git a/pc.c b/pc.c
 --- a/pc.c

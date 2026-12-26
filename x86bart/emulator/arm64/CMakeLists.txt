@@ -40,8 +40,7 @@ file(CONFIGURE OUTPUT "${config}/sdkconfig.h" CONTENT "#define CONFIG_ESP386_SOU
 list(TRANSFORM TINY386_DEVICE_SOURCES PREPEND "${tree}/" OUTPUT_VARIABLE core_files)
 list(APPEND core_files "${tree}/${TINY386_FAST_SOURCE}")
 set(core_features ${TINY386_FEATURES})
-list(REMOVE_ITEM core_features I386_TIMING)
-set(host_definitions USE_FAST TINY386_MIXER_FRAMES=1024 MACHINE_SLICE_US=2048)
+set(host_definitions USE_FAST TINY386_MIXER_FRAMES=1024 MACHINE_SLICE_US=2048 MACHINE_TIME_FROM_STEPS)
 set(machine_files machine audio cpu-clock core-guard faults pointer ps2 sound-card video guest-timer allocation vga-text cp437
         windows-bitmap windows-color windows-cursor windows-display windows-draw windows-far windows-object windows-shape
         windows-surface windows-text)

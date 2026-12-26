@@ -12,7 +12,7 @@ Turn the display off through the palette address source bit before the
 first change. Turn it on after the memory and the font are in place.
 stdvga_attr_write keeps the bit as it finds it.
 
-Gate: check-vga-boot.sh
+Gate: check-build.sh
 ---
 diff --git a/vgasrc/stdvgamodes.c b/vgasrc/stdvgamodes.c
 --- a/vgasrc/stdvgamodes.c

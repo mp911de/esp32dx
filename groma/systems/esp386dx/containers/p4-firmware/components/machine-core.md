@@ -43,4 +43,3 @@ firmware/components/machine/CMakeLists.txt selects fast/fast.c and the devices i
 | --- | --- | --- | --- |
 | [firmware/components/machine/machine.c](../../../../../../firmware/components/machine/machine.c) | [firmware/components/machine/cpu-clock.c](../../../../../../firmware/components/machine/cpu-clock.c) | Resets clock | cpu_clock_reset |
 | [firmware/components/machine/machine.c](../../../../../../firmware/components/machine/machine.c) | [PC chipset](pc-chipset.md "pc-chipset") | Boots devices | pc_boot |
-| [firmware/components/machine/machine.c](../../../../../../firmware/components/machine/machine.c) | [Tiny386 CPU](tiny386-cpu.md "tiny386-cpu") | Configures VRAM timing | cpui386_set_vram_wait |

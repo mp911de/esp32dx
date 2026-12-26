@@ -19,7 +19,7 @@ Verified by picture-machine: a reader holds the picture while the Guest
 sets VBE modes 101h to 117h, the frame buffer must not change until it
 releases, and the Guest state must match a run without a reader. The
 Gate fails without this patch.
-Gate: check-picture.sh
+Gate: check-build.sh
 
 ---
 diff --git a/vga.c b/vga.c

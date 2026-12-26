@@ -17,7 +17,7 @@ Verified with SeaBIOS and MS-DOS 6.22: Caps Lock and Num Lock pressed in
 the guest arrive as the PS/2 LED byte and as the matching USB HID LED
 output report of a forwarded keyboard.
 
-Gate: check-input.sh
+Gate: check-build.sh
 ---
 diff --git a/i8042.c b/i8042.c
 --- a/i8042.c

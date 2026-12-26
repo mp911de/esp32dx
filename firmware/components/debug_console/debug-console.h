@@ -5,7 +5,6 @@
 enum { CONSOLE_COUNTDOWN_S = 1, CONSOLE_COUNTDOWN_MAX_S = 60 };
 
 typedef struct {
-	char speed[8];
 	bool fpu;
 	bool safe;
 	bool skip_preboot;
@@ -24,7 +23,6 @@ typedef struct {
 	void* context;
 } ConsoleConfig;
 
-const char* console_speed_label(const char* speed);
 esp_err_t console_init(const ConsoleConfig* config);
 ConsoleSettings console_settings(void);
 esp_err_t console_settings_put(const ConsoleSettings* value);

@@ -10,20 +10,12 @@
 #include "guest-port.h"
 
 typedef struct {
-	uint8_t read_wait;
-	uint8_t write_wait;
-} MemoryWaits;
-
-typedef struct {
 	const char* name;
 	uint64_t clock_hz;
-	MemoryWaits memory;
-	uint8_t video_wait;
 } MachineSpeed;
 
 typedef struct {
 	const MachineSpeed* clock;
-	const MemoryWaits* memory;
 	const char* disk;
 	bool fpu;
 } MachineBoot;
@@ -88,7 +80,6 @@ uint64_t machine_clocks(const Machine* machine);
 Machine* machine_new(const MachineConfig* config, MachineRedraw* redraw,
 					 void* redraw_data, uint16_t* pixels);
 const MachineSpeed* machine_clock(const Machine* machine);
-MemoryWaits machine_waits(const Machine* machine);
 MachineState machine_step(Machine* machine);
 bool machine_redraw_pending(const Machine* machine);
 bool machine_draw(Machine* machine);

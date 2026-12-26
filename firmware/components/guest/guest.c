@@ -322,14 +322,7 @@ bool guest_start(const GuestConfig* config) {
 					 .bios = config->bios,
 					 .vga_bios = config->vga_bios}};
 	guest.settings.boot.fpu = stored.fpu;
-#ifdef I386_TIMING
-	guest.settings.boot.clock = machine_speed(stored.speed);
-	if (guest.settings.boot.clock == NULL) {
-		return false;
-	}
-#else
 	guest.settings.boot.clock = machine_speed("default");
-#endif
 	stage = "Drawing canvas";
 	guest.settings.framebuffer = config->framebuffer;
 	if (guest.settings.framebuffer == NULL) {

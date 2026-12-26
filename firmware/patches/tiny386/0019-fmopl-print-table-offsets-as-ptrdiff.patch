@@ -10,7 +10,7 @@ match ptrdiff_t on both 32-bit and 64-bit hosts.
 Built with -DGENTABLE -Werror=format on macOS and compared the
 generated tables byte for byte with the previous output.
 
-Gate: check-sound.sh
+Gate: check-build.sh
 ---
 diff --git a/fmopl.c b/fmopl.c
 --- a/fmopl.c

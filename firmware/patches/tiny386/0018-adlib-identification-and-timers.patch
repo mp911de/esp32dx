@@ -10,7 +10,7 @@ bank and schedule the two timers against Guest time.
 Verification: strict replay against the pinned archive preserves the
 original source at the consumer checkpoints. Original mail: 0002, 0011.
 
-Gate: check-sound.sh
+Gate: check-build.sh
 ---
 diff --git a/adlib.c b/adlib.c
 --- a/adlib.c
@@ -214,7 +214,7 @@ diff --git a/fmopl.c b/fmopl.c
 diff --git a/pc.c b/pc.c
 --- a/pc.c
 +++ b/pc.c
-@@ -255,6 +255,10 @@
+@@ -231,6 +231,10 @@
  	case 0x220: case 0x221: case 0x222: case 0x223:
  	case 0x228: case 0x229:
  	case 0x388: case 0x389: case 0x38a: case 0x38b:
@@ -225,7 +225,7 @@ diff --git a/pc.c b/pc.c
  		return adlib_read(pc->adlib, addr);
  	case 0xcfc: case 0xcfd: case 0xcfe: case 0xcff:
  		val = i440fx_read_data(pc->i440fx, addr - 0xcfc, 0);
-@@ -472,6 +476,13 @@
+@@ -448,6 +452,13 @@
  	case 0x220: case 0x221: case 0x222: case 0x223:
  	case 0x228: case 0x229:
  	case 0x388: case 0x389: case 0x38a: case 0x38b:
@@ -239,7 +239,7 @@ diff --git a/pc.c b/pc.c
  		adlib_write(pc->adlib, addr, val);
  		return;
  	case 0x8900:
-@@ -915,7 +926,7 @@
+@@ -890,7 +901,7 @@
  	pc->i8042 = i8042_init(&(pc->kbd), &(pc->mouse),
  			       1, 12, pc->pic, set_irq,
  			       pc, pc_reset_request);

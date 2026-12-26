@@ -32,7 +32,7 @@ bool machine_draw(Machine* machine) {
 	if (windows_display_shown(machine)) {
 		return windows_display_publish(machine);
 	}
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 	if (cpu_is_far_behind(&machine->cpu)) {
 		return false;
 	}
@@ -58,7 +58,7 @@ bool machine_draw(Machine* machine) {
 	}
 	machine->video.redraw_pending = false;
 	publish_framebuffer(machine);
-#ifndef I386_TIMING
+#ifndef MACHINE_TIME_FROM_STEPS
 	cpu_stood_still(&machine->cpu, drawing);
 #endif
 	return true;

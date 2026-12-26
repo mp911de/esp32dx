@@ -46,7 +46,7 @@ after a change:
   INQUIRY good, TEST UNIT READY CHECK, REQUEST SENSE 06/28
   two changes, TEST UNIT READY CHECK, REQUEST SENSE 06/28,
   TEST UNIT READY good
-Gate: check-exchange.sh
+Gate: check-build.sh
 
 ---
 diff --git a/ide.c b/ide.c

@@ -24,10 +24,10 @@ esp_err_t console_settings_load(const char* path, ConsoleSettings* settings) {
 	const size_t length = fread(record, 1, sizeof(record) - 1, file);
 	record[length] = '\0';
 	const int fields =
-		sscanf(record, "speed=%7s\nfpu=%u\nsafe=%u\npreboot=%u\ncountdown=%u",
-			   value.speed, &fpu, &safe, &shown, &value.countdown_s);
+		sscanf(record, "speed=%*7s\nfpu=%u\nsafe=%u\npreboot=%u\ncountdown=%u",
+			   &fpu, &safe, &shown, &value.countdown_s);
 	const bool closed = fclose(file) == 0;
-	if ((fields != 3 && fields != 5) || !closed || fpu > 1 || safe > 1 ||
+	if ((fields != 2 && fields != 4) || !closed || fpu > 1 || safe > 1 ||
 		shown > 1 || value.countdown_s < 1 || !console_settings_valid(&value)) {
 		return ESP_ERR_INVALID_STATE;
 	}
@@ -50,11 +50,11 @@ esp_err_t console_settings_save(const char* path,
 		return ESP_FAIL;
 	}
 	char record[96];
-	const int length = snprintf(
-		record, sizeof(record),
-		"speed=%s\nfpu=%u\nsafe=%u\npreboot=%u\ncountdown=%u\n",
-		settings->speed, (unsigned)settings->fpu, (unsigned)settings->safe,
-		(unsigned)!settings->skip_preboot, settings->countdown_s);
+	const int length =
+		snprintf(record, sizeof(record),
+				 "speed=default\nfpu=%u\nsafe=%u\npreboot=%u\ncountdown=%u\n",
+				 (unsigned)settings->fpu, (unsigned)settings->safe,
+				 (unsigned)!settings->skip_preboot, settings->countdown_s);
 	bool saved = length > 0 && (size_t)length < sizeof(record) &&
 				 fwrite(record, 1, (size_t)length, file) == (size_t)length;
 	saved = fflush(file) == 0 && saved;

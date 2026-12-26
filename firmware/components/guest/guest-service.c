@@ -70,11 +70,9 @@ static void reset(void* context) {
 static void describe(void* context) {
 	(void)context;
 	guest_media_lock();
-	const MachineBoot boot = guest.settings.boot;
 	const int current = atomic_load(&guest.state);
 	guest_media_unlock();
-	service_console_printf("Guest: %s, %s", STATE_NAMES[current],
-						   console_speed_label(boot.clock->name));
+	service_console_printf("Guest: %s", STATE_NAMES[current]);
 }
 
 static void write_line(void* context, const char* line) {

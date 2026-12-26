@@ -201,8 +201,8 @@ static int boot_movsb(CPUI386* cpu, const AotEntry* e, int budget) {
 	if (budget <= 0 || (cpu->intr && (cpu->flags & IF)))
 		return true;
 	u32 count = lreg16(1), ip = cpu->next_ip;
-	int setup = cpu->repeating ? 0 : clk386[0xf3] + clk386[0xa4] - 3;
-	int each = cpu->mem_clocks.movs;
+	int setup = cpu->repeating ? 0 : REP_LEAD;
+	int each = MOVS_STEPS;
 	u32 remain = rep_stop(count, budget - setup, each);
 	u32 chunk = count - remain;
 	if (chunk && ((cpu->flags & DF) ||

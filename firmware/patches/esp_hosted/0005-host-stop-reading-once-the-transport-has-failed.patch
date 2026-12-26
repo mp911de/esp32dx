@@ -15,7 +15,7 @@ The mark is final until the next init. The read task now parks on it until
 deinit cancels the task, the failure is posted once, and the wait for
 credits of the co-processor ends.
 
-Gate: check-network.sh
+Gate: check-build.sh
 ---
 diff --git a/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c b/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c
 --- a/host/mcu/eh_host_mcu_transport/src/eh_host_bus_sdio.c

@@ -11,12 +11,12 @@ code descriptors in VERW.
 Verification: strict replay against the pinned archive preserves the
 original source at the consumer checkpoints. Original mail: 0002, 0014.
 
-Gate: check-cpu.sh
+Gate: check-build.sh
 ---
 diff --git a/i386.c b/i386.c
 --- a/i386.c
 +++ b/i386.c
-@@ -1286,23 +1286,47 @@
+@@ -1278,23 +1278,47 @@
  		dolog("read_desc: sel %04x base %x limit %x off %x\n", sel, base, limit, off);
  		THROW(EX_GP, sel & ~0x3);
  	}
@@ -72,7 +72,7 @@ diff --git a/i386.c b/i386.c
  		if (seg == SEG_CS) {
  			cpu->cpl = cpu->flags & VM ? 3 : 0;
  			cpu->code16 = true;
-@@ -1313,30 +1337,47 @@
+@@ -1305,30 +1329,47 @@
  		return true;
  	}
  
@@ -132,7 +132,7 @@ diff --git a/i386.c b/i386.c
  	if (seg == SEG_CS) {
  //		if ((sel & 3) != cpu->cpl)
  //			dolog("set_seg: PVL %d => %d\n", cpu->cpl, sel & 3);
-@@ -1355,6 +1396,11 @@
+@@ -1347,6 +1388,11 @@
  	return true;
  }
  
@@ -144,7 +144,7 @@ diff --git a/i386.c b/i386.c
  static inline void clear_segs(CPUI386 *cpu)
  {
  	int segs[] = { SEG_DS, SEG_ES, SEG_FS, SEG_GS };
-@@ -1364,12 +1410,8 @@
+@@ -1356,12 +1402,8 @@
  		int dpl = (w2 >> 13) & 0x3;
  		bool conforming = (w2 >> 8) & 0x4;
  		if (is_dataseg || !conforming) {
@@ -159,7 +159,7 @@ diff --git a/i386.c b/i386.c
  		}
  	}
  }
-@@ -2414,7 +2456,7 @@
+@@ -2406,7 +2448,7 @@
  #define MOVSeg(a, b, la, sa, lb, sb) \
  	if (a == SEG_CS) THROW0(EX_UD); \
  	if (a == SEG_SS) stepcount++; \
@@ -168,7 +168,7 @@ diff --git a/i386.c b/i386.c
  #define MOVZXdb(a, b, la, sa, lb, sb) sa(a, lb(b));
  #define MOVZXwb(a, b, la, sa, lb, sb) sa(a, lb(b));
  #define MOVZXww(a, b, la, sa, lb, sb) sa(a, lb(b));
-@@ -2502,7 +2544,7 @@
+@@ -2494,7 +2536,7 @@
  		THROW0(EX_OF); \
  	}
  
@@ -177,7 +177,7 @@ diff --git a/i386.c b/i386.c
  
  #define INT(i, li, _) \
  	/*dolog("int %02x %08x %04x:%08x\n", li(i), REGi[0], SEGi(SEG_CS), cpu->ip);*/ \
-@@ -2510,15 +2552,22 @@
+@@ -2502,9 +2544,10 @@
  		if(get_IOPL(cpu) < 3) THROW(EX_GP, 0); \
  	} \
  	uword oldip = cpu->ip; \
@@ -185,35 +185,12 @@ diff --git a/i386.c b/i386.c
  	cpu->ip = cpu->next_ip; \
 -	if (!call_isr(cpu, li(i), false, 0)) { \
 -		cpu->ip = oldip; \
-+	int cpl0 = cpu->cpl; \
-+	uword flags0 = cpu->flags; \
 +	if (!call_isr(cpu, li(i), false, 0, &committed)) { \
 +		if (!committed) cpu->ip = oldip; \
  		return false; \
--	}
-+	} \
-+	if (cpu->cr0 & 1) CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
+ 	}
  
- #define IRET() \
- 	if ((cpu->cr0 & 1) && (!(cpu->flags & VM) || get_IOPL(cpu) < 3)) { \
-+		int cpl0 = cpu->cpl; \
-+		uword flags0 = cpu->flags; \
- 		TRY(pmret(cpu, opsz16, 0, true)); \
-+		CLK(clk386_transfer(cpu, CLK386_IRET, cpl0, flags0)); \
- 	} else if (!opsz16) { \
- 		TRY(__IRETD_real_mode_helper(cpu)); \
- 	} else { \
-@@ -2543,7 +2592,9 @@
- 
- #define RETFARw(i, li, _) \
- 	if ((cpu->cr0 & 1) && !(cpu->flags & VM)) { \
-+		int cpl0 = cpu->cpl; \
- 		TRY(pmret(cpu, opsz16, li(i), false)); \
-+		CLK(clk386_transfer(cpu, CLK386_RETF, cpl0, cpu->flags)); \
- 	} else { \
- 		if (opsz16) { \
- 			OptAddr meml1, meml2; \
-@@ -2752,12 +2803,12 @@
+@@ -2744,12 +2787,12 @@
  	if (opsz16) { \
  		uword sp = lreg32(4); \
  		TRY(translate16(cpu, &meml, 1, SEG_SS, sp & sp_mask)); \
@@ -228,7 +205,7 @@ diff --git a/i386.c b/i386.c
  		set_sp(sp + 4, sp_mask); \
  	}
  #define POP_ES() POPSeg(SEG_ES)
-@@ -2792,10 +2843,11 @@
+@@ -2784,10 +2827,11 @@
  #define POPA_helper(BIT, BYTE) \
  	uword sp = lreg32(4); \
  	OptAddr meml1, meml2, meml3, meml4; \
@@ -241,7 +218,7 @@ diff --git a/i386.c b/i386.c
  	TRY(translate ## BIT(cpu, &meml4, 1, SEG_SS, (sp + BYTE * 4) & sp_mask)); \
  	TRY(translate ## BIT(cpu, &meml5, 1, SEG_SS, (sp + BYTE * 5) & sp_mask)); \
  	TRY(translate ## BIT(cpu, &meml6, 1, SEG_SS, (sp + BYTE * 6) & sp_mask)); \
-@@ -3368,78 +3420,39 @@
+@@ -3360,78 +3404,39 @@
  static bool enter_helper(CPUI386 *cpu, bool opsz16, uword sp_mask,
  			 int level, int allocsz)
  {
@@ -341,11 +318,10 @@ diff --git a/i386.c b/i386.c
  
  #define LEAVE() \
  	uword sp = lreg32(5); \
-@@ -3495,10 +3508,44 @@
- 
+@@ -3488,9 +3493,43 @@
  #define SLDT(a, la, sa) \
  	sa(a, cpu->seg[SEG_LDT].sel);
-+
+ 
 +static bool read_tss(CPUI386 *cpu, int sel, bool busy, int fault, struct I386Segment *tr)
 +{
 +	uword w1, w2;
@@ -378,7 +354,7 @@ diff --git a/i386.c b/i386.c
 +	cpu->seg[SEG_TR] = tr;
 +	return true;
 +}
- 
++
  #define LTR(a, la, sa) \
 +	if (!(cpu->cr0 & 1) || (cpu->flags & VM)) THROW0(EX_UD); \
  	if (cpu->cpl != 0) THROW(EX_GP, 0); \
@@ -387,7 +363,7 @@ diff --git a/i386.c b/i386.c
  
  #define STR(a, la, sa) \
  	sa(a, cpu->seg[SEG_TR].sel);
-@@ -3531,11 +3578,12 @@
+@@ -3523,11 +3562,12 @@
  {
  	OptAddr meml1, meml2; \
  	if (adsz16) addr = addr & 0xffff; \
@@ -401,7 +377,7 @@ diff --git a/i386.c b/i386.c
  	sreg32(reg, r);
  	return true;
  }
-@@ -3544,11 +3592,12 @@
+@@ -3536,11 +3576,12 @@
  {
  	OptAddr meml1, meml2; \
  	if (adsz16) addr = addr & 0xffff; \
@@ -415,7 +391,7 @@ diff --git a/i386.c b/i386.c
  	sreg16(reg, r);
  	return true;
  }
-@@ -3863,7 +3912,7 @@
+@@ -3855,7 +3896,7 @@
  		}
  	} else {
  		/* code */
@@ -424,7 +400,7 @@ diff --git a/i386.c b/i386.c
  			*zf = 0;
  			return true;
  		}
-@@ -4103,14 +4152,16 @@
+@@ -4095,14 +4136,16 @@
  	cpu->seg[SEG_CS].sel = (cs & 0xfffc) | pl;
  	cpu->seg[SEG_CS].base = 0;
  	cpu->seg[SEG_CS].limit = 0xffffffff;
@@ -443,7 +419,7 @@ diff --git a/i386.c b/i386.c
  }
  
  #define SYSENTER() \
-@@ -4133,6 +4184,24 @@
+@@ -4125,6 +4168,24 @@
  #endif
  
  static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp);
@@ -468,7 +444,7 @@ diff --git a/i386.c b/i386.c
  static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret);
  noinline static bool __IRETD_real_mode_helper(CPUI386 *cpu);
  
-@@ -4465,87 +4534,160 @@
+@@ -4457,87 +4518,160 @@
  	return true;
  }
  
@@ -480,12 +456,12 @@ diff --git a/i386.c b/i386.c
 -	int oldtss = cpu->seg[SEG_TR].sel;
 -	int tr_type = cpu->seg[SEG_TR].flags & 0xf;
 -	assert (tr_type == 9 || tr_type == 11);
+-
+-	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x20, 4, 0));
+-	store32(cpu, &meml, cpu->next_ip);
 +enum { TS_JMP, TS_CALL, TS_INT, TS_IRET };
 +enum { TASK_IP, TASK_FLAGS, TASK_GPR, TASK_SEG = TASK_GPR + 8 };
  
--	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x20, 4, 0));
--	store32(cpu, &meml, cpu->next_ip);
--
 +static bool save_task(CPUI386 *cpu, int sw_type)
 +{
 +	struct I386Segment *tr = &cpu->seg[SEG_TR];
@@ -502,11 +478,6 @@ diff --git a/i386.c b/i386.c
 -	for (int i = 0; i < 8; i++) {
 -		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x28 + 4 * i, 4, 0));
 -		store32(cpu, &meml, REGi(i));
--	}
--
--	for (int i = 0; i < 6; i++) {
--		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x48 + 4 * i, 4, 0));
--		store32(cpu, &meml, cpu->seg[i].sel);
 +	uword addr = tr->base + (wide ? 0x20 : 0x0e);
 +	int size = wide ? 4 : 2;
 +	int count = TASK_SEG + (wide ? SEG_LDT : SEG_FS);
@@ -528,11 +499,9 @@ diff --git a/i386.c b/i386.c
 +	return true;
 +}
  
--	// clear busy bit
--	if (sw_type == TS_JMP || sw_type == TS_IRET) {
--		uword addr = cpu->gdt.base + (cpu->seg[SEG_TR].sel & ~0x7);
--		TRY1(translate_laddr(cpu, &meml, 3, addr + 4, 4, 0));
--		store32(cpu, &meml, load32(cpu, &meml) & ~(1 << 9));
+-	for (int i = 0; i < 6; i++) {
+-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x48 + 4 * i, 4, 0));
+-		store32(cpu, &meml, cpu->seg[i].sel);
 +static bool read_task_segment(CPUI386 *cpu, int seg)
 +{
 +	int sel = cpu->seg[seg].sel;
@@ -547,16 +516,11 @@ diff --git a/i386.c b/i386.c
 +	return true;
 +}
  
--	TRY1(set_seg(cpu, SEG_TR, tss));
--	int new_tr_type = cpu->seg[SEG_TR].flags & 0xf;
--	assert(new_tr_type == 9 || new_tr_type == 11);
--
--	// set busy bit
--	if (sw_type == TS_JMP || sw_type == TS_CALL) {
--		uword addr = cpu->gdt.base + (tss & ~0x7);
+-	// clear busy bit
+-	if (sw_type == TS_JMP || sw_type == TS_IRET) {
+-		uword addr = cpu->gdt.base + (cpu->seg[SEG_TR].sel & ~0x7);
 -		TRY1(translate_laddr(cpu, &meml, 3, addr + 4, 4, 0));
--		store32(cpu, &meml, load32(cpu, &meml) | (1 << 9));
--		cpu->seg[SEG_TR].flags |= 2;
+-		store32(cpu, &meml, load32(cpu, &meml) & ~(1 << 9));
 +static bool load_task_segments(CPUI386 *cpu)
 +{
 +	struct I386Segment *ldt = &cpu->seg[SEG_LDT];
@@ -574,15 +538,16 @@ diff --git a/i386.c b/i386.c
 +		return true;
  	}
  
--	cpu->cr0 |= 1 << 3; // set TS bit
+-	TRY1(set_seg(cpu, SEG_TR, tss));
+-	int new_tr_type = cpu->seg[SEG_TR].flags & 0xf;
+-	assert(new_tr_type == 9 || new_tr_type == 11);
 -
--	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x60, 4, 0));
--	TRY1(set_seg(cpu, SEG_LDT, load32(cpu, &meml)));
--
--	for (int i = 0; i < 8; i++) {
--		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x28 + 4 * i, 4, 0));
--		REGi(i) = load32(cpu, &meml);
--	}
+-	// set busy bit
+-	if (sw_type == TS_JMP || sw_type == TS_CALL) {
+-		uword addr = cpu->gdt.base + (tss & ~0x7);
+-		TRY1(translate_laddr(cpu, &meml, 3, addr + 4, 4, 0));
+-		store32(cpu, &meml, load32(cpu, &meml) | (1 << 9));
+-		cpu->seg[SEG_TR].flags |= 2;
 +	TRY(read_task_segment(cpu, SEG_CS));
 +	int dpl = (cs->flags >> 5) & 3;
 +	if ((cs->flags & 4) ? dpl > cpu->cpl : dpl != cpu->cpl)
@@ -597,10 +562,7 @@ diff --git a/i386.c b/i386.c
 +	if ((ss->sel & 3) != cpu->cpl) THROW(EX_TS, ss->sel & ~3);
 +	cpu->code16 = !(cs->flags & SEG_D_BIT);
 +	cpu->sp_mask = ss->flags & SEG_B_BIT ? 0xffffffff : 0xffff;
- 
--	for (int i = 0; i < 6; i++) {
--		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x48 + 4 * i, 4, 0));
--		TRY1(set_seg(cpu, i, load32(cpu, &meml)));
++
 +	static const int data[] = { SEG_DS, SEG_ES, SEG_FS, SEG_GS };
 +	for (int i = 0; i < 4; i++) {
 +		struct I386Segment *desc = &cpu->seg[data[i]];
@@ -617,8 +579,14 @@ diff --git a/i386.c b/i386.c
 +	return true;
 +}
  
--	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x20, 4, 0));
--	cpu->next_ip = load32(cpu, &meml);
+-	cpu->cr0 |= 1 << 3; // set TS bit
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x60, 4, 0));
+-	TRY1(set_seg(cpu, SEG_LDT, load32(cpu, &meml)));
+-
+-	for (int i = 0; i < 8; i++) {
+-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x28 + 4 * i, 4, 0));
+-		REGi(i) = load32(cpu, &meml);
 +static bool task_switch(CPUI386 *cpu, int tss, int sw_type, bool *committed)
 +{
 +	struct I386Segment tr;
@@ -628,16 +596,7 @@ diff --git a/i386.c b/i386.c
 +	TRY(read_tss(cpu, tss, sw_type == TS_IRET, fault, &tr));
 +	bool wide = tr.flags & 8;
 +	if (tr.limit < (wide ? 0x67 : 0x2b)) THROW(EX_TS, tss & ~3);
- 
--	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x24, 4, 0));
--	cpu->flags = load32(cpu, &meml);
--	cpu->flags &= EFLAGS_MASK;
--	cpu->flags |= 0x2;
--	cpu->cc.mask = 0;	/* the new task's flags, not the old one's last operation's */
--	if (sw_type == TS_CALL) {
--		TRY1(translate(cpu, &meml, 2, SEG_TR, 0, 4, 0));
--		store32(cpu, &meml, oldtss);
--		cpu->flags |= NT;
++
 +	TRY(save_task(cpu, sw_type));
 +	OptAddr mem;
 +	if (nested) {
@@ -645,18 +604,14 @@ diff --git a/i386.c b/i386.c
 +		store16(cpu, &mem, oldtss);
 +	} else {
 +		TRY(tss_busy(cpu, oldtss, false));
- 	}
++	}
 +	if (sw_type != TS_IRET) TRY(tss_busy(cpu, tss, true));
 +	tr.flags |= 2;
 +	cpu->seg[SEG_TR] = tr;
 +	if (committed) *committed = true;
 +	cpu->cr0 |= 8;
 +	cpu->dr[7] &= ~0x155;
- 
--	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x1c, 4, 0));
--	cpu->cr3 = load32(cpu, &meml);
--	tlb_clear(cpu);
--
++
 +	uword addr = tr.base + (wide ? 0x20 : 0x0e);
 +	int size = wide ? 4 : 2;
 +	int count = TASK_SEG + (wide ? SEG_LDT : SEG_FS);
@@ -672,7 +627,11 @@ diff --git a/i386.c b/i386.c
 +			int seg = i == count ? SEG_LDT : i - TASK_SEG;
 +			cpu->seg[seg] = (struct I386Segment){ .sel = value };
 +		}
-+	}
+ 	}
+-
+-	for (int i = 0; i < 6; i++) {
+-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x48 + 4 * i, 4, 0));
+-		TRY1(set_seg(cpu, i, load32(cpu, &meml)));
 +	bool trap = false;
 +	if (wide) {
 +		TRY(translate_laddr(cpu, &mem, 1, tr.base + 0x64, 2, 0));
@@ -685,18 +644,36 @@ diff --git a/i386.c b/i386.c
 +		}
 +	} else {
 +		cpu->seg[SEG_FS] = cpu->seg[SEG_GS] = (struct I386Segment){ 0 };
-+	}
+ 	}
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x20, 4, 0));
+-	cpu->next_ip = load32(cpu, &meml);
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x24, 4, 0));
+-	cpu->flags = load32(cpu, &meml);
+-	cpu->flags &= EFLAGS_MASK;
+-	cpu->flags |= 0x2;
+-	cpu->cc.mask = 0;	/* the new task's flags, not the old one's last operation's */
+-	if (sw_type == TS_CALL) {
+-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0, 4, 0));
+-		store32(cpu, &meml, oldtss);
+-		cpu->flags |= NT;
 +	cpu->cpl = cpu->flags & VM ? 3 : cpu->seg[SEG_CS].sel & 3;
 +	TRY(load_task_segments(cpu));
 +	if (cpu->next_ip > cpu->seg[SEG_CS].limit) THROW(EX_GP, 0);
 +	if (trap) {
 +		cpu->dr[6] |= 1 << 15;
 +		THROW0(EX_DB);
-+	}
+ 	}
+-
+-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x1c, 4, 0));
+-	cpu->cr3 = load32(cpu, &meml);
+-	tlb_clear(cpu);
+-
  	return true;
  }
  
-@@ -4562,6 +4704,13 @@
+@@ -4554,6 +4688,13 @@
  	int s = (w2 >> 12) & 1;
  	int dpl = (w2 >> 13) & 0x3;
  	int p = (w2 >> 15) & 1;
@@ -710,7 +687,7 @@ diff --git a/i386.c b/i386.c
  	if (!p) {
  //		dolog("pmcall: seg not present %04x\n", sel);
  		THROW(EX_NP, sel & ~0x3);
-@@ -4601,7 +4750,7 @@
+@@ -4593,7 +4734,7 @@
  		}
  //		if ((sel & 3) != cpu->cpl)
  //			dolog("pmcall PVL %d => %d\n", cpu->cpl, sel & 3);
@@ -719,7 +696,7 @@ diff --git a/i386.c b/i386.c
  #ifdef AMD64_ENABLE_LEG32
  			if (cpu->excno == 0x8664) {
  				cpu->ip = addr;
-@@ -4614,38 +4763,16 @@
+@@ -4606,38 +4747,16 @@
  	} else {
  		int newcs = w1 >> 16;
  		uword newip = (w1 & 0xffff) | (w2 & 0xffff0000);
@@ -728,9 +705,7 @@ diff --git a/i386.c b/i386.c
  
 -		if (dpl < cpu->cpl || dpl < (sel & 3))
 -			THROW(EX_GP, sel & ~0x3);
-+		if (gt == 5)
-+			return task_switch(cpu, newcs, isjmp ? TS_JMP : TS_CALL, NULL);
- 
+-
 -		// only 32bit TSS is supported now
 -		int tr_type = cpu->seg[SEG_TR].flags & 0xf;
 -		if (tr_type == 9 || tr_type == 11) {
@@ -751,7 +726,9 @@ diff --git a/i386.c b/i386.c
 -			fprintf(stderr, "gate type = %d\n", gt);
 -			cpu_abort(cpu, -203);
 -		}
--
++		if (gt == 5)
++			return task_switch(cpu, newcs, isjmp ? TS_JMP : TS_CALL, NULL);
+ 
  		// call gates
  		// examine code segment selector in call gate descriptor
  		if ((newcs & ~0x3) == 0) THROW(EX_GP, 0);
@@ -762,7 +739,7 @@ diff --git a/i386.c b/i386.c
  
  		// if not code segment
  		if (((neww2 >> 11) & 0x3) != 0x3)
-@@ -4653,20 +4780,38 @@
+@@ -4645,20 +4764,38 @@
  
  		int newdpl = (neww2 >> 13) & 0x3;
  		int newp = (neww2 >> 15) & 1;
@@ -782,9 +759,10 @@ diff --git a/i386.c b/i386.c
  			uword oldsp = REGi(4);
  			uword params[31];
  			uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
+-
 +			struct I386Segment oldseg = cpu->seg[SEG_SS];
 +			uword oldmask = cpu->sp_mask;
- 
++
 +			uword newss, newsp;
 +			TRY(tss_stack(cpu, newdpl, &newss, &newsp));
 +
@@ -804,7 +782,7 @@ diff --git a/i386.c b/i386.c
  			if (!gate16) {
  				for (int i = 0; i < wc; i++) {
  					OptAddr meml;
-@@ -4680,63 +4825,21 @@
+@@ -4672,63 +4809,21 @@
  					params[i] = laddr16(&meml);
  				}
  			}
@@ -882,7 +860,7 @@ diff --git a/i386.c b/i386.c
  			newcs = (newcs & 0xfffc) | newdpl;
  		} else {
  			// same privilege
-@@ -4761,7 +4864,7 @@
+@@ -4753,7 +4848,7 @@
  			newcs = (newcs & 0xfffc) | cpu->cpl;
  		}
  
@@ -891,7 +869,7 @@ diff --git a/i386.c b/i386.c
  
  		cpu->next_ip = newip;
  	}
-@@ -4772,30 +4875,20 @@
+@@ -4764,30 +4859,20 @@
  // 1: intra PVL
  // 2: inter PVL
  // 3: from v8086
@@ -930,13 +908,13 @@ diff --git a/i386.c b/i386.c
  	*csdpl = dpl;
  	if (!s || !code || dpl > cpu->cpl)
  		THROW(EX_GP, (sel & ~0x3) | ext);
-@@ -4827,24 +4920,60 @@
+@@ -4819,24 +4904,60 @@
  	}
  }
  
 -static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 +static bool stack_seg(CPUI386 *cpu, int sel, int pl, int ex)
- {
++{
 +	int cpl = cpu->cpl;
 +	cpu->cpl = pl;
 +	bool ok = load_seg(cpu, SEG_SS, sel, true);
@@ -947,7 +925,7 @@ diff --git a/i386.c b/i386.c
 +}
 +
 +static bool inner_stack(CPUI386 *cpu, uword ss, uword sp, int pl, int width, int count, OptAddr *slots, int ext)
-+{
+ {
 +	struct I386Segment oldss = cpu->seg[SEG_SS];
 +	uword oldmask = cpu->sp_mask, oldflags = cpu->flags;
 +	cpu->flags &= ~VM;
@@ -996,7 +974,7 @@ diff --git a/i386.c b/i386.c
  		refresh_flags(cpu);
  		cpu->cc.mask = 0;
  		saddr16(&meml1, cpu->flags);
-@@ -4868,9 +4997,9 @@
+@@ -4860,9 +4981,9 @@
  		THROW(EX_GP, off | 2 | ext);
  	}
  
@@ -1008,7 +986,7 @@ diff --git a/i386.c b/i386.c
  	uword w2 = load32(cpu, &meml);
  
  	int gt = (w2 >> 8) & 0xf;
-@@ -4890,15 +5019,17 @@
+@@ -4882,15 +5003,17 @@
  
  	/* task gate */
  	if (gt == 5) {
@@ -1034,7 +1012,7 @@ diff --git a/i386.c b/i386.c
  		}
  		return true;
  	}
-@@ -4910,7 +5041,8 @@
+@@ -4902,7 +5025,8 @@
  	if (gate16) newip &= 0xffff;
  
  	int csdpl;
@@ -1044,7 +1022,7 @@ diff --git a/i386.c b/i386.c
  	case 0: {
  		return false;
  	}
-@@ -4964,72 +5096,44 @@
+@@ -4956,72 +5080,44 @@
  	}
  	case 2: /* inter PVL */ {
  //		dolog("call_isr %d %x PVL %d => %d\n", no, no, cpu->cpl, csdpl);
@@ -1134,7 +1112,7 @@ diff --git a/i386.c b/i386.c
  				sreg32(4, sp - 4 * 6);
  			} else {
  				sreg32(4, sp - 4 * 5);
-@@ -5041,62 +5145,32 @@
+@@ -5033,62 +5129,32 @@
  	case 3: /* from v8086 */ {
  //		dolog("int from v8086\n");
  		if (csdpl != 0) cpu_abort(cpu, -205);
@@ -1215,7 +1193,7 @@ diff --git a/i386.c b/i386.c
  
  		newcs = (newcs & (~3)) | newpl;
  		TRY1(set_seg(cpu, SEG_DS, 0));
-@@ -5104,7 +5178,7 @@
+@@ -5096,7 +5162,7 @@
  		TRY1(set_seg(cpu, SEG_FS, 0));
  		TRY1(set_seg(cpu, SEG_GS, 0));
  		cpu->flags &= ~(TF | RF | NT);
@@ -1224,7 +1202,7 @@ diff --git a/i386.c b/i386.c
  		cpu->next_ip = newip;
  		cpu->ip = newip;
  		if (gt == 0x6 || gt == 0xe)
-@@ -5113,7 +5187,7 @@
+@@ -5105,7 +5171,7 @@
  	}
  	default: assert(false);
  	}
@@ -1233,7 +1211,7 @@ diff --git a/i386.c b/i386.c
  	cpu->next_ip = newip;
  	cpu->ip = newip;
  	cpu->flags &= ~(TF | RF | NT);
-@@ -5122,15 +5196,15 @@
+@@ -5114,15 +5180,15 @@
  	return true;
  }
  
@@ -1252,7 +1230,7 @@ diff --git a/i386.c b/i386.c
  
  	int s = (w2 >> 12) & 1;
  	bool code = (w2 >> 8) & 0x8;
-@@ -5153,15 +5227,15 @@
+@@ -5145,15 +5211,15 @@
  	return true;
  }
  
@@ -1271,7 +1249,7 @@ diff --git a/i386.c b/i386.c
  
  	int s = (w2 >> 12) & 1;
  	bool code = (w2 >> 8) & 0x8;
-@@ -5218,11 +5292,7 @@
+@@ -5210,11 +5276,7 @@
  			OptAddr meml;
  			TRY(translate(cpu, &meml, 1, SEG_TR, 0, 2, 0));
  			int tssback = laddr16(&meml);
@@ -1284,7 +1262,7 @@ diff --git a/i386.c b/i386.c
  		}
  		if (opsz16)
  			off += 2;
-@@ -5259,7 +5329,7 @@
+@@ -5251,7 +5313,7 @@
  
  	if (isiret) {
  		uword mask = 0;
@@ -1293,7 +1271,7 @@ diff --git a/i386.c b/i386.c
  		if (get_IOPL(cpu) < cpu->cpl) mask |= IF;
  		newflags = (oldflags & mask) | (newflags & ~mask);
  		newflags &= EFLAGS_MASK;
-@@ -5267,7 +5337,6 @@
+@@ -5259,7 +5321,6 @@
  	}
  
  	if (isiret && (newflags & VM)) {
@@ -1301,7 +1279,7 @@ diff --git a/i386.c b/i386.c
  		// return to v8086
  //		dolog("pmiret PVL %d => %d (vm) %04x:%08x\n", cpu->cpl, 3, newcs, newip);
  		OptAddr meml_vmes, meml_vmds, meml_vmfs, meml_vmgs;
-@@ -5290,14 +5359,15 @@
+@@ -5282,14 +5343,15 @@
  		set_sp(laddr32(&meml4), 0xffffffff);
  	} else {
  		int rpl = newcs & 3;
@@ -1319,7 +1297,7 @@ diff --git a/i386.c b/i386.c
  #ifdef AMD64_ENABLE_LEG32
  				if (cpu->excno == 0x8664) {
  					cpu->ip = newip;
-@@ -5318,7 +5388,7 @@
+@@ -5310,7 +5372,7 @@
  			cpu->next_ip = newip;
  		} else {
  			// return to outer level
@@ -1328,7 +1306,7 @@ diff --git a/i386.c b/i386.c
  			uword newsp;
  			uword newss;
  //			dolog("pmiret PVL %d => %d %04x:%08x\n", cpu->cpl, newcs & 3, newcs, newip);
-@@ -5336,10 +5406,10 @@
+@@ -5328,10 +5390,10 @@
  			if (!isiret)
  				newsp += off;
  
@@ -1341,7 +1319,7 @@ diff --git a/i386.c b/i386.c
  			uword newsp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
  			set_sp(newsp, newsp_mask);
  			cpu->next_ip = newip;
-@@ -5351,40 +5421,76 @@
+@@ -5343,40 +5405,66 @@
  	return true;
  }
  
@@ -1354,18 +1332,8 @@ diff --git a/i386.c b/i386.c
 +{
 +	for (;;) {
 +		bool pusherr = !irq && (no == EX_DF || (no >= EX_TS && no <= EX_PF));
-+#ifdef USE_FAST
-+		int cpl0 = cpu->cpl;
-+		uword flags0 = cpu->flags;
-+		CLK(clk386[0xcd]);
-+#endif
-+		if (call_isr(cpu, no, pusherr, 1, NULL)) {
-+#ifdef USE_FAST
-+			if (cpu->cr0 & 1)
-+				CLK(clk386_transfer(cpu, CLK386_INT, cpl0, flags0));
-+#endif
++		if (call_isr(cpu, no, pusherr, 1, NULL))
 +			return true;
-+		}
 +		if (!irq && no == EX_DF) {
 +			cpu->shutdown = true;
 +			return false;
