@@ -12,11 +12,12 @@
 #include "vga-text.h"
 
 enum { RAM = 16 << 20, VRAM = 1 << 20, PAGE = 16384 };
+enum { SCREEN_WIDTH = 1920, SCREEN_HEIGHT = 1200 };
 enum { INSTALL, INTERPRET, RUN, CHECK };
 
 static const char* const modes[] = {"install", "interpret", "run", "check"};
 static uint8_t* arena;
-static uint16_t screen[WIDTH * HEIGHT];
+static uint16_t screen[SCREEN_WIDTH * SCREEN_HEIGHT];
 static size_t taken;
 static Machine* machine;
 static bool stopped;
@@ -216,6 +217,19 @@ static void redraw(void* context, int x, int y, int width, int height) {
 	(void)height;
 }
 
+static MachinePicture picture_shown(void) {
+	const FramebufferView view = machine_framebuffer(machine)->shown;
+	if (view.pixels == NULL) {
+		return machine_picture(machine);
+	}
+	const size_t at = (size_t)(view.pixels - screen);
+	return (MachinePicture){.x = (int)(at % SCREEN_WIDTH),
+							.y = (int)(at / SCREEN_WIDTH),
+							.width = (int)view.width,
+							.height = (int)view.height,
+							.stride = SCREEN_WIDTH};
+}
+
 enum { VIEW_RATE = 30, VIEW_WIDTH = 640, VIEW_HEIGHT = 480, EXACT_RATE = 1000000 / FRAMEBUFFER_INTERVAL_US };
 static FILE* exact;
 static FILE* view;
@@ -235,7 +249,7 @@ static void film_sound(FILE* out) {
 }
 
 static void film_row(FILE* out, const uint16_t* from, int width, int step) {
-	uint8_t row[WIDTH * 3];
+	uint8_t row[SCREEN_WIDTH * 3];
 	for (int x = 0; x < width; x++) {
 		const uint32_t colour = framebuffer_rgb888(from[x * step / width]);
 		row[x * 3] = (uint8_t)(colour >> 16);
@@ -249,14 +263,14 @@ static void film_step(void) {
 	film_sound(sound);
 	const uint64_t passed = machine_clock_us() - film_began;
 	for (; passed * EXACT_RATE >= exact_frames * 1000000; exact_frames++) {
-		for (int y = 0; y < HEIGHT; y++) {
-			film_row(exact, screen + (size_t)y * WIDTH, WIDTH, WIDTH);
+		for (int y = 0; y < SCREEN_HEIGHT; y++) {
+			film_row(exact, screen + (size_t)y * SCREEN_WIDTH, SCREEN_WIDTH, SCREEN_WIDTH);
 		}
 	}
 	for (; passed * VIEW_RATE >= view_frames * 1000000; view_frames++) {
-		const MachinePicture p = machine_picture(machine);
+		const MachinePicture p = picture_shown();
 		for (int y = 0; y < VIEW_HEIGHT; y++) {
-			film_row(view, screen + (size_t)(p.y + y * p.height / VIEW_HEIGHT) * WIDTH + (size_t)p.x, VIEW_WIDTH, p.width);
+			film_row(view, screen + (size_t)(p.y + y * p.height / VIEW_HEIGHT) * SCREEN_WIDTH + (size_t)p.x, VIEW_WIDTH, p.width);
 		}
 	}
 }
@@ -297,7 +311,7 @@ static bool film_start(const char* path) {
 	snprintf(name, sizeof(name), "%s.view.mp4", path);
 	view = sound ? film_video(name, VIEW_WIDTH, VIEW_HEIGHT, VIEW_RATE, "yuv420p -crf 18") : NULL;
 	snprintf(name, sizeof(name), "%s.exact.mov", path);
-	FILE* video = view ? film_video(name, WIDTH, HEIGHT, EXACT_RATE, "yuv444p -qp 0 -preset ultrafast") : NULL;
+	FILE* video = view ? film_video(name, SCREEN_WIDTH, SCREEN_HEIGHT, EXACT_RATE, "yuv444p -qp 0 -preset ultrafast") : NULL;
 	if (video == NULL) {
 		return false;
 	}
@@ -331,7 +345,7 @@ static void say_screen(void) {
 	}
 	next = machine_clock_us() + 100000;
 	machine_capture_text(machine, &now);
-	const MachinePicture picture = machine_picture(machine);
+	const MachinePicture picture = picture_shown();
 	const int showing[3] = {now.height != 0, now.height ? now.width : picture.width, now.height ? now.height : picture.height};
 	if (memcmp(showing, shown, sizeof(shown)) != 0 && showing[1] != 0) {
 		memcpy(shown, showing, sizeof(shown));
@@ -408,7 +422,7 @@ static const char* placed(const char* path) {
 }
 
 static bool picture_is(const char* size) {
-	const MachinePicture p = machine_picture(machine);
+	const MachinePicture p = picture_shown();
 	char now[32];
 	snprintf(now, sizeof(now), "%dx%d", p.width, p.height);
 	return strcmp(now, size) == 0;
@@ -447,7 +461,7 @@ static bool still_for(const char* quiet) {
 }
 
 static bool shot(const char* path) {
-	const MachinePicture p = machine_picture(machine);
+	const MachinePicture p = picture_shown();
 	FILE* out = fopen(path, "wb");
 	if (out == NULL) {
 		return false;
@@ -456,7 +470,7 @@ static bool shot(const char* path) {
 	for (int y = 0; y < p.height; y++) {
 		for (int x = 0; x < p.width; x++) {
 			const uint32_t rgb = framebuffer_rgb888(
-				screen[(size_t)(p.y + y) * WIDTH + (size_t)(p.x + x)]);
+				screen[(size_t)(p.y + y) * SCREEN_WIDTH + (size_t)(p.x + x)]);
 			fputc((int)(rgb >> 16 & 255), out);
 			fputc((int)(rgb >> 8 & 255), out);
 			fputc((int)(rgb & 255), out);
@@ -647,8 +661,8 @@ int main(int argc, char** argv) {
 										 .floppy = placed(option(argc, argv, "--floppy")),
 										 .mem_size = RAM,
 										 .vga_mem_size = VRAM,
-										 .width = WIDTH,
-										 .height = HEIGHT,
+										 .width = SCREEN_WIDTH,
+										 .height = SCREEN_HEIGHT,
 										 .text_rows = 25,
 										 .cpu_gen = 4,
 										 .fill_cmos = 1,
