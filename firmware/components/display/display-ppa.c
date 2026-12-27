@@ -42,6 +42,36 @@ static ppa_srm_rotation_angle_t ppa_angle(DisplayRotation rotation) {
 											  : PPA_SRM_ROTATION_ANGLE_0;
 }
 
+static esp_err_t clear_bars(const DisplayPlacement* placement,
+							uint16_t* frame) {
+	const DisplaySize output = placement->output;
+	return display_clear_bars_rgb565(placement, frame, output.width)
+			   ? esp_cache_msync(
+					 frame,
+					 (size_t)output.width * output.height * sizeof(*frame),
+					 ESP_CACHE_MSYNC_FLAG_DIR_C2M)
+			   : ESP_ERR_INVALID_SIZE;
+}
+
+static esp_err_t enlarge(const FramebufferView* view,
+						 const DisplayPlacement* placement, bool clear,
+						 const DisplayRect* uncovered, uint16_t* frame) {
+	const size_t line = placement->output.width;
+	DisplayPart part;
+	if (display_part(placement, uncovered, &part)) {
+		display_enlarge(placement, &part, view->pixels, view->stride, frame);
+		const size_t lines =
+			(size_t)part.picture.width * placement->scale_x / 16U;
+		const esp_err_t result = esp_cache_msync(
+			frame + part.y * line, lines * line * sizeof(*frame),
+			ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+		if (result != ESP_OK) {
+			return result;
+		}
+	}
+	return clear ? clear_bars(placement, frame) : ESP_OK;
+}
+
 static esp_err_t scale_rotate(const DisplayPlacement* placement,
 							  const uint16_t* rows, unsigned int left,
 							  size_t stride, bool clear,
@@ -81,13 +111,7 @@ static esp_err_t scale_rotate(const DisplayPlacement* placement,
 			return ESP_ERR_TIMEOUT;
 		}
 	}
-	if (!clear) {
-		return ESP_OK;
-	}
-	return display_clear_bars_rgb565(placement, frame, output.width)
-			   ? esp_cache_msync(frame, frame_bytes,
-								 ESP_CACHE_MSYNC_FLAG_DIR_C2M)
-			   : ESP_ERR_INVALID_SIZE;
+	return clear ? clear_bars(placement, frame) : ESP_OK;
 }
 
 static esp_err_t clear_frames(const DisplayOutput* screen) {
@@ -107,6 +131,9 @@ esp_err_t display_ppa_render(const Framebuffer* source,
 							 const FramebufferView* view,
 							 const DisplayPlacement* placement, bool clear,
 							 const DisplayRect* uncovered, uint16_t* frame) {
+	if (display_keeps_edges(view, placement)) {
+		return enlarge(view, placement, clear, uncovered, frame);
+	}
 	const unsigned int left =
 		(unsigned int)((size_t)(view->pixels - source->canvas) % view->stride);
 	return scale_rotate(placement, view->pixels - left, left, view->stride,

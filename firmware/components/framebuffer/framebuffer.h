@@ -24,6 +24,7 @@ typedef struct {
 	unsigned int height;
 	size_t stride;
 	uint32_t number;
+	bool vga_graphics;
 } FramebufferView;
 
 enum { FRAMEBUFFER_INTERVAL_US = 20000 };
@@ -76,6 +77,8 @@ void framebuffer_listen(Framebuffer* framebuffer, FramebufferListener* listener,
 bool framebuffer_draw_begin(Framebuffer* framebuffer);
 void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 						  int height);
+void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
+							  int height, bool graphics);
 bool framebuffer_read_begin(Framebuffer* framebuffer, FramebufferView* view);
 void framebuffer_read_end(Framebuffer* framebuffer);
 void framebuffer_panel_ask(Framebuffer* framebuffer);

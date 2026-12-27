@@ -54,11 +54,16 @@ bool display_point(const DisplayPlacement* placement, unsigned int x,
 DisplayStep display_step(const FramebufferView* view, uint32_t shown,
 						 DisplaySize output, DisplayRotation rotation,
 						 DisplayPlacement* placement);
-const char* display_path(DisplayStep step);
+const char* display_path(DisplayStep step, const FramebufferView* view,
+						 const DisplayPlacement* placement);
 bool display_place(DisplaySize picture, DisplaySize output,
 				   DisplayRotation rotation, DisplayPlacement* placement);
 bool display_part(const DisplayPlacement* placement,
 				  const DisplayRect* uncovered, DisplayPart* part);
+bool display_keeps_edges(const FramebufferView* view,
+						 const DisplayPlacement* placement);
+void display_enlarge(const DisplayPlacement* placement, const DisplayPart* part,
+					 const uint16_t* picture, size_t stride, uint16_t* frame);
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 							   uint16_t* destination,
 							   size_t destination_stride);

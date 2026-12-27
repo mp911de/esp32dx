@@ -50,6 +50,11 @@ bool framebuffer_draw_begin(Framebuffer* framebuffer) {
 
 void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 						  int height) {
+	framebuffer_draw_end_vga(framebuffer, x, y, width, height, false);
+}
+
+void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
+							  int height, bool graphics) {
 	const bool blank = width <= 0 || height <= 0;
 	framebuffer->shown = (FramebufferView){
 		.pixels =
@@ -58,7 +63,8 @@ void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 		.width = blank ? 0U : (unsigned int)width,
 		.height = blank ? 0U : (unsigned int)height,
 		.stride = framebuffer->stride,
-		.number = framebuffer->shown.number + 1};
+		.number = framebuffer->shown.number + 1,
+		.vga_graphics = graphics};
 	if (!blank) {
 		framebuffer_panel_release(framebuffer);
 	}

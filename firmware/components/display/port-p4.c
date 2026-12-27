@@ -408,7 +408,8 @@ static void present_frames(void* context) {
 			ESP_LOGI(tag,
 					 "Frames=%" PRIu32 " render=%" PRId64
 					 "us path=%s free PSRAM=%zu",
-					 rendered, render_us, display_path(step), psram_free());
+					 rendered, render_us, display_path(step, &view, &placement),
+					 psram_free());
 		}
 #endif
 	}

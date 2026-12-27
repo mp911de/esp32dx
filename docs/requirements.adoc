@@ -26,6 +26,7 @@ The goal is in link:definition-of-done.adoc[definition-of-done.adoc].
 * The panel image is rotated by 90° or 270°. The Kconfig choice "Rotation of the panel picture" selects it. The default is 270°.
 * The panel driver uses the Raspberry Pi kernel driver code, which is GPL-2.0. That is allowed because nothing ships. It is revisited before the firmware is distributed.
 * A panel shows every resolution at full height, to within one 1/16 step of the scale. Pixels stay square unless the picture would be wider than the panel, then it gets narrower. On the 10.1 inch panel 640×480, 800×600 and 1024×768 become 1600×1200, and 720×400 text becomes 1890×1200.
+* On the 10.1 inch panel, 320×200 pictures and VGA graphics at 640×480 keep hard pixel edges. At 640×480 two pixels become five and the middle one is blended. Text, Windows with the `esp386vga` driver at 640×480 and all other sizes are enlarged smoothly.
 * The Kconfig setting "Keep games in their original 4:3 shape on a panel" is off by default. When it is on, games drawn at 320×200, 640×350 or 640×400 become 1600 pixels wide on the 10.1 inch panel. DOS text does not change.
 * On HDMI, low resolutions are pixel-doubled. 640×480 becomes 1280×960. 800×600 and 1024×768 render at native size, centered, with black bars.
 

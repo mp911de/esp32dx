@@ -24,8 +24,8 @@ bool machine_redraw_pending(const Machine* machine) {
 
 static void publish_framebuffer(Machine* machine) {
 	const MachinePicture shown = machine_picture(machine);
-	framebuffer_draw_end(machine->video.framebuffer, shown.x, shown.y,
-						 shown.width, shown.height);
+	framebuffer_draw_end_vga(machine->video.framebuffer, shown.x, shown.y,
+							 shown.width, shown.height, shown.graphics);
 }
 
 bool machine_draw(Machine* machine) {
@@ -122,5 +122,6 @@ MachinePicture machine_picture(const Machine* machine) {
 							.y = (machine->video.height - h) / 2,
 							.width = w,
 							.height = h,
-							.stride = machine->video.width};
+							.stride = machine->video.width,
+							.graphics = graphics != 0};
 }

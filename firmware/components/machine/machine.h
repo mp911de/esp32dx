@@ -73,6 +73,7 @@ typedef struct {
 	int width;
 	int height;
 	int stride;
+	bool graphics;
 } MachinePicture;
 
 const MachineSpeed* machine_speed(const char* name);
