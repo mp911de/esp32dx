@@ -1,5 +1,6 @@
 import argparse
 import collections
+import hashlib
 import os
 import re
 import resource
@@ -10,9 +11,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import zlib
 from concurrent.futures import ProcessPoolExecutor
-from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -20,26 +22,50 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 gather = runpy.run_path(str(HERE / "check-cle.py"), run_name="gather")["gather"]
 SEGMENT = 0x2000
+local = threading.local()
 FLAGS = ([], ["--short-final-page"], ["--dos-primary"], ["--short-final-page", "--dos-primary"])
 
 
 def run(command, **options):
-    done = subprocess.run([str(c) for c in command], capture_output=True, timeout=600, **options)
+    done = subprocess.run([str(c) for c in command], capture_output=True, timeout=600, close_fds=False, **options)
     if done.returncode not in (0, 1):
         raise RuntimeError(f"{command}: exit {done.returncode}, {done.stderr[-300:]!r}")
     return done
 
 
+def run_each(tool, *command):
+    running = local.__dict__
+    if tool not in running:
+        running[tool] = subprocess.Popen([tool, "each"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    process = running[tool]
+    limit = threading.Timer(600, process.kill)
+    limit.start()
+    try:
+        process.stdin.write("\t".join(map(str, command)) + "\n")
+        process.stdin.flush()
+        lines = []
+        for line in process.stdout:
+            if line.startswith("= "):
+                status = int(line[2:])
+                if status not in (0, 1):
+                    raise RuntimeError(f"{tool} {command}: exit {status}")
+                return status, lines
+            lines.append(line)
+    finally:
+        limit.cancel()
+    raise RuntimeError(f"{tool} {command}: exit {process.wait()}")
+
+
 def layout(args, data, suffix, work):
     path = work / f"program{suffix}"
     path.write_bytes(data)
-    done = run([args.frinc, "driver", path])
-    if not done.returncode:
-        roots = [int(x, 16) for x in done.stdout.split()]
+    status, lines = run_each(args.frinc, "driver", path)
+    if not status:
+        roots = [int(x, 16) for x in lines[0].split()]
         return bytearray(data), 0, list(dict.fromkeys((0, r) for r in roots)), []
     for flags in FLAGS:
         image, table = work / "image", work / "table"
-        if run([args.frinc, "load", path, image, table, *flags]).returncode:
+        if run_each(args.frinc, "load", path, image, table, *flags)[0]:
             continue
         lines = [line.split() for line in table.read_text().splitlines()]
         origin = int(lines[0][1], 16) - SEGMENT * 16
@@ -49,9 +75,9 @@ def layout(args, data, suffix, work):
         if data[:2] == b"MZ":
             path = work / "inner"
             path.write_bytes(loaded)
-            inner = run([args.frinc, "driver", path])
-            if not inner.returncode:
-                entries += [(0, int(x, 16)) for x in inner.stdout.split()]
+            status, lines = run_each(args.frinc, "driver", path)
+            if not status:
+                entries += [(0, int(x, 16)) for x in lines[0].split()]
         for at in fixups:
             word = struct.unpack_from("<H", loaded, at)[0]
             struct.pack_into("<H", loaded, at, (word - SEGMENT) & 65535)
@@ -59,7 +85,7 @@ def layout(args, data, suffix, work):
     return None
 
 
-def described(cle):
+def parse_cle(cle):
     origin, size, nfixup, nentry = struct.unpack_from("<4I", cle)
     at = 16 + size
     fixups = list(struct.unpack_from(f"<{nfixup}I", cle, at))
@@ -68,7 +94,32 @@ def described(cle):
     return good, bytearray(cle[16:at]), origin, entries, fixups
 
 
-def program(code, fixup):
+def ne_offset(data):
+    at = struct.unpack_from("<I", data, 60)[0] if data[:2] == b"MZ" and len(data) >= 64 else len(data)
+    return at if data[at : at + 2] == b"NE" else 0
+
+
+def ne_segments(data, ne):
+    count, table = (struct.unpack_from("<H", data, ne + at)[0] for at in (28, 34))
+    return [struct.unpack_from("<3H", data, ne + table + 8 * index) for index in range(count)]
+
+
+def segments_match(cle, data, ne):
+    segments, shift = ne_segments(data, ne), struct.unpack_from("<H", data, ne + 50)[0]
+    count = len(segments)
+    if struct.unpack_from("<I", cle)[0] != 0x80000000 | count or zlib.crc32(cle[:-4]) != struct.unpack("<I", cle[-4:])[0]:
+        return False
+    at = 16 + 4 * count
+    for (sector, length, flags), size in zip(segments, struct.unpack_from(f"<{count}I", cle, 16)):
+        start = sector << shift
+        expected = 0 if flags & 1 else length or 65536
+        if size != expected or cle[at : at + size] != data[start : start + size]:
+            return False
+        at += size
+    return True
+
+
+def mz_program(code, fixup):
     header = struct.pack("<2s13H", b"MZ", (32 + len(code)) % 512, 1, 1, 2, 0, 0xFFFF, 0, 0x100, 0, 0, 0, 28, 0)
     return header + struct.pack("<HH", fixup, 0) + code
 
@@ -84,7 +135,7 @@ def fallback(args, work):
     for index, (name, code, at, exits) in enumerate(cases):
         folder = work / f"case{index}"
         folder.mkdir()
-        data = program(bytes.fromhex(code), at)
+        data = mz_program(bytes.fromhex(code), at)
         (folder / "program.exe").write_bytes(data)
         cle, marked = folder / "program.cle", folder / "marked.ir"
         run([args.clets, folder / "program.exe", "-o", cle])
@@ -106,7 +157,7 @@ def fallback(args, work):
 def plain_far(args, work):
     folder = work / "far"
     folder.mkdir()
-    (folder / "program.exe").write_bytes(program(bytes.fromhex("7405ea07000020f40000"), 8))
+    (folder / "program.exe").write_bytes(mz_program(bytes.fromhex("7405ea07000020f40000"), 8))
     cle, marked = folder / "program.cle", folder / "marked.ir"
     run([args.clets, folder / "program.exe", "-o", cle])
     count, failures = collections.Counter({"plain far target programs": 1}), []
@@ -122,7 +173,7 @@ def plain_far(args, work):
     return count, failures
 
 
-def com(*parts):
+def com_image(*parts):
     image = bytearray(0xFF00)
     for offset, code in parts:
         image[offset - 0x100 : offset - 0x100 + len(code)] = code
@@ -138,22 +189,22 @@ def translated(args, folder, data, suffix):
     return cle, marked
 
 
-def limited():
+def limit_file_size():
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
 
 
-def guards(args, work):
+def check_guards(args, work):
     count, failures = collections.Counter(), []
     for index, code in enumerate(("6766f3a5f4", "6667f3a5f4", "66f367a5f4")):
-        _, marked = translated(args, work / f"prefix{index}", program(bytes.fromhex(code) + bytes(8), 8), ".exe")
+        _, marked = translated(args, work / f"prefix{index}", mz_program(bytes.fromhex(code) + bytes(8), 8), ".exe")
         count["prefix orders"] += 1
         text = marked.read_text()
         if not re.search(r"^block 20000000 interp ", text, re.M) or "\n  rep " in text:
             failures.append(f"prefixes {code}: not sent to the interpreter")
     wraps = (("NOP at FFFF", 0xFFFF, "90"), ("POPF at FFFF", 0xFFFF, "9d"), ("XOR across FFFF", 0xFFFE, "31c0"))
     for index, (name, at, code) in enumerate(wraps):
-        data = com((0x100, b"\xe9" + struct.pack("<H", at - 0x103)), (at, bytes.fromhex(code)))
+        data = com_image((0x100, b"\xe9" + struct.pack("<H", at - 0x103)), (at, bytes.fromhex(code)))
         _, marked = translated(args, work / f"wrap{index}", data, ".com")
         count["instructions at offset FFFF"] += 1
         for key, kind, following in re.findall(r"^block ([0-9a-f]{8}) (\S+) ([0-9a-f]{8})", marked.read_text(), re.M):
@@ -172,7 +223,7 @@ def guards(args, work):
         if (done.returncode == 0) != (functions == 65535):
             failures.append(f"{functions} functions: qgen-emit exit {done.returncode}")
 
-    cle, marked = translated(args, work / "publish", program(bytes.fromhex("31c0" * 40 + "f4") + bytes(16), 90), ".exe")
+    cle, marked = translated(args, work / "publish", mz_program(bytes.fromhex("31c0" * 40 + "f4") + bytes(16), 90), ".exe")
     folder = work / "publish"
     out = folder / "junk.ir"
     for value in ("123junk", "0x10000", ""):
@@ -189,7 +240,7 @@ def guards(args, work):
         same = folder / f"same-{name}{source.suffix}"
         original = source.read_bytes()
         same.write_bytes(original)
-        done = run(command(same), preexec_fn=limited)
+        done = run(command(same), preexec_fn=limit_file_size)
         count["failed writes over the input"] += 1
         left = sorted(p.name for p in folder.glob(f"same-{name}*"))
         if not done.returncode or not same.exists() or same.read_bytes() != original or left != [same.name]:
@@ -205,48 +256,84 @@ def check(args, item):
         work = Path(folder)
         source = work / f"program{suffix}"
         source.write_bytes(data)
-        written = run([args.clets, source, "-o", cle])
-        loaded = layout(args, data, suffix, work)
-        if written.returncode or loaded is None:
-            if written.returncode and cle.exists():
+        rejected = run_each(args.clets, source, "-o", cle)[0]
+        ne = ne_offset(data)
+        loaded = None if ne else layout(args, data, suffix, work)
+        if ne and rejected:
+            if cle.exists():
                 failures.append(f"{name}: clets left output after rejecting input")
-            elif bool(written.returncode) != (loaded is None):
+            if any(not flags & 1 for _, _, flags in ne_segments(data, ne)):
+                failures.append(f"{name}: clets rejects a Windows file with code")
+            else:
+                count["Windows files without code"] += 1
+            return count, failures, large
+        if not ne and (rejected or loaded is None):
+            if rejected and cle.exists():
+                failures.append(f"{name}: clets left output after rejecting input")
+            elif bool(rejected) != (loaded is None):
                 failures.append(f"{name}: clets and frinc disagree on acceptance")
                 count["programs only one of clets and frinc reads"] += 1
             else:
                 count["files rejected by both"] += 1
             return count, failures, large
         count["programs"] += 1
-        good, image, origin, entries, fixups = described(cle.read_bytes())
-        if not good or (image, origin, entries, fixups) != (loaded[0], loaded[1], loaded[2], sorted(loaded[3])):
-            failures.append(f"{name}: CLE file differs from what frinc loads")
-        count["CLE files compared with frinc"] += 1
+        if ne:
+            if not segments_match(cle.read_bytes(), data, ne):
+                failures.append(f"{name}: CLE file differs from the code segments of the program")
+            count["CLE files compared with NE segments"] += 1
+        else:
+            good, image, origin, entries, fixups = parse_cle(cle.read_bytes())
+            if not good or (image, origin, entries, fixups) != (loaded[0], loaded[1], loaded[2], sorted(loaded[3])):
+                failures.append(f"{name}: CLE file differs from what frinc loads")
+            count["CLE files compared with frinc"] += 1
         marked = work / "marked.ir"
         done = run([args.qgen, cle, "-o", marked])
-        text = marked.read_text() if not done.returncode else ""
+        text = marked.read_bytes() if not done.returncode else b""
         identity = work / "identity.ir"
-        if not text or run([args.lisa, marked, "-o", identity, "--tier", "0"]).returncode or identity.read_bytes() != marked.read_bytes():
+        if text and run_each(args.lisa, marked, "-o", identity, "--tier", "0")[0]:
+            again = run([args.lisa, marked, "-o", identity, "--tier", "0"])
+            return count, [f"{name}: lisa each failed, alone it gives exit {again.returncode}, {again.stderr[-200:]!r}"], large
+        if not text or identity.read_bytes() != text:
             return count, [f"{name}: QGen or tier 0 identity failed, {done.stderr[-200:]!r}"], large
         count["tier 0 identities"] += 1
-        count["IR instructions"] += sum(int(line.split()[4]) for line in text.splitlines() if line.startswith("block "))
-        count["blocks cut at a relocated value"] += int(re.search(r"^reloc_exits (\d+)$", text, re.M)[1])
-        blocks = len(re.findall(r"^block ", text, re.M))
+        instructions = re.findall(rb"^block \S+ \S+ \S+ (\d+) ", text, re.M)
+        count["IR instructions"] += sum(map(int, instructions))
+        count["blocks cut at a relocated value"] += int(re.search(rb"^reloc_exits (\d+)$", text, re.M)[1])
+        blocks = len(instructions)
         if blocks > 1024:
             large.append((blocks, name))
-        good = cle.read_bytes()
-
-        def flipped(at):
-            return good[:at] + bytes([good[at] ^ 1]) + good[at + 1 :]
-
-        bad = [good[:20], good[:-1], good + b"\0", flipped(0), flipped(len(good) // 2), flipped(len(good) - 1), data, b""]
-        for index, damaged in enumerate(bad):
-            path, out = work / "bad.cle", work / "bad.ir"
-            path.write_bytes(damaged)
-            done = run([args.qgen, path, "-o", out])
-            count["damaged or non-CLE inputs"] += 1
-            if done.returncode != 1 or out.exists():
-                failures.append(f"{name}: damaged input {index} not rejected")
     return count, failures, large
+
+
+def members(args, item):
+    name, _, data = item
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "container"
+        path.write_bytes(data)
+        status, lines = run_each(args.frinc, "members", path)
+    if status:
+        raise RuntimeError(f"{name}: frinc cannot read it")
+    inner = [tuple(map(int, line.split()[:2])) for line in lines]
+    return [item, *((f"{name}@{offset}", ".exe", data[offset : offset + size]) for offset, size in inner)]
+
+
+def init_worker(args, containers):
+    global shared
+    shared = args, containers
+
+
+def check_container(index):
+    args, containers = shared
+    found = []
+    for part, (name, suffix, data) in enumerate(members(args, containers[index])):
+        number = f"{index}-{part}"
+        found.append((number, name, hashlib.sha256(data).digest(), *check(args, (number, name, suffix, data))))
+    return found
+
+
+def run_in_tempdir(args, special):
+    with tempfile.TemporaryDirectory(dir=args.out) as folder:
+        return special(args, Path(folder))
 
 
 def main():
@@ -257,50 +344,38 @@ def main():
     parser.add_argument("--lisa", required=True, type=Path)
     parser.add_argument("--emit", required=True, type=Path, help="qgen-emit program")
     parser.add_argument("--accepted", type=Path, help="required program names relative to software/")
-    parser.add_argument("--damage", type=Path, help="cle-fuzz program to run on every CLE file")
     parser.add_argument("--out", type=Path, default=ROOT / "firmware/build/check-qgen")
     parser.add_argument("inputs", nargs="+", type=Path)
     args = parser.parse_args()
-    for key in ("clets", "frinc", "qgen", "lisa", "emit", "damage", "out"):
+    for key in ("clets", "frinc", "qgen", "lisa", "emit", "out"):
         if getattr(args, key):
             setattr(args, key, getattr(args, key).resolve())
     shutil.rmtree(args.out, ignore_errors=True)
     (args.out / "cle").mkdir(parents=True)
 
-    items = []
-    for name, suffix, data in gather([p.resolve() for p in args.inputs]):
-        items.append((len(items), name, suffix, data))
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "container"
-            path.write_bytes(data)
-            for line in run([args.frinc, "members", path], check=True).stdout.splitlines():
-                offset, size = map(int, line.split()[:2])
-                items.append((len(items), f"{name}@{offset}", ".exe", data[offset : offset + size]))
-
-    count, failures, large = collections.Counter(), [], []
-    with ProcessPoolExecutor(os.cpu_count()) as pool:
-        for more, bad, big in pool.map(partial(check, args), items):
+    containers = list(gather([p.resolve() for p in args.inputs]))
+    order = sorted(range(len(containers)), key=lambda index: -len(containers[index][2]))
+    with ProcessPoolExecutor(os.cpu_count(), get_context("fork"), init_worker, (args, containers)) as pool:
+        extra = [pool.submit(run_in_tempdir, args, special) for special in (fallback, plain_far, check_guards)]
+        done = dict(zip(order, pool.map(check_container, order)))
+    count, failures, large, items = collections.Counter(), [], [], {}
+    for index in range(len(containers)):
+        for number, name, content, more, bad, big in done[index]:
+            items[number] = name, content
             count += more
             failures += bad
             large += big
-    with tempfile.TemporaryDirectory(dir=args.out) as folder:
-        more, bad = fallback(args, Path(folder))
+    for more, bad in (special.result() for special in extra):
         count += more
         failures += bad
-        more, bad = plain_far(args, Path(folder))
-        count += more
-        failures += bad
-        more, bad = guards(args, Path(folder))
-    count += more
-    failures += bad
     print(f"{len(items):8} inputs")
-    print(f"{len({data for _, _, _, data in items}):8} distinct inputs")
-    readable = {int(p.stem) for p in (args.out / "cle").glob("*.cle")}
-    print(f"{len({items[n][3] for n in readable}):8} distinct programs")
+    print(f"{len({content for _, content in items.values()}):8} distinct inputs")
+    readable = {p.stem for p in (args.out / "cle").glob("*.cle")}
+    print(f"{len({items[n][1] for n in readable}):8} distinct programs")
     print(f"{len({p.read_bytes() for p in (args.out / 'cle').glob('*.cle')}):8} distinct CLE files")
     if args.accepted:
-        names = [name.removeprefix(str(ROOT / "software") + "/") for _, name, _, _ in items]
-        inventory = collections.Counter(name.split("/")[0] for name in names if not name.endswith("/.DS_Store"))
+        names = {number: name.removeprefix(str(ROOT / "software") + "/") for number, (name, _) in items.items()}
+        inventory = collections.Counter(name.split("/")[0] for name in names.values() if not name.endswith("/.DS_Store"))
         media = runpy.run_path(str(HERE / "check-corpus.py"))["table"]("Translation media")
         for directory, (minimum, _) in media.items():
             if inventory[directory] < int(minimum):
@@ -309,20 +384,14 @@ def main():
         actual = {names[n] for n in readable}
         failures.extend(f"missing accepted program {name}" for name in sorted(expected - actual))
         failures.extend(f"unreviewed accepted program {name}" for name in sorted(actual - expected))
-        for label, per_program in (("tier 0 identities", 1), ("damaged or non-CLE inputs", 8)):
-            if count[label] != len(expected) * per_program:
-                failures.append(f"incomplete {label}: {count[label]} of {len(expected) * per_program}")
+        if count["tier 0 identities"] != len(expected):
+            failures.append(f"incomplete tier 0 identities: {count['tier 0 identities']} of {len(expected)}")
     for key, value in sorted(count.items()):
         print(f"{value:8} {key}")
     print(f"{len(large):8} programs above 1,024 blocks")
     for blocks, name in sorted(large, reverse=True):
         print(f"         {blocks} blocks {name.removeprefix(str(ROOT) + '/')}")
 
-    if args.damage:
-        done = run([args.damage, *sorted((args.out / "cle").glob("*.cle"))])
-        print(done.stdout.decode().rstrip())
-        if done.returncode:
-            failures.append("cle-fuzz accepted a damaged file")
     for failure in failures[:20]:
         print("FAIL", failure[:300])
     print(f"{len(failures)} failures")

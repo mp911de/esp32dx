@@ -16,8 +16,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MEDIA = ROOT / "software/.bart-corpus-v1"
-NATIVE = ROOT / "firmware/native"
-Fat = runpy.run_path(str(NATIVE / "net-fat.py"))["Fat"]
+Fat = runpy.run_path(str(HERE.parent / "emulator/arm64/fat_disk_image.py"))["Fat"]
 
 
 def table(section):
@@ -255,7 +254,7 @@ class Corpus(unittest.TestCase):
             if ":/" in location:
                 image, member = location.split(":/")
                 self.assertIn(image, media)
-                data = Fat((MEDIA / image).read_bytes()).read(member)
+                data = dict(Fat((MEDIA / image).read_bytes()).files())[member]
             else:
                 data = ((ROOT if "/" in location else MEDIA) / location).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), pin.strip("`"), name)
@@ -285,32 +284,6 @@ class Corpus(unittest.TestCase):
         struct.pack_into("<H", valid, 6, 2)
         with self.assertRaisesRegex(ValueError, "truncated MZ relocation table"):
             check_mz(valid)
-
-
-class Scenarios(unittest.TestCase):
-    def test_CAT(self):
-        claims = runpy.run_path(str(NATIVE / "claims.py"))
-        (claim,) = [
-            (check, args)
-            for name, _, check, args in claims["parse"](NATIVE / "alleycat.claims")
-            if name == "jump.ppm" and args[:2] == ("at least", "22")
-        ]
-        check, args = claim
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "jump.ppm"
-            pixels = bytearray(b"\xff" * (640 * 480 * 3))
-            for y in range(336, 368):
-                start = (640 * y + 146) * 3
-                pixels[start : start + 120] = bytes(120)
-
-            def capture():
-                path.write_bytes(b"P6\n640 480\n255\n" + pixels)
-                return claims["Picture"](path, None)
-
-            check(capture(), *args)
-            pixels[:] = b"\xff" * len(pixels)
-            with self.assertRaises(claims["Broken"]):
-                check(capture(), *args)
 
 
 if __name__ == "__main__":

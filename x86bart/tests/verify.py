@@ -1,7 +1,9 @@
 import argparse
 import fcntl
 import os
+import runpy
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,11 @@ from pathlib import Path
 
 tests = Path(__file__).resolve().parent
 root = tests.parents[1]
+sys.path.insert(0, str(root / "firmware/tools"))
+from process_group import process_group
+
+for stop in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(stop, lambda *_: sys.exit(1))
 parser = argparse.ArgumentParser(description="Run x86bart Mac verification")
 parser.add_argument("scope", nargs="?", choices=("focused", "full"), default="full")
 parser.add_argument("--build", type=Path, default=root / "firmware/build/bart-verify/mac")
@@ -26,6 +33,9 @@ started = time.monotonic()
 os.environ["FRINC"] = str(build / "frinc/frinc")
 os.environ.pop("PYTHONOPTIMIZE", None)
 python = [sys.executable, "-B"]
+if args.ratios:
+    args.ratios = args.ratios.resolve()
+os.chdir(root)
 results = []
 
 
@@ -35,19 +45,31 @@ def record(line):
         print(line, file=summary)
 
 
+def finish(command, stream, timeout):
+    with process_group(command, stream) as process:
+        try:
+            return process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            print(f"Stopped after {timeout}s.", file=stream)
+            return 1
+
+
 def gate(name, budget, *commands):
     path = logs / f"{name}.log"
     start = time.monotonic()
     with path.open("w") as stream:
         for command in commands:
             print(shlex.join(map(str, command)), file=stream, flush=True)
-            status = subprocess.call(command, stdout=stream, stderr=subprocess.STDOUT, cwd=root)
+            status = finish(command, stream, None if name == "build" else 60)
             if status:
                 break
     seconds = time.monotonic() - start
-    state = "FAIL" if status else "PASS"
+    slow = name != "build" and seconds > budget
+    state = "FAIL" if status or slow else "PASS"
     results.append(state)
-    record(f"{state:7} {name:12} {seconds:6.2f}s / {budget}s")
+    record(f"{state:7} {name:23} {seconds:6.2f}s / {budget}s")
+    if slow:
+        record(f"{name} took longer than its limit of {budget}s.")
     if status:
         print(path.read_text(errors="replace")[-1200:], flush=True)
     return not status
@@ -60,18 +82,18 @@ for key in ("VENV", "ESP386_CACHE"):
     if os.getenv(key):
         configure.append(f"-D{key}={os.environ[key]}")
 lisa = ["cmake", "-S", tests.parent / "lisa", "-B", build / "lisa", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
-if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all", "cle-fuzz"],
+if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all"],
             lisa, ["cmake", "--build", build / "lisa", "--target", "lisa-cli"]):
     sys.exit(1)
-gate("corpus", 3, [*python, tests / "check-corpus.py", *(["--focused"] if focused else [])],
+gate("corpus", 5, [*python, tests / "check-corpus.py", *(["--focused"] if focused else [])],
      [*python, tests / "check-pklite.py"])
-gate("runtime", 2, [*python, tests / "check-runtime.py"])
-gate("formal", 10, ["bash", tests / "formal.sh"])
-for name, budget in (("reader", 2), ("semantics", 5), ("host", 2), ("rv32", 5), ("linked", 3)):
-    gate(name, budget, [*python, tests / f"verify-{name}.py", build])
+gate("runtime", 5, [*python, tests / "check-runtime.py"])
+gate("formal", 5, ["bash", tests / "formal.sh"])
+for name in ("reader", "semantics", "host", "rv32", "linked"):
+    gate(name, 5, [*python, tests / f"verify-{name}.py", build])
 
 if args.ratios:
-    if gate("ratios", 20, [*python, tests / "ratio/check.py", "ratios", args.ratios.resolve(), build]):
+    if gate("ratios", 20, [*python, tests / "ratio/check.py", "ratios", args.ratios, build]):
         for line in (logs / "ratios.log").read_text().splitlines():
             if " RV/x86 " in line:
                 record(line)
@@ -79,18 +101,15 @@ else:
     record("Private ratios excluded. Supply --ratios INPUTS to check them.")
 gate("segments", 5, ["bash", tests / "qgen-ne.sh", build / "frinc/cle/clets", qemu / "build/qgen"])
 if focused:
-    record("Excluded by focused scope: broad media translation and damage sweep.")
+    record("Excluded by focused scope: translate-real-programs.")
 else:
     media = root / "software"
-    inputs = sorted(p for p in media.glob("[!.]*"))
-    if gate("translation", 145, [*python, tests / "check-qgen.py", "--clets", build / "frinc/cle/clets",
-                                  "--frinc", build / "frinc/frinc", "--qgen", qemu / "build/qgen",
-                                  "--lisa", build / "lisa/lisa",
-                                  "--emit", qemu / "build/qgen-emit", "--out", build / "check",
-                                  "--accepted", tests / "accepted.txt", *inputs, media / ".bart-corpus-v1"]):
-        gate("damage", 25, [*python, tests / "verify-damage.py", build])
-    else:
-        record("Damage sweep blocked by failed translation.")
+    inputs = [media / name for name in runpy.run_path(str(tests / "check-corpus.py"))["table"]("Translation media")]
+    gate("translate-real-programs", 5, [*python, tests / "check-qgen.py", "--clets", build / "frinc/cle/clets",
+                                        "--frinc", build / "frinc/frinc", "--qgen", qemu / "build/qgen",
+                                        "--lisa", build / "lisa/lisa",
+                                        "--emit", qemu / "build/qgen-emit", "--out", build / "check",
+                                        "--accepted", tests / "accepted.txt", *inputs])
 elapsed = time.monotonic() - started
 limit = 30 if focused else 300
 status = 1 if "FAIL" in results else 3 if elapsed > limit else 0

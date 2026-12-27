@@ -21,6 +21,7 @@ int cli_parse(const Cli* cli, int argc, char** argv);
 bool cli_name(char* out, size_t size, const char* input, bool replace,
 			  const char* suffix);
 int cli_fail(const Cli* cli, const char* file, const char* reason);
+int cli_batch(char* tool, int (*run)(int argc, char** argv));
 double cli_clock(void);
 void cli_step(const Cli* cli, bool verbose, const char* what, double since);
 

@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include "value.h"
@@ -20,29 +21,53 @@ enum {
 enum { TERMINATE = 0x20, DOS = 0x21 };
 enum { DOS_TERMINATE = 0x00, DOS_SET_VECTOR = 0x25, DOS_KEEP = 0x31, DOS_EXIT = 0x4c };
 
+enum { PLACES = IR_REGS + IR_FIELDS };
+
 typedef struct {
-    Value reg[IR_REGS], env[IR_FIELDS];
+    uint32_t number;
+    uint16_t kind, mixed;
+} Packed;
+
+typedef struct {
+    Packed at[PLACES];
     bool reached;
 } Entry;
 
 typedef struct {
-    int block, vector;
+    int block, visit, order, vector;
     bool segment;
     Value value;
 } Write;
+
+typedef struct {
+    uint32_t key;
+    Packed at[PLACES];
+} Leave;
+
+typedef struct {
+    const IrOp *op;
+    Packed at[PLACES];
+    Leave *leave;
+    Write *write;
+    QgenJump *jump;
+    int temp, jumps, jump_room, leaves, writes, leave_room, write_room;
+    bool done;
+} Block;
 
 typedef struct {
     const Ir *ir;
     const uint8_t *calls, *open;
     Entry *entry;
     uint8_t *queued;
-    int *queue, head, count;
+    int *queue, *seen, head, count, visit;
     Write *write;
     int writes, room;
 } Flow;
 
-static bool meet(Value *a, const Value *b)
+static bool merge_value(Value *a, const Value *b)
 {
+    static const Value mixed = { .from = { MIXED, MIXED, MIXED, MIXED } };
+    if (!memcmp(a, &mixed, sizeof mixed)) return false;
     Value old = *a;
     if (a->kind != b->kind || a->kind == BASE) *a = value_mixed();
     else
@@ -51,35 +76,63 @@ static bool meet(Value *a, const Value *b)
                 a->number &= ~(0xffu << 8 * i);
                 a->from[i] = MIXED;
                 a->copy[i] = 0;
+                a->sum = 0;
             }
     return memcmp(&old, a, sizeof old) != 0;
 }
 
-static Value settled(Value v)
+static Packed pack(const Value *v)
 {
-    Value same = v;
-    meet(&same, &v);
-    return same;
+    if (v->kind == BASE) return (Packed){ .mixed = 15 };
+    Packed f = { .number = v->number, .kind = (uint16_t)v->kind };
+    for (int i = 0; i < 4; i++)
+        if (v->from[i]) {
+            f.number &= ~(0xffu << 8 * i);
+            f.mixed |= (uint16_t)(1 << i);
+        }
+    return f;
 }
 
-static void enter(Entry *e)
+static Value unpack(Packed f)
 {
-    for (int i = 0; i < IR_REGS; i++) e->reg[i] = value_mixed();
-    for (int i = 0; i < IR_FIELDS; i++) e->env[i] = value_mixed();
-    e->reg[IR_CS_BASE] = (Value){ .kind = CODE };
-    e->env[IR_SEL1] = (Value){ .kind = SELF };
+    Value v = { .number = f.number, .kind = f.kind };
+    for (int i = 0; i < 4; i++) if (f.mixed >> i & 1) v.from[i] = MIXED;
+    return v;
+}
+
+static bool merge_packed(Packed *a, Packed b)
+{
+    if (!memcmp(a, &b, sizeof b)) return false;
+    Packed old = *a;
+    if (a->kind != b.kind) *a = (Packed){ .mixed = 15 };
+    else {
+        a->mixed |= b.mixed;
+        for (int i = 0; i < 4; i++) {
+            if ((a->number ^ b.number) >> 8 * i & 0xff) a->mixed |= (uint16_t)(1 << i);
+            if (a->mixed >> i & 1) a->number &= ~(0xffu << 8 * i);
+        }
+    }
+    return memcmp(&old, a, sizeof old) != 0;
+}
+
+static void open_entry(Entry *e)
+{
+    for (int i = 0; i < PLACES; i++) e->at[i] = (Packed){ .mixed = 15 };
+    e->at[IR_CS_BASE] = (Packed){ .kind = CODE };
+    e->at[IR_REGS + IR_SEL1] = (Packed){ .kind = SELF };
     e->reached = true;
 }
 
+static int *place, *known_as, places, place_room;
+
+static unsigned hash_key(uint32_t key) { return (key ^ key >> 15) * 2654435761u >> 7; }
+
 int qgen_find(const Ir *ir, uint32_t key)
 {
-    int a = 0, b = ir->nblock - 1;
-    while (a <= b) {
-        int m = (a + b) / 2;
-        if (ir->block[m].key == key) return m;
-        if (ir->block[m].key < key) a = m + 1; else b = m - 1;
+    for (unsigned at = hash_key(key);; at++) {
+        int i = place[at & (unsigned)(places - 1)] - 1;
+        if (i < 0 || ir->block[i].key == key) return i;
     }
-    return -1;
 }
 
 static void queue(Flow *f, int block)
@@ -89,89 +142,217 @@ static void queue(Flow *f, int block)
     f->queue[(f->head + f->count++) % f->ir->nblock] = block;
 }
 
-static void leave_to(Flow *f, const State *s, uint32_t from, uint32_t key)
+static void leave_to(Flow *f, const Leave *leave, uint32_t from)
 {
-    int to = qgen_find(f->ir, key);
-    if (to < 0 || f->open[to] || from >> 16 != key >> 16) return;
+    if (from >> 16 != leave->key >> 16) return;
+    int to = qgen_find(f->ir, leave->key);
+    if (to < 0 || f->open[to]) return;
     Entry *e = &f->entry[to];
     bool changed = !e->reached;
-    for (int i = 0; i < IR_REGS + IR_FIELDS; i++) {
-        Value v = settled(i < IR_REGS ? s->reg[i] : s->env[i - IR_REGS]);
-        Value *into = i < IR_REGS ? &e->reg[i] : &e->env[i - IR_REGS];
-        if (e->reached) changed |= meet(into, &v);
-        else *into = v;
-    }
+    if (!e->reached) memcpy(e->at, leave->at, sizeof e->at);
+    else for (int i = 0; i < PLACES; i++) changed |= merge_packed(&e->at[i], leave->at[i]);
     e->reached = true;
     if (changed) queue(f, to);
 }
 
-static void forget(State *s)
+static int count_temps(const IrBlock *b)
+{
+    uint64_t count = 0;
+    for (int i = 0; i < b->nop; i++)
+        for (const IrArg *a = b->op[i].args; a < b->op[i].args + IR_MAX_ARGS && a->kind != IR_ARG_NONE; a++)
+            if (a->kind == IR_ARG_TEMP && a->value >= count) count = a->value + 1;
+    return count < IR_MAX_TEMPS ? (int)count : IR_MAX_TEMPS;
+}
+
+static Block *blocks;
+static int *slot, nblocks, slots;
+
+static int *find_slot(const IrOp *op)
+{
+    unsigned i = (unsigned)((uintptr_t)op >> 4) * 2654435761u;
+    for (;; i++) {
+        int *at = &slot[i & (unsigned)(slots - 1)];
+        if (!*at || blocks[*at - 1].op == op) return at;
+    }
+}
+
+static void *grow(void *list, int count, int *room, size_t size)
+{
+    if (count < *room) return list;
+    *room = *room ? 2 * *room : 2;
+    list = realloc(list, (size_t)*room * size);
+    if (!list) abort();
+    return list;
+}
+
+static void copy(State *a, const State *b, int temp)
+{
+    memcpy(a, b, offsetof(State, temp) + (size_t)temp * sizeof *a->temp);
+    memcpy(a->cell, b->cell, (size_t)b->cells * sizeof *a->cell);
+    memcpy(&a->cells, &b->cells, sizeof *a - offsetof(State, cells));
+}
+
+static void forget(State *s, int temp)
 {
     for (int i = 0; i < IR_REGS; i++) s->reg[i] = value_mixed();
     for (int i = 0; i < IR_FIELDS; i++) s->env[i] = value_mixed();
-    for (int i = 0; i < IR_MAX_TEMPS; i++) s->temp[i] = value_mixed();
+    for (int i = 0; i < temp; i++) s->temp[i] = value_mixed();
 }
 
-static void merge(State *a, const State *b)
+static void merge(State *a, const State *b, int temp)
 {
-    for (int i = 0; i < IR_REGS; i++) meet(&a->reg[i], &b->reg[i]);
-    for (int i = 0; i < IR_FIELDS; i++) meet(&a->env[i], &b->env[i]);
-    for (int i = 0; i < IR_MAX_TEMPS; i++) meet(&a->temp[i], &b->temp[i]);
+    for (int i = 0; i < IR_REGS; i++) merge_value(&a->reg[i], &b->reg[i]);
+    for (int i = 0; i < IR_FIELDS; i++) merge_value(&a->env[i], &b->env[i]);
+    for (int i = 0; i < temp; i++) merge_value(&a->temp[i], &b->temp[i]);
 }
 
-static void note(Flow *f, const State *s, int block, const IrOp *op)
+static int cache_block(const IrBlock *b)
 {
-    Value at = value_get(s, &op->args[2]);
-    if (op->args[3].value != 16 || at.kind || value_depends(&at, 4) || at.number >= 4 * VECTORS || at.number & 1) return;
-    if (f->writes == f->room) {
-        f->room = f->room ? 2 * f->room : 64;
-        f->write = realloc(f->write, (size_t)f->room * sizeof *f->write);
-        if (!f->write) abort();
+    if (2 * (nblocks + 1) > slots) {
+        slots = slots ? 2 * slots : 4096;
+        free(slot);
+        slot = calloc((size_t)slots, sizeof *slot);
+        blocks = realloc(blocks, (size_t)slots / 2 * sizeof *blocks);
+        if (!slot || !blocks) abort();
+        for (int i = 0; i < nblocks; i++) *find_slot(blocks[i].op) = i + 1;
     }
-    f->write[f->writes++] = (Write){ .block = block, .vector = (int)at.number / 4, .segment = at.number & 2,
-                                     .value = value_get(s, &op->args[1]) };
+    int *at = find_slot(b->op);
+    if (!*at) {
+        Block *k = &blocks[nblocks++];
+        *k = (Block){ .op = b->op, .temp = count_temps(b) };
+        *at = nblocks;
+        for (int i = 0; i < b->nop; i++) {
+            if (b->op[i].code != IR_OP_JUMP) continue;
+            k->jump = grow(k->jump, k->jumps, &k->jump_room, sizeof *k->jump);
+            k->jump[k->jumps++] = (QgenJump){ (uint32_t)b->op[i].args[0].value, i };
+        }
+    }
+    return *at - 1;
 }
 
-static void flow(Flow *f, int block, bool noting)
+void qgen_index(const Ir *ir)
+{
+    int size = 1024;
+    while (size < 2 * ir->nblock) size *= 2;
+    if (size > place_room) {
+        place_room = size;
+        free(place);
+        free(known_as);
+        place = malloc((size_t)size * sizeof *place);
+        known_as = malloc((size_t)size * sizeof *known_as);
+        if (!place || !known_as) abort();
+    }
+    places = size;
+    memset(place, 0, (size_t)places * sizeof *place);
+    for (int i = 0; i < ir->nblock; i++) {
+        unsigned at = hash_key(ir->block[i].key);
+        while (place[at & (unsigned)(places - 1)]) at++;
+        place[at & (unsigned)(places - 1)] = i + 1;
+        known_as[i] = ir->block[i].nop ? cache_block(&ir->block[i]) : -1;
+    }
+}
+
+const QgenJump *qgen_jumps(const Ir *ir, int block, int *count)
+{
+    bool any = ir->block[block].nop;
+    *count = any ? blocks[known_as[block]].jumps : 0;
+    return any ? blocks[known_as[block]].jump : NULL;
+}
+
+void qgen_forget(void)
+{
+    qgen_tables_forget();
+    for (int i = 0; i < nblocks; i++) {
+        free(blocks[i].leave);
+        free(blocks[i].write);
+        free(blocks[i].jump);
+    }
+    free(blocks);
+    free(slot);
+    blocks = NULL;
+    slot = NULL;
+    nblocks = slots = 0;
+}
+
+static void record_write(Block *k, const State *s, const IrOp *op)
+{
+    Value at = state_get(s, &op->args[2]);
+    if (op->args[3].value != 16 || at.kind || value_origin(&at, 4) || at.number >= 4 * VECTORS || at.number & 1) return;
+    k->write = grow(k->write, k->writes, &k->write_room, sizeof *k->write);
+    k->write[k->writes++] = (Write){ .vector = (int)at.number / 4, .segment = at.number & 2, .value = state_get(s, &op->args[1]) };
+}
+
+static void record_exit(Block *k, const State *s, uint32_t key)
+{
+    k->leave = grow(k->leave, k->leaves, &k->leave_room, sizeof *k->leave);
+    Leave *to = &k->leave[k->leaves++];
+    to->key = key;
+    for (int i = 0; i < PLACES; i++) to->at[i] = pack(i < IR_REGS ? &s->reg[i] : &s->env[i - IR_REGS]);
+}
+
+static void run_block(Block *k, const IrBlock *b)
 {
     static State s, saved[LABELS];
-    int label[LABELS], labels = 0;
-    const IrBlock *b = &f->ir->block[block];
+    int label[LABELS], labels = 0, temp = k->temp;
     bool live = true;
-    memset(&s, 0, sizeof s);
-    memcpy(s.reg, f->entry[block].reg, sizeof s.reg);
-    memcpy(s.env, f->entry[block].env, sizeof s.env);
+    memset(s.temp, 0, (size_t)temp * sizeof *s.temp);
+    memset(&s.cells, 0, sizeof s - offsetof(State, cells));
+    for (int i = 0; i < PLACES; i++) *(i < IR_REGS ? &s.reg[i] : &s.env[i - IR_REGS]) = unpack(k->at[i]);
+    k->leaves = k->writes = 0;
     for (int i = 0; i < b->nop; i++) {
         const IrOp *op = &b->op[i];
         int slot;
         switch (op->code) {
         case IR_OP_LABEL:
             for (slot = 0; slot < labels && label[slot] != (int)op->args[0].value; slot++) { }
-            if (slot == labels) forget(&s);
-            else if (live) merge(&s, &saved[slot]);
-            else s = saved[slot];
+            if (slot == labels) forget(&s, temp);
+            else if (live) merge(&s, &saved[slot], temp);
+            else copy(&s, &saved[slot], temp);
             live = true;
             break;
         case IR_OP_BR: case IR_OP_BRCOND: {
             int to = (int)op->args[op->code == IR_OP_BR ? 0 : 4].value;
             for (slot = 0; slot < labels && label[slot] != to; slot++) { }
-            if (slot < labels) merge(&saved[slot], &s);
+            if (slot < labels) merge(&saved[slot], &s, temp);
             else if (labels < LABELS) {
                 label[labels] = to;
-                saved[labels++] = s;
+                copy(&saved[labels++], &s, temp);
             }
             live &= op->code == IR_OP_BRCOND;
             break; }
         case IR_OP_JUMP:
-            if (!f->calls[block] && !noting) leave_to(f, &s, b->key, (uint32_t)op->args[0].value);
+            record_exit(k, &s, (uint32_t)op->args[0].value);
             live = false;
             break;
         case IR_OP_LEAVE: live = false; break;
         case IR_OP_STORE:
-            if (noting && live) note(f, &s, block, op);
+            if (live) record_write(k, &s, op);
             break;
-        default: value_step(&s, op);
+        default: state_step(&s, op);
         }
+    }
+}
+
+static void visit(Flow *f, int block)
+{
+    const IrBlock *b = &f->ir->block[block];
+    f->seen[block] = ++f->visit;
+    if (!b->nop) return;
+    Block *k = &blocks[known_as[block]];
+    const Packed *at = f->entry[block].at;
+    if (!k->done || memcmp(k->at, at, sizeof k->at)) {
+        memcpy(k->at, at, sizeof k->at);
+        run_block(k, b);
+        k->done = true;
+    }
+    for (int i = 0; i < k->leaves && !f->calls[block]; i++) leave_to(f, &k->leave[i], b->key);
+    for (int i = 0; i < k->writes; i++) {
+        f->write = grow(f->write, f->writes, &f->room, sizeof *f->write);
+        Write *w = &f->write[f->writes];
+        *w = k->write[i];
+        w->block = block;
+        w->visit = f->visit;
+        w->order = f->writes++;
     }
 }
 
@@ -185,7 +366,7 @@ static bool points_to_data(int vector)
     }
 }
 
-static bool known(const Value *v) { return v->kind == SELF || (v->kind == NUMBER && !value_depends(v, 2)); }
+static bool known(const Value *v) { return v->kind == SELF || (v->kind == NUMBER && !value_origin(v, 2)); }
 
 bool qgen_returns(const Ir *ir, const uint8_t *calls, int block)
 {
@@ -202,9 +383,10 @@ void qgen_open(const Ir *ir, const uint8_t *calls, uint8_t *open)
         bool returns = qgen_returns(ir, calls, i);
         int next = returns ? qgen_find(ir, b->next) : -1;
         if (next >= 0) open[next] |= b->kind == IR_INTERP ? UNKNOWN : RETURNED;
-        for (int j = 0; j < b->nop; j++) {
-            if (b->op[j].code != IR_OP_JUMP) continue;
-            uint32_t key = (uint32_t)b->op[j].args[0].value;
+        int jumps;
+        const QgenJump *jump = qgen_jumps(ir, i, &jumps);
+        for (int j = 0; j < jumps; j++) {
+            uint32_t key = jump[j].key;
             int to = qgen_find(ir, key);
             if (to < 0) continue;
             if (calls[i] || key >> 16 != b->key >> 16) open[to] |= UNKNOWN;
@@ -215,12 +397,18 @@ void qgen_open(const Ir *ir, const uint8_t *calls, uint8_t *open)
     free(joined);
 }
 
+static int by_block(const void *a, const void *b)
+{
+    const Write *x = a, *y = b;
+    return x->block != y->block ? x->block - y->block : x->order - y->order;
+}
+
 static void solve(Flow *f)
 {
     const Ir *ir = f->ir;
     for (int i = 0; i < ir->nblock; i++)
         if (f->open[i]) {
-            enter(&f->entry[i]);
+            open_entry(&f->entry[i]);
             queue(f, i);
         }
     while (f->count) {
@@ -228,20 +416,13 @@ static void solve(Flow *f)
         f->head = (f->head + 1) % ir->nblock;
         f->count--;
         f->queued[block] = 0;
-        flow(f, block, false);
+        visit(f, block);
     }
-    for (int i = 0; i < ir->nblock; i++) if (f->entry[i].reached) flow(f, i, true);
-}
-
-static Flow follow(const Ir *ir, const uint8_t *calls, uint8_t *open)
-{
-    size_t n = (size_t)ir->nblock + 1;
-    Flow f = { .ir = ir, .calls = calls, .open = open, .entry = calloc(n, sizeof(Entry)), .queued = calloc(n, 1),
-               .queue = calloc(n, sizeof(int)) };
-    if (!f.entry || !f.queued || !f.queue) abort();
-    qgen_open(ir, calls, open);
-    solve(&f);
-    return f;
+    int kept = 0;
+    for (int i = 0; i < f->writes; i++)
+        if (f->write[i].visit == f->seen[f->write[i].block]) f->write[kept++] = f->write[i];
+    f->writes = kept;
+    if (kept) qsort(f->write, (size_t)kept, sizeof *f->write, by_block);
 }
 
 static void drop(Flow *f)
@@ -250,12 +431,25 @@ static void drop(Flow *f)
     free(f->entry);
     free(f->queued);
     free(f->queue);
+    free(f->seen);
+}
+
+static Flow analyze(const Ir *ir, const uint8_t *calls, uint8_t *open)
+{
+    size_t n = (size_t)ir->nblock + 1;
+    Flow f = { .ir = ir, .calls = calls, .open = open, .entry = calloc(n, sizeof(Entry)), .queued = calloc(n, 1),
+               .queue = calloc(n, sizeof(int)), .seen = calloc(n, sizeof(int)) };
+    if (!f.entry || !f.queued || !f.queue || !f.seen) abort();
+    qgen_open(ir, calls, open);
+    solve(&f);
+    return f;
 }
 
 static int dos_function(const Flow *f, int block)
 {
     const IrBlock *b = &f->ir->block[block];
-    const Value *eax = &f->entry[block].reg[IR_EAX];
+    Value entry = unpack(f->entry[block].at[IR_EAX]);
+    const Value *eax = &entry;
     if (!f->entry[block].reached || !b->nop || b->op[0].code != IR_OP_NATIVE_INT) return -1;
     if (b->op[0].args[0].value == TERMINATE) return DOS_TERMINATE;
     if (b->op[0].args[0].value != DOS || eax->kind != NUMBER || eax->from[1] != FREE) return -1;
@@ -264,7 +458,7 @@ static int dos_function(const Flow *f, int block)
 
 void qgen_ends(const Ir *ir, const uint8_t *calls, uint8_t *open, void (*end)(uint32_t key))
 {
-    Flow f = follow(ir, calls, open);
+    Flow f = analyze(ir, calls, open);
     for (int i = 0; i < ir->nblock; i++)
         switch (dos_function(&f, i)) {
         case DOS_TERMINATE: case DOS_EXIT: case DOS_KEEP: end(ir->block[i].key);
@@ -301,15 +495,15 @@ static void read_dos(const Flow *f, void (*start)(uint32_t key))
 {
     for (int i = 0; i < f->ir->nblock; i++) {
         if (dos_function(f, i) != DOS_SET_VECTOR) continue;
-        const Entry *e = &f->entry[i];
-        const Value *eax = &e->reg[IR_EAX];
-        install(eax->from[0] == FREE ? (int)(eax->number & 0xff) : ANY_VECTOR, &e->env[IR_SEL3], &e->reg[IR_EDX], f->ir->block[i].key, start);
+        const Packed *at = f->entry[i].at;
+        Value eax = unpack(at[IR_EAX]), segment = unpack(at[IR_REGS + IR_SEL3]), offset = unpack(at[IR_EDX]);
+        install(eax.from[0] == FREE ? (int)(eax.number & 0xff) : ANY_VECTOR, &segment, &offset, f->ir->block[i].key, start);
     }
 }
 
 void qgen_vectors(const Ir *ir, const uint8_t *calls, uint8_t *open, void (*start)(uint32_t key))
 {
-    Flow f = follow(ir, calls, open);
+    Flow f = analyze(ir, calls, open);
     read_stores(&f, start);
     read_dos(&f, start);
     drop(&f);

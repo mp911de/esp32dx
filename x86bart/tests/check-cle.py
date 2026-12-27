@@ -17,7 +17,7 @@ sys.path.insert(0, str(TOOLS))
 
 import dosdriver
 
-Fat = runpy.run_path(str(HERE.parents[1] / "firmware/native/net-fat.py"))["Fat"]
+Fat = runpy.run_path(str(HERE.parent / "emulator/arm64/fat_disk_image.py"))["Fat"]
 MODES = ((False, False), (True, False), (False, True), (True, True))
 
 
@@ -39,7 +39,7 @@ def c_load(frinc, path, work, short, primary):
     ), None
 
 
-def packer(data, loaded):
+def detect_packer(data, loaded):
     if data[28:32] == b"LZ91":
         return "lzexe"
     if data[30:36] == b"PKLITE":
@@ -94,7 +94,7 @@ class Check:
                 for field, left, right in zip(("image", "lo", "entry", "fixups", "notes"), expected, actual):
                     if left != right:
                         self.fail(name, f"{mode}: {field} differs")
-                if found := packer(data, expected[0]):
+                if found := detect_packer(data, expected[0]):
                     chains.append(found)
                 if expected[0][:4] == b"\xff" * 4:
                     loaded = self.work / "loaded"
@@ -123,7 +123,7 @@ class Check:
         if results[0] != results[1]:
             self.fail(name, "frinc unlz differs from the reference")
 
-    def whole(self, name, path, data):
+    def compare_drivers_and_members(self, name, path, data):
         self.count["driver comparisons"] += 1
         if not python_driver(data) == c_driver(self.reference, path) == c_driver(self.frinc, path):
             self.fail(name, "driver entries differ")
@@ -142,13 +142,12 @@ def contents(name, data):
     suffix = Path(name).suffix.lower()
     if suffix in (".img", ".ima"):
         try:
-            volume = Fat(data)
-            names = sorted(volume.files())
+            members = sorted(Fat(data).files())
         except Exception as error:
             print(f"not opened, read as one file: {name}: {type(error).__name__}: {error}")
         else:
-            for member in names:
-                yield from contents(f"{name}:{member}", volume.read(member))
+            for member, inner in members:
+                yield from contents(f"{name}:{member}", inner)
             return
     elif zipfile.is_zipfile(io.BytesIO(data)):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -156,7 +155,7 @@ def contents(name, data):
                 if not member.is_dir():
                     try:
                         inner = archive.read(member)
-                    except (NotImplementedError, RuntimeError, zipfile.BadZipFile) as error:
+                    except (NotImplementedError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
                         print(f"not opened: {name}:{member.filename}: {error}")
                     else:
                         yield from contents(f"{name}:{member.filename}", inner)
@@ -174,7 +173,7 @@ def gather(sources):
                     yield name, suffix, data
 
 
-def kind(suffix, data):
+def format_of(suffix, data):
     if data[:2] == b"MZ":
         return "MZ"
     if suffix == ".com":
@@ -213,9 +212,9 @@ def main():
         check = Check(args.frinc.resolve(), reference, Path(tmp))
         packed, members = [], {}
         for name, suffix, data in gather(args.inputs):
-            check.count[f"distinct files: {kind(suffix, data)}"] += 1
+            check.count[f"distinct files: {format_of(suffix, data)}"] += 1
             path, is_packed = check.compare(name, suffix, data, "file")
-            for offset, size, *_ in check.whole(name, path, data):
+            for offset, size, *_ in check.compare_drivers_and_members(name, path, data):
                 members.setdefault(data[offset : offset + size], f"{name}@{offset}")
             if is_packed:
                 packed.append((name, suffix, data))

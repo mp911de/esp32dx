@@ -5,7 +5,7 @@ class Fat:
     def __init__(self, image, offset=None):
         self.raw = image
         if offset is None:
-            offset = struct.unpack_from("<I", image, 0x1BE + 8)[0] * 512
+            offset = 0 if image[54:57] == b"FAT" else struct.unpack_from("<I", image, 0x1BE + 8)[0] * 512
         size, self.spc, reserved, fats, roots, total, _, per_fat = struct.unpack_from("<HBHBHHBH", image, offset + 11)
         total = total or struct.unpack_from("<I", image, offset + 32)[0]
         self.fat = offset + reserved * size
@@ -22,7 +22,11 @@ class Fat:
         return pair >> 4 if n & 1 else pair & 0xFFF
 
     def chain(self, n):
+        seen = set()
         while 2 <= n < (0xFFF0 if self.wide else 0xFF0):
+            if n in seen:
+                raise ValueError("FAT chain loops")
+            seen.add(n)
             at = self.data + (n - 2) * self.cluster
             yield bytes(self.raw[at : at + self.cluster])
             n = self.next(n)

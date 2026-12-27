@@ -142,7 +142,8 @@ static bool digits(const char* s, size_t n, unsigned base, size_t max,
 
 static bool named(const char* s, uint32_t kind, IrArg* arg) {
 	for (int i = 0; i < tables[kind].count; i++) {
-		if (!strcmp(s, tables[kind].names[i])) {
+		const char* name = tables[kind].names[i];
+		if (*s == *name && !strcmp(s, name)) {
 			*arg = (IrArg){.value = (uint64_t)i, .kind = kind};
 			return true;
 		}
@@ -210,44 +211,71 @@ static bool parse_arg(char type, const char* s, IrArg* arg) {
 	}
 }
 
-int ir_arg_text(const IrArg* arg, char* text, size_t size) {
-	unsigned long long v = arg->value;
+static char* put_text(char* at, const char* text) {
+	size_t n = strlen(text);
+	memcpy(at, text, n);
+	return at + n;
+}
+
+static char* put_number(char* at, uint64_t v, unsigned base, int width) {
+	char digit[24];
+	int n = 0;
+	do {
+		digit[n++] = "0123456789abcdef"[v % base];
+	} while (v /= base);
+	while (n < width) {
+		digit[n++] = '0';
+	}
+	while (n) {
+		*at++ = digit[--n];
+	}
+	return at;
+}
+
+static char* put_arg(char* at, const IrArg* arg) {
+	uint64_t v = arg->value;
 	switch (arg->kind) {
 		case IR_ARG_NUMBER:
-			return snprintf(text, size, "%llu", v);
+			return put_number(at, v, 10, 1);
 		case IR_ARG_HEX:
-			return snprintf(text, size, "%llx", v);
+			return put_number(at, v, 16, 1);
 		case IR_ARG_KEY:
-			return snprintf(text, size, "%08llx", v);
+			return put_number(at, v, 16, 8);
 		case IR_ARG_MOVING_KEY:
-			return snprintf(text, size, "%08llx!", v);
+			return put_text(put_number(at, v, 16, 8), "!");
 		case IR_ARG_TEMP:
-			return snprintf(text, size, "%c%llu", arg->wide ? 'q' : 't', v);
+			return put_number(put_text(at, arg->wide ? "q" : "t"), v, 10, 1);
 		case IR_ARG_CONST:
-			return snprintf(text, size, "$%llx", v);
+			return put_number(put_text(at, "$"), v, 16, 1);
 		case IR_ARG_WIDE:
-			return snprintf(text, size, "$$%llx", v);
+			return put_number(put_text(at, "$$"), v, 16, 1);
 		case IR_ARG_SELECTOR:
-			return snprintf(text, size, "$%llx!", v);
+			return put_text(put_number(put_text(at, "$"), v, 16, 1), "!");
 		case IR_ARG_PARAGRAPH:
-			return snprintf(text, size, "$%llx^", v);
+			return put_text(put_number(put_text(at, "$"), v, 16, 1), "^");
 		case IR_ARG_RMW:
-			return snprintf(text, size, "rmw");
+			return put_text(at, "rmw");
 		case IR_ARG_REG:
 		case IR_ARG_COND:
 		case IR_ARG_FIELD:
 		case IR_ARG_LOAD:
 		case IR_ARG_LETTER:
 		case IR_ARG_SEGMENT:
-			if (v < (unsigned long long)tables[arg->kind].count) {
-				return snprintf(text, size, "%s%s",
-								arg->kind == IR_ARG_REG ? "%" : "",
-								tables[arg->kind].names[v]);
+			if (v < (uint64_t)tables[arg->kind].count) {
+				return put_text(
+					put_text(at, arg->kind == IR_ARG_REG ? "%" : ""),
+					tables[arg->kind].names[v]);
 			}
-			return snprintf(text, size, "?");
+			return put_text(at, "?");
 		default:
-			return snprintf(text, size, "?");
+			return put_text(at, "?");
 	}
+}
+
+int ir_arg_text(const IrArg* arg, char* text, size_t size) {
+	char whole[32];
+	*put_arg(whole, arg) = 0;
+	return snprintf(text, size, "%s", whole);
 }
 
 static bool among(uint64_t v, uint64_t a, uint64_t block, uint64_t constant) {
@@ -495,7 +523,10 @@ static bool parse_op(const char* line, IrOp* op, char* error, size_t size) {
 	const char* types = NULL;
 	*op = (IrOp){.code = IR_OPS};
 	for (int k = 0;; k++) {
-		size_t n = strcspn(line, " ");
+		size_t n = 0;
+		while (line[n] && line[n] != ' ') {
+			n++;
+		}
 		if (!n || k > IR_MAX_ARGS) {
 			return fail(error, size, "bad spacing or too many operands", NULL);
 		}
@@ -506,7 +537,8 @@ static bool parse_op(const char* line, IrOp* op, char* error, size_t size) {
 		token[n] = 0;
 		if (!k) {
 			for (int c = 0; c < IR_OPS && op->code == IR_OPS; c++) {
-				if (!strcmp(token, ir_forms[c].name)) {
+				if (*token == *ir_forms[c].name &&
+					!strcmp(token, ir_forms[c].name)) {
 					op->code = (IrCode)c;
 				}
 			}
@@ -695,7 +727,18 @@ Ir* ir_read(const char* path, char* error, size_t size) {
 	return NULL;
 }
 
+enum { TEXT = 1 << 16, LINE = 32 * (IR_MAX_ARGS + 2) };
+
+static char* flush_if_full(FILE* f, char* text, char* at) {
+	if (at - text <= TEXT - LINE) {
+		return at;
+	}
+	(void)fwrite(text, 1, (size_t)(at - text), f);
+	return text;
+}
+
 bool ir_print(const Ir* ir, FILE* f) {
+	char text[TEXT], *at = text;
 	if (ir->marked) {
 		(void)fprintf(f, IR_MARKED_HEADER "\nbase %x\n", ir->base);
 	} else {
@@ -711,21 +754,22 @@ bool ir_print(const Ir* ir, FILE* f) {
 				  ir->reloc_exits);
 	for (int i = 0; i < ir->nblock; i++) {
 		const IrBlock* block = &ir->block[i];
-		(void)fprintf(f, "block %08x %s %08x %u %d %d\n", block->key,
-					  kinds[block->kind], block->next, block->icount,
-					  block->proc, block->seed);
+		at = flush_if_full(f, text, at);
+		at += snprintf(at, LINE, "block %08x %s %08x %u %d %d\n", block->key,
+					   kinds[block->kind], block->next, block->icount,
+					   block->proc, block->seed);
 		for (int j = 0; j < block->nop; j++) {
 			const IrOp* op = &block->op[j];
-			(void)fprintf(f, "  %s", ir_forms[op->code].name);
+			at = flush_if_full(f, text, at);
+			at = put_text(put_text(at, "  "), ir_forms[op->code].name);
 			for (int k = 0; k < op->n; k++) {
-				char text[32];
-				(void)ir_arg_text(&op->args[k], text, sizeof text);
-				(void)fprintf(f, " %s", text);
+				at = put_arg(put_text(at, " "), &op->args[k]);
 			}
-			(void)fputc('\n', f);
+			at = put_text(at, "\n");
 		}
-		(void)fputs("end\n", f);
+		at = put_text(flush_if_full(f, text, at), "end\n");
 	}
+	(void)fwrite(text, 1, (size_t)(at - text), f);
 	(void)fprintf(f, "blocks %d\n", ir->nblock);
 	return !fflush(f) && !ferror(f);
 }
@@ -741,7 +785,7 @@ bool ir_write(const Ir* ir, const char* path, char* error, size_t size) {
 	return true;
 }
 
-static uint32_t moved(uint32_t key, unsigned delta) {
+static uint32_t rebase_key(uint32_t key, unsigned delta) {
 	return (((key >> 16) + delta) & 0xffff) << 16 | (key & 0xffff);
 }
 
@@ -759,14 +803,14 @@ bool ir_fill(Ir* ir, unsigned base, char* error, size_t size) {
 	ir->hi = (uint32_t)(ir->hi + shift);
 	for (int i = 0; i < ir->nblock; i++) {
 		IrBlock* block = &ir->block[i];
-		block->key = moved(block->key, delta);
-		block->next = moved(block->next, delta);
+		block->key = rebase_key(block->key, delta);
+		block->next = rebase_key(block->next, delta);
 		for (int j = 0; j < block->nop; j++) {
 			for (int k = 0; k < block->op[j].n; k++) {
 				IrArg* a = &block->op[j].args[k];
 				uint32_t v = (uint32_t)a->value;
 				if (a->kind == IR_ARG_MOVING_KEY) {
-					*a = (IrArg){.value = moved(v, delta), .kind = IR_ARG_KEY};
+					*a = (IrArg){.value = rebase_key(v, delta), .kind = IR_ARG_KEY};
 				} else if (a->kind == IR_ARG_SELECTOR) {
 					*a = (IrArg){.value = (v + delta) & 0xffff,
 								 .kind = IR_ARG_CONST};

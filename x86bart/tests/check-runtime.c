@@ -9,6 +9,7 @@
 #define SEG_CS 1
 #define SEG_SS 2
 #define CPU_RUNNING 0
+#define MAX_FUNCTIONS 1
 
 typedef u32 uword;
 typedef struct { uword addr1; } OptAddr;
@@ -27,6 +28,7 @@ typedef struct {
 
 static CPUI386 machine;
 static AotState aot_s;
+static const void *bart;
 static u32 insns_interp;
 static unsigned long long aot_map_checks, aot_map_bad, aot_smc_exits;
 void (*aot_wrote)(uword, unsigned);

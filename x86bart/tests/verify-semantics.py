@@ -11,7 +11,7 @@ runtime = tests.parent / "runtime"
 build = Path(sys.argv[1]).resolve()
 qemu = build / "_deps/qemu-src"
 checks = runpy.run_path(str(tests / "check-qgen.py"))
-mz = checks["program"]
+mz = checks["mz_program"]
 far = bytes.fromhex("7405 ea07000000 f4 0000")
 fixtures = {
     "mov.exe": mz(bytes.fromhex("31c0 b80500 50 f4"), 3),
@@ -87,7 +87,7 @@ def execute(source, data, base="0x2000", starts=None):
     marked = translate(source, data, starts)
     if name == "driver":
         roots = subprocess.check_output([args.frinc, "driver", work / source], timeout=30)
-        entries = checks["described"](marked.with_suffix(".cle").read_bytes())[3]
+        entries = checks["parse_cle"](marked.with_suffix(".cle").read_bytes())[3]
         if [int(v, 16) for v in roots.split()] != [10, 271] or entries != [(0, 10), (0, 271)]:
             raise SystemExit(f"Expected driver offsets 000a,010f. FRINC {roots!r}, CLE {entries}")
     filled = folder / "filled.ir"

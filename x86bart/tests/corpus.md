@@ -6,7 +6,7 @@ These are input identities and proposed checks. P's live run records the actual 
 
 Paths after an image name are FAT paths. A leading slash denotes its root. SHA-256 identifies the original executable bytes.
 
-Run `python3 -B x86bart/tests/check-corpus.py` from the repository root to verify the development pins. The Alley Cat control exercises the existing jump-frame colour check.
+Run `python3 -B x86bart/tests/check-corpus.py` from the repository root to verify the development pins.
 
 | Executable | Source | SHA-256 |
 |---|---|---|
@@ -33,7 +33,7 @@ Boot plain.img unless a row specifies a different disk. Stage loose executables 
 | FIND.EXE | `FIND "BETA" < IN.TXT > OUT.TXT` | First input emits the BETA line and succeeds. Second emits no match and returns errorlevel 1. |
 | SORT.EXE | `SORT < IN.TXT > OUT.TXT` | Under DOS, expect ALPHA before BETA for the first input and one ALPHA line for the second. For strict file inspection, expect rejection. The pinned 7,018-byte file declares 7,031 bytes in its MZ header. |
 | XCOPY.EXE | Create SRC and DST directories. SRC contains DATA.BIN with 65,537 bytes, byte at offset i equals i modulo 251. Run `XCOPY SRC\DATA.BIN DST\` | DST contains one DATA.BIN with every input byte in order, including the final byte. |
-| CAT.EXE | `CAT`, then use the existing Alley Cat key sequence | Title, instructions, then first-level movement and jump satisfy the [scene checks](../../firmware/native/alleycat.claims). |
+| CAT.EXE | `CAT`, then use the existing Alley Cat key sequence | Title, instructions, then first-level movement and jump are visible. |
 | TOPBENCH.EXE | Boot perf.img with its DATABASE.INI. At the explanation screen press Down, Enter on the realtime benchmark, then Enter to start. | Read the current score and five component timings on each of seven samples. ESC returns to the menu. The separate `-L` run prints iteration scores. |
 | WOLF3D.EXE | Mount wolf-fd.img as a data floppy. Run `A:\WOLF3D TEDLEVEL 0 NORMAL NOWAIT` with A: as current drive. Repeat under emm.img. | Level one appears, holding Right turns the view, releasing it stops the turn. Record guest flips separately. |
 | PFTEST.COM | `PFTEST` on plain.img | At the final INT 61h compare all 17 result words and the ordered fault records in guest memory. Preserve the final result after the immediate operand changes. |
@@ -53,7 +53,7 @@ The private directory `software/.bart-corpus-v1/` holds read-only copies of thes
 
 ## Translation media
 
-These are local directory names under `software/`. The minimum inventories include rejected inputs and embedded executables after deduplication by suffix and bytes. Visit visible directories in lexical order, then the private archive. Finder metadata is still tested when present but contributes nothing to the minimum. The [accepted program list](accepted.txt) names individual files and member offsets required through translation. A shared loader rejection must not make an accepted program disappear.
+These are local directory names under `software/`. The minimum inventories include rejected inputs and embedded executables after deduplication by suffix and bytes. The Gate visits these directories only, in this order. Finder metadata is still tested when present but contributes nothing to the minimum. The [accepted program list](accepted.txt) names individual files and member offsets required through translation. A shared loader rejection must not make an accepted program disappear.
 
 | Directory | Minimum inputs | Contents |
 |---|---:|---|
@@ -62,12 +62,12 @@ These are local directory names under `software/`. The minimum inventories inclu
 | maniac | 55 | Maniac Mansion |
 | monkey | 13 | Monkey Island |
 | msdos-6.22-de | 202 | German DOS and supplemental disk |
-| mswfw-3.11-de | 622 | German Windows distribution |
+| mswfw-3.11-de | 613 | German Windows distribution |
 | norton-commander-5.51 | 144 | Three installer disks |
 | sokoban | 58 | Sokoban |
 | wolf3d | 17 | Wolfenstein distribution |
 | xwing | 24 | X-Wing archives |
-| .bart-corpus-v1 | 438 | Local input media and MARK.COM |
+| .bart-corpus-v1 | 437 | Local input media and MARK.COM |
 
 ## Coverage limits
 

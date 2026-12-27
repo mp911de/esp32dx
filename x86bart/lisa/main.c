@@ -87,7 +87,7 @@ static int run(const Cli* cli, const Tier* tier, Ir* ir, const char* input,
 	return 0;
 }
 
-int main(int argc, char** argv) {
+static int improve(int argc, char** argv) {
 	const char *input = NULL, *output = NULL, *name = NULL, *passes = NULL;
 	const char *report = NULL, *segment = NULL;
 	bool verbose = false;
@@ -164,4 +164,9 @@ int main(int argc, char** argv) {
 	ir_free(ir);
 	tier_free(tier);
 	return status;
+}
+
+int main(int argc, char** argv) {
+	return argc == 2 && !strcmp(argv[1], "each") ? cli_batch(argv[0], improve)
+												 : improve(argc, argv);
 }

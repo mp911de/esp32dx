@@ -13,6 +13,7 @@ typedef struct {
     uint8_t copy[4];
     enum { NUMBER, CODE, BASE, ENTRY, SELF } kind;
     int base;
+    uint16_t plus, sum;
 } Value;
 
 #define CELLS 32
@@ -21,20 +22,29 @@ typedef struct {
 typedef struct { Value at, value; } Cell;
 
 typedef struct {
+    Value value;
+    uint64_t condition;
+    uint32_t with;
+    bool taken, known;
+} Test;
+
+typedef struct {
     Value reg[IR_REGS], env[IR_FIELDS], temp[IR_MAX_TEMPS];
     Cell cell[CELLS];
     int cells, bases, source, sources, mask;
     uint32_t value, limit;
-    bool limited, taken, dead, moved;
+    bool limited, taken, dead, moved, indexed;
+    Test test;
 } State;
 
-int value_depends(const Value *v, int bytes);
+bool value_is_word(const Value *v, uint16_t *plus);
+int value_origin(const Value *v, int bytes);
 Value value_mixed(void);
 Value value_source(State *s, int bytes);
 Value value_base(State *s);
 Value value_sum(Value a, Value b, bool minus);
-void value_drop_cells(State *s, bool stack);
-Value value_get(const State *s, const IrArg *a);
-void value_step(State *s, const IrOp *op);
+void state_drop_cells(State *s, bool stack);
+Value state_get(const State *s, const IrArg *a);
+void state_step(State *s, const IrOp *op);
 
 #endif

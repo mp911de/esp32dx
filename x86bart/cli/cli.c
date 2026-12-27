@@ -105,3 +105,21 @@ void cli_step(const Cli* cli, bool verbose, const char* what, double since) {
 					  cli_clock() - since);
 	}
 }
+
+int cli_batch(char* tool, int (*run)(int argc, char** argv)) {
+	char line[8192];
+	while (fgets(line, sizeof line, stdin)) {
+		char *argv[16] = {tool}, *end = strchr(line, '\n');
+		int argc = 1;
+		if (!end) {
+			return 2;
+		}
+		*end = 0;
+		for (char* at = line; at && argc < 15; argc++) {
+			argv[argc] = strsep(&at, "\t");
+		}
+		printf("= %d\n", run(argc, argv));
+		(void)fflush(stdout);
+	}
+	return 0;
+}

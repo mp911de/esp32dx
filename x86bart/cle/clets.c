@@ -34,7 +34,7 @@ static const Cli cli = {
     .inputs = 1,
 };
 
-static void add(uint32_t e)
+static void add_entry(uint32_t e)
 {
     for (uint32_t i = 0; i < nentry; i++)
         if (entry[i] == e) return;
@@ -66,8 +66,11 @@ static int save(uint32_t origin, const uint8_t *image, size_t size, const uint32
     return save_segments(origin, image, size, fixup, nfixup, entry, nentry, NULL, 0);
 }
 
-int main(int argc, char **argv)
+static int convert(int argc, char **argv)
 {
+    input = output = format = NULL;
+    verbose = false;
+    nentry = 0;
     int status = cli_parse(&cli, argc, argv);
     if (status >= 0) return status;
     started = cli_clock();
@@ -85,14 +88,14 @@ int main(int argc, char **argv)
     program_crc = cle_crc32(0, data, size);
     if (format && !strcmp(format, "com")) {
         if (!size || size > 0xff00) return cli_fail(&cli, input, "a flat COM file is 1..65280 bytes");
-        add(0x100);
+        add_entry(0x100);
         return save(0x100, data, size, NULL, 0);
     }
     char error[CLE_ERROR], first[CLE_ERROR];
     if (format && !strcmp(format, "kernel")) {
         uint16_t origin, start;
         if (cle_kernel(data, size, &origin, &start, error)) return cli_fail(&cli, input, error);
-        add(start);
+        add_entry(start);
         return save(origin, data, size, NULL, 0);
     }
     if (format && (size < 2 || memcmp(data, "MZ", 2))) return cli_fail(&cli, input, "expected an MZ file");
@@ -108,8 +111,8 @@ int main(int argc, char **argv)
     uint16_t roots[2];
 
     if (!cle_driver(data, size, roots, error)) {
-        add(roots[0]);
-        add(roots[1]);
+        add_entry(roots[0]);
+        add_entry(roots[1]);
         return save(0, data, size, NULL, 0);
     }
     static const unsigned attempt[] = { 0, CLE_SHORT_FINAL_PAGE, CLE_DOS_PRIMARY,
@@ -125,14 +128,19 @@ int main(int argc, char **argv)
             for (size_t k = 0, from = 0; k < m->nfixup; from = m->fixup[k++] + 2u)
                 if (m->fixup[k] < from || m->fixup[k] + 2ull > m->size)
                     return cli_fail(&cli, input, "fixups overlap or lie outside the image");
-            add((uint32_t)m->cs << 16 | m->ip);
+            add_entry((uint32_t)m->cs << 16 | m->ip);
             if (program.mz && !cle_driver(m->data, m->size, roots, error)) {
-                add(roots[0]);
-                add(roots[1]);
+                add_entry(roots[0]);
+                add_entry(roots[1]);
             }
             return save(origin, m->data, m->size, m->fixup, m->nfixup);
         }
         if (!i) memcpy(first, error, sizeof first);
     }
     return cli_fail(&cli, input, first);
+}
+
+int main(int argc, char **argv)
+{
+    return argc == 2 && !strcmp(argv[1], "each") ? cli_batch(argv[0], convert) : convert(argc, argv);
 }
