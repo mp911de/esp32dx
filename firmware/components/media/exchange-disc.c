@@ -88,6 +88,11 @@ struct ExchangeDisc {
 	size_t metadata_size;
 	size_t metadata_written;
 	uint32_t sectors;
+	uint8_t* ahead_memory;
+	uint8_t* ahead;
+	uint32_t ahead_sector;
+	uint32_t ahead_count;
+	uint32_t next_sector;
 	StorageHold* hold;
 	char* error;
 	size_t error_size;
@@ -688,9 +693,19 @@ void exchange_disc_close(ExchangeDisc* disc) {
 	}
 	free_disc_memory(disc->entries);
 	free_disc_memory(disc->metadata);
+	free_disc_memory(disc->ahead_memory);
 	close_input(disc);
 	storage_release(disc->hold);
 	free(disc);
+}
+
+static void prepare_ahead(ExchangeDisc* disc) {
+	disc->ahead_memory =
+		allocate_disc_memory(EXCHANGE_AHEAD_BYTES + EXCHANGE_AHEAD_ALIGN);
+	if (disc->ahead_memory != NULL) {
+		disc->ahead = disc->ahead_memory + EXCHANGE_AHEAD_ALIGN -
+					  (uintptr_t)disc->ahead_memory % EXCHANGE_AHEAD_ALIGN;
+	}
 }
 
 static ExchangeDisc* open_disc(const char* folder, const char* output,
@@ -743,6 +758,7 @@ static ExchangeDisc* open_disc(const char* folder, const char* output,
 		exchange_disc_close(disc);
 		return NULL;
 	}
+	prepare_ahead(disc);
 	disc->error = NULL;
 	disc->error_size = 0;
 	return disc;
@@ -757,7 +773,57 @@ uint32_t exchange_disc_sectors(const ExchangeDisc* disc) {
 	return disc->sectors;
 }
 
+static int read_input(ExchangeDisc* disc, uint32_t offset, uint8_t* data,
+					  size_t wanted) {
+	const int input = disc->input;
+	int result = lseek(input, (off_t)offset, SEEK_SET) < 0 ? -1 : 0;
+	size_t done = 0;
+	while (result == 0 && done < wanted) {
+		const ssize_t got = read(input, data + done, wanted - done);
+		if (got < 0 && errno == EINTR) {
+			continue;
+		}
+		if (got <= 0) {
+			if (got == 0) {
+				errno = EIO;
+			}
+			result = -1;
+		} else {
+			done += (size_t)got;
+		}
+	}
+	if (result != 0) {
+		const int saved = errno;
+		close_input(disc);
+		errno = saved;
+	}
+	return result;
+}
+
+static int read_ahead(ExchangeDisc* disc, uint32_t sector, uint32_t offset,
+					  uint32_t remaining) {
+	const size_t wanted =
+		remaining < EXCHANGE_AHEAD_BYTES ? remaining : EXCHANGE_AHEAD_BYTES;
+	disc->ahead_count = 0;
+	if (read_input(disc, offset, disc->ahead, wanted) != 0) {
+		return -1;
+	}
+	memset(disc->ahead + wanted, 0, EXCHANGE_AHEAD_BYTES - wanted);
+	disc->ahead_sector = sector;
+	disc->ahead_count = (uint32_t)((wanted + SECTOR - 1) / SECTOR);
+	return 0;
+}
+
 static int read_sector(ExchangeDisc* disc, uint32_t sector, uint8_t* data) {
+	const bool sequential = sector == disc->next_sector;
+	disc->next_sector = sector + 1;
+	if (sector >= disc->ahead_sector &&
+		sector - disc->ahead_sector < disc->ahead_count) {
+		memcpy(data,
+			   disc->ahead + (size_t)(sector - disc->ahead_sector) * SECTOR,
+			   SECTOR);
+		return 0;
+	}
 	memset(data, 0, SECTOR);
 	if (sector < SYSTEM_SECTORS) {
 		return 0;
@@ -776,32 +842,17 @@ static int read_sector(ExchangeDisc* disc, uint32_t sector, uint8_t* data) {
 		if (open_input(disc, i) != 0) {
 			return -1;
 		}
-		const int input = disc->input;
 		const uint32_t offset = (sector - entry->extent) * SECTOR;
 		const uint32_t remaining = entry->size - offset;
-		const size_t wanted = remaining < SECTOR ? remaining : SECTOR;
-		int result = lseek(input, (off_t)offset, SEEK_SET) < 0 ? -1 : 0;
-		size_t done = 0;
-		while (result == 0 && done < wanted) {
-			const ssize_t got = read(input, data + done, wanted - done);
-			if (got < 0 && errno == EINTR) {
-				continue;
-			}
-			if (got <= 0) {
-				if (got == 0) {
-					errno = EIO;
-				}
-				result = -1;
-			} else {
-				done += (size_t)got;
-			}
+		if (disc->ahead == NULL || !sequential) {
+			return read_input(disc, offset, data,
+							  remaining < SECTOR ? remaining : SECTOR);
 		}
-		if (result != 0) {
-			const int saved = errno;
-			close_input(disc);
-			errno = saved;
+		if (read_ahead(disc, sector, offset, remaining) != 0) {
+			return -1;
 		}
-		return result;
+		memcpy(data, disc->ahead, SECTOR);
+		return 0;
 	}
 	return 0;
 }

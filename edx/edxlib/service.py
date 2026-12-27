@@ -72,15 +72,22 @@ class Client:
                 if source is not None:
                     source.seek(0)
 
-    def _send(self, route, method, *, query=None, source=None, part=None, sink=None, deadline=None, settled=False):
+    def _send(self, route, method, *, query=None, source=None, part=None, sink=None, deadline=None, settled=False,
+              connection=None):
         path = "/api/v1/" + route
         if query:
             path += "?" + urlencode(query, safe="/,", quote_via=quote)
-        connection = http.client.HTTPConnection(self.target.host, self.target.port, timeout=remaining(deadline))
+        keep = connection is not None
+        connection = connection or self._connection()
+        connection.timeout = remaining(deadline)
         phase = "connect"
         count = 0
+        done = False
         try:
-            connection.connect()
+            if connection.sock is None:
+                connection.connect()
+            else:
+                connection.sock.settimeout(connection.timeout)
             phase = "request"
             if source is not None:
                 size = os.fstat(source.fileno()).st_size
@@ -117,6 +124,7 @@ class Client:
                     result = json.loads(data)
                     if not isinstance(result, dict):
                         raise ValueError("Expected a JSON object")
+                    done = True
                     if source is not None:
                         if count != size or result.get("ok") is not True:
                             raise ValueError("Unconfirmed upload")
@@ -143,7 +151,11 @@ class Client:
             code = 130 if isinstance(exc, KeyboardInterrupt) else 4
             raise Error(message, code, phase=phase, bytes=count, outcome_unknown=unknown) from exc
         finally:
-            connection.close()
+            if not keep or not done:
+                connection.close()
+
+    def _connection(self):
+        return http.client.HTTPConnection(self.target.host, self.target.port)
 
     def status(self, deadline=None):
         return self._request("status", deadline=deadline)
@@ -217,8 +229,10 @@ class Client:
         name = json.dumps([remote.image, remote.path, size, digest]).encode()
         query = {**query, "id": hashlib.sha256(name).hexdigest()[:16], "total": size}
         offset = 0
+        connection = self._connection()
         try:
-            offset = self._request(route, "PUT", query={**query, "offset": 0}, part=b"", settled=True)["offset"]
+            offset = self._request(route, "PUT", query={**query, "offset": 0}, part=b"", settled=True,
+                                   connection=connection)["offset"]
             while True:
                 source.seek(offset)
                 data = source.read(part)
@@ -229,6 +243,7 @@ class Client:
                     raise Error("The local file changed during the upload. Nothing was changed. Start the command again.", 3)
                 deadline = time.monotonic() + 30 + 6 * size // (1 << 20) if last and remote.image else None
                 result = self._request(route, "PUT", part=data, settled=not last, deadline=deadline,
+                                       connection=connection,
                                        query={**query, "offset": offset, "crc": f"{zlib.crc32(data):08x}"})
                 if last:
                     if (result.get("complete") is not True or result.get("size") != size
@@ -248,6 +263,8 @@ class Client:
                 exc.args = (f"{text} {offset:,} of {size:,} bytes are stored for 10 minutes. The same command continues.",)
                 exc.details["stored"] = offset
             raise
+        finally:
+            connection.close()
 
     def download(self, remote, destination):
         route = "image/content" if remote.image else "files/content"
