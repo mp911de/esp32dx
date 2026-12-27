@@ -9,6 +9,7 @@
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "i2s-output.h"
@@ -32,6 +33,10 @@ enum {
 	POWER_UP_C = 0x0c,
 	ANALOG_POWER = 0x0d,
 	ANALOG_OFF_VMID_ON = 0xfa,
+	ANALOG_OFF_VMID_OFF = 0xfc,
+	DAC_POWER_OFF = 0x02,
+	SHUTDOWN_RAMP_MS = 32,
+	SHUTDOWN_VMID_MS = 300,
 	ANALOG_NORMAL = 0x02,
 	ANALOG_BIAS = 0x10,
 	ANALOG_LEVEL = 0x11,
@@ -304,6 +309,19 @@ static esp_err_t start_codec(void) {
 	return power_up();
 }
 
+static void quiet_before_reset(void) {
+	if (registers_bus == NULL) {
+		return;
+	}
+	(void)write_bus(DAC_MUTE, DAC_MUTE_ON);
+	(void)write_bus(DAC_VOLUME, es8311_volume_register(0));
+	vTaskDelay(pdMS_TO_TICKS(SHUTDOWN_RAMP_MS));
+	(void)write_bus(DAC_POWER, DAC_POWER_OFF);
+	(void)write_bus(ANALOG_POWER, ANALOG_OFF_VMID_ON);
+	(void)write_bus(ANALOG_POWER, ANALOG_OFF_VMID_OFF);
+	vTaskDelay(pdMS_TO_TICKS(SHUTDOWN_VMID_MS));
+}
+
 esp_err_t es8311_output_start(void) {
 	const gpio_config_t power = {.pin_bit_mask = UINT64_C(1) << CODEC_POWER,
 								 .mode = GPIO_MODE_OUTPUT};
@@ -319,7 +337,11 @@ esp_err_t es8311_output_start(void) {
 	if (result == ESP_OK) {
 		result = i2s_output_start();
 	}
-	return result == ESP_OK ? start_codec() : result;
+	if (result == ESP_OK) {
+		result = start_codec();
+	}
+	return result == ESP_OK ? esp_register_shutdown_handler(quiet_before_reset)
+							: result;
 }
 
 void es8311_output_close(void) {
