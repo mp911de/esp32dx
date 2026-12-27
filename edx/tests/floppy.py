@@ -50,10 +50,10 @@ def floppy(edx, request, work, storage):
     assert (storage / image.name).read_bytes() == image.read_bytes()
     current = state()
     assert current["revision"] != revision
-    request("guest/media?drive=floppy&expected=" + revision, "PUT", expected=409)
+    request("guest/drives/floppy", "DELETE", expected=412, match=revision)
     assert state() == current
-    for suffix in ("&path=%00", "&path=/", "&path=/Disk1.img&fork=2", "&read_write=1"):
-        request("guest/media?drive=floppy&expected=" + current["revision"] + suffix, "PUT", expected=400)
+    for query in ("path=%00", "path=/", "path=/Disk1.img&fork=2", "read_write=1"):
+        request("guest/drives/floppy?" + query, "PUT", expected=400, match=current["revision"])
         assert state() == current
     mount("/Disk1.img")
     edx("floppy", "mount", "Disk1.img", "--read-write", expected=3)

@@ -134,13 +134,13 @@ async function transfer(method, url, options) {
 		await new Promise((resolve) => setTimeout(resolve, Math.min(left, 1000 * (Number(reply.headers.get("Retry-After")) || 1))));
 	}
 }
-const call = async (method, url, body) => (await transfer(method, url, { body })).json();
+const call = async (method, url, body, headers) => (await transfer(method, url, { body, headers })).json();
 
 async function download(name, size) {
-	const href = `${route("/content")}?${query("path", join(name))}`;
+	const href = address(join(name));
 	try {
 		size && await (await transfer("GET", href, { headers: { Range: "bytes=0-0" } })).arrayBuffer();
-		el("a", { href, download: name }).click();
+		el("a", { href, download: "" }).click();
 	} catch (error) {
 		say(error.message, true);
 	}
@@ -257,8 +257,7 @@ function ask(title, action, fields = []) {
 }
 
 const join = (name) => `${ui.path === "/" ? "" : ui.path}/${name}`;
-const route = (suffix = "") => `/api/v1/${ui.inside ? "image" : "files"}${suffix}`;
-const query = (key, path) => `${ui.inside ? `image=${encodeURIComponent(ui.inside)}&` : ""}${key}=${encodeURIComponent(path)}`;
+const address = (path, image = ui.inside) => `/api/v1/files${`${image}${path}`.split("/").map(encodeURIComponent).join("/")}`;
 const wall = (milliseconds) => Math.floor(milliseconds / 1000) - new Date(milliseconds).getTimezoneOffset() * 60;
 const kept = (verb, name, reply) => (reply.name && reply.name !== name ? `${verb} ${name} as ${reply.name}.` : `${verb} ${name}.`);
 const disc = () => store.status?.system.cdrom || "";
@@ -281,9 +280,9 @@ async function open(path = ui.path, image = ui.inside) {
 	const before = ui.inside;
 	ui.inside = image;
 	try {
-		const listing = await call("GET", `${route()}?${query("path", path)}`);
+		const listing = await call("GET", address(path));
 		store.images = await call("GET", "/api/v1/images").catch(() => store.images);
-		store.discs = await call("GET", "/api/v1/files?path=%2Fdiscs").then((reply) => reply.entries, () => []);
+		store.discs = await call("GET", address("/discs", "")).then((reply) => reply.entries, () => []);
 		ui.path = image ? path : listing.path;
 		ui.listed = listing.writable;
 		store.card = listing.total ? listing : store.card;
@@ -309,21 +308,23 @@ async function run(done, work) {
 }
 
 const insert = (drive, path, done) => run(done, () =>
-	call("POST", `/api/v1/guest/media?drive=${drive}${path ? `&path=${encodeURIComponent(path)}` : ""}`));
+	call(path ? "PUT" : "DELETE", `/api/v1/guest/drives/${drive}${path ? `?path=${encodeURIComponent(path)}` : ""}`));
 const activate = (name) => run(`${name} starts with the next Guest restart.`, () =>
 	call("POST", `/api/v1/images/active?name=${encodeURIComponent(name)}`));
 
 const checksum = (data) => (~data.reduce((sum, byte) => CRC[(sum ^ byte) & 255] ^ (sum >>> 8), -1) >>> 0).toString(16);
 
 async function put(file) {
-	const url = `${route("/content")}?${query("path", join(file.name))}&wall_time=${wall(file.lastModified)}`;
+	const url = `${address(join(file.name))}?wall_time=${wall(file.lastModified)}`;
+	const guard = ui.inside ? { "If-None-Match": "*" } : {};
 	if (file.size <= PART_BYTES) {
-		return call("PUT", url, file);
+		return call("PUT", url, file, guard);
 	}
 	const id = [...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 	for (let offset = 0; ;) {
 		const part = await file.slice(offset, offset + PART_BYTES).arrayBuffer();
-		const reply = await call("PUT", `${url}&id=${id}&offset=${offset}&total=${file.size}&crc=${checksum(new Uint8Array(part))}`, part);
+		const reply = await call("PUT", `${url}&id=${id}&crc=${checksum(new Uint8Array(part))}`, part,
+			{ ...guard, "Content-Range": `bytes ${offset}-${offset + part.byteLength - 1}/${file.size}` });
 		if (reply.complete) {
 			return reply;
 		}
@@ -341,15 +342,15 @@ async function upload(list) {
 
 function archive(action, entry) {
 	const verb = action === "zip" ? "Zipp" : "Unzipp";
-	return job(`${verb}ing`, `${verb}ed`, entry.name, `/api/v1/files/${action}?path=${encodeURIComponent(join(entry.name))}`);
+	return job(`${verb}ing`, `${verb}ed`, entry.name, `/api/v1/jobs/${action}?path=${encodeURIComponent(join(entry.name))}`);
 }
 
-async function job(doing, done, name, address) {
+async function job(doing, done, name, url) {
 	say(`${doing} ${name}`);
 	ui.job = `${done} ${name}.`;
 	ui.finished = ui.serial;
 	try {
-		views.job(await call("POST", address));
+		views.job(await call("POST", url));
 	} catch (error) {
 		ui.job = null;
 		say(error.message, true);
@@ -361,7 +362,7 @@ const TOOLS = [
 	["folder", "New folder", () => writable(), async () => {
 		const reply = await ask("New folder", "Create", [{ name: "name", label: "Name" }]);
 		reply && run((made) => kept("Created", reply.name, made), () =>
-			call("POST", `${route("/folder")}?${query("path", join(reply.name))}&wall_time=${wall(Date.now())}`));
+			call("MKCOL", `${address(join(reply.name))}?wall_time=${wall(Date.now())}`));
 	}],
 	["image", "New Disk image", () => !ui.inside, async () => {
 		const reply = await ask("New Disk image", "Create", [
@@ -379,7 +380,7 @@ const TOOLS = [
 	["rename", "Rename", (entry) => entry && writable() && join(entry.name) !== disc(), async (entry) => {
 		const reply = await ask(`Rename ${entry.name}`, "Rename", [{ name: "name", label: "New name", value: entry.name }]);
 		reply && reply.name !== entry.name && run((moved) => `Renamed to ${moved.name || reply.name}.`, () =>
-			call("POST", `${route("/move")}?${query("from", join(entry.name))}&to=${encodeURIComponent(join(reply.name))}`));
+			call("MOVE", address(join(entry.name)), undefined, { Destination: address(join(reply.name)) }));
 	}],
 	["zip", "Zip", (entry) => entry && !ui.inside && (entry.type === "folder" || ends(entry, ".zip")), (entry) =>
 		archive(entry.type === "folder" ? "zip" : "unzip", entry)],
@@ -387,7 +388,7 @@ const TOOLS = [
 		(entry.type === "folder" ? open(join(entry.name)) : open("/", join(entry.name)))],
 	["delete", "Delete", (entry) => entry && writable() && join(entry.name) !== disc(), async (entry) => {
 		(await ask(`Delete ${entry.name}?`, "Delete", [{ text: "This cannot be undone." }]))
-			&& run(`Deleted ${entry.name}.`, () => call("DELETE", `${route()}?${query("path", join(entry.name))}`));
+			&& run(`Deleted ${entry.name}.`, () => call("DELETE", address(join(entry.name))));
 	}],
 ];
 const OPEN = TOOLS.find((tool) => tool[0] === "open");

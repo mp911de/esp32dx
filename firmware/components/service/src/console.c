@@ -94,26 +94,10 @@ void service_console_flush(void) {
 	}
 }
 
-static esp_err_t stream(httpd_req_t* request) {
-	char line[LINE] = {0};
-	httpd_ws_frame_t frame = {.payload = (uint8_t*)line};
-	const esp_err_t result =
-		httpd_ws_recv_frame(request, &frame, sizeof(line) - 1);
-	if (result == ESP_OK && frame.type == HTTPD_WS_TYPE_TEXT) {
-		line[strcspn(line, "\r\n")] = '\0';
-		service_system->console_line(service_system->context, line);
-	}
-	return result;
-}
-
 void service_console_closed(int socket) {
 	service_clients_remove(&clients, socket);
 }
 
 esp_err_t service_console_register(void) {
-	if (!init_console_buffers()) {
-		return ESP_ERR_NO_MEM;
-	}
-	return service_register_stream("/api/v1/console", service_console_attach,
-								   stream);
+	return init_console_buffers() ? ESP_OK : ESP_ERR_NO_MEM;
 }

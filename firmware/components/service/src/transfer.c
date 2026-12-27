@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,13 +19,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "internal.h"
+#include "network-time.h"
 #include "priority.h"
 #include "psram.h"
 #include "storage.h"
 #include "task-stacks.h"
-#ifndef CONFIG_IDF_TARGET_LINUX
-#include "network-time.h"
-#endif
 
 enum {
 	SLOTS = SERVICE_TRANSFERS + SERVICE_REFUSALS,
@@ -43,6 +42,7 @@ enum {
 	ID_DIGITS = 16,
 	ID = 20,
 	NUMBER = 24,
+	CRC = 10,
 	SENTENCE = 256,
 	REPLY = 768,
 	SCRAP = 2048,
@@ -57,9 +57,11 @@ static const char CONFLICT[] = "409 Conflict";
 static const char FULL[] = "507 Insufficient Storage";
 static const char FAILED[] = "500 Internal Server Error";
 static const char BUSY[] = "429 Too Many Requests";
+static const char EXISTS[] = "412 Precondition Failed";
+static const char UNSATISFIABLE[] = "416 Range Not Satisfiable";
 static const char OK[] = "200 OK";
+static const char CREATED[] = "201 Created";
 static const char IN_USE[] = "In use by the Guest.";
-static const char EXISTS[] = "This path exists already.";
 static const char NO_FOLDER[] =
 	"The file cannot be created. Its folder must exist.";
 static const char UNCHANGED[] =
@@ -97,19 +99,22 @@ typedef struct {
 	diskview_file entry;
 	bool upload;
 	bool create;
+	bool replaced;
 	bool part;
 	bool keep;
 	bool closing;
+	bool waiting;
 	char id[ID];
 	char name[DISKVIEW_NAME];
 	char* target;
-	char* inside;
+	char* path;
+	const char* inside;
 	char reply[REPLY];
 } Slot;
 
 EXT_RAM_BSS_ATTR static Slot slots[SLOTS];
 EXT_RAM_BSS_ATTR static char targets[SERVICE_TRANSFERS][SERVICE_PATH];
-EXT_RAM_BSS_ATTR static char insides[SERVICE_TRANSFERS][SERVICE_QUERY];
+EXT_RAM_BSS_ATTR static char paths[SERVICE_TRANSFERS][SERVICE_QUERY];
 static TaskHandle_t worker;
 static bool copying;
 static TickType_t swept;
@@ -135,6 +140,13 @@ static bool late(const Slot* slot) {
 
 static void compose(Slot* slot, const char* status, const char* type,
 					const char* body) {
+	char extra[NUMBER * 3] = "";
+	if (status == BUSY) {
+		(void)snprintf(extra, sizeof(extra), "Retry-After: 2\r\n");
+	} else if (status == UNSATISFIABLE) {
+		(void)snprintf(extra, sizeof(extra), "Content-Range: bytes */%lld\r\n",
+					   slot->total);
+	}
 	slot->closing = slot->closing || slot->unread > PART;
 	slot->keep = !slot->closing;
 	slot->sent = 0;
@@ -142,13 +154,23 @@ static void compose(Slot* slot, const char* status, const char* type,
 		slot->reply, sizeof(slot->reply),
 		"HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
 		"Cache-Control: no-store\r\n%s%s\r\n%s",
-		status, type, strlen(body), status == BUSY ? "Retry-After: 2\r\n" : "",
-		slot->closing ? "Connection: close\r\n" : "", body);
+		status, type, strlen(body), extra,
+		slot->closing ? "Connection: close\r\n" : "",
+		slot->request->method == HTTP_HEAD ? "" : body);
 	enter(slot, ANSWER, DRAIN_SECONDS);
 }
 
 static void answer(Slot* slot, const char* status, const char* sentence) {
 	compose(slot, status, "text/plain", sentence);
+}
+
+static void answer_exists(Slot* slot) {
+	char sentence[SENTENCE];
+	const char* path = slot->inside[0] != '\0' ? slot->inside : slot->target;
+	const char* name = strrchr(path, '/');
+	(void)snprintf(sentence, sizeof(sentence), "%.200s exists already.",
+				   name != NULL ? name + 1 : path);
+	answer(slot, EXISTS, sentence);
 }
 
 static void report(Slot* slot, const char* status, long long offset,
@@ -159,9 +181,13 @@ static void report(Slot* slot, const char* status, long long offset,
 	(void)snprintf(json, sizeof(json),
 				   "{\"ok\":%s,\"offset\":%lld,\"size\":%lld,"
 				   "\"complete\":%s,\"name\":\"%s\"}",
-				   status == OK ? "true" : "false", offset, slot->total,
+				   status == CONFLICT ? "false" : "true", offset, slot->total,
 				   complete ? "true" : "false", name);
 	compose(slot, status, "application/json", json);
+}
+
+static void report_stored(Slot* slot) {
+	report(slot, slot->replaced ? OK : CREATED, slot->total, true);
 }
 
 static long long bytes_of(const struct stat* details) {
@@ -209,28 +235,22 @@ static void finish(Slot* slot, bool keep) {
 	atomic_store(&slot->state, DONE);
 }
 
+static bool same_part(const Slot* a, const Slot* b) {
+	return a->id[0] != '\0' && strcmp(a->id, b->id) == 0;
+}
+
 static bool taken(const Slot* slot) {
 	for (const Slot* other = slots; other < slots + SERVICE_TRANSFERS;
 		 other++) {
 		const int state = atomic_load(&other->state);
 		if (other != slot && state >= RECEIVE && state <= SEND &&
 			(other->upload || slot->upload) &&
-			storage_same_path(other->target, slot->target)) {
+			(same_part(other, slot) ||
+			 storage_same_path(other->target, slot->target))) {
 			return true;
 		}
 	}
 	return false;
-}
-
-static bool number(const Slot* slot, const char* key, int base,
-				   long long* value) {
-	char text[NUMBER];
-	char* end = text;
-	if (!service_query_text(slot->request, key, text, sizeof(text))) {
-		return false;
-	}
-	*value = strtoll(text, &end, base);
-	return end != text && *end == '\0' && *value >= 0;
 }
 
 static int read_reader(void* context, uint64_t offset, void* data,
@@ -290,10 +310,6 @@ static bool open_reader(Slot* slot, struct stat* details) {
 	return false;
 }
 
-static const char* inside(const Slot* slot) {
-	return slot->inside + strspn(slot->inside, "/");
-}
-
 static bool open_inside(Slot* slot, const struct stat* details, char* sentence,
 						size_t capacity) {
 	slot->view = diskview_open(read_reader, NULL, slot->reader,
@@ -303,28 +319,22 @@ static bool open_inside(Slot* slot, const struct stat* details, char* sentence,
 
 static bool may_write_inside(Slot* slot) {
 	struct stat details;
-	long long replace = 0;
 	char sentence[SENTENCE];
-	(void)number(slot, "replace", 10, &replace);
 	if (!open_reader(slot, &details)) {
 		answer(slot, NOT_FOUND, NO_IMAGE);
 		return false;
 	}
 	const bool opened = open_inside(slot, &details, sentence, sizeof(sentence));
-	const bool present = opened && replace != 1 &&
-						 diskview_find(slot->view, inside(slot), &slot->entry,
+	const bool refused = opened && slot->create &&
+						 diskview_find(slot->view, slot->inside, &slot->entry,
 									   sentence, sizeof(sentence)) == 0;
 	release(slot);
-	if (present) {
-		const char* name = strrchr(slot->inside, '/');
-		(void)snprintf(sentence, sizeof(sentence), "%.200s exists already.",
-					   name != NULL ? name + 1 : slot->inside);
-	}
-	if (!opened || present) {
+	if (!opened) {
 		answer(slot, CONFLICT, sentence);
-		return false;
+	} else if (refused) {
+		answer_exists(slot);
 	}
-	return true;
+	return opened && !refused;
 }
 
 static bool folder_present(const Slot* slot) {
@@ -395,12 +405,48 @@ static bool open_upload(Slot* slot, long long stored) {
 	return false;
 }
 
-static bool parse_part(Slot* slot) {
-	long long crc = 0;
-	char offset[2];
-	slot->part =
-		service_query_text(slot->request, "id", slot->id, sizeof(slot->id)) ||
-		service_query_text(slot->request, "offset", offset, sizeof(offset));
+static bool number(const char** text, char after, long long* value) {
+	char* end = NULL;
+	if (!isdigit((unsigned char)**text)) {
+		return false;
+	}
+	*value = strtoll(*text, &end, 10);
+	*text = end + (after != '\0' ? 1 : 0);
+	return *end == after;
+}
+
+static bool parse_probe(Slot* slot, const char* text) {
+	text += 2;
+	return slot->unread == 0 && number(&text, '\0', &slot->total);
+}
+
+static bool parse_content_range(Slot* slot, const char* text) {
+	char crc[CRC];
+	char* end = crc;
+	long long last = 0;
+	if (!number(&text, '-', &slot->offset) || !number(&text, '/', &last) ||
+		!number(&text, '\0', &slot->total) || last < slot->offset ||
+		last >= slot->total ||
+		last - slot->offset + 1 != (long long)slot->unread ||
+		!service_query_text(slot->request, "crc", crc, sizeof(crc)) ||
+		!isxdigit((unsigned char)crc[0])) {
+		return false;
+	}
+	slot->expected = (uint32_t)strtoul(crc, &end, 16);
+	return *end == '\0';
+}
+
+static bool parse_part(Slot* slot, bool* probe) {
+	const char* range = service_header(slot->request, "Content-Range");
+	slot->part = range != NULL;
+	*probe = false;
+	if (service_query_has(slot->request, "path") ||
+		service_query_has(slot->request, "offset") ||
+		(!slot->part && (service_query_has(slot->request, "id") ||
+						 service_query_has(slot->request, "crc")))) {
+		answer(slot, BAD_REQUEST, SERVICE_OLD_QUERY);
+		return false;
+	}
 	if (!slot->part) {
 		static unsigned counter;
 		slot->offset = 0;
@@ -408,17 +454,20 @@ static bool parse_part(Slot* slot) {
 		(void)snprintf(slot->id, sizeof(slot->id), "plain%u", ++counter);
 		return true;
 	}
-	if (strspn(slot->id, "0123456789abcdef") != ID_DIGITS ||
-		slot->id[ID_DIGITS] != '\0' ||
-		!number(slot, "offset", 10, &slot->offset) ||
-		!number(slot, "total", 10, &slot->total) ||
-		(slot->unread > 0 && !number(slot, "crc", 16, &crc))) {
-		answer(slot, BAD_REQUEST,
-			   "Give id with 16 hex digits, offset, total and crc.");
-		return false;
+	const char* bytes = strncmp(range, "bytes ", 6) == 0 ? range + 6 : "";
+	slot->offset = 0;
+	*probe = strncmp(bytes, "*/", 2) == 0;
+	if (service_query_text(slot->request, "id", slot->id, sizeof(slot->id)) &&
+		strspn(slot->id, "0123456789abcdef") == ID_DIGITS &&
+		slot->id[ID_DIGITS] == '\0' &&
+		(*probe ? parse_probe(slot, bytes)
+				: parse_content_range(slot, bytes))) {
+		return true;
 	}
-	slot->expected = (uint32_t)crc;
-	return true;
+	answer(slot, BAD_REQUEST,
+		   "Give Content-Range: bytes FIRST-LAST/TOTAL, id with 16 hex digits "
+		   "and crc.");
+	return false;
 }
 
 static long long stored_bytes(const Slot* slot) {
@@ -433,17 +482,31 @@ static long long stored_bytes(const Slot* slot) {
 	return whole < last ? whole : last;
 }
 
+static void cut_back(Slot* slot) {
+	if (slot->part) {
+		(void)ftruncate(slot->file, (off_t)slot->offset);
+	}
+	release(slot);
+	if (!slot->part) {
+		drop_part(slot);
+	}
+}
+
 static void begin_upload(Slot* slot) {
 	const long long length = (long long)slot->unread;
 	struct stat details;
 	uint64_t card = 0;
 	uint64_t unused = 0;
+	bool probe = false;
+	const char* condition = service_header(slot->request, "If-None-Match");
+	slot->create = condition != NULL && strcmp(condition, "*") == 0;
+	slot->replaced = false;
 	if (httpd_req_get_hdr_value_len(slot->request, "Transfer-Encoding") > 0) {
 		slot->closing = true;
 		answer(slot, "411 Length Required", "Send a Content-Length.");
 		return;
 	}
-	if (!parse_part(slot)) {
+	if (!parse_part(slot, &probe)) {
 		return;
 	}
 	if (slot->total > UINT32_MAX || (slot->part && length > PART)) {
@@ -469,17 +532,19 @@ static void begin_upload(Slot* slot) {
 			return;
 		}
 	} else if (stat(slot->target, &details) == 0) {
-		if (slot->create || S_ISDIR(details.st_mode)) {
+		slot->replaced = true;
+		if (slot->create) {
+			answer_exists(slot);
+			return;
+		}
+		if (S_ISDIR(details.st_mode)) {
 			answer(slot, CONFLICT,
-				   slot->create
-					   ? EXISTS
-					   : "A folder has this path. Upload to a file name "
-						 "inside it.");
+				   "A folder has this path. Upload to a file name inside it.");
 			return;
 		}
 	}
 	const long long stored = stored_bytes(slot);
-	if (slot->part && length == 0 && slot->total > 0) {
+	if (probe) {
 		report(slot, OK, stored, false);
 		return;
 	}
@@ -508,33 +573,33 @@ static void begin_upload(Slot* slot) {
 	enter(slot, RECEIVE, IDLE_SECONDS);
 }
 
-static bool parse_range(Slot* slot, const char* tag, long long* from,
+static bool parse_range(const Slot* slot, const char* tag, long long* from,
 						long long* to) {
-	char text[NUMBER * 3];
-	char condition[NUMBER * 2];
+	const char* text = service_header(slot->request, "Range");
+	const char* condition = service_header(slot->request, "If-Range");
 	*from = 0;
 	*to = slot->total - 1;
-	if (httpd_req_get_hdr_value_str(slot->request, "Range", text,
-									sizeof(text)) != ESP_OK ||
-		strncmp(text, "bytes=", 6) != 0 ||
-		(httpd_req_get_hdr_value_len(slot->request, "If-Range") > 0 &&
-		 (httpd_req_get_hdr_value_str(slot->request, "If-Range", condition,
-									  sizeof(condition)) != ESP_OK ||
-		  strcmp(condition, tag) != 0))) {
+	if (text == NULL || strncmp(text, "bytes=", 6) != 0 ||
+		(condition != NULL && (tag[0] != '"' || strcmp(condition, tag) != 0))) {
 		return false;
 	}
-	char* end = text;
-	const long long first = strtoll(text + 6, &end, 10);
-	if (end == text + 6 || *end != '-' || first < 0) {
-		return false;
+	text += 6;
+	long long first = 0;
+	long long last = *to;
+	if (*text == '-') {
+		text++;
+		if (!number(&text, '\0', &last) || (last > 0 && slot->total == 0)) {
+			return false;
+		}
+		*from = last < slot->total ? slot->total - last : 0;
+		return true;
 	}
-	const char* last = end + 1;
-	const long long until = strtoll(last, &end, 10);
-	if (*end != '\0' || (end != last && until < first)) {
+	if (!number(&text, '-', &first) ||
+		(*text != '\0' && (!number(&text, '\0', &last) || last < first))) {
 		return false;
 	}
 	*from = first;
-	*to = end != last && until < *to ? until : *to;
+	*to = last < *to ? last : *to;
 	return true;
 }
 
@@ -544,19 +609,19 @@ static void send_headers(Slot* slot, const char* path, const char* tag) {
 	const bool partial = parse_range(slot, tag, &from, &to);
 	if (partial && from >= slot->total) {
 		release(slot);
-		answer(slot, "416 Range Not Satisfiable",
-			   "The range starts behind the end.");
+		answer(slot, UNSATISFIABLE, "The range starts behind the end.");
 		return;
 	}
 	slot->position = from;
-	slot->left = to - from + 1;
+	const long long length = to - from + 1;
+	slot->left = slot->request->method == HTTP_HEAD ? 0 : length;
 	slot->sent = 0;
 	size_t used = service_json_append(
 		slot->buffer, BLOCK, 0,
 		"HTTP/1.1 %s\r\nContent-Type: application/octet-stream\r\n"
 		"Content-Length: %lld\r\nAccept-Ranges: bytes\r\n"
 		"Content-Disposition: ",
-		partial ? "206 Partial Content" : OK, slot->left);
+		partial ? "206 Partial Content" : OK, length);
 	service_disposition(path, slot->buffer + used, BLOCK - used);
 	used += strlen(slot->buffer + used);
 	if (tag[0] != '\0') {
@@ -586,13 +651,13 @@ static void begin_crash_dump(Slot* slot) {
 static void begin_download(Slot* slot) {
 	struct stat details;
 	char sentence[SENTENCE];
-	if (taken(slot)) {
+	const bool within = slot->inside[0] != '\0';
+	if (taken(slot) && (!within || copying || slot->waiting)) {
 		if (late(slot)) {
 			answer(slot, BUSY, SAME_FILE);
 		}
 		return;
 	}
-	const bool within = slot->inside[0] != '\0';
 	const bool changing = storage_writing(slot->target);
 	if (!within && changing) {
 		answer(slot, "423 Locked", IN_USE);
@@ -606,37 +671,43 @@ static void begin_download(Slot* slot) {
 	if (within) {
 		const bool opened =
 			open_inside(slot, &details, sentence, sizeof(sentence));
-		if (!opened || diskview_find(slot->view, inside(slot), &slot->entry,
-									 sentence, sizeof(sentence)) != 0) {
+		if (!opened) {
 			release(slot);
-			answer(slot, opened ? NOT_FOUND : CONFLICT, sentence);
+			answer(slot, CONFLICT, sentence);
+			return;
+		}
+		if (diskview_find(slot->view, slot->inside, &slot->entry, sentence,
+						  sizeof(sentence)) != 0) {
+			release(slot);
+			answer(slot, NOT_FOUND, sentence);
+			return;
+		}
+		if (taken(slot)) {
+			release(slot);
+			slot->waiting = true;
 			return;
 		}
 		slot->total = slot->entry.size;
 	}
-	char tag[NUMBER * 2] = "";
-	if (!changing) {
-		(void)snprintf(tag, sizeof(tag), "\"%llx-%llx\"", slot->total,
-					   (long long)details.st_mtime);
-	}
+	char tag[NUMBER * 2];
+	(void)snprintf(tag, sizeof(tag), "%s\"%llx-%llx\"", changing ? "W/" : "",
+				   slot->total, (long long)details.st_mtime);
 	send_headers(slot, within ? slot->inside : slot->target, tag);
 }
 
 static void begin(Slot* slot) {
 	const char* uri = slot->request->uri;
-	const bool within = strncmp(uri, "/api/v1/image/", 14) == 0;
-	slot->closing = false;
 	slot->id[0] = '\0';
 	slot->name[0] = '\0';
 	slot->total = 0;
 	slot->upload = slot->request->method == HTTP_PUT;
-	slot->create = strncmp(uri, "/api/v1/files/create", 20) == 0;
+	slot->closing = false;
 	slot->unread = slot->upload ? slot->request->content_len : 0;
 	if (slot->refusal != NULL) {
 		answer(slot, BUSY, slot->refusal);
 		return;
 	}
-	slot->inside[0] = '\0';
+	slot->inside = "";
 	if (strncmp(uri, "/api/v1/crash-dump", 18) == 0) {
 		begin_crash_dump(slot);
 		return;
@@ -645,20 +716,17 @@ static void begin(Slot* slot) {
 		answer(slot, "503 Service Unavailable", storage_status());
 		return;
 	}
-	EXT_RAM_BSS_ATTR static char path[SERVICE_QUERY];
-	if (!service_storage_target(slot->request, within ? "image" : "path", path,
-								slot->target) ||
-		path[strspn(path, "/")] == '\0' ||
-		(within && (!service_query_text(slot->request, "path", slot->inside,
-										SERVICE_QUERY) ||
-					inside(slot)[0] == '\0'))) {
+	const char* inside = NULL;
+	if (!service_storage_locate(slot->request, slot->path, slot->target,
+								&inside) ||
+		(inside != NULL ? inside[0] == '\0'
+						: slot->path[strspn(slot->path, "/")] == '\0')) {
 		answer(slot, BAD_REQUEST,
-			   within ? "Give image=/images/NAME.img and the path inside it, "
-						"percent-encoded."
-					  : "Give a public storage path as path=/folder/name, "
-						"percent-encoded.");
+			   "Give a public storage path like /folder/name, "
+			   "percent-encoded.");
 		return;
 	}
+	slot->inside = inside != NULL ? inside : "";
 	slot->upload ? begin_upload(slot) : begin_download(slot);
 }
 
@@ -681,11 +749,9 @@ static int copy_source(void* context, void* data, size_t capacity,
 	return 0;
 }
 
-static bool copy_into_image(Slot* slot, int image, char* sentence,
-							size_t capacity) {
+static const char* copy_into_image(Slot* slot, int image, char* sentence,
+								   size_t capacity) {
 	struct stat details;
-	long long replace = 0;
-	(void)number(slot, "replace", 10, &replace);
 	(void)snprintf(sentence, capacity, "%s", UNCHANGED);
 	diskview* view =
 		fstat(image, &details) == 0 && lseek(slot->file, 0, SEEK_SET) == 0
@@ -693,17 +759,23 @@ static bool copy_into_image(Slot* slot, int image, char* sentence,
 							(uint64_t)bytes_of(&details), sentence, capacity)
 			: NULL;
 	if (view == NULL) {
-		return false;
+		return CONFLICT;
+	}
+	slot->replaced = diskview_find(view, slot->inside, &slot->entry, sentence,
+								   capacity) == 0;
+	if (slot->replaced && slot->create) {
+		diskview_close(view);
+		return EXISTS;
 	}
 	slot->fill = 0;
 	slot->sent = 0;
 	copying = true;
 	const int result = diskview_write(
-		view, inside(slot), service_wall_time(slot->request), replace == 1,
+		view, slot->inside, service_wall_time(slot->request), !slot->create,
 		copy_source, slot, slot->name, sentence, capacity);
 	copying = false;
 	diskview_close(view);
-	return result == 0;
+	return result == 0 ? NULL : CONFLICT;
 }
 
 static void commit_inside(Slot* slot) {
@@ -718,18 +790,20 @@ static void commit_inside(Slot* slot) {
 		answer(slot, used ? CONFLICT : NOT_FOUND, used ? IN_USE : NO_IMAGE);
 		return;
 	}
-	const bool stored =
+	const char* problem =
 		copy_into_image(slot, image, sentence, sizeof(sentence));
 	const bool closed = close(image) == 0;
 	release(slot);
 	drop_part(slot);
-	if (!stored || !closed) {
-		answer(
-			slot, stored ? FAILED : CONFLICT,
-			stored ? "The Disk image could not be written in full." : sentence);
-		return;
+	if (problem == EXISTS) {
+		answer_exists(slot);
+	} else if (problem != NULL) {
+		answer(slot, problem, sentence);
+	} else if (!closed) {
+		answer(slot, FAILED, "The Disk image could not be written in full.");
+	} else {
+		report_stored(slot);
 	}
-	report(slot, OK, slot->total, true);
 }
 
 static void commit_file(Slot* slot) {
@@ -749,12 +823,16 @@ static void commit_file(Slot* slot) {
 		return;
 	}
 	if (result == 0) {
-		report(slot, OK, slot->total, true);
+		report_stored(slot);
 		return;
 	}
 	(void)unlink(part);
-	if (result == EBUSY || result == EEXIST) {
-		answer(slot, CONFLICT, result == EBUSY ? IN_USE : EXISTS);
+	if (result == EEXIST) {
+		answer_exists(slot);
+		return;
+	}
+	if (result == EBUSY) {
+		answer(slot, CONFLICT, IN_USE);
 		return;
 	}
 	answer(slot, FAILED,
@@ -773,16 +851,6 @@ static bool commit(Slot* slot) {
 		commit_inside(slot);
 	}
 	return atomic_load(&slot->state) != COMMIT;
-}
-
-static void cut_back(Slot* slot) {
-	if (slot->part) {
-		(void)ftruncate(slot->file, (off_t)slot->offset);
-	}
-	release(slot);
-	if (!slot->part) {
-		drop_part(slot);
-	}
 }
 
 static void store_block(Slot* slot) {
@@ -996,13 +1064,7 @@ static bool running(void) {
 	return false;
 }
 
-static bool clock_set(void) {
-#ifdef CONFIG_IDF_TARGET_LINUX
-	return true;
-#else
-	return network_time_last_sync() != 0;
-#endif
-}
+static bool clock_set(void) { return network_time_last_sync() != 0; }
 
 static bool in_use(const char* name) {
 	for (const Slot* slot = slots; slot < slots + SERVICE_TRANSFERS; slot++) {
@@ -1097,7 +1159,7 @@ static esp_err_t body_done(httpd_req_t* request) {
 static esp_err_t refuse(httpd_req_t* request, const char* status,
 						const char* sentence) {
 	httpd_resp_set_hdr(request, "Retry-After", "2");
-	(void)httpd_resp_send_custom_err(request, status, sentence);
+	(void)service_reply_error(request, status, sentence);
 	return body_done(request);
 }
 
@@ -1116,23 +1178,18 @@ esp_err_t service_transfer(httpd_req_t* request) {
 					  "No memory for a transfer.");
 	}
 	found->refusal = refused ? TWO_RUNNING : NULL;
+	found->waiting = false;
 	enter(found, BEGIN, CLAIM_SECONDS);
 	xTaskNotifyGive(worker);
 	return ESP_OK;
 }
 
 static bool start_worker(char* stack) {
-#ifdef CONFIG_IDF_TARGET_LINUX
-	(void)stack;
-	return xTaskCreate(work, "transfer", STACK_SERVICE_TRANSFER, NULL,
-					   PRIORITY_SERVICE_JOBS, &worker) == pdPASS;
-#else
 	static StaticTask_t control;
 	worker = xTaskCreateStaticPinnedToCore(
 		work, "transfer", STACK_SERVICE_TRANSFER, NULL, PRIORITY_SERVICE_JOBS,
 		(StackType_t*)stack, &control, CORE_DEVICES);
 	return worker != NULL;
-#endif
 }
 
 esp_err_t service_transfer_start(void) {
@@ -1148,7 +1205,8 @@ esp_err_t service_transfer_start(void) {
 	for (int index = 0; index < SERVICE_TRANSFERS; index++) {
 		slots[index].buffer = memory + index * BLOCK;
 		slots[index].target = targets[index];
-		slots[index].inside = insides[index];
+		slots[index].path = paths[index];
+		slots[index].inside = "";
 	}
 	return start_worker(memory + SERVICE_TRANSFERS * BLOCK) ? ESP_OK
 															: ESP_ERR_NO_MEM;

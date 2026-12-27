@@ -1371,11 +1371,15 @@ StorageReader* storage_reader_open(const char* path) {
 
 int storage_reader_stat(StorageReader* reader, struct stat* details) {
 	storage_lock();
-	const int result = reader->descriptor >= 0
-						   ? storage_fstat(reader->descriptor, details)
-						   : -1;
+	struct stat listed;
+	const bool found = reader->descriptor >= 0 &&
+					   storage_fstat(reader->descriptor, details) == 0 &&
+					   stat(reader->path, &listed) == 0;
+	if (found) {
+		details->st_mtime = listed.st_mtime;
+	}
 	storage_unlock();
-	return result;
+	return found ? 0 : -1;
 }
 
 ssize_t storage_reader_read(StorageReader* reader, off_t offset, void* data,

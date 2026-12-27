@@ -35,32 +35,34 @@ static bool parse_boolean_flag(httpd_req_t* request, const char* key,
 	return true;
 }
 
-static esp_err_t media(httpd_req_t* request) {
-	char name[8] = "";
+static bool parse_expected(char* match) {
+	const size_t length = strlen(match);
+	if (length < 3 || match[0] != '"' || match[length - 1] != '"') {
+		return false;
+	}
+	match[length - 1] = '\0';
+	return true;
+}
+
+static esp_err_t change_media(httpd_req_t* request, ServiceDrive drive) {
 	char path[SERVICE_QUERY] = "";
 	char resolved[SERVICE_PATH];
-	const bool named = service_query_text(request, "drive", name, sizeof(name));
-	const bool floppy = named && strcmp(name, "floppy") == 0;
-	if (!floppy && (!named || strcmp(name, "cdrom") != 0)) {
+	const bool floppy = drive == SERVICE_DRIVE_FLOPPY;
+	char match[SERVICE_QUERY + 2];
+	const char* const expected = match + 1;
+	const esp_err_t found =
+		httpd_req_get_hdr_value_str(request, "If-Match", match, sizeof(match));
+	const bool guarded = found != ESP_ERR_NOT_FOUND;
+	if (guarded && (found != ESP_OK || !parse_expected(match) ||
+					(!floppy && strcmp(expected, "empty") != 0 &&
+					 strncmp(expected, "/discs/", 7) != 0))) {
 		return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
-								   "Name the drive with drive=floppy or "
-								   "drive=cdrom.");
-	}
-	const ServiceDrive drive =
-		floppy ? SERVICE_DRIVE_FLOPPY : SERVICE_DRIVE_CDROM;
-	char expected[SERVICE_QUERY];
-	const bool guarded = request->method == HTTP_PUT;
-	if (guarded &&
-		(!service_query_text(request, "expected", expected, sizeof(expected)) ||
-		 !expected[0] ||
-		 (!floppy && strcmp(expected, "empty") != 0 &&
-		  strncmp(expected, "/discs/", 7) != 0))) {
-		return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
-								   "Expected media missing.");
+								   "Give the expected media as a quoted "
+								   "If-Match value.");
 	}
 	const char* file = NULL;
 	bool folder = false;
-	if (query_has_key(request, "path")) {
+	if (request->method == HTTP_PUT) {
 		struct stat details;
 		if (!service_storage_target(request, "path", path, resolved) ||
 			!path[0] || strcmp(resolved, service_config->storage_root) == 0) {
@@ -92,7 +94,7 @@ static esp_err_t media(httpd_req_t* request) {
 			!service_system->floppy(service_system->context, file, expected,
 									writable, fork, revision)) {
 			return httpd_resp_send_custom_err(
-				request, "409 Conflict",
+				request, "412 Precondition Failed",
 				"Drive A changed or is busy. Run edx floppy eject before "
 				"changing image access.");
 		}
@@ -118,13 +120,21 @@ static esp_err_t media(httpd_req_t* request) {
 								guarded ? (file ? "" : expected) : NULL)) {
 		if (guarded) {
 			return httpd_resp_send_custom_err(
-				request, "409 Conflict",
+				request, "412 Precondition Failed",
 				"The disc changed or a change is pending.");
 		}
 		return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
 								   "The drive did not take the media.");
 	}
 	return service_reply_json(request, "{\"ok\":true}");
+}
+
+static esp_err_t change_floppy(httpd_req_t* request) {
+	return change_media(request, SERVICE_DRIVE_FLOPPY);
+}
+
+static esp_err_t change_cdrom(httpd_req_t* request) {
+	return change_media(request, SERVICE_DRIVE_CDROM);
 }
 
 static esp_err_t eject_optical(httpd_req_t* request) {
@@ -151,9 +161,11 @@ esp_err_t service_guest_control_register(void) {
 	if (result != ESP_OK || service_system->insert == NULL) {
 		return result;
 	}
-	const esp_err_t registered =
-		service_register("/api/v1/guest/media", HTTP_POST, media);
-	return registered == ESP_OK
-			   ? service_register("/api/v1/guest/media", HTTP_PUT, media)
-			   : registered;
+	static const ServiceRoute drives[] = {
+		{"/api/v1/guest/drives/floppy", HTTP_PUT, change_floppy},
+		{"/api/v1/guest/drives/floppy", HTTP_DELETE, change_floppy},
+		{"/api/v1/guest/drives/cdrom", HTTP_PUT, change_cdrom},
+		{"/api/v1/guest/drives/cdrom", HTTP_DELETE, change_cdrom},
+	};
+	return service_register_routes(drives, sizeof(drives) / sizeof(drives[0]));
 }

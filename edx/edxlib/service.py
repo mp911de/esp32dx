@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import http.client
 import json
@@ -72,11 +73,14 @@ class Client:
                 if source is not None:
                     source.seek(0)
 
-    def _send(self, route, method, *, query=None, source=None, part=None, sink=None, deadline=None, settled=False,
-              connection=None):
-        path = "/api/v1/" + route
+    def _send(self, route, method, *, query=None, headers=None, source=None, part=None, confirm="size", check=None,
+              receive=None, deadline=None, settled=False, connection=None):
+        path = "/api/v1/" + quote(route)
         if query:
             path += "?" + urlencode(query, safe="/,", quote_via=quote)
+        if route.startswith("files/"):
+            route = "files"
+        headers = {name: value.encode() for name, value in (headers or {}).items()}
         keep = connection is not None
         connection = connection or self._connection()
         connection.timeout = remaining(deadline)
@@ -93,6 +97,8 @@ class Client:
                 size = os.fstat(source.fileno()).st_size
                 connection.putrequest(method, path)
                 connection.putheader("Content-Length", str(size))
+                for header in headers.items():
+                    connection.putheader(*header)
                 connection.endheaders()
                 phase = "upload"
                 try:
@@ -107,7 +113,7 @@ class Client:
                 except BrokenPipeError:
                     pass
             else:
-                connection.request(method, path, part)
+                connection.request(method, path, part, headers)
             phase = "reply"
             with connection.getresponse() as reply:
                 if not 200 <= reply.status < 300:
@@ -117,7 +123,9 @@ class Client:
                         after = reply.getheader("Retry-After", "")
                         details["retry_after"] = max(1, int(after)) if after.isdecimal() else 1
                     raise Error(f"{route} returned HTTP {reply.status}. {reason}", 3 if reply.status < 500 else 4, **details)
-                if sink is None:
+                if check:
+                    check(reply)
+                if receive is None:
                     data = reply.read()
                     if route == "screen.txt":
                         return data.decode(errors="replace")
@@ -128,15 +136,17 @@ class Client:
                     if source is not None:
                         if count != size or result.get("ok") is not True:
                             raise ValueError("Unconfirmed upload")
-                        if route in ("files/create", "files/content") and result.get("size") != size:
+                        if confirm == "size" and result.get("size") != size:
                             raise ValueError("Unconfirmed upload length")
-                        if route == "image/content" and not result.get("name"):
+                        if confirm == "name" and not result.get("name"):
                             raise ValueError("Unconfirmed DOS name")
                     return result
                 phase = "download"
                 expected = reply.length
+                sink = receive(reply)
                 while chunk := reply.read(CHUNK):
-                    sink.write(chunk)
+                    if sink.write(chunk) != len(chunk):
+                        raise OSError("The destination is full.")
                     count += len(chunk)
                     if self.progress:
                         self.progress(count)
@@ -177,27 +187,26 @@ class Client:
                              deadline=time.monotonic() + 30 + 6 * mib)
 
     def change_disc(self, path, expected, deadline):
-        query = {"drive": "cdrom"}
-        if path:
-            query["path"] = path
-        if expected is not None:
-            query["expected"] = expected or "empty"
-        return self._request("guest/media", "POST" if expected is None else "PUT", query=query, deadline=deadline)
+        return self._change_drive("cdrom", {"path": path} if path else None,
+                                  None if expected is None else expected or "empty", deadline)
 
     def change_floppy(self, mount, expected, deadline):
-        query = {"drive": "floppy", "expected": expected}
-        if mount:
-            query.update(path=mount.source.path, read_write=int(mount.read_write), fork=int(mount.fork))
-        return self._request("guest/media", "PUT", query=query, deadline=deadline)
+        query = mount and {"path": mount.source.path, "read_write": int(mount.read_write), "fork": int(mount.fork)}
+        return self._change_drive("floppy", query, expected, deadline)
+
+    def _change_drive(self, drive, query, expected, deadline):
+        headers = None if expected is None else {"If-Match": f'"{expected}"'}
+        return self._request("guest/drives/" + drive, "PUT" if query else "DELETE", query=query, headers=headers,
+                             deadline=deadline)
 
     def make_folder(self, path):
-        return self._request("files/folder", "POST", query={"path": path})
+        return self._request("files" + path, "MKCOL")
 
     def delete(self, path):
-        return self._request("files", "DELETE", query={"path": path})
+        return self._request("files" + path, "DELETE")
 
     def listing(self, remote):
-        return self._request("image" if remote.image else "files", query=_query(remote))
+        return self._request(_route(remote), check=_folder)
 
     def folder_exists(self, remote):
         try:
@@ -211,48 +220,48 @@ class Client:
     def upload(self, remote, local, replace=False):
         if not local.is_file():
             raise Error(f"Expected a regular file at {local}.")
-        route, query = "files/content" if replace else "files/create", _query(remote)
-        if remote.image:
-            route = "image/content"
-            if replace:
-                query["replace"] = 1
+        route = _route(remote)
+        headers = {} if replace else {"If-None-Match": "*"}
         with local.open("rb") as source:
             size = os.fstat(source.fileno()).st_size
             part = self.status().get("upload_part") if size > PART else None
-            result = (self._upload_parts(route, query, source, size, part, remote) if part
-                      else self._request(route, "PUT", query=query, source=source))
+            result = (self._upload_parts(route, headers, source, size, part, remote) if part
+                      else self._request(route, "PUT", headers=headers, source=source,
+                                         confirm="name" if remote.image else "size"))
         return {**result, "path": remote.path}
 
-    def _upload_parts(self, route, query, source, size, part, remote):
+    def _upload_parts(self, route, headers, source, size, part, remote):
         before = os.fstat(source.fileno())
         digest = hashlib.file_digest(source, "sha256").hexdigest()
         name = json.dumps([remote.image, remote.path, size, digest]).encode()
-        query = {**query, "id": hashlib.sha256(name).hexdigest()[:16], "total": size}
+        query = {"id": hashlib.sha256(name).hexdigest()[:16]}
         offset = 0
         connection = self._connection()
         try:
-            offset = self._request(route, "PUT", query={**query, "offset": 0}, part=b"", settled=True,
-                                   connection=connection)["offset"]
+            offset = self._request(route, "PUT", query=query, headers={**headers, "Content-Range": f"bytes */{size}"},
+                                   part=b"", settled=True, connection=connection)["offset"]
             while True:
                 source.seek(offset)
                 data = source.read(part)
                 after = os.fstat(source.fileno())
-                last = offset + len(data) == size
+                end = offset + len(data)
+                last = end == size
                 if (len(data) != min(part, size - offset)
                         or (after.st_size, after.st_mtime_ns) != (size, before.st_mtime_ns)):
                     raise Error("The local file changed during the upload. Nothing was changed. Start the command again.", 3)
                 deadline = time.monotonic() + 30 + 6 * size // (1 << 20) if last and remote.image else None
                 result = self._request(route, "PUT", part=data, settled=not last, deadline=deadline,
                                        connection=connection,
-                                       query={**query, "offset": offset, "crc": f"{zlib.crc32(data):08x}"})
+                                       query={**query, "crc": f"{zlib.crc32(data):08x}"},
+                                       headers={**headers, "Content-Range": f"bytes {offset}-{end - 1}/{size}"})
                 if last:
                     if (result.get("complete") is not True or result.get("size") != size
                             or remote.image and not result.get("name")):
                         raise Error("The Device did not confirm the upload. Inspect the target.", 4, outcome_unknown=True)
                     return {key: result[key] for key in ("ok", "size", "name") if result.get(key)}
-                if result.get("offset") != offset + len(data):
+                if result.get("offset") != end:
                     raise Error("The Device confirmed an unexpected offset.", 4)
-                offset += len(data)
+                offset = end
                 if self.progress:
                     self.progress(offset)
         except Error as exc:
@@ -267,11 +276,86 @@ class Client:
             connection.close()
 
     def download(self, remote, destination):
-        route = "image/content" if remote.image else "files/content"
-        return self._download(route, _query(remote), destination)
+        if not isinstance(destination, (str, Path)):
+            count = self._request(_route(remote), check=_file, receive=lambda reply: destination)
+            return {"bytes": count, "path": "-"}
+        path = Path(destination)
+        _vacant(path)
+        name = json.dumps([self.target.host, self.target.port, remote.image, remote.path, path.name]).encode()
+        partial = path.with_name(f".edx-{hashlib.sha256(name).hexdigest()[:16]}.part")
+        with open(partial, "ab", buffering=0, opener=_private) as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Error(f"Another download to {path} is running.", 3) from None
+            return self._download_parts(remote, path, partial, file)
+
+    def _download_parts(self, remote, path, partial, file):
+        tag = partial.with_suffix(".etag")
+        total = None
+        finished = False
+
+        def stored():
+            return os.fstat(file.fileno()).st_size
+
+        def resumable():
+            etag = tag.read_text(encoding="utf-8") if stored() and tag.exists() else ""
+            return etag if etag.startswith('"') else ""
+
+        def receive(reply):
+            nonlocal total
+            if reply.status == 206:
+                total = stored() + (reply.length or 0)
+                if reply.getheader("Content-Range") != f"bytes {stored()}-{total - 1}/{total}":
+                    file.truncate(0)
+                    raise ValueError("Unexpected Content-Range")
+            else:
+                file.truncate(0)
+                tag.write_text(reply.getheader("ETag") or "", encoding="utf-8")
+                total = reply.length
+            return file
+
+        try:
+            _vacant(path)
+            etag = resumable()
+            if not etag:
+                file.truncate(0)
+            headers = {"Range": f"bytes={stored()}-", "If-Range": etag} if etag else None
+            try:
+                self._request(_route(remote), headers=headers, check=_file, receive=receive)
+            except Error as exc:
+                if exc.details.get("http_status") != 416:
+                    raise
+                file.truncate(0)
+                self._request(_route(remote), check=_file, receive=receive)
+            finished = True
+            size = stored()
+            _publish(partial, path)
+            return {"bytes": size, "path": str(path)}
+        except Error as exc:
+            if not finished and not os.path.lexists(path):
+                if exc.details.get("http_status") == 404 or not resumable():
+                    file.truncate(0)
+                if stored():
+                    amount = f"{stored():,} of {total:,}" if total else f"{stored():,}"
+                    exc.args = (f"{exc} {amount} bytes are kept in {partial}. The same command continues.",)
+                    exc.details["stored"] = stored()
+            raise
+        finally:
+            if finished or not resumable():
+                partial.unlink(missing_ok=True)
+                tag.unlink(missing_ok=True)
 
     def screenshot(self, destination):
-        return self._download("screen.jpg", None, destination)
+        if not isinstance(destination, (str, Path)):
+            return {"bytes": self._request("screen.jpg", receive=lambda reply: destination), "path": "-"}
+        path = Path(destination)
+        _vacant(path)
+        with tempfile.NamedTemporaryFile(dir=path.parent) as temp:
+            count = self._request("screen.jpg", receive=lambda reply: temp)
+            temp.flush()
+            _publish(temp.name, path)
+        return {"bytes": count, "path": str(path)}
 
     def screen_text(self, deadline):
         return self._request("screen.txt", deadline=deadline)
@@ -286,32 +370,42 @@ class Client:
             raise
 
     def session(self, action, owner, deadline):
-        query = {"action": action}
-        if owner:
-            query["owner"] = owner
-        return self._request("input/session", "POST", query=query, deadline=deadline)
+        method = {"acquire": "POST", "renew": "PUT", "release": "DELETE"}[action]
+        return self._request("input/session", method, query={"owner": owner} if owner else None, deadline=deadline)
 
     def send_input(self, owner, kind, params, deadline):
         return self._request("input/" + kind, "POST", query={**params, "owner": owner}, deadline=deadline)
 
-    def _download(self, route, query, destination):
-        if not isinstance(destination, (str, Path)):
-            count = self._request(route, query=query, sink=destination)
-            return {"bytes": count, "path": "-"}
-        path = Path(destination)
-        if os.path.lexists(path):
-            raise Error(f"{path} already exists.", 3)
-        with tempfile.NamedTemporaryFile(dir=path.parent) as temp:
-            count = self._request(route, query=query, sink=temp)
-            temp.flush()
-            try:
-                os.link(temp.name, path)
-            except FileExistsError:
-                raise Error(f"{path} already exists.", 3) from None
-        return {"bytes": count, "path": str(path)}
+
+def _route(remote):
+    return "files" + remote.image + remote.path
 
 
-def _query(remote):
-    if remote.image:
-        return {"image": remote.image, "path": remote.path}
-    return {"path": remote.path}
+def _is_file(reply):
+    return any(reply.getheader(name) for name in ("ETag", "Content-Disposition"))
+
+
+def _folder(reply):
+    if _is_file(reply):
+        raise Error("files returned HTTP 404. No folder has this path.", 3, http_status=404, phase="reply", bytes=0)
+
+
+def _file(reply):
+    if not _is_file(reply):
+        raise Error("files returned HTTP 404. No file has this path.", 3, http_status=404, phase="reply", bytes=0)
+
+
+def _private(path, flags):
+    return os.open(path, flags, 0o600)
+
+
+def _vacant(path):
+    if os.path.lexists(path):
+        raise Error(f"{path} already exists.", 3)
+
+
+def _publish(source, path):
+    try:
+        os.link(source, path)
+    except FileExistsError:
+        raise Error(f"{path} already exists.", 3) from None

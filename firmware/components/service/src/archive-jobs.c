@@ -31,10 +31,8 @@ static char target[SERVICE_PATH];
 static char error[ERROR];
 static int megabytes;
 
-#ifndef CONFIG_IDF_TARGET_LINUX
 static TaskHandle_t worker;
 static StackType_t* worker_stack;
-#endif
 
 static int create(char* problem, size_t capacity) {
 	storage_lock();
@@ -77,14 +75,9 @@ static void archive_worker(void* unused) {
 	(void)snprintf(error, sizeof(error), "%s", problem);
 	state = failed ? FAILED : DONE;
 	xSemaphoreGive(lock);
-#ifdef CONFIG_IDF_TARGET_LINUX
-	vTaskDelete(NULL);
-#else
 	vTaskSuspend(NULL);
-#endif
 }
 
-#ifndef CONFIG_IDF_TARGET_LINUX
 static void release_worker(void) {
 	if (worker != NULL && state != RUNNING) {
 		vTaskDelete(worker);
@@ -103,13 +96,8 @@ void service_archive_poll(void) {
 		xSemaphoreGive(lock);
 	}
 }
-#endif
 
 static bool start_worker(void) {
-#ifdef CONFIG_IDF_TARGET_LINUX
-	return xTaskCreate(archive_worker, "service jobs", STACK_SERVICE_JOBS, NULL,
-					   PRIORITY_SERVICE_JOBS, NULL) == pdPASS;
-#else
 	static StaticTask_t control;
 	worker_stack = psram_take(PSRAM_ARCHIVE, STACK_SERVICE_JOBS);
 	if (worker_stack == NULL) {
@@ -123,7 +111,6 @@ static bool start_worker(void) {
 		worker_stack = NULL;
 	}
 	return worker != NULL;
-#endif
 }
 
 size_t service_job_json(char* json, size_t capacity) {
@@ -193,7 +180,6 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 			request, "409 Conflict",
 			"Another file job is running. Wait until it is done.");
 	}
-#ifndef CONFIG_IDF_TARGET_LINUX
 	release_worker();
 	const PsramLoan loan = psram_borrow();
 	if (loan != PSRAM_LOAN_GIVEN) {
@@ -205,7 +191,6 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 			loan == PSRAM_LOAN_BUSY ? "A screenshot is being made. Try again."
 									: "No memory for the archive.");
 	}
-#endif
 	const bool free_target = !path_exists(output) &&
 							 (wanted == ZIP || mkdir(output, FOLDER_MODE) == 0);
 	if (free_target) {
@@ -217,9 +202,7 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 		serial++;
 		if (!start_worker()) {
 			state = FAILED;
-#ifndef CONFIG_IDF_TARGET_LINUX
 			psram_return();
-#endif
 			(void)snprintf(error, sizeof(error),
 						   "No memory for the archive worker.");
 			if (wanted == UNZIP) {
@@ -230,11 +213,9 @@ static esp_err_t start(httpd_req_t* request, Action wanted) {
 											  "503 Service Unavailable", error);
 		}
 	}
-#ifndef CONFIG_IDF_TARGET_LINUX
 	if (!free_target) {
 		psram_return();
 	}
-#endif
 	xSemaphoreGive(lock);
 	if (!free_target) {
 		return httpd_resp_send_custom_err(
@@ -250,9 +231,7 @@ esp_err_t service_create_image(httpd_req_t* request, const char* path,
 	const bool busy = state == RUNNING;
 	bool begun = false;
 	if (!busy) {
-#ifndef CONFIG_IDF_TARGET_LINUX
 		release_worker();
-#endif
 		(void)snprintf(source, sizeof(source), "%s", path);
 		(void)snprintf(target, sizeof(target), "%s", path);
 		megabytes = size_mb;
@@ -292,12 +271,12 @@ esp_err_t service_archive_jobs_register(void) {
 		return ESP_ERR_NO_MEM;
 	}
 	esp_err_t registered =
-		service_register("/api/v1/files/job", HTTP_GET, send_job_status);
+		service_register("/api/v1/jobs", HTTP_GET, send_job_status);
 	if (registered == ESP_OK) {
-		registered = service_register("/api/v1/files/zip", HTTP_POST, zip);
+		registered = service_register("/api/v1/jobs/zip", HTTP_POST, zip);
 	}
 	if (registered == ESP_OK) {
-		registered = service_register("/api/v1/files/unzip", HTTP_POST, unzip);
+		registered = service_register("/api/v1/jobs/unzip", HTTP_POST, unzip);
 	}
 	return registered;
 }

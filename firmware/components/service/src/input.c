@@ -168,37 +168,30 @@ static esp_err_t conflict(httpd_req_t* request) {
 		"Remote input is busy or the session expired.");
 }
 
-static esp_err_t invalid_action(httpd_req_t* request) {
-	return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
-							   "Give action=acquire, renew or release.");
+static bool input_idle(void) {
+	for (size_t index = 0; index < CLIENTS; index++) {
+		if (holds_any(&clients[index])) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static esp_err_t session(httpd_req_t* request) {
-	char action[16];
-	if (!service_query_text(request, "action", action, sizeof(action))) {
-		return invalid_action(request);
-	}
-	if (!owns_input(request)) {
+	const bool owned = owns_input(request);
+	const bool allowed = request->method == HTTP_POST
+							 ? !owner[0] && input_idle()
+							 : owner[0] != '\0';
+	if (!owned || !allowed) {
 		return conflict(request);
 	}
-	if (strcmp(action, "acquire") == 0) {
-		if (owner[0]) {
-			return conflict(request);
-		}
-		for (size_t index = 0; index < CLIENTS; index++) {
-			if (holds_any(&clients[index])) {
-				return conflict(request);
-			}
-		}
-		(void)snprintf(owner, sizeof(owner), "%08x%08x", (unsigned)esp_random(),
-					   (unsigned)esp_random());
-	} else if (!owner[0]) {
-		return conflict(request);
-	} else if (strcmp(action, "release") == 0) {
+	if (request->method == HTTP_DELETE) {
 		end_session();
 		return service_reply_json(request, "{\"ok\":true}");
-	} else if (strcmp(action, "renew") != 0) {
-		return invalid_action(request);
+	}
+	if (request->method == HTTP_POST) {
+		(void)snprintf(owner, sizeof(owner), "%08x%08x", (unsigned)esp_random(),
+					   (unsigned)esp_random());
 	}
 	renew();
 	char json[64];
@@ -293,38 +286,21 @@ bool service_input_line(int socket, const char* text) {
 	return true;
 }
 
-static esp_err_t stream(httpd_req_t* request) {
-	char text[64] = {0};
-	httpd_ws_frame_t frame = {.payload = (uint8_t*)text};
-	const esp_err_t result =
-		httpd_ws_recv_frame(request, &frame, sizeof(text) - 1);
-	if (result != ESP_OK || frame.type != HTTPD_WS_TYPE_TEXT) {
-		return result;
-	}
-	return service_input_line(httpd_req_to_sockfd(request), text) ? ESP_OK
-																  : ESP_FAIL;
-}
-
 esp_err_t service_input_register(void) {
 	static StaticTimer_t lease_memory;
 	if (lease == NULL) {
 		lease = xTimerCreateStatic("key lease", pdMS_TO_TICKS(LEASE_CHECK_MS),
 								   pdTRUE, NULL, lease_check, &lease_memory);
 	}
-	esp_err_t result = lease != NULL && xTimerStart(lease, 0) == pdPASS
-						   ? ESP_OK
-						   : ESP_ERR_NO_MEM;
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/input/session", HTTP_POST, session);
+	if (lease == NULL || xTimerStart(lease, 0) != pdPASS) {
+		return ESP_ERR_NO_MEM;
 	}
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/input/keys", HTTP_POST, keys);
-	}
-	if (result == ESP_OK) {
-		result = service_register("/api/v1/input/mouse", HTTP_POST, mouse);
-	}
-	if (result == ESP_OK) {
-		result = service_register_stream("/api/v1/input", NULL, stream);
-	}
-	return result;
+	static const ServiceRoute routes[] = {
+		{"/api/v1/input/session", HTTP_POST, session},
+		{"/api/v1/input/session", HTTP_PUT, session},
+		{"/api/v1/input/session", HTTP_DELETE, session},
+		{"/api/v1/input/keys", HTTP_POST, keys},
+		{"/api/v1/input/mouse", HTTP_POST, mouse},
+	};
+	return service_register_routes(routes, sizeof(routes) / sizeof(routes[0]));
 }

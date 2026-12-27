@@ -1,9 +1,14 @@
+import fcntl
 import io
+import http.server
 import json
 import os
+import re
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.parse
 import zlib
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
@@ -45,7 +50,8 @@ class Commands(unittest.TestCase):
             prompt.assert_not_called()
 
     def test_binary_has_no_trailing_text(self):
-        def read(route, *, query, sink):
+        def read(route, *, receive, **options):
+            sink = receive(Mock())
             return sink.write(b"\x00\xff\n")
 
         with patch.object(Client, "status", return_value={"system": {"attached": "a.img"}}), \
@@ -79,19 +85,17 @@ class Commands(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             local = Path(root) / "a.img"
             local.write_bytes(b"new")
-            for args, new, old, path in (
-                (["hdd", "upload"], "files/create", "files/content", {"path": "/images/a.img"}),
-                (["storage", "upload"], "files/create", "files/content", {"path": "/a.img"}),
-                (["cdrom", "upload"], "files/create", "files/content", {"path": "/discs/a.img"}),
-                (["hdd", "file", "upload", "work.img"], "image/content", "image/content",
-                 {"image": "/images/work.img", "path": "/a.img"}),
+            for args, route, confirm in (
+                (["hdd", "upload"], "files/images/a.img", "size"),
+                (["storage", "upload"], "files/a.img", "size"),
+                (["cdrom", "upload"], "files/discs/a.img", "size"),
+                (["hdd", "file", "upload", "work.img"], "files/images/work.img/a.img", "name"),
             ):
-                for flags, route in (([], new), (["--force"], old), (["-f"], old)):
-                    query = {**path, "replace": 1} if flags and new == old else path
+                for flags, headers in (([], {"If-None-Match": "*"}), (["--force"], {}), (["-f"], {})):
                     with patch.object(Client, "_request", return_value={"ok": True}) as request:
                         code, data = self.invoke("--json", *args, *flags, str(local))
                         self.assertEqual(code, 0, data)
-                        request.assert_called_once_with(route, "PUT", query=query, source=ANY)
+                        request.assert_called_once_with(route, "PUT", headers=headers, source=ANY, confirm=confirm)
 
     def test_force_shows_a_refusal(self):
         with tempfile.NamedTemporaryFile(suffix=".img") as local, \
@@ -111,7 +115,7 @@ class Commands(unittest.TestCase):
         with patch.object(Client, "_request", return_value={}) as request:
             for args, path in (([], "/"), (["/"], "/"), (["setup/"], "/setup"), (["/setup"], "/setup")):
                 self.assertEqual(self.invoke("storage", "list", *args, "--json")[0], 0)
-                request.assert_called_with("files", query={"path": path})
+                request.assert_called_with("files" + path, check=ANY)
             request.reset_mock()
             for path in ("/images/.active", "/.hidden/file", "a/.x", "/discs/.inserted", "a/../b", "//a",
                          "C:/file", "/EdxWork/test.img", "ESP386.TMP", "ESP386.bak", "a//b", "a\\b"):
@@ -130,8 +134,9 @@ class Commands(unittest.TestCase):
                 code, data = self.invoke("--json", "floppy", "mount", "setup", *flags)
                 self.assertEqual(code, 0, data)
                 self.assertEqual(json.loads(data)["result"], {"floppy": final["system"]["floppy"]})
-                request.assert_called_once_with("guest/media", "PUT", deadline=ANY, query={
-                    "drive": "floppy", "expected": "a1", "path": "/setup", "read_write": int(writable), "fork": int(fork)
+                request.assert_called_once_with("guest/drives/floppy", "PUT", deadline=ANY,
+                                                headers={"If-Match": '"a1"'}, query={
+                    "path": "/setup", "read_write": int(writable), "fork": int(fork)
                 })
 
     def test_floppy_eject(self):
@@ -140,7 +145,8 @@ class Commands(unittest.TestCase):
             code, data = self.invoke("floppy", "eject")
             self.assertEqual(code, 0)
             self.assertIn(b"empty", data)
-            self.assertEqual(request.call_args_list[1].kwargs["query"], {"drive": "floppy", "expected": "a1"})
+            self.assertEqual(request.call_args_list[1].args, ("guest/drives/floppy", "DELETE"))
+            self.assertEqual(request.call_args_list[1].kwargs["headers"], {"If-Match": '"a1"'})
 
     def test_status_distinguishes_external_media(self):
         with patch.object(Client, "status", return_value=floppy("a1", source=None, backing=None)):
@@ -198,13 +204,20 @@ class Service(unittest.TestCase):
         client = Client(Target("example"))
         with patch.object(client, "_request") as request:
             client.change_disc("/discs/demo", "", 10)
-            request.assert_called_with("guest/media", "PUT", deadline=10,
-                                       query={"drive": "cdrom", "expected": "empty", "path": "/discs/demo"})
+            request.assert_called_with("guest/drives/cdrom", "PUT", deadline=10,
+                                       headers={"If-Match": '"empty"'}, query={"path": "/discs/demo"})
             client.change_disc("", "/discs/demo", 10)
-            request.assert_called_with("guest/media", "PUT", deadline=10,
-                                       query={"drive": "cdrom", "expected": "/discs/demo"})
+            request.assert_called_with("guest/drives/cdrom", "DELETE", deadline=10,
+                                       headers={"If-Match": '"/discs/demo"'}, query=None)
             client.change_disc("", None, 10)
-            request.assert_called_with("guest/media", "POST", deadline=10, query={"drive": "cdrom"})
+            request.assert_called_with("guest/drives/cdrom", "DELETE", deadline=10, headers=None, query=None)
+
+    def test_session_verbs(self):
+        client = Client(Target("example"))
+        with patch.object(client, "_request") as request:
+            for action, owner, method in (("acquire", None, "POST"), ("renew", "abc", "PUT"), ("release", "abc", "DELETE")):
+                client.session(action, owner, 10)
+                request.assert_called_with("input/session", method, query={"owner": owner} if owner else None, deadline=10)
 
     def test_folder_lookup_propagates_service_failures(self):
         client = Client(Target("example"))
@@ -250,14 +263,14 @@ class Busy(unittest.TestCase):
     def test_waits_for_retry_after_and_repeats(self):
         source = io.BytesIO(b"abc")
         source.read()
-        result, count = self.request([busy(), busy(3), {"ok": True}], "files/create", "PUT", source=source)
+        result, count = self.request([busy(), busy(3), {"ok": True}], "files/a", "PUT", source=source)
         self.assertEqual((result, count, self.sleeps, source.tell()), ({"ok": True}, 3, [2, 3], 0))
         self.assertEqual(self.notes, ["The Device is busy. Waiting up to 10 seconds."])
 
     def test_gives_up_after_ten_seconds(self):
         for after in (1, 2, 4, 60):
             self.setUp()
-            result, count = self.request(lambda *a, **k: self.fail_busy(after), "files/create", "PUT")
+            result, count = self.request(lambda *a, **k: self.fail_busy(after), "files/a", "PUT")
             self.assertEqual((result.code, sum(self.sleeps), len(self.notes)), (3, 10, 1), after)
             self.assertEqual(str(result), "The Device is busy with other transfers. Nothing was changed.")
 
@@ -267,7 +280,7 @@ class Busy(unittest.TestCase):
     def test_other_errors_fail_at_once(self):
         for status in (404, 408, 409, 422, 423, 503, 507, None):
             error = Error("refused", 4, http_status=status)
-            result, count = self.request([error], "files/content")
+            result, count = self.request([error], "files/a")
             self.assertEqual((result, count, self.sleeps, self.notes), (error, 1, [], []), status)
 
     def test_keeps_the_deadline(self):
@@ -288,19 +301,23 @@ class Parts(unittest.TestCase):
         self.calls = []
         self.fail = {}
 
-    def device(self, route, method="GET", *, query=None, part=None, source=None, **options):
+    def device(self, route, method="GET", *, query=None, headers=None, part=None, **options):
         if route == "status":
             return {"upload_part": self.PART}
-        self.calls.append((query["id"], query["offset"], len(part)))
+        self.assertEqual(headers["If-None-Match"], "*")
+        first, last, total = re.fullmatch(r"bytes (?:(\d+)-(\d+)|\*)/(\d+)", headers["Content-Range"]).groups()
+        offset, total = int(first or 0), int(total)
+        self.assertEqual(len(part), int(last) - offset + 1 if last else 0)
+        self.calls.append((query["id"], offset, len(part)))
         kept = self.stored.setdefault(query["id"], bytearray())
         if not part:
             return {"offset": len(kept)}
-        if query["offset"] in self.fail:
-            raise self.fail[query["offset"]]
-        self.assertEqual((query["offset"], int(query["crc"], 16)), (len(kept), zlib.crc32(part)))
+        if offset in self.fail:
+            raise self.fail[offset]
+        self.assertEqual((offset, int(query["crc"], 16)), (len(kept), zlib.crc32(part)))
         kept += part
-        return {"ok": True, "offset": len(kept), "size": query["total"], "complete": len(kept) == query["total"],
-                "name": "DISK.IMG" if "image" in query else ""}
+        return {"ok": True, "offset": len(kept), "size": total, "complete": len(kept) == total,
+                "name": "DISK.IMG" if ".img/" in route else ""}
 
     def upload(self, remote=None):
         client = Client(Target("example"))
@@ -354,9 +371,9 @@ class Parts(unittest.TestCase):
     def test_a_change_during_the_upload_sends_no_mixed_file(self):
         send = self.device
 
-        def changing(route, *args, query=None, **options):
-            result = send(route, *args, query=query, **options)
-            if query and query["offset"] == self.PART:
+        def changing(route, *args, headers=None, **options):
+            result = send(route, *args, headers=headers, **options)
+            if headers and headers["Content-Range"].startswith(f"bytes {self.PART}-"):
                 self.local.write_bytes(b"y" * len(self.data))
             return result
 
@@ -371,7 +388,204 @@ class Parts(unittest.TestCase):
             client = Client(Target("example"))
             with patch.object(client, "_request", side_effect=[status, {"ok": True}] if status else [{"ok": True}]) as request:
                 client.upload(media.Remote("/disk.img"), self.local)
-                request.assert_called_with("files/create", "PUT", query={"path": "/disk.img"}, source=ANY)
+                request.assert_called_with("files/disk.img", "PUT", headers={"If-None-Match": "*"}, source=ANY,
+                                           confirm="size")
+
+
+class Device(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body, **headers):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        drop, self.server.drop = self.server.drop, None
+        self.wfile.write(body[:drop])
+        self.close_connection = drop is not None
+
+    def parse_request(self):
+        parsed = super().parse_request()
+        if parsed:
+            self.server.seen.append((self.command, self.path, dict(self.headers), self.client_address))
+        return parsed
+
+    def do_GET(self):
+        path = urllib.parse.unquote(self.path.removeprefix("/api/v1"))
+        if path == "/status":
+            return self.reply(200, {"upload_part": Parts.PART})
+        if path == "/files/folder":
+            return self.reply(200, {"path": "/folder", "entries": []})
+        data = self.server.files.get(path)
+        if data is None:
+            return self.reply(404, b"No file has this path.")
+        tag = f'"{len(data):x}-{zlib.crc32(data):x}"'
+        if self.server.weak is not None:
+            return self.reply(200, data, Content_Disposition="attachment", **self.server.weak)
+        headers = {"ETag": tag, "Accept_Ranges": "bytes"}
+        asked = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", ""))
+        if not asked or self.headers.get("If-Range", tag) != tag:
+            return self.reply(200, data, **headers)
+        first = int(asked[1])
+        if first >= len(data):
+            return self.reply(416, b"The range starts behind the end.", Content_Range=f"bytes */{len(data)}")
+        return self.reply(206, data[first:], Content_Range=f"bytes {first}-{len(data) - 1}/{len(data)}", **headers)
+
+    def do_PUT(self):
+        url = urllib.parse.urlsplit(self.path)
+        path = urllib.parse.unquote(url.path.removeprefix("/api/v1"))
+        query = dict(urllib.parse.parse_qsl(url.query))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.headers.get("If-None-Match") == "*" and path in self.server.files:
+            return self.reply(412, b"This path exists already.")
+        whole = f"bytes 0-{len(body) - 1}/{len(body)}"
+        first, total = re.fullmatch(r"bytes (?:(\d+)-\d+|\*)/(\d+)", self.headers.get("Content-Range", whole)).groups()
+        kept = self.server.parts.setdefault(query.get("id"), bytearray())
+        if first is not None:
+            if int(first) == self.server.refuse:
+                self.close_connection = True
+                return None
+            if int(first) != len(kept) or "crc" in query and int(query["crc"], 16) != zlib.crc32(body):
+                return self.reply(409, {"ok": False, "offset": len(kept)})
+            kept += body
+        complete = len(kept) == int(total)
+        if complete:
+            self.server.files[path] = bytes(kept)
+        return self.reply(201 if complete else 200,
+                          {"ok": True, "offset": len(kept), "size": int(total), "complete": complete, "name": ""})
+
+
+class Wire(unittest.TestCase):
+    PATH = "/files/setup/Grün %2F & 1.img"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.copy = self.folder / "copy"
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Device)
+        self.server.files, self.server.parts, self.server.seen = {}, {}, []
+        self.server.drop = self.server.refuse = self.server.weak = None
+        self.server.handle_error = lambda *args: None
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.client = Client(Target("127.0.0.1", self.server.server_port))
+        self.remote = media.Remote(self.PATH.removeprefix("/files"))
+        self.data = os.urandom(300001)
+
+    def interrupt(self, size=100000):
+        self.server.files[self.PATH] = self.data
+        self.server.drop = size
+        with self.assertRaisesRegex(Error, f"{size:,} of 300,001 bytes are kept in .* The same command continues.") as caught:
+            self.client.download(self.remote, self.copy)
+        self.assertEqual((caught.exception.code, caught.exception.details["stored"]), (4, size))
+        self.assertFalse(self.copy.exists())
+        self.assertEqual(len(list(self.folder.iterdir())), 2)
+
+    def finish(self, data):
+        self.assertEqual(self.client.download(self.remote, self.copy), {"bytes": len(data), "path": str(self.copy)})
+        self.assertEqual(self.copy.read_bytes(), data)
+        self.assertEqual(list(self.folder.iterdir()), [self.copy])
+
+    def test_download_continues(self):
+        self.interrupt()
+        self.server.drop = 50000
+        with self.assertRaisesRegex(Error, "150,000 of 300,001"):
+            self.client.download(self.remote, self.copy)
+        self.server.seen.clear()
+        self.finish(self.data)
+        (_, path, headers, _), = self.server.seen
+        self.assertEqual(path, "/api/v1/files/setup/Gr%C3%BCn%20%252F%20%26%201.img")
+        self.assertEqual(headers["Range"], "bytes=150000-")
+        self.assertRegex(headers["If-Range"], '^"[0-9a-f]+-[0-9a-f]+"$')
+
+    def test_download_starts_over_when_the_file_changed(self):
+        self.interrupt()
+        self.data = self.server.files[self.PATH] = os.urandom(300001)
+        self.finish(self.data)
+
+    def test_download_starts_over_behind_the_end(self):
+        self.interrupt()
+        partial, = self.folder.glob(".edx-*.part")
+        partial.write_bytes(self.data)
+        self.finish(self.data)
+
+    def test_download_drops_the_part_of_a_deleted_file(self):
+        self.interrupt()
+        self.server.files.clear()
+        with self.assertRaisesRegex(Error, "No file has this path.$"):
+            self.client.download(self.remote, self.copy)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_download_keeps_nothing_without_a_strong_etag(self):
+        self.server.files[self.PATH] = self.data
+        for weak in ({"ETag": 'W/"493e1-1"'}, {}):
+            with self.subTest(weak):
+                self.server.weak = weak
+                self.server.drop = 100000
+                with self.assertRaises(Error) as caught:
+                    self.client.download(self.remote, self.copy)
+                self.assertEqual(caught.exception.code, 4)
+                self.assertNotIn("The same command continues", str(caught.exception))
+                self.assertNotIn("stored", caught.exception.details)
+                self.assertEqual(list(self.folder.iterdir()), [])
+                self.server.seen.clear()
+                self.finish(self.data)
+                self.assertNotIn("Range", self.server.seen[0][2])
+                self.copy.unlink()
+
+    def test_one_download_per_destination(self):
+        self.interrupt()
+        partial, = self.folder.glob(".edx-*.part")
+        with partial.open("rb") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(Error, "is running"):
+                self.client.download(self.remote, self.copy)
+        self.finish(self.data)
+
+    def test_a_folder_is_no_file_and_a_file_no_folder(self):
+        self.server.files["/files/demo.iso"] = self.data
+        self.assertFalse(self.client.folder_exists(media.Remote("/demo.iso")))
+        self.assertTrue(self.client.folder_exists(media.Remote("/folder")))
+        with self.assertRaisesRegex(Error, "No file has this path."):
+            self.client.download(media.Remote("/folder"), self.copy)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_upload_continues(self):
+        self.data *= 2
+        local = self.folder / "local"
+        local.write_bytes(self.data)
+        self.server.refuse = Parts.PART
+        with self.assertRaisesRegex(Error, "262,144 of 600,002 bytes are stored"):
+            self.client.upload(self.remote, local)
+        self.server.refuse = None
+        self.server.seen.clear()
+        self.client.upload(self.remote, local)
+        self.assertEqual(self.server.files[self.PATH], self.data)
+        puts = [entry for entry in self.server.seen if entry[0] == "PUT"]
+        self.assertEqual([headers["Content-Range"] for _, _, headers, _ in puts],
+                         ["bytes */600002", "bytes 262144-524287/600002", "bytes 524288-600001/600002"])
+        self.assertEqual(len({address for *_, address in puts}), 1)
+
+    def test_upload_never_replaces_without_force(self):
+        local = self.folder / "local"
+        for data in (b"small", self.data):
+            local.write_bytes(data)
+            self.server.files[self.PATH] = b"old"
+            with self.assertRaisesRegex(Error, "exists already") as caught:
+                self.client.upload(self.remote, local)
+            self.assertEqual((caught.exception.code, caught.exception.details["http_status"]), (3, 412))
+            self.assertEqual(self.server.files[self.PATH], b"old")
+            self.server.parts.clear()
+            self.client.upload(self.remote, local, True)
+            self.assertEqual(self.server.files[self.PATH], data)
+            self.server.parts.clear()
 
 
 class Transfer(unittest.TestCase):
@@ -397,17 +611,19 @@ class Transfer(unittest.TestCase):
             path = Path(root) / "copy"
             client = Client(Target("example"))
 
-            def interrupted(route, query, sink):
-                sink.write(b"partial")
+            reply = Mock(status=200, length=7, getheader=lambda name: '"7-1"' if name == "ETag" else None)
+
+            def interrupted(route, receive, **options):
+                receive(reply).write(b"partial")
                 raise KeyboardInterrupt
 
             with patch.object(client, "_request", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
                 client.download(media.Remote.disc("source"), path)
-            self.assertEqual(list(path.parent.iterdir()), [])
+            self.assertFalse(path.exists())
 
-            def concurrent(route, query, sink):
+            def concurrent(route, receive, **options):
                 path.write_bytes(b"winner")
-                return sink.write(b"loser")
+                return receive(reply).write(b"loser")
 
             with patch.object(client, "_request", side_effect=concurrent), self.assertRaises(Error) as caught:
                 client.download(media.Remote.disc("source"), path)
@@ -422,7 +638,7 @@ class Transfer(unittest.TestCase):
             with self.assertRaises(Error) as caught:
                 Client(Target("example")).select("work.img")
             self.assertTrue(caught.exception.details["outcome_unknown"])
-            http.request.assert_called_once()
+            http.request.assert_called_once_with("POST", "/api/v1/images/active?name=work.img", None, {})
 
     def test_path_boundaries(self):
         for name in ("../images", "/a", "a//b", "a/..", "a/.", ".INSERTED", "a\\b", "b:", "a."):
@@ -460,7 +676,7 @@ class Transfer(unittest.TestCase):
     def test_exchange_keeps_competing_disc(self):
         client = Mock()
         client.status.return_value = {"system": {"cdrom": ""}}
-        client.change_disc.side_effect = Error("The disc changed.", 3, http_status=409)
+        client.change_disc.side_effect = Error("The disc changed.", 3, http_status=412)
         with self.assertRaises(Error) as caught:
             media.copy(client, __file__, "d:/", False)
         self.assertEqual(caught.exception.details["copied"], 1)

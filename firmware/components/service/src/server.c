@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -39,6 +40,8 @@ static const char* const TAG = "service";
 httpd_handle_t service_server;
 const ServiceSystem* service_system;
 const ServiceConfig* service_config;
+const char SERVICE_OLD_QUERY[] =
+	"Put the path into the URL and the offset into Content-Range.";
 static atomic_bool started;
 static atomic_bool queued;
 static struct {
@@ -46,6 +49,22 @@ static struct {
 	TickType_t began;
 	TickType_t waited;
 } patience = {.socket = -1};
+
+enum { LINE_START, LENGTH, EXPECT, UPGRADE, TRANSFER, OTHER };
+static const char* const FIELDS[] = {[LENGTH] = "content-length:",
+									 [EXPECT] = "expect:100-continue",
+									 [UPGRADE] = "upgrade:websocket",
+									 [TRANSFER] = "transfer-encoding:"};
+typedef struct {
+	int socket;
+	uint32_t body;
+	uint8_t field;
+	uint8_t matched;
+	bool expected : 1;
+	bool in_body : 1;
+	bool stopped : 1;
+} HeadScan;
+static HeadScan scans[SESSIONS];
 
 esp_err_t service_register(const char* uri, httpd_method_t method,
 						   esp_err_t (*handler)(httpd_req_t*)) {
@@ -88,6 +107,25 @@ esp_err_t service_reply_json(httpd_req_t* request, const char* json) {
 	(void)httpd_sess_trigger_close(request->handle,
 								   httpd_req_to_sockfd(request));
 	return result;
+}
+
+esp_err_t service_reply_error(httpd_req_t* request, const char* status,
+							  const char* sentence) {
+	if (request->method != HTTP_HEAD) {
+		return httpd_resp_send_custom_err(request, status, sentence);
+	}
+	httpd_resp_set_status(request, status);
+	httpd_resp_set_type(request, HTTPD_TYPE_TEXT);
+	return httpd_resp_send(request, NULL, (ssize_t)strlen(sentence));
+}
+
+const char* service_header(httpd_req_t* request, const char* name) {
+	const char* value = NULL;
+	size_t length = 0;
+	return httpd_req_get_hdr_value_str_ptr(request, name, &value, &length) ==
+				   ESP_OK
+			   ? value
+			   : NULL;
 }
 
 bool service_query_int(httpd_req_t* request, const char* key, int* value) {
@@ -135,6 +173,31 @@ static bool decode(char* text) {
 	return true;
 }
 
+static bool safe(const char* path) {
+	if (strchr(path, '\\') != NULL) {
+		return false;
+	}
+	for (const char* part = path; *part != '\0';) {
+		part += strspn(part, "/");
+		const size_t length = strcspn(part, "/");
+		if (length == 2 && strncmp(part, "..", 2) == 0) {
+			return false;
+		}
+		part += length;
+	}
+	return true;
+}
+
+bool service_decode_path(const char* text, size_t length, char* path,
+						 size_t capacity) {
+	if (length >= capacity) {
+		return false;
+	}
+	memcpy(path, text, length);
+	path[length] = '\0';
+	return decode(path) && safe(path);
+}
+
 bool service_query_text(httpd_req_t* request, const char* key, char* value,
 						size_t capacity) {
 	const char* query = NULL;
@@ -143,6 +206,16 @@ bool service_query_text(httpd_req_t* request, const char* key, char* value,
 			   ESP_OK &&
 		   httpd_query_key_value(query, key, value, capacity) == ESP_OK &&
 		   decode(value);
+}
+
+bool service_query_has(httpd_req_t* request, const char* key) {
+	const char* query = NULL;
+	size_t length = 0;
+	char value[2];
+	return httpd_req_get_url_query_str_ptr(request, &query, &length) ==
+			   ESP_OK &&
+		   httpd_query_key_value(query, key, value, sizeof(value)) !=
+			   ESP_ERR_NOT_FOUND;
 }
 
 void service_json_escape(char* json, size_t capacity, const char* text) {
@@ -232,9 +305,7 @@ void service_poll(void) {
 	if (!atomic_load(&started)) {
 		return;
 	}
-#ifndef CONFIG_IDF_TARGET_LINUX
 	service_archive_poll();
-#endif
 	if (!atomic_load(&queued) &&
 		(service_sound_ready() || service_console_ready() ||
 		 service_socket_ready())) {
@@ -281,8 +352,76 @@ static bool wait_readable(int socket) {
 	return true;
 }
 
+static HeadScan* find_scan(int socket) {
+	for (size_t i = 0; i < SESSIONS; i++) {
+		if (scans[i].socket == socket) {
+			return &scans[i];
+		}
+	}
+	return NULL;
+}
+
+static void scan_line(HeadScan* scan, char byte) {
+	if (scan->field == LINE_START) {
+		scan->field = LENGTH;
+		while (scan->field < OTHER && FIELDS[scan->field][0] != byte) {
+			scan->field++;
+		}
+		scan->matched = 1;
+		return;
+	}
+	if (scan->field == OTHER) {
+		return;
+	}
+	const char* rest = FIELDS[scan->field] + scan->matched;
+	if ((byte == ' ' || byte == '\t') && (rest[-1] == ':' || *rest == '\0')) {
+		return;
+	}
+	if (*rest != '\0' && *rest == byte) {
+		scan->matched++;
+		scan->stopped = rest[1] == '\0' &&
+						(scan->field == UPGRADE || scan->field == TRANSFER);
+	} else if (*rest == '\0' && scan->field == LENGTH && byte >= '0' &&
+			   byte <= '9') {
+		scan->body = scan->body * 10 + (uint32_t)(byte - '0');
+	} else {
+		scan->field = OTHER;
+	}
+}
+
+static bool awaits_continue(HeadScan* scan, const char* bytes, size_t length) {
+	bool awaits = false;
+	while (length > 0 && !scan->stopped) {
+		if (scan->in_body) {
+			const size_t count = length < scan->body ? length : scan->body;
+			bytes += count;
+			length -= count;
+			scan->body -= (uint32_t)count;
+			scan->in_body = scan->body > 0;
+			continue;
+		}
+		const char byte = (char)tolower((unsigned char)*bytes++);
+		length--;
+		if (byte == '\n') {
+			if (scan->field == LINE_START) {
+				scan->in_body = scan->body > 0;
+				awaits |= scan->expected && scan->in_body;
+				scan->expected = false;
+			} else if (scan->field == EXPECT &&
+					   FIELDS[EXPECT][scan->matched] == '\0') {
+				scan->expected = true;
+			}
+			scan->field = LINE_START;
+		} else if (byte != '\r') {
+			scan_line(scan, byte);
+		}
+	}
+	return awaits;
+}
+
 static int receive(httpd_handle_t server, int socket, char* bytes,
 				   size_t length, int flags) {
+	static const char CONTINUE[] = "HTTP/1.1 100 Continue\r\n\r\n";
 	(void)server;
 	const bool transfer = service_transfer_task();
 	ssize_t count = -1;
@@ -290,6 +429,13 @@ static int receive(httpd_handle_t server, int socket, char* bytes,
 		count = recv(socket, bytes, length, flags | MSG_DONTWAIT);
 	} while (count < 0 && !transfer && (errno == EAGAIN || errno == EINTR) &&
 			 wait_readable(socket));
+	HeadScan* const scan = find_scan(socket);
+	if (count > 0 && scan != NULL &&
+		awaits_continue(scan, bytes, (size_t)count) &&
+		send(socket, CONTINUE, sizeof(CONTINUE) - 1, 0) !=
+			(ssize_t)sizeof(CONTINUE) - 1) {
+		return HTTPD_SOCK_ERR_FAIL;
+	}
 	return transferred(count);
 }
 
@@ -314,6 +460,11 @@ static int transmit(httpd_handle_t server, int socket, const char* bytes,
 
 static esp_err_t opened(httpd_handle_t server, int socket) {
 	patience.socket = -1;
+	HeadScan* const scan = find_scan(0);
+	if (scan == NULL) {
+		return ESP_FAIL;
+	}
+	*scan = (HeadScan){.socket = socket};
 	const esp_err_t result =
 		httpd_sess_set_recv_override(server, socket, receive);
 	return result == ESP_OK
@@ -327,6 +478,10 @@ static void closed(httpd_handle_t server, int socket) {
 	service_sound_closed(socket);
 	service_input_closed(socket);
 	service_socket_closed(socket);
+	HeadScan* const scan = find_scan(socket);
+	if (scan != NULL) {
+		scan->socket = 0;
+	}
 	close(socket);
 }
 
@@ -435,8 +590,8 @@ esp_err_t service_start(const ServiceConfig* config,
 		service_screen_register,        service_sound_register,
 		service_wifi_register,          service_bluetooth_register,
 		service_guest_control_register, service_archive_jobs_register,
-		service_files_register,         service_image_files_register,
-		service_socket_register,        service_assets_register,
+		service_files_register,         service_socket_register,
+		service_assets_register,
 	};
 	(void)service_panel_add("system", "System", service_system_panel);
 	result = service_register("/api/v1/status", HTTP_GET, status);

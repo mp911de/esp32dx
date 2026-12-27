@@ -27,8 +27,6 @@ groma:
       file: firmware/components/service/src/input.c
     - scanner: c
       file: firmware/components/service/src/guest-status.c
-    - scanner: c
-      file: firmware/components/service/port/mac/jpeg.c
 description: Streams sound and screen images and receives remote input.
 ---
 

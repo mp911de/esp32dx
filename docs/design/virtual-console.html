@@ -353,7 +353,7 @@ function connect(receive) {
 	open();
 	return {
 		send: (line) => ws.readyState === 1 && ws.send(line),
-		put: (path, file) => fetch(`/api/v1/files/content?path=${encodeURIComponent(path)}`, { method: "PUT", body: file }),
+		put: (path, file) => fetch(`/api/v1/files${path.split("/").map(encodeURIComponent).join("/")}`, { method: "PUT", body: file }),
 		picture: async () => createImageBitmap(await (await fetch("/api/v1/screen.jpg", { cache: "no-store" })).blob()),
 	};
 }
@@ -462,7 +462,7 @@ const TOOLS = [
 		reply && send("mkimg", join(reply[0]), reply[1]);
 	}],
 	0,
-	["Download", (entry) => entry && !entry.dir, (entry) => el("a", { href: `/api/v1/files/content?path=${encodeURIComponent(join(entry.name))}`, download: entry.name }).click()],
+	["Download", (entry) => entry && !entry.dir, (entry) => el("a", { href: `/api/v1/files${join(entry.name).split("/").map(encodeURIComponent).join("/")}`, download: entry.name }).click()],
 	["Rename", (entry) => entry && !entry.hold, async (entry) => {
 		const reply = await ask(`Rename ${entry.name}`, "Rename", [["New name", entry.name]]);
 		reply && send("mv", `${join(entry.name)}\t${join(reply[0])}`);
