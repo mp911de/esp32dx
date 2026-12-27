@@ -6,9 +6,9 @@
 
 enum { NE_DATA = 1, NE_ITERATED = 8, NE_RELOCATIONS = 0x100, NE_HUGE = 0x2000, NE_MOVABLE = 0xff, NE_END = 0xffff };
 
-static int fail(struct cle_ne *n, char error[CLE_ERROR], const char *reason)
+static int fail(struct cle_segments *n, char error[CLE_ERROR], const char *reason)
 {
-    cle_ne_free(n);
+    cle_segments_free(n);
     snprintf(error, CLE_ERROR, "%s", reason);
     return 1;
 }
@@ -57,9 +57,9 @@ static const uint8_t *exported(const uint8_t *table, size_t size, unsigned ordin
     return NULL;
 }
 
-int cle_ne(const uint8_t *data, size_t size, struct cle_ne *out, char error[CLE_ERROR])
+int cle_ne(const uint8_t *data, size_t size, struct cle_segments *out, char error[CLE_ERROR])
 {
-    struct cle_ne n = { 0 };
+    struct cle_segments n = { 0 };
     if (size < 64 || memcmp(data, "MZ", 2)) return fail(&n, error, "expected an NE program");
     size_t ne = cle_u32(data + 60);
     if (ne > size || size - ne < 64 || memcmp(data + ne, "NE", 2)) return fail(&n, error, "expected an NE program");
@@ -155,11 +155,11 @@ int cle_ne(const uint8_t *data, size_t size, struct cle_ne *out, char error[CLE_
     return 0;
 }
 
-void cle_ne_free(struct cle_ne *n)
+void cle_segments_free(struct cle_segments *n)
 {
     free(n->image);
     free(n->segment);
     free(n->fixup);
     free(n->entry);
-    *n = (struct cle_ne){ 0 };
+    *n = (struct cle_segments){ 0 };
 }

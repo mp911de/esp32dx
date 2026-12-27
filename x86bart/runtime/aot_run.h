@@ -544,6 +544,8 @@ static bool aot_fast(CPUI386 *cpu, int n)
 #else
 #define ne_owns(cpu) false
 #define ne_exec(cpu, steps) 0
+#define ne_retired() 0ull
+enum { ne_checked = 0, ne_mismatch = 0 };
 #endif
 
 static inline const AotEntry *aot_enter(CPUI386 *cpu, u32 cs, u32 ip)

@@ -177,9 +177,6 @@ static void *bart_full_host_lib;
 #endif
 #include "le-guard.h"
 #include "full-step.h"
-#ifdef LE_FULL_CALL_H
-#include "le-full.h"
-#endif
 static int bart_ne_dispatch(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 n) {
     if (bart_ne_candidate(bart_active) && bart_ne_step(cpu, ip, fetched, n)) {
         insns_native++;
@@ -314,9 +311,6 @@ static void bart_scan(void) {
     bart_has_full = false;
     bart_has_le = false;
     le_reset();
-#ifdef LE_FULL_CALL_H
-    lef_scan();
-#endif
     DIR *dir = opendir(BART_DIR);
     if (!dir) {
         printf("BART no directory\n");

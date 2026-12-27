@@ -99,7 +99,8 @@ if args.ratios:
                 record(line)
 else:
     record("Private ratios excluded. Supply --ratios INPUTS to check them.")
-gate("segments", 5, [build / "frinc/cle/qgen-ne", build / "frinc/cle/clets", qemu / "build/qgen", tests / "qgen-ne.ir"])
+gate("segments", 5, *([build / f"frinc/cle/{check}", build / "frinc/cle/clets", qemu / "build/qgen", tests / f"{check}.ir"]
+                      for check in ("qgen-ne", "qgen-le")))
 if focused:
     record("Excluded by focused scope: translate-real-programs.")
 else:

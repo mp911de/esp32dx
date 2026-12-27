@@ -29,17 +29,6 @@ static void write_program(void) {
 	add_bytes("program.exe", &selector, sizeof selector);
 }
 
-static bool compared(const char* line) {
-	static const char* const start[] = {"segments", "block ", "  interp",
-										"  native"};
-	for (size_t i = 0; i < sizeof start / sizeof *start; i++) {
-		if (!strncmp(line, start[i], strlen(start[i]))) {
-			return true;
-		}
-	}
-	return false;
-}
-
 int main(int argc, char** argv) {
 	if (argc != 4) {
 		fail("Usage: qgen-ne CLETS QGEN EXPECTED");
@@ -49,24 +38,5 @@ int main(int argc, char** argv) {
 	write_program();
 	run(0, (char*[]){argv[1], "program.exe", NULL});
 	run(0, (char*[]){argv[2], "program.exe.cle", NULL});
-	FILE* ir = open_file("program.exe.ir", "r");
-	char have[4096], want[4096];
-	for (int number = 1;; number++) {
-		bool more = fgets(want, sizeof want, expected);
-		if (!more) {
-			strcpy(want, "no more lines\n");
-		}
-		do {
-			if (!fgets(have, sizeof have, ir)) {
-				if (!more) {
-					return 0;
-				}
-				strcpy(have, "no more lines\n");
-				break;
-			}
-		} while (!compared(have));
-		if (strcmp(have, want)) {
-			fail("qgen wrote: %sline %d expects: %s", have, number, want);
-		}
-	}
+	expect_blocks("program.exe.ir", expected);
 }

@@ -27,17 +27,17 @@ static void put32(FILE *f, uint32_t *crc, uint32_t v)
 
 int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
                    const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry,
-                   uint32_t program_crc, const uint32_t *segment, uint32_t nsegment)
+                   uint32_t program_crc, const uint32_t *segment, uint32_t nsegment, bool flat32)
 {
     uint32_t crc = 0;
-    put32(f, &crc, nsegment ? CLE_SEGMENTED | nsegment : origin);
+    put32(f, &crc, nsegment ? CLE_SEGMENTED | (flat32 ? CLE_FLAT32 : 0) | nsegment : origin);
     put32(f, &crc, size);
     put32(f, &crc, nfixup);
     put32(f, &crc, nentry);
     for (uint32_t i = 0; i < nsegment; i++) put32(f, &crc, segment[i]);
     put(f, &crc, image, size);
     for (uint32_t i = 0; i < nfixup; i++) put32(f, &crc, fixup[i]);
-    for (uint32_t i = 0; i < nentry; i++) put32(f, &crc, entry[i]);
+    for (size_t i = 0; i < (flat32 ? 2 : 1) * (size_t)nentry; i++) put32(f, &crc, entry[i]);
     put32(f, &crc, program_crc);
     put32(f, &crc, crc);
     return ferror(f);
@@ -54,10 +54,13 @@ const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out
                           .program_crc = cle_u32(data + end - 4), .crc = crc };
     if (c.origin & CLE_SEGMENTED) {
         c.nsegment = c.origin & 0xffff;
-        if (!c.nsegment || c.origin != (CLE_SEGMENTED | c.nsegment)) return "segment count is not valid";
+        c.flat32 = c.origin & CLE_FLAT32;
+        if (!c.nsegment || (c.origin & ~CLE_FLAT32) != (CLE_SEGMENTED | c.nsegment))
+            return "segment count is not valid";
         c.origin = 0;
     }
-    uint64_t body = CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nsegment + c.nfixup + c.nentry);
+    uint64_t entries = (c.flat32 ? 2 : 1) * (uint64_t)c.nentry;
+    uint64_t body = CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nsegment + c.nfixup + entries);
     if (c.nentry && body == end) return "made by an older clets without the program CRC, make it again";
     if (!c.nentry || body + 4 != end) return "sizes do not fit the file";
     c.segment = data + CLE_HEADER;
@@ -65,7 +68,8 @@ const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out
         uint64_t sum = 0;
         for (uint32_t i = 0; i < c.nsegment; i++) {
             uint32_t each = cle_u32(c.segment + 4 * i);
-            if (each > 0x10000) return "segment larger than 64 KiB";
+            if (c.flat32 && each > CLE_FLAT32_SEGMENT) return "segment larger than 640 KiB";
+            if (!c.flat32 && each > 0x10000) return "segment larger than 64 KiB";
             sum += each;
         }
         if (!c.size || sum != c.size) return "segment sizes do not add up to the image";
@@ -80,7 +84,12 @@ const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out
         if (at < from || (uint64_t)at + width > c.size) return "fixup outside the image or out of order";
         from = (uint64_t)at + width;
     }
-    for (uint32_t i = 0; i < c.nentry; i++) {
+    for (uint32_t i = 0; i < c.nentry && c.flat32; i++) {
+        uint32_t number = cle_u32(c.entry + 8 * (size_t)i), at = cle_u32(c.entry + 8 * (size_t)i + 4);
+        if (!number || number > c.nsegment || at >= cle_u32(c.segment + 4 * (size_t)(number - 1)))
+            return "entry outside its segment";
+    }
+    for (uint32_t i = 0; i < c.nentry && !c.flat32; i++) {
         uint32_t e = cle_u32(c.entry + 4 * i), at = ((e >> 16) * 16 + (e & 0xffff)) & 0xfffff;
         if (c.nsegment) {
             if (!(e >> 16) || e >> 16 > c.nsegment || (e & 0xffff) >= cle_u32(c.segment + 4 * ((e >> 16) - 1)))

@@ -1,19 +1,34 @@
 import shutil
 import struct
 import sys
+import zlib
 from pathlib import Path
 
-BART = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(BART / "tools"))
-import seal
+CHECKED, FLAT, HEADER = 12, 72, 80
+CHAINED, RETURN = 0x4505, 0x8082
 
 
-def misplaced(word):
-    if word & 0x707F == 0x2023 and word >> 25 == 0 and word >> 15 & 31 != 2:
-        return 1 << 9
-    if word & 0xE003 == 0xC000 and not word & 0x1020:
-        return 1 << 6
-    return 0
+def next_ip_store(data, at):
+    if int.from_bytes(data[at : at + 2], "little") != CHAINED:
+        return None
+    at += 2
+    found = []
+    while (word := int.from_bytes(data[at : at + 4], "little")) & 0xFFFF != RETURN:
+        if word & 0x707F == 0x2023:
+            if word & 0xFE000F80 == 0x02000000 and word >> 15 & 31 != 2:
+                found.append((at, word, word ^ 1 << 9))
+            at += 4
+        elif word & 0xE003 == 0xC000:
+            if word & 0x1C60 == 0x1000:
+                found.append((at, word, word ^ 1 << 6))
+            at += 2
+        else:
+            return None
+    return found[0] if len(found) == 1 else None
+
+
+def bank(data):
+    return len(data) - struct.unpack_from("<I", data, HEADER - 4)[0]
 
 
 def main():
@@ -21,16 +36,17 @@ def main():
     places, read = [], {}
     for line in sorted(set(executed.read_text().splitlines())):
         path, offset = line.split()
-        module, at = modules / path, seal.HEADER + int(offset, 16)
-        if module.name.startswith("l"):
+        module = modules / path
+        if module.suffix == ".bart":
             if module not in read:
                 read[module] = module.read_bytes()
-            word = int.from_bytes(read[module][at : at + 4], "little")
-            if misplaced(word):
-                places.append((module, at, word))
+            data = read[module]
+            store = next_ip_store(data, bank(data) + int(offset, 16)) if data[FLAT] else None
+            if store:
+                places.append((module, *store))
     if not places:
-        raise SystemExit("no executed place to break")
-    module, at, word = places[len(places) // 2]
+        raise SystemExit("no executed LE place to break")
+    module, at, word, wrong = places[len(places) // 2]
     shutil.rmtree(fault, ignore_errors=True)
     fault.mkdir(parents=True)
     for other in modules.iterdir():
@@ -38,9 +54,10 @@ def main():
             (fault / other.name).symlink_to(other)
     clean = read[module]
     broken = bytearray(clean)
-    struct.pack_into("<I", broken, at, word ^ misplaced(word))
-    (fault / module.name).write_bytes(seal.envelope(bytes(broken[seal.HEADER :]), struct.unpack_from("<H", clean, 6)[0]))
-    print(f"{module.name}+{at - seal.HEADER:x} {word:08x} to {word ^ misplaced(word):08x}")
+    struct.pack_into("<I", broken, at, wrong)
+    struct.pack_into("<I", broken, 8, zlib.crc32(broken[CHECKED:]))
+    (fault / module.name).write_bytes(broken)
+    print(f"{module.name}+{at - bank(clean):x} {word:08x} to {wrong:08x}")
 
 
 main()

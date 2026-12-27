@@ -154,6 +154,65 @@ static void ne_cut(void) {
 	expect_refusal("program.exe", "NE segment outside the file");
 }
 
+static const uint8_t le_code[] = {0xb8, 0x05, 0, 0, 0, 0xc3};
+
+static void write_le(uint32_t object_flags) {
+	const LeStart start = {
+		.header =
+			{
+				.signature = {'L', 'E'},
+				.cpu = 3,
+				.pages = 1,
+				.page_size = 4096,
+				.last_page_size = sizeof le_code,
+				.object_table_at = offsetof(LeStart, object),
+				.objects = 1,
+				.page_map_at = offsetof(LeStart, page_map),
+				.fixup_pages_at = offsetof(LeStart, fixup_page),
+				.fixup_records_at = offsetof(LeStart, record),
+				.pages_at = sizeof start,
+			},
+		.object = {.size = sizeof le_code + 2,
+				   .flags = object_flags,
+				   .first_page = 1,
+				   .pages = 1},
+		.page_map = {0, 0, 1, 0},
+		.fixup_page = {0, sizeof start.record},
+		.record = {7, 0, 1, 0, 1, 5, 0},
+	};
+	add_bytes("driver.386", &start, sizeof start);
+	add_bytes("driver.386", le_code, sizeof le_code);
+}
+
+static void le_reads(void) {
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT);
+	run(0, (char*[]){clets, "--format", "le", "driver.386", NULL});
+	expect_text("stdout", "");
+	expect_text("stderr", "");
+	const struct {
+		uint32_t segments, size, fixups, entries, segment_size;
+		uint8_t code[8];
+		uint32_t fixup[4], entry[2];
+	} cle = {0xc0000001,   8,     4, 1, 8, {0xb8, 0x05, 0, 0, 0, 0xc3, 0, 0},
+			 {1, 2, 3, 4}, {1, 5}};
+	expect_bytes("driver.386.cle", 0, &cle, sizeof cle);
+}
+
+static void le_data(void) {
+	write_le(LE_READABLE | LE_32BIT);
+	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
+	expect_refusal("driver.386", "LE program has no 32-bit code object");
+}
+
+static void le_cut(void) {
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT);
+	if (truncate("driver.386", sizeof(LeStart) + sizeof le_code / 2)) {
+		fail("driver.386: cannot cut");
+	}
+	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
+	expect_refusal("driver.386", "LE table or page outside the file");
+}
+
 static void read_mz(void) {
 	const struct {
 		char signature[2];
@@ -211,6 +270,9 @@ static const struct {
 	{"ne.reads", ne_reads},
 	{"ne.data", ne_data},
 	{"ne.cut", ne_cut},
+	{"le.reads", le_reads},
+	{"le.data", le_data},
+	{"le.cut", le_cut},
 	{"crc.program", crc_program},
 	{"crc.damaged", crc_damaged},
 	{"crc.older", crc_older},

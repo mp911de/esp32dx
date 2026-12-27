@@ -7,16 +7,12 @@ groma:
   parent: p4-firmware
   code:
     - scanner: c
-      file: x86bart/modules/le-full-call.h
-    - scanner: c
       file: x86bart/modules/map.h
     - scanner: c
       file: x86bart/modules/le-format.h
     - scanner: c
       file: x86bart/modules/driver-guard.h
       symbol: bart_driver_ready
-    - scanner: c
-      file: x86bart/modules/le-frame.h
     - scanner: c
       file: x86bart/modules/full-frame.h
     - scanner: c
@@ -32,8 +28,6 @@ groma:
     - scanner: c
       file: x86bart/modules/dos-bank.h
     - scanner: c
-      file: x86bart/modules/le-full.h
-    - scanner: c
       file: x86bart/modules/kernel-memory.h
     - scanner: c
       file: x86bart/modules/catalog.h
@@ -42,8 +36,6 @@ groma:
     - scanner: c
       file: x86bart/modules/le-host.h
       symbol: bart_le_load
-    - scanner: c
-      file: x86bart/modules/le-ops.h
     - scanner: c
       file: x86bart/modules/scaler.h
       symbol: bart_moves

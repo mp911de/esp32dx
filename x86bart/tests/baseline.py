@@ -142,8 +142,6 @@ def jobs(run):
         found.append((f"{name}/{source.name}", translate, source, *extra))
     found.append(("le-module/WIN386.INT13.2", le, "le_module.py",
                   run.guest("windows", "WINDOWS/SYSTEM/WIN386.EXE"), "INT13", "2"))
-    found.append(("le32full/VPMTD.386._.2", le, "le32full.py",
-                  run.guest("windows", "WINDOWS/SYSTEM/VPMTD.386"), "", "2"))
     return found
 
 

@@ -35,7 +35,7 @@ def check(module, kind, firmware=FIRMWARE):
 def seal(payload, kind=1, firmware=FIRMWARE):
     if not 0 < len(payload) <= 0x300000:
         raise ValueError("Invalid payload size")
-    if kind == 1 and payload[4:8] in (struct.pack("<I", 4), struct.pack("<I", 0x10004), struct.pack("<I", 0x20004)):
+    if kind == 1 and payload[4:8] in (struct.pack("<I", 4), struct.pack("<I", 0x10004)):
         if len(payload) < 256:
             raise ValueError("Incomplete LE module")
         h = struct.unpack_from("<16I", payload)
@@ -44,15 +44,15 @@ def seal(payload, kind=1, firmware=FIRMWARE):
             h[0] == 0x54524142
             and h[2]
             and not h[3]
-            and (4 if h[1] == 0x20004 else 16) <= h[4] <= 0xA0000
+            and 16 <= h[4] <= 0xA0000
             and h[5] == 1
-            and (h[6] == slot + 256 or (h[1] == 0x20004 and slot + 256 <= h[6] < h[8] and not h[6] % 2))
+            and h[6] == slot + 256
             and h[7] == (h[4] + 4095) // 4096
             and h[6] < h[8] <= slot + len(payload)
             and h[8] % 4 == 0
             and h[14] == slot + len(payload) - h[4]
             and (
-                (h[9] == h[10] == 0 and (h[8] + 2 * h[7] + (3 if h[1] == 0x20004 else 0)) & (~3 if h[1] == 0x20004 else ~0) == h[14])
+                (h[9] == h[10] == 0 and h[8] + 2 * h[7] == h[14])
                 or (
                     h[9]
                     and h[10] == (h[8] + 2 * h[7] + 3) & ~3

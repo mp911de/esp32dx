@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-int qgen_emit(const char *ir, const char *outdir, long base, bool quiet);
+int qgen_emit(const char *ir, const char *outdir, long base, bool quiet, const uint8_t *const *segment);
 
 struct CPUState;
 struct Ir;
@@ -32,7 +32,7 @@ typedef struct {
     const uint32_t *fixup, *start;
     const uint8_t *proc;
     size_t nfixup, nstart;
-    int loop, protected16;
+    bool loop, protected, flat32;
 } QgenProgram;
 
 struct Ir *aot_program(struct CPUState *cpu, const QgenProgram *program, const char **why);

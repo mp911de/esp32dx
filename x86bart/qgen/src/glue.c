@@ -26,9 +26,8 @@ static void finish(int status)
     _exit(status);
 }
 
-static void add_start(GArray *start, GArray *proc, uint16_t segment, uint16_t offset, bool is_proc)
+static void add_start(GArray *start, GArray *proc, uint32_t key, bool is_proc)
 {
-    uint32_t key = (uint32_t)segment << 16 | offset;
     uint8_t flag = is_proc;
     g_array_append_val(start, key);
     g_array_append_val(proc, flag);
@@ -45,7 +44,7 @@ static const char *read_starts(const char *path, uint16_t base, GArray *start, G
         if (sscanf(line, "%7s %x %x %c", what, &segment, &offset, &extra) != 3 ||
             (strcmp(what, "proc") && strcmp(what, "entry")) || segment > 0xffff || offset > 0xffff)
             return "expected lines of proc or entry, segment and offset";
-        add_start(start, proc, (uint16_t)(segment + base), (uint16_t)offset, !strcmp(what, "proc"));
+        add_start(start, proc, (uint32_t)(uint16_t)(segment + base) << 16 | offset, !strcmp(what, "proc"));
     }
     if (ferror(f) || !start->len) return "no starts in the list";
     if (f != stdin) fclose(f);
@@ -56,17 +55,25 @@ static Ir *segments(const struct cle_file *c, const char **why)
 {
     static char error[256];
     const uint32_t lo = QGEN_SEGMENT * 16;
+    if (c->flat32 && c->nsegment > IR_FLAT32_SEGMENTS) {
+        *why = "more than 4095 segments";
+        return NULL;
+    }
     uint8_t *memory = g_malloc(MEMORY);
     Ir *all = g_new0(Ir, 1);
-    *all = (Ir){ .hi = 0x10000, .segments = c->nsegment };
+    *all = (Ir){ .hi = c->flat32 ? CLE_FLAT32_SEGMENT : 0x10000, .segments = c->nsegment, .flat32 = c->flat32 };
     for (uint32_t i = 0, at = 0, size; i < c->nsegment; i++, at += size) {
         size = cle_u32(c->segment + 4 * i);
         g_autoptr(GArray) start = g_array_new(false, false, 4);
         g_autoptr(GArray) proc = g_array_new(false, false, 1);
         g_autoptr(GArray) fixup = g_array_new(false, false, 4);
-        for (uint32_t k = 0; k < c->nentry; k++) {
+        for (uint32_t k = 0; k < c->nentry && c->flat32; k++) {
+            const uint8_t *e = c->entry + 8 * (size_t)k;
+            if (cle_u32(e) == i + 1) add_start(start, proc, (i + 1) << IR_FLAT32_SHIFT | cle_u32(e + 4), true);
+        }
+        for (uint32_t k = 0; k < c->nentry && !c->flat32; k++) {
             uint32_t e = cle_u32(c->entry + 4 * k);
-            if (e >> 16 == i + 1) add_start(start, proc, QGEN_SEGMENT, (uint16_t)e, true);
+            if (e >> 16 == i + 1) add_start(start, proc, QGEN_SEGMENT << 16 | (e & 0xffff), true);
         }
         if (!size || !start->len) continue;
         memset(memory, 0, MEMORY);
@@ -82,11 +89,11 @@ static Ir *segments(const struct cle_file *c, const char **why)
             .memory = memory, .size = MEMORY, .lo = lo, .hi = lo + size, .base = QGEN_SEGMENT,
             .fixup = (const uint32_t *)fixup->data, .nfixup = fixup->len,
             .start = (const uint32_t *)start->data, .proc = (const uint8_t *)proc->data, .nstart = start->len,
-            .loop = true, .protected16 = true,
+            .loop = true, .protected = true, .flat32 = c->flat32,
         };
         Ir *one = aot_program(first_cpu, &program, why);
         if (!one) return NULL;
-        if (!ir_fill(one, i + 1, error, sizeof error)) {
+        if (!c->flat32 && !ir_fill(one, i + 1, error, sizeof error)) {
             *why = error;
             return NULL;
         }
@@ -151,7 +158,7 @@ static int translate(int argc, char **argv)
     } else
         for (uint32_t i = 0; i < c.nentry; i++) {
             uint32_t e = cle_u32(c.entry + 4 * i);
-            add_start(start, proc, (uint16_t)((e >> 16) + base), (uint16_t)e, true);
+            add_start(start, proc, (uint32_t)(uint16_t)((e >> 16) + base) << 16 | (e & 0xffff), true);
         }
     QgenProgram program = {
         .memory = memory, .size = MEMORY, .lo = lo, .hi = lo + c.size,

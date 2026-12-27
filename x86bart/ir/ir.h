@@ -11,6 +11,9 @@
 #define IR_MAX_ARGS 11
 #define IR_MAX_TEMPS 512
 #define IR_MAX_LABELS 65536
+#define IR_FLAT32_SHIFT 20
+#define IR_FLAT32_OFFSET 0xfffffu
+#define IR_FLAT32_SEGMENTS 4095u
 
 typedef enum { IR_CODE, IR_REP, IR_INTERP } IrKind;
 
@@ -208,11 +211,20 @@ typedef struct Ir {
 	bool has_cle;
 	uint32_t cle_crc;
 	unsigned segments;
+	bool flat32;
 	IrBlock* block;
 	int nblock;
 } Ir;
 
 extern const IrForm ir_forms[IR_OPS];
+
+static inline uint32_t ir_segment(const Ir* ir, uint32_t key) {
+	return key >> (ir->flat32 ? IR_FLAT32_SHIFT : 16);
+}
+
+static inline uint32_t ir_offset(const Ir* ir, uint32_t key) {
+	return key & (ir->flat32 ? IR_FLAT32_OFFSET : 0xffff);
+}
 
 bool ir_check_op(const IrOp* op, bool marked, char* error, size_t size);
 bool ir_add_op(IrBlock* block, const char* line);

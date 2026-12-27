@@ -103,16 +103,20 @@ Usage: clets [options] FILE
 
 Read a Guest program and write its CLE file.
 Unpacks LZEXE, PKLITE, EXEPACK and SLR. Reads the code segments
-of a Windows NE program.
+of a Windows NE program and the 32-bit code objects of LE and W3.
 
   -o FILE          write the CLE file to FILE
-  --format KIND    take FILE as com, exe or kernel, whatever its name.
+  --format KIND    take FILE as com, exe, kernel or le, whatever its name.
                    A DOS kernel is read only with --format kernel.
+                   A DOS program that also holds LE or W3 is read
+                   as a DOS program without --format le.
   -v               print how long it took and the file written
   --help           print this help
 ```
 
 A DOS kernel, such as `MSDOS.SYS`, needs `--format kernel`. Its header is a near jump and the origin, with no signature. COM files and some drivers start the same way, so `clets` does not guess.
+
+A Windows 386 driver, such as `VPMTD.386`, and `WIN386.EXE` need `--format le`. Both start with a DOS program. A file that starts with `LE` needs no option.
 
 ## qgen
 
@@ -220,6 +224,6 @@ Print what is in a CLE file or a Bartfile.
 | `frinc-dump` | Built for a CLE file. It cannot read a Bartfile |
 | `qgen` | Built |
 | CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Built. `clets` and `qgen` write them, and `frinc-dump` prints the first. `frinc` refuses a pair that does not match |
-| `frinc` builds the Bartfile | Built for a program with segments, which is a Windows NE program. `-d` and the one-file form `frinc FILE` are not built. For every other program the steps are `qgen-emit` and Python: `tests/ratio/modules.py`, `tools/dosblocks.py`, `modules/pack.py`, `tools/dosbanks.py` |
+| `frinc` builds the Bartfile | Built for a program with segments, which is a Windows NE program or an LE or W3 program. `-d` and the one-file form `frinc FILE` are not built. For every other program the steps are `qgen-emit` and Python: `tests/ratio/modules.py`, `tools/dosblocks.py`, `modules/pack.py`, `tools/dosbanks.py` |
 | `--backend=c` | Built for a program with segments, see the row above |
 | `--backend=direct` | Not built |

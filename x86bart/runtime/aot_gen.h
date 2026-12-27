@@ -99,6 +99,11 @@ AOT_ACCESS(32);
 #define AOT_M16(p) (*(aot_u16 *)(p))
 #define AOT_M32(p) (*(aot_u32 *)(p))
 
+#ifdef AOT_FLAT32
+#define AOT_EIP(ip) ((ip) + s->rs)
+#else
+#define AOT_EIP(ip) (ip)
+#endif
 #define RS (s->rs)
 #define RL (s->rs << 4)
 #define LOAD() \
@@ -111,7 +116,7 @@ AOT_ACCESS(32);
 	u8 *const mem = s->mem; \
 	(void)mem
 #define STORE() \
-	if (0) { fault: ret = AOT_FAULT; access_exit: AOT_REFUND(); eip = fip_; if (fcc_) cc_op = fcc_; } \
+	if (0) { fault: ret = AOT_FAULT; access_exit: AOT_REFUND(); eip = AOT_EIP(fip_); if (fcc_) cc_op = fcc_; } \
 	if (0) { smc: ret = AOT_INTERP; goto access_exit; } \
 	out: \
 	s->r[0] = eax; s->r[1] = ecx; s->r[2] = edx; s->r[3] = ebx; s->r[4] = esp; s->r[5] = ebp; s->r[6] = esi; s->r[7] = edi; \
@@ -145,7 +150,7 @@ extern unsigned long long aot_ni;
 #endif
 #ifdef AOT_PAGED
 #define COUNT(n) ((void)0)
-#define FIP(ip, cc) do { fip_ = (ip); fcc_ = (cc); if (unlikely(steps <= 0)) { ret = AOT_LEAVE; goto access_exit; } steps--; } while (0)
+#define FIP(ip, cc) (fip_ = (ip), fcc_ = (cc), steps--)
 #define AOT_REFUND() (steps += ret == AOT_INTERP)
 #elif defined(AOT_VERIFY_EXACT)
 #define COUNT(n) ((void)0)
@@ -178,17 +183,17 @@ static inline bool aot_rep_overlaps(const AotState *s, u32 base, u32 di, u32 byt
 #ifdef AOT_PAGED
 #define SEG(g, off, k, wr) do { if (unlikely((u32)(off) >= s->ok[g][wr][k])) goto smc; } while (0)
 #define SEG_NONE() goto smc
-#define TAIL(ip, n) do { if (unlikely(((cs_base + (ip)) & 0xfff) + (n) > 0xff0)) INTERP(ip); } while (0)
+#define TAIL(ip, n, count) do { if (unlikely(steps < (count) || ((cs_base + AOT_EIP(ip)) & 0xfff) + (n) > 0xff0)) INTERP(ip); } while (0)
 #else
-#define TAIL(ip, n) ((void)0)
+#define TAIL(ip, n, count) ((void)0)
 #define SEG(g, off, k, wr) ((void)0)
 #define SEG_NONE() ((void)0)
 #endif
 #define FAULT_AT(ip) do { fip_ = (ip); fcc_ = 0; goto fault; } while (0)
 #define LEAVE() do { ret = AOT_LEAVE; goto out; } while (0)
-#define INTERP(ip) do { eip = (ip); ret = AOT_INTERP; goto out; } while (0)
-#define JUMP_OUT(ip) do { eip = (ip); ret = AOT_LEAVE; goto out; } while (0)
-#define CHAIN(ip, f, l) do { eip = (ip); s->next = (u32)(f) << 16 | (l); ret = AOT_CHAIN; goto out; } while (0)
+#define INTERP(ip) do { eip = AOT_EIP(ip); ret = AOT_INTERP; goto out; } while (0)
+#define JUMP_OUT(ip) do { eip = AOT_EIP(ip); ret = AOT_LEAVE; goto out; } while (0)
+#define CHAIN(ip, f, l) do { eip = AOT_EIP(ip); s->next = (u32)(f) << 16 | (l); ret = AOT_CHAIN; goto out; } while (0)
 #define SETFLAGS(v) do { u32 f_ = ((s->eflags & 0xffff0000u) | (v)) & s->flags_mask; \
 	cc_op = OP_EFLAGS; cc_src = f_ & FLAGS_; s->df = f_ & 0x400 ? -1 : 1; s->eflags = (f_ & ~(FLAGS_ | 0x400)) | 2; } while (0)
 #define IRQ_NOW() (unlikely(*s->irq) && (s->eflags & 0x200))

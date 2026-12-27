@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,11 +51,37 @@ typedef struct {
 	uint16_t offset, target_segment, target_offset;
 } NeRelocations;
 
+typedef struct {
+	uint32_t size, base, flags, first_page, pages, reserved;
+} LeObject;
+
+typedef struct {
+	char signature[8];
+	uint16_t cpu, system;
+	uint32_t version, module_flags, pages, start_and_stack[4], page_size,
+		last_page_size;
+	uint32_t section_sizes[4], object_table_at, objects, page_map_at,
+		other_tables[7];
+	uint32_t fixup_pages_at, fixup_records_at, imports[4], pages_at;
+} LeHeader;
+
+typedef struct {
+	LeHeader header;
+	LeObject object;
+	uint8_t page_map[4];
+	uint32_t fixup_page[2];
+	uint8_t record[7], end;
+} LeStart;
+
+_Static_assert(sizeof(LeHeader) == 0x84 && sizeof(LeStart) == 0xb0,
+			   "LE layout");
+
 _Static_assert(sizeof(NeStub) == 64 && sizeof(NeHeader) == 64 &&
 				   sizeof(NeStart) == 160 && sizeof(NeRelocations) == 10,
 			   "NE layout");
 
 enum { NE_HAS_RELOCATIONS = 0x100, NE_IS_DATA = 1, NE_SELECTOR = 2 };
+enum { LE_READABLE = 1, LE_EXECUTABLE = 4, LE_32BIT = 0x2000 };
 
 static char work[1024];
 
@@ -144,6 +171,40 @@ static inline void run(int expected, char* const command[]) {
 	err[read_bytes("stderr", (uint8_t*)err, sizeof err - 1)] = 0;
 	fail("%s: exit status %d, expected %d\n%s%s", command[0], status, expected,
 		 out, err);
+}
+
+static inline bool compared(const char* line) {
+	static const char* const start[] = {"segments", "block ", "  interp",
+										"  native"};
+	for (size_t i = 0; i < sizeof start / sizeof *start; i++) {
+		if (!strncmp(line, start[i], strlen(start[i]))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static inline void expect_blocks(const char* name, FILE* expected) {
+	FILE* ir = open_file(name, "r");
+	char have[4096], want[4096];
+	for (int number = 1;; number++) {
+		bool more = fgets(want, sizeof want, expected);
+		if (!more) {
+			strcpy(want, "no more lines\n");
+		}
+		do {
+			if (!fgets(have, sizeof have, ir)) {
+				if (!more) {
+					return;
+				}
+				strcpy(have, "no more lines\n");
+				break;
+			}
+		} while (!compared(have));
+		if (strcmp(have, want)) {
+			fail("qgen wrote: %sline %d expects: %s", have, number, want);
+		}
+	}
 }
 
 #endif

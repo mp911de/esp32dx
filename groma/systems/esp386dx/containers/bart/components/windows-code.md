@@ -7,8 +7,6 @@ groma:
   parent: bart
   code:
     - scanner: python
-      file: x86bart/tools/le32full.py
-    - scanner: python
       file: x86bart/tools/le.py
     - scanner: python
       file: x86bart/tools/le_module.py

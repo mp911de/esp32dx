@@ -99,12 +99,51 @@ static void put(uint8_t **at, const void *data, size_t size)
     *at += size;
 }
 
+static const char *add_covers(const Ir *ir, int from, int to, uint32_t bytes, BartfileCover *cover, uint32_t *ncover,
+                              BartfileFunction *function)
+{
+    uint32_t first = *ncover, n = first, kept = first;
+    for (int i = from; i < to; i++) {
+        const IrBlock *b = &ir->block[i];
+        uint32_t lo = ir_offset(ir, b->key), hi = ir_segment(ir, b->next) == ir_segment(ir, b->key) ? ir_offset(ir, b->next) : 0x10000;
+        if (b->kind == IR_INTERP) continue;
+        if (lo >= hi || hi > bytes) return "a block lies outside its segment";
+        cover[n++] = (BartfileCover){ lo, hi - 1 };
+    }
+    qsort(cover + first, n - first, sizeof *cover, ascending);
+    for (uint32_t k = first; k < n; k++) {
+        if (kept > first && cover[k].offset <= cover[kept - 1].last + 1u) {
+            if (cover[k].last > cover[kept - 1].last) cover[kept - 1].last = cover[k].last;
+        } else cover[kept++] = cover[k];
+    }
+    *ncover = kept;
+    function->cover = first;
+    function->ncover = kept - first;
+    return NULL;
+}
+
+static void checksums(const uint8_t *image, const BartfileCover *cover, uint32_t ncover, uint32_t *all, uint32_t *probe)
+{
+    uint32_t left = BARTFILE_PROBE;
+    *all = *probe = 0;
+    for (uint32_t k = 0; k < ncover; k++) {
+        uint32_t run = cover[k].last - cover[k].offset + 1u, part = run < left ? run : left;
+        *all = cle_crc32(*all, image + cover[k].offset, run);
+        *probe = cle_crc32(*probe, image + cover[k].offset, part);
+        left -= part;
+    }
+}
+
 static const char *build(const struct cle_file *c, const Ir *ir, const char *out)
 {
     char path[FILENAME_MAX], source[UNITS + 2][FILENAME_MAX], object[UNITS + 2][24];
     static char stubs[4096], table[1 << 20];
     snprintf(path, sizeof path, "%s/aot_tab.inc", work);
-    if (!dry && qgen_emit(input[1], work, -1, true)) return "cannot write the code";
+    const uint8_t **image = calloc(c->nsegment, sizeof *image);
+    for (uint32_t i = 0, at = 0; i < c->nsegment; at += cle_u32(c->segment + 4 * i++)) image[i] = c->image + at;
+    int broken = dry ? 0 : qgen_emit(input[1], work, -1, true, image);
+    free(image);
+    if (broken) return "cannot write the code";
     size_t size = 0;
     char *rows = dry ? NULL : (char *)read_file(path, &size);
     if (!dry && !rows) return "cannot read the entry table";
@@ -172,36 +211,28 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
     uint32_t functions = cle_u32(code) - BARTFILE_ADDRESS;
     if (functions > bank || nfunction > (bank - functions) / 4) return "the linked code has no function table";
 
+    int *first = calloc(ir->nblock + 1, sizeof *first), *owner = calloc(ir->nblock + 1, sizeof *owner);
+    uint8_t *start = calloc(ir->nblock + 1, 1);
+    if ((uint32_t)qgen_layout(ir, owner, start, first) != nfunction) return "the entry table does not fit the Translation IR";
     BartfileSegment *segment = calloc(c->nsegment, sizeof *segment);
+    BartfileFunction *function = calloc(nfunction, sizeof *function);
     BartfileCover *cover = calloc(ir->nblock + 1, sizeof *cover);
-    uint32_t ncover = 0, start = 0;
-    int at = 0;
-    for (uint32_t i = 0; i < c->nsegment; i++) {
-        uint32_t first = ncover, bytes = cle_u32(c->segment + 4 * i), crc = 0, probe = 0;
-        for (; at < ir->nblock && ir->block[at].key >> 16 == i + 1; at++) {
-            const IrBlock *b = &ir->block[at];
-            uint32_t lo = b->key & 0xffff, hi = b->next >> 16 == i + 1 ? b->next & 0xffff : 0x10000;
-            if (b->kind == IR_INTERP) continue;
-            if (lo >= hi || hi > bytes) return "a block lies outside its segment";
-            cover[ncover++] = (BartfileCover){ (uint16_t)lo, (uint16_t)(hi - 1) };
+    uint32_t ncover = 0, at = 0;
+    for (uint32_t i = 0, base = 0, bytes; i < c->nsegment; i++, base += bytes) {
+        bytes = cle_u32(c->segment + 4 * i);
+        uint32_t from = ncover, begin = at;
+        for (; at < nfunction && ir_segment(ir, ir->block[first[at]].key) == i + 1; at++) {
+            const char *why = add_covers(ir, first[at], first[at + 1], bytes, cover, &ncover, &function[at]);
+            if (why) return why;
+            function[at].address = cle_u32(code + functions + 4 * at);
+            checksums(c->image + base, cover + function[at].cover, function[at].ncover, &function[at].crc, &function[at].probe);
         }
-        qsort(cover + first, ncover - first, sizeof *cover, ascending);
-        uint32_t kept = first;
-        for (uint32_t k = first; k < ncover; k++) {
-            if (kept > first && cover[k].offset <= cover[kept - 1].last + 1u) {
-                if (cover[k].last > cover[kept - 1].last) cover[kept - 1].last = cover[k].last;
-            } else cover[kept++] = cover[k];
-        }
-        ncover = kept;
-        for (uint32_t k = first; k < ncover; k++)
-            crc = cle_crc32(crc, c->image + start + cover[k].offset, cover[k].last - cover[k].offset + 1u);
-        if (ncover > first) {
-            uint32_t run = cover[first].last - cover[first].offset + 1u;
-            probe = cle_crc32(0, c->image + start + cover[first].offset, run < BARTFILE_PROBE ? run : BARTFILE_PROBE);
-        }
-        segment[i] = (BartfileSegment){ bytes, crc, probe, first, ncover - first };
-        start += bytes;
+        segment[i] = (BartfileSegment){ .size = bytes, .cover = from, .ncover = ncover - from, .function = begin, .nfunction = at - begin };
+        checksums(c->image + base, cover + from, ncover - from, &segment[i].crc, &segment[i].probe);
     }
+    free(first);
+    free(owner);
+    free(start);
 
     uint32_t nslot = 4;
     while (nslot < 2 * nentry) nslot *= 2;
@@ -215,15 +246,15 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
     }
 
     BartfileHeader head = { BARTFILE_MAGIC, BARTFILE_FORMAT, 0, 0, c->program_crc, FRINC_FIRMWARE,
-                            c->nsegment, ncover, nslot, nfunction, BARTFILE_ADDRESS, (uint32_t)bank };
+                            c->nsegment, ncover, nslot, nfunction, BARTFILE_ADDRESS, c->flat32, (uint32_t)bank };
     size_t total = sizeof head + c->nsegment * sizeof *segment + ncover * sizeof *cover + nslot * sizeof *slot +
-                   nfunction * 4 + bank;
+                   nfunction * sizeof *function + bank;
     uint8_t *file = malloc(total), *w = file + sizeof head;
     head.size = (uint32_t)total;
     put(&w, segment, c->nsegment * sizeof *segment);
     put(&w, cover, ncover * sizeof *cover);
     put(&w, slot, nslot * sizeof *slot);
-    put(&w, code + functions, nfunction * 4);
+    put(&w, function, nfunction * sizeof *function);
     put(&w, code, bank);
     memcpy(file, &head, sizeof head);
     head.crc = cle_crc32(0, file + BARTFILE_CHECKED, total - BARTFILE_CHECKED);
@@ -233,6 +264,7 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
     free(slot);
     free(cover);
     free(segment);
+    free(function);
     free(code);
     free(entry);
     return ok ? NULL : "cannot write the Bartfile";
@@ -262,7 +294,7 @@ int frinc(int argc, char **argv)
     Ir *ir = ir_read(input[1], error, sizeof error);
     if (!ir) return cli_fail(&cli, input[1], error);
     if (!ir->has_cle || ir->cle_crc != c.crc) return cli_fail(&cli, input[1], "the Translation IR was not made from this CLE file");
-    if (!c.nsegment || ir->segments != c.nsegment)
+    if (!c.nsegment || ir->segments != c.nsegment || ir->flat32 != c.flat32)
         return cli_fail(&cli, input[0], "a program without segments is not built yet");
     why = build(&c, ir, output);
     ir_free(ir);

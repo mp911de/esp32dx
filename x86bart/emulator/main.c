@@ -26,8 +26,7 @@ static char start[1024];
 uint64_t insns_native __attribute__((weak));
 uint64_t insns_interp __attribute__((weak));
 unsigned long long bart_rv_retired __attribute__((weak));
-void bart_totals(unsigned long long* committed, unsigned long long* checked, unsigned long long* mismatches,
-				 unsigned long long* skipped);
+void bart_totals(unsigned long long* committed, unsigned long long* checked, unsigned long long* mismatches);
 
 void* bigmalloc(size_t size) {
 	const size_t start = taken;
@@ -646,7 +645,9 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 	if (translated) {
-		setenv("BART_LE_FULL", argv[1], 1);
+		if (mode == CHECK) {
+			setenv("BART_CHECK", "1", 1);
+		}
 		if (places != NULL) {
 			setenv("BART_RV_SITES", placed(places), 1);
 		}
@@ -698,9 +699,9 @@ int main(int argc, char** argv) {
 		say("ERROR", "emulator", "no recording %s", filmed);
 		ok = false;
 	}
-	unsigned long long committed = 0, checked = 0, mismatches = 0, skipped = 0;
+	unsigned long long committed = 0, checked = 0, mismatches = 0;
 	if (translated) {
-		bart_totals(&committed, &checked, &mismatches, &skipped);
+		bart_totals(&committed, &checked, &mismatches);
 	}
 	if (mode == RUN && insns_native == 0) {
 		say("ERROR", "emulator", "no translated instruction ran");
@@ -718,11 +719,11 @@ int main(int argc, char** argv) {
 	if (written != NULL) {
 		fprintf(written,
 				"{\"mode\": \"%s\", \"ok\": %s, \"guest-ms\": %llu, \"clocks\": %llu, \"ram\": \"%08x\", \"video\": \"%08x\", "
-				"\"translated\": %llu, \"interpreted\": %llu, \"committed\": %llu, \"rv32\": %llu, \"checked\": %llu, \"skipped\": %llu, "
+				"\"translated\": %llu, \"interpreted\": %llu, \"committed\": %llu, \"rv32\": %llu, \"checked\": %llu, "
 				"\"mismatches\": %llu, \"seconds\": %.2f}\n",
 				argv[1], ok ? "true" : "false", (unsigned long long)(machine_clock_us() / 1000),
 				(unsigned long long)machine_clocks(machine), sum(arena, RAM), sum(arena + RAM, VRAM),
-				(unsigned long long)insns_native, (unsigned long long)insns_interp, committed, bart_rv_retired, checked, skipped, mismatches, seconds);
+				(unsigned long long)insns_native, (unsigned long long)insns_interp, committed, bart_rv_retired, checked, mismatches, seconds);
 	}
 	if (report != NULL && (written == NULL || fclose(written) != 0)) {
 		say("ERROR", "emulator", "no report %s", report);

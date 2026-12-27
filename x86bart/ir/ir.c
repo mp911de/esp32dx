@@ -483,9 +483,11 @@ bool ir_validate(const Ir* ir, char* error, size_t size) {
 		if (i && ir->block[i - 1].key >= block->key) {
 			return fail(error, size, where, "out of order or repeated");
 		}
-		uint32_t at = ir->segments ? block->key & 0xffff : LIN(block->key);
-		if (ir->segments &&
-			(!(block->key >> 16) || block->key >> 16 > ir->segments)) {
+		uint32_t segment = block->key >> (ir->flat32 ? IR_FLAT32_SHIFT : 16);
+		uint32_t at = ir->flat32	 ? block->key & IR_FLAT32_OFFSET
+					  : ir->segments ? block->key & 0xffff
+									 : LIN(block->key);
+		if (ir->segments && (!segment || segment > ir->segments)) {
 			return fail(error, size, where, "outside the segments");
 		}
 		if (at < ir->lo || at >= ir->hi) {
@@ -644,11 +646,16 @@ static bool parse(Ir* ir, char* at, char* error, size_t size) {
 		line = next_line(&at);
 	}
 	if (line && !strncmp(line, "segments ", 9)) {
-		if (sscanf(line, "segments %u", &ir->segments) != 1 || !ir->segments ||
-			ir->segments > 0xffff || ir->marked) {
+		char kind[8] = "";
+		int fields = sscanf(line, "segments %u %7s", &ir->segments, kind);
+		ir->flat32 = !strcmp(kind, "flat32");
+		if (fields < 1 || !ir->segments ||
+			ir->segments > (ir->flat32 ? IR_FLAT32_SEGMENTS : 0xffff) ||
+			ir->marked) {
 			return fail(error, size, "bad segments line", line);
 		}
-		(void)snprintf(expect, sizeof expect, "segments %u", ir->segments);
+		(void)snprintf(expect, sizeof expect, "segments %u%s", ir->segments,
+					   ir->flat32 ? " flat32" : "");
 		if (strcmp(line, expect)) {
 			return fail(error, size, "bad segments line", line);
 		}
@@ -772,7 +779,8 @@ bool ir_print(const Ir* ir, FILE* f) {
 		(void)fprintf(f, "cle %08x\n", ir->cle_crc);
 	}
 	if (ir->segments) {
-		(void)fprintf(f, "segments %u\n", ir->segments);
+		(void)fprintf(f, "segments %u%s\n", ir->segments,
+					  ir->flat32 ? " flat32" : "");
 	}
 	(void)fprintf(f, "range %x %x\nreloc_exits %u\n", ir->lo, ir->hi,
 				  ir->reloc_exits);

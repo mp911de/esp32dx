@@ -1,0 +1,11 @@
+segments 1 flat32
+block 00100000 code 00100005 1 1 1
+block 00100005 interp 0010000a 1 1 1
+  interp 5
+block 0010000a interp 00100010 1 1 1
+  interp a
+block 00100010 code 00100011 1 1 1
+block 00100011 interp 00100012 1 1 1
+  interp 11
+block 00100012 code 00100017 1 1 1
+block 00110000 code 00110002 2 1 1

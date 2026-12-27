@@ -17,16 +17,14 @@ BUILD = BART.parent / "firmware/build/emulator"
 sys.path.insert(0, str(BART / "tools"))
 import dos622
 import dosblocks
-import le
 import rvmodule
-import seal
 
 DISK = 67092480
 TOOLCHAIN = max((Path.home() / ".espressif/tools/riscv32-esp-elf").glob("*/*/bin"))
 FLAGS = ["-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f"]
 JOBS = os.cpu_count()
 TRANSLATORS = [*sorted((BART / "tools").glob("*.py")), *sorted((BART / "runtime").glob("*.[ch]")),
-               *(BART / "modules" / name for name in ("le-ops.h", "le-frame.h", "pack.py", "abi.h")),
+               *(BART / "modules" / name for name in ("pack.py", "abi.h")),
                BART.parent / "firmware/version.txt"]
 SUITE = BART.parent / "firmware/build/bart-verify/mac"
 CLETS, QGEN, LISA, FRINC, EMIT = (SUITE / name for name in (
@@ -144,11 +142,7 @@ def jobs(disk):
     found = []
     for name, data in fat_disk_image.Fat(disk.read_bytes()).files():
         if name.endswith(".386") or name == "WINDOWS/SYSTEM/WIN386.EXE":
-            for member, image in le.modules(data).items():
-                for ordinal, item in enumerate(image.objects, 1):
-                    if item.code32:
-                        found.append((f"{Path(name).stem}-{member}-{ordinal}".lower(), f"l{len(found):03}.bin", data, [
-                            "tools/le32full.py", "IN", "OUT", "--member", member, "--object", ordinal, "--host-code", "HOST"]))
+            found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC, "le"]))
         elif name == "MSDOS.SYS":
             found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, EMIT, "--tier", "loops"]))
         elif windows(data):
@@ -161,18 +155,20 @@ def windows(data):
     return data[:2] == b"MZ" and data[header:header + 2] == b"NE"
 
 
-def bartfile(folder, data, tools):
-    clets, qgen, lisa, frinc = tools
-    if not all(tool.exists() for tool in tools):
+def bartfile(folder, data, tools, label):
+    clets, qgen, lisa, frinc, *kind = tools
+    if not all(tool.exists() for tool in (clets, qgen, lisa, frinc)):
         raise SystemExit(f"Build the BART suite first: {sys.executable} {BART / 'tests/verify.py'} focused")
     folder.mkdir()
     program, cle, ir, tier = (folder / name for name in ("in", "p.cle", "p.ir", "t.ir"))
     program.write_bytes(data)
     (folder / "work").mkdir()
     row = "translated"
-    for step in ([clets, program, "-o", cle], [qgen, cle, "-o", ir], [lisa, "--tier", "none", ir, "-o", tier],
+    for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, cle, "-o", ir], [lisa, "--tier", "none", ir, "-o", tier],
                  [frinc, "-j", "2", "-w", folder / "work", cle, tier, "-o", folder / "b.bin"]):
         done = subprocess.run(step, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if done.returncode and kind:
+            raise SystemExit(f"{label}: {step[0].name} failed with {done.returncode}\n{done.stdout[-2000:]}")
         if done.returncode:
             row = f"refused {''.join(done.stdout.strip().splitlines()[-1:]).replace(str(folder), '')}"
             break
@@ -208,12 +204,12 @@ def kernel(folder, data, tools):
     (folder / "row").write_text(f"translated {len(entries)} entries {count} functions")
 
 
-def translate(folder, data, command, sealed):
+def translate(folder, data, command, label):
     if EMIT in command:
         return kernel(folder, data, command)
     if command[0] == CLETS:
-        return bartfile(folder, data, command)
-    names = {"IN": folder / "in", "OUT": folder / "b.bin", "HOST": folder / "host", "FLAGS": folder / "flags"}
+        return bartfile(folder, data, command, label)
+    names = {"IN": folder / "in", "OUT": folder / "b.bin", "FLAGS": folder / "flags"}
     folder.mkdir()
     names["IN"].write_bytes(data)
     names["FLAGS"].write_text("\n".join(FLAGS))
@@ -224,8 +220,6 @@ def translate(folder, data, command, sealed):
         raise SystemExit(f"{' '.join(map(str, command))} failed\n{done.stdout[-2000:]}")
     if done.returncode:
         names["OUT"].unlink(missing_ok=True)
-    elif sealed:
-        names["OUT"].write_bytes(seal.seal(names["OUT"].read_bytes()))
     names["IN"].unlink()
     names["FLAGS"].unlink()
     (folder / "row").write_text(f"{'refused' if done.returncode else 'translated'} {last}")
@@ -239,10 +233,9 @@ def modules(build, disk, tools):
         def one(job):
             label, name, data, command = job
             made = kept(build / "translations", digest(tools, data, *command, *FLAGS),
-                        lambda place: translate(place, data, command, name.startswith("l")))
-            for part, link in (("b.bin", name), ("host", f"{name}.host")):
-                if (made / part).exists():
-                    (folder / link).symlink_to(made / part)
+                        lambda place: translate(place, data, command, label))
+            if (made / "b.bin").exists():
+                (folder / name).symlink_to(made / "b.bin")
             return f"{name} {label} {(made / 'row').read_text()}"
 
         found = jobs(disk)

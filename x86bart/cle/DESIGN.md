@@ -34,7 +34,10 @@ without a recording of a real run is open, see
   stdin is rejected.
 - `--format` overrides the file name and the content. `com` takes 1 to 65,280
   bytes as they are, also when they start with `MZ`. `exe` rejects a file that
-  does not start with `MZ`. `kernel` takes a DOS kernel file.
+  does not start with `MZ`. `kernel` takes a DOS kernel file. `le` takes an LE
+  or W3 file, with or without a DOS program in front.
+- An MZ file that also holds LE or W3 is read as a DOS program without
+  `--format le`. A file that starts with `LE` is read as LE without it.
 - A DOS kernel file starts with a near jump, `E9` and a 16-bit distance, then a
   word with the origin. The whole file is the image. The entry is the origin
   plus the target of the jump. The target has to lie after the origin word and
@@ -72,6 +75,15 @@ A Windows NE program has several code segments, and Windows gives each its own s
 | Fixups | Each is one byte that the Windows loader changes. In a DOS program each is a word |
 | Entries | Offset, then the number of the segment, counted from 1 as in the NE file |
 
+A flat 32-bit program, which is an LE or W3 file, has one segment for each 32-bit code object. In a W3 file the objects of all members are numbered in one row. Its CLE file differs from one with 16-bit segments in these places:
+
+| Field | In a flat 32-bit program |
+|---|---|
+| Offset 0 | `0xC0000000` plus the number of segments |
+| Segment size | At most `0xA0000` bytes |
+| Fixups | Each is one byte that the loader changes, so an LE fixup of 4 bytes gives four |
+| Entries | Two 32-bit words, the number of the segment, counted from 1, then the offset |
+
 - A reader uses nothing from the file before the CRC has matched. Memory after the image reads as zero. Every entry is a `proc` start.
 - The last field is also the name of the CLE file. The Translation IR carries it. A CRC-32 over the whole file, its own CRC included, is the same number for every CLE file.
 - `tools/dosblocks.py` has no program file at hand and writes 0 as the program CRC.
@@ -82,9 +94,9 @@ Derived from a prototype in `firmware/build/bart-suite/cle-proto`, whose `prove.
 
 The CLE file of a DOS kernel has one entry, its startup code. The INT 21h functions are reached through a table in the image, and the file does not list them. QGen does not follow that table: the kernel calls INT 2Ah between the comparison of the index and the jump, and QGen takes the index as unknown after an interrupt. `qgen --starts` takes the functions.
 
-Not carried: the boot files. They need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. LE and W3 wait until QGen reads them. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
+Not carried: the boot files. They need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
 
-Flat, MZ, the DOS kernel and NE are built. LE and W3 are design only.
+Flat, MZ, the DOS kernel, NE, LE and W3 are built.
 
 ## Intent
 
@@ -107,7 +119,8 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_next_member(data, size, from, member)` | embedded MZ images | `mz_members.members` |
 | `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
 | `cle_ne(data, size, ne, error)` | the code segments of an NE program, the bytes its loader changes, and its entries: the entry table, the start address and the far addresses inside the program that its relocations name | none. It replaced `win16.code_segment` with the same bytes and fixups for all 1,567 code segments of the Windows for Workgroups 3.11 disk. It adds the three bytes `1E 58 90` or `8C D8 90` at an exported entry, which the loader changes |
-| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, segment, nsegment)` | a CLE file | none |
+| `cle_le(data, size, segments, error)` | the 32-bit code objects of an LE or W3 file, the bytes its loader changes, and its entries: the places in 32-bit code objects that its fixups name | none |
+| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, segment, nsegment, flat32)` | a CLE file | none |
 | `cle_file_read(data, size, file)` | the parts of a CLE file, or the reason it is refused | none |
 
 Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
@@ -130,8 +143,8 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
 
 ## Planned: NE, LE, W3
 
-Answers to the seven review findings. None of the NE, LE or W3 parts is built or
-tested. The repro scripts are in `firmware/build/bart-suite/container/reviewers/`.
+Answers to the seven review findings. `cle_ne` and `cle_le` read the code
+without them. A part is built only where its row says so. The repro scripts are in `firmware/build/bart-suite/container/reviewers/`.
 
 | Finding | Design |
 |---|---|
@@ -139,7 +152,7 @@ tested. The repro scripts are in `firmware/build/bart-suite/container/reviewers/
 | The DOS program inside NE, LE and W3 is unreachable | It is always listed as its own program, read as `CLE_DOS_PRIMARY` does today. |
 | The entry loses CS:IP | An entry is a segment or object number and an offset. MZ keeps header CS and IP (built). |
 | NE fixups cannot say internal, import or additive | A fixup has a source kind, a target kind (internal, import by ordinal, import by name, OS fixup), an additive flag and the OS subtype. |
-| LE without MZ counts as flat, COM and driver rules missing | `LE` and `W3` at offset 0 are detected before the flat rule. COM and driver rules are built as above. |
+| LE without MZ counts as flat, COM and driver rules missing | `LE` at offset 0 is detected before the flat rule (built). `W3` at offset 0 is read only with `--format le`. COM and driver rules are built as above. |
 | File facts are lost | Segment sector, names at full length, fixups in file order and member length are kept as parsed. |
 | Packers stack | A list in removal order (built). |
 
@@ -157,23 +170,26 @@ compared with `dosdriver.entry_points`.
 `cle_file_read` accepts one. Give it CLE files.
 
 `x86bart/tests/check-clets.c` runs `clets` and `cle-fuzz` on small files that it
-writes itself. `ctest` in the build folder of `cle` runs its 13 cases.
+writes itself. `ctest` in the build folder of `cle` runs its 16 cases.
 
 | Cases | Program | Checks |
 |---|---|---|
 | `check-clets-kernel.*` | One good DOS kernel and six damaged ones | The CLE file of the good one. For the others the reason, the exit status and that no CLE file is left. |
 | `check-clets-ne.*` | One good Windows NE program, one with a data segment only, one cut off | The same. |
+| `check-clets-le.*` | One good LE driver, one with a data object only, one cut off | The same. |
 | `check-clets-crc.*` | A small MZ program, and a CLE file without the program CRC | The program CRC in the CLE file, that `cle-fuzz` accepts no damaged copy, and the reason for refusing the older file. |
 
 `x86bart/tests/qgen-ne.c` writes a small NE program, runs `clets` and `qgen` on it
 and compares the blocks in the Translation IR with `x86bart/tests/qgen-ne.ir`.
-The build of `cle` makes it, but `ctest` does not run it, because `qgen/build.sh`
-builds `qgen`. `x86bart/tests/verify.py` runs it as the Gate `segments`.
+`x86bart/tests/qgen-le.c` does the same for an LE driver and
+`x86bart/tests/qgen-le.ir`. The build of `cle` makes both, but `ctest` does not
+run them, because `qgen/build.sh` builds `qgen`. `x86bart/tests/verify.py` runs
+both as the Gate `segments`.
 
 ## Order
 
 1. Flat and MZ with LZEXE, PKLITE, EXEPACK and SLR. Built.
 2. Producers read through `frinc`, and `exepack.py`, `slr.py`, `pklite.py`,
    `mz_members.py` and `load_image` are deleted. Built.
-3. NE.
-4. LE and W3.
+3. NE. Built.
+4. LE and W3. Built.

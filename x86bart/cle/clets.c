@@ -22,11 +22,13 @@ static const Cli cli = {
     .usage = "clets [options] FILE",
     .help = "Read a Guest program and write its CLE file.\n"
             "Unpacks LZEXE, PKLITE, EXEPACK and SLR. Reads the code segments\n"
-            "of a Windows NE program.\n"
+            "of a Windows NE program and the 32-bit code objects of LE and W3.\n"
             "\n"
             "  -o FILE          write the CLE file to FILE\n"
-            "  --format KIND    take FILE as com, exe or kernel, whatever its name.\n"
+            "  --format KIND    take FILE as com, exe, kernel or le, whatever its name.\n"
             "                   A DOS kernel is read only with --format kernel.\n"
+            "                   A DOS program that also holds LE or W3 is read\n"
+            "                   as a DOS program without --format le.\n"
             "  -v               print how long it took and the file written\n"
             "  --help           print this help\n",
     .option = option,
@@ -47,14 +49,14 @@ static int ascending(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-static int save_segments(uint32_t origin, const uint8_t *image, size_t size, const uint32_t *fixup, size_t nfixup,
-                         const uint32_t *list, uint32_t nlist, const uint32_t *segment, uint32_t nsegment)
+static int write_cle(uint32_t origin, const uint8_t *image, size_t size, const uint32_t *fixup, size_t nfixup,
+                     const uint32_t *list, uint32_t nlist, const uint32_t *segment, uint32_t nsegment, bool flat32)
 {
     bool piped = !strcmp(output, "-");
     Publish p = { .file = stdout };
     if (!piped && !publish_open(&p, output)) return cli_fail(&cli, output, "cannot open the output");
     int bad = cle_file_write(p.file, origin, image, (uint32_t)size, fixup, (uint32_t)nfixup, list, nlist,
-                             program_crc, segment, nsegment);
+                             program_crc, segment, nsegment, flat32);
     if (!(piped ? !fclose(stdout) && !bad : publish_close(&p, !bad)))
         return cli_fail(&cli, output, "cannot write the output");
     cli_step(&cli, verbose, output, started);
@@ -63,7 +65,12 @@ static int save_segments(uint32_t origin, const uint8_t *image, size_t size, con
 
 static int save(uint32_t origin, const uint8_t *image, size_t size, const uint32_t *fixup, size_t nfixup)
 {
-    return save_segments(origin, image, size, fixup, nfixup, entry, nentry, NULL, 0);
+    return write_cle(origin, image, size, fixup, nfixup, entry, nentry, NULL, 0, false);
+}
+
+static int save_segments(const struct cle_segments *s, bool flat32)
+{
+    return write_cle(0, s->image, s->size, s->fixup, s->nfixup, s->entry, s->nentry, s->segment, s->nsegment, flat32);
 }
 
 static int convert(int argc, char **argv)
@@ -74,8 +81,8 @@ static int convert(int argc, char **argv)
     int status = cli_parse(&cli, argc, argv);
     if (status >= 0) return status;
     started = cli_clock();
-    if (format && strcmp(format, "com") && strcmp(format, "exe") && strcmp(format, "kernel"))
-        return cli_fail(&cli, input, "--format takes com, exe or kernel");
+    if (format && strcmp(format, "com") && strcmp(format, "exe") && strcmp(format, "kernel") && strcmp(format, "le"))
+        return cli_fail(&cli, input, "--format takes com, exe, kernel or le");
     char name[FILENAME_MAX];
     if (!output) {
         if (!strcmp(input, "-")) return cli_fail(&cli, input, "standard input needs -o");
@@ -98,14 +105,16 @@ static int convert(int argc, char **argv)
         add_entry(start);
         return save(origin, data, size, NULL, 0);
     }
-    if (format && (size < 2 || memcmp(data, "MZ", 2))) return cli_fail(&cli, input, "expected an MZ file");
-    struct cle_ne ne;
-    bool is_ne = size >= 64 && !memcmp(data, "MZ", 2) && cle_u32(data + 60) <= size - 2 &&
-                 !memcmp(data + cle_u32(data + 60), "NE", 2);
-    if (!format && is_ne) {
-        if (cle_ne(data, size, &ne, error)) return cli_fail(&cli, input, error);
-        return save_segments(0, ne.image, ne.size, ne.fixup, ne.nfixup, ne.entry, ne.nentry, ne.segment, ne.nsegment);
+    struct cle_segments segments;
+    const uint8_t *header = size >= 64 && !memcmp(data, "MZ", 2) && cle_u32(data + 60) <= size - 2
+                                ? data + cle_u32(data + 60) : NULL;
+    bool is_ne = header && !memcmp(header, "NE", 2);
+    bool is_le = format ? !strcmp(format, "le") : !header && size >= 2 && !memcmp(data, "LE", 2);
+    if (is_le || (!format && is_ne)) {
+        if ((is_le ? cle_le : cle_ne)(data, size, &segments, error)) return cli_fail(&cli, input, error);
+        return save_segments(&segments, is_le);
     }
+    if (format && (size < 2 || memcmp(data, "MZ", 2))) return cli_fail(&cli, input, "expected an MZ file");
     const char *dot = strrchr(input, '.');
     unsigned base = !format && dot && !strcasecmp(dot, ".com") ? CLE_COM : 0;
     uint16_t roots[2];
