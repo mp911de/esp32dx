@@ -10,7 +10,7 @@
 
 typedef struct {
     const IrBlock *ir;
-    uint32_t key;
+    uint32_t key, insn;
     int entry, fn, label;
 } Blk;
 
@@ -123,7 +123,7 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     if (segmented) follow(o, p);
     static const struct { IrCode c; const char *s; } bin[] = { {IR_OP_ADD,"+"},{IR_OP_SUB,"-"},{IR_OP_MUL,"*"},{IR_OP_AND,"&"},{IR_OP_OR,"|"},{IR_OP_XOR,"^"} };
     for (int i = 0; i < 6; i++) if (c == bin[i].c) { O("%s = %s %s %s;\n", arg(&p->args[1]), arg(&p->args[2]), bin[i].s, arg(&p->args[3])); return; }
-    if (c == IR_OP_INSN) O("FIP(0x%llx, %llu);\n", (unsigned long long)p->args[0].value, (unsigned long long)p->args[1].value);
+    if (c == IR_OP_INSN) { b->insn = (uint32_t)p->args[0].value; O("FIP(0x%x, %llu);\n", b->insn, (unsigned long long)p->args[1].value); }
     else if (c == IR_OP_LABEL) O("X%08x_%llu: ;\n", b->key, (unsigned long long)p->args[0].value);
     else if (c == IR_OP_BR) O("goto X%08x_%llu;\n", b->key, (unsigned long long)p->args[0].value);
     else if (c == IR_OP_BRCOND) { const char *x = arg(&p->args[2]), *y = arg(&p->args[3]); O("if (%s) goto X%08x_%llu;\n", cond(&p->args[1], w, x, y), b->key, (unsigned long long)p->args[4].value); }
@@ -171,7 +171,7 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     else if (c == IR_OP_READ_EFLAGS) O("%s = cc_all(cc_dst, cc_src, cc_src2, cc_op) | (s->df & 0x400) | (s->eflags & ~0x30000u);\n", arg(&p->args[0]));
     else if (c == IR_OP_DIV || c == IR_OP_IDIV) {
         const char *sg = m[0] == 'i' ? "i" : ""; char sz = "bwl"[p->args[0].value];
-        O("if (rt_%sdiv%c_bad(eax, edx, %s)) INTERP(0x%x);\n", sg, sz, arg(&p->args[1]), b->key & 0xffff);
+        O("if (rt_%sdiv%c_bad(eax, edx, %s)) INTERP(0x%x);\n", sg, sz, arg(&p->args[1]), b->insn);
         O("{ u64 r = rt_%sdiv%c(eax, edx, %s); eax = (u32)r; edx = (u32)(r >> 32); }\n", sg, sz, arg(&p->args[1]));
     }
     else if (c == IR_OP_AAM || c == IR_OP_AAD) O("eax = rt_%s(eax, %s); cc_dst = eax & 0xff;\n", m, arg(&p->args[0]));
@@ -186,10 +186,12 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     else if (c == IR_OP_LEAVE) O("LEAVE();\n");
     else if (c == IR_OP_JUMP) { fprintf(o, "    "); jumpto(o, b, (uint32_t)p->args[0].value, p->args[0].kind == IR_ARG_MOVING_KEY); fprintf(o, "\n"); }
     else if (c == IR_OP_REP) { char sg[8]; ir_arg_text(&p->args[2], sg, sizeof sg); O("REP_%02X(%u, %s_base, %u, 0x%llx);\n", (unsigned)p->args[0].value, (unsigned)p->args[1].value, sg, (unsigned)p->args[3].value, (unsigned long long)p->args[4].value); }
-    else if (c == IR_OP_NATIVE_IRET) O("NATIVE_IRET();\n");
+    else if (c == IR_OP_NATIVE_IRET) O("NATIVE_IRET(0x%llx);\n", (unsigned long long)p->args[0].value);
     else if (c == IR_OP_NATIVE_INT) O("NATIVE_INT(0x%llx, 0x%llx, 0x%llx);\n", (unsigned long long)p->args[0].value, (unsigned long long)p->args[1].value, (unsigned long long)p->args[2].value);
     else if (c == IR_OP_NATIVE_POPF) O("NATIVE_POPF(0x%llx);\n", (unsigned long long)p->args[0].value);
     else if (c == IR_OP_NATIVE_STI) O("NATIVE_STI(0x%llx);\n", (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_COUNT) O("COUNT(%llu);\n", (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_COVERS) return;
     else if (c == IR_OP_INTERP) O("INTERP(0x%llx);\n", (unsigned long long)p->args[0].value);
     else abort();
 }
@@ -237,6 +239,36 @@ static int position(const Ir *ir, uint32_t key)
         else b = m - 1;
     }
     return -1;
+}
+
+typedef struct { uint32_t lo, hi; } Span;
+
+static int by_start(const void *a, const void *b)
+{
+    uint32_t x = ((const Span *)a)->lo, y = ((const Span *)b)->lo;
+    return (x > y) - (x < y);
+}
+
+static int spans(const Ir *ir, int from, int to, Span **out)
+{
+    int n = to - from, k = 0, last = 0;
+    for (int i = from; i < to; i++)
+        for (int j = 0; j < ir->block[i].nop; j++) n += ir->block[i].op[j].code == IR_OP_COVERS;
+    Span *s = malloc(n * sizeof *s);
+    if (!s) abort();
+    for (int i = from; i < to; i++) {
+        const IrBlock *b = &ir->block[i];
+        s[k++] = (Span){LIN(b->key), LIN(b->next)};
+        for (int j = 0; j < b->nop; j++)
+            if (b->op[j].code == IR_OP_COVERS) s[k++] = (Span){LIN((uint32_t)b->op[j].args[0].value), LIN((uint32_t)b->op[j].args[1].value)};
+    }
+    qsort(s, n, sizeof *s, by_start);
+    for (int i = 1; i < n; i++) {
+        if (s[i].lo > s[last].hi) s[++last] = s[i];
+        else if (s[i].hi > s[last].hi) s[last].hi = s[i].hi;
+    }
+    *out = s;
+    return last + 1;
 }
 
 int qgen_layout(const Ir *ir, int *fn, uint8_t *entry, int *first)
@@ -291,16 +323,16 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet)
     int entries = 0, insns = 0, interp = 0;
     FILE *tab = out_open(outdir, "aot_tab.inc");
     for (int i = 0; i < nf; i++) {
-        int lab = 0; uint32_t l0 = ~0u, h0 = 0;
+        int lab = 0;
         for (int j = first[i]; j < first[i + 1]; j++) {
             Blk *c = &blk[j];
-            uint32_t l = LIN(c->key), e = LIN(c->ir->next);
-            if (l < l0) l0 = l;
-            if (e > h0) h0 = e;
             insns += c->ir->icount; interp += c->ir->kind == IR_INTERP;
             if (c->entry) { c->label = lab++; entries++; fprintf(tab, "E(0x%08x, %d, %d)\n", c->key, i, c->label); }
         }
-        fprintf(tab, "F(%d, 0x%x, 0x%x)\n", i, l0, h0);
+        Span *span;
+        int nspan = spans(ir, first[i], first[i + 1], &span);
+        for (int j = 0; j < nspan; j++) fprintf(tab, "F(%d, 0x%x, 0x%x)\n", i, span[j].lo, span[j].hi);
+        free(span);
     }
     out_close(tab, outdir);
     FILE *out[16];

@@ -10,7 +10,7 @@ KINDS = ("change", "report", "condition", "none")
 FIELDS = ["id", "kind", "name", "source", "text"]
 PASS_INFO = re.compile(r'^const PassInfo pass_(\w+) = \{\s*"([^"]*)",\s*"([^"]*)",\s*PASS_(CHANGE|REPORT),\s*run\s*\};$', re.MULTILINE)
 PASS_MACRO = re.compile(r'^PASS_(CHANGE|COUNT)_(?:OPS|BLOCKS|DEAD_WRITES)\(\s*(\w+),\s*"([^"]*)",\s*"([^"]*)",[^;]*\);$', re.MULTILINE)
-FIXTURE = re.compile(r"(.+)\.(in|out|miss)\.ir")
+FIXTURE = re.compile(r"(.+)\.(in|out|miss|segments)\.ir")
 TIER = re.compile(r"TIER\((\w+), (\w+(?:, \w+)*)\)")
 Item = collections.namedtuple("Item", "id kind name")
 

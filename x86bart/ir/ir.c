@@ -77,11 +77,13 @@ const IrForm ir_forms[IR_OPS] = {
 	{IR_OP_JUMP, "jump", "k", IR_MAY_FAULT | IR_CONTROL | IR_NAMED_WRITES, -1,
 	 0x0},
 	{IR_OP_REP, "rep", "xngux", IR_MAY_FAULT, -1, 0x0},
-	{IR_OP_NATIVE_IRET, "native_iret", "", IR_MAY_FAULT, -1, 0x0},
+	{IR_OP_NATIVE_IRET, "native_iret", "x", IR_MAY_FAULT, -1, 0x0},
 	{IR_OP_NATIVE_INT, "native_int", "xxx", IR_MAY_FAULT, -1, 0x0},
 	{IR_OP_NATIVE_POPF, "native_popf", "x", IR_MAY_FAULT, -1, 0x0},
 	{IR_OP_NATIVE_STI, "native_sti", "x", IR_MAY_FAULT, -1, 0x0},
 	{IR_OP_INTERP, "interp", "x", IR_MAY_FAULT, -1, 0x0},
+	{IR_OP_COVERS, "covers", "KK", IR_MARK, -1, 0x0},
+	{IR_OP_COUNT, "count", "u", IR_STEPS, -1, 0x0},
 };
 
 static const char* const registers[IR_REGS] = {
@@ -183,6 +185,7 @@ static bool parse_arg(char type, const char* s, IrArg* arg) {
 			arg->kind = IR_ARG_HEX;
 			return digits(s, n, 16, 8, false, &arg->value);
 		case 'k':
+		case 'K':
 			arg->kind = n == 9 && s[8] == '!' ? IR_ARG_MOVING_KEY : IR_ARG_KEY;
 			n -= arg->kind == IR_ARG_MOVING_KEY;
 			return n == 8 && digits(s, n, 16, 8, true, &arg->value);
@@ -318,11 +321,15 @@ static bool arg_ok(char type, const IrArg* a, bool marked, const bool* defined,
 			return (a->kind == IR_ARG_KEY ||
 					(marked && a->kind == IR_ARG_MOVING_KEY)) &&
 				   a->value <= 0xffffffff;
+		case 'K':
+			return a->kind == (marked ? IR_ARG_MOVING_KEY : IR_ARG_KEY) &&
+				   a->value <= 0xffffffff;
 		case 'u':
 		case 'L':
 			return number && a->value <= 999999999;
 		case 'l':
-			return number && a->value < 65536 && (!labels || labels[a->value]);
+			return number && a->value < IR_MAX_LABELS &&
+				   (!labels || labels[a->value]);
 		case 'w':
 			return number && (a->value == 32 || a->value == 64);
 		case 'z':
@@ -403,7 +410,7 @@ bool ir_check_op(const IrOp* op, bool marked, char* error, size_t size) {
 
 static bool label_number(const IrOp* op) {
 	return op->n == 1 && op->args[0].kind == IR_ARG_NUMBER &&
-		   op->args[0].value < 65536;
+		   op->args[0].value < IR_MAX_LABELS;
 }
 
 static bool check_block(const IrBlock* block, bool marked, bool* labels,
@@ -441,7 +448,7 @@ static bool check_block(const IrBlock* block, bool marked, bool* labels,
 
 static bool validate_block(const IrBlock* block, bool marked, char* error,
 						   size_t size) {
-	static bool labels[65536];
+	static bool labels[IR_MAX_LABELS];
 	bool good = check_block(block, marked, labels, error, size);
 	for (int i = 0; i < block->nop; i++) {
 		if (block->op[i].code == IR_OP_LABEL && label_number(&block->op[i])) {
@@ -449,6 +456,20 @@ static bool validate_block(const IrBlock* block, bool marked, char* error,
 		}
 	}
 	return good;
+}
+
+static bool ranges_ok(const Ir* ir, const IrBlock* block) {
+	for (int i = 0; i < block->nop; i++) {
+		const IrOp* op = &block->op[i];
+		uint32_t key = (uint32_t)op->args[0].value;
+		uint32_t next = (uint32_t)op->args[1].value;
+		if (op->code == IR_OP_COVERS &&
+			(ir->segments || key >> 16 != next >> 16 || key >= next ||
+			 LIN(key) < ir->lo || LIN(next) > ir->hi)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 bool ir_validate(const Ir* ir, char* error, size_t size) {
@@ -472,6 +493,9 @@ bool ir_validate(const Ir* ir, char* error, size_t size) {
 		}
 		if (!validate_block(block, ir->marked, detail, sizeof detail)) {
 			return fail(error, size, where, detail);
+		}
+		if (!ranges_ok(ir, block)) {
+			return fail(error, size, where, "bad covered range");
 		}
 	}
 	return true;

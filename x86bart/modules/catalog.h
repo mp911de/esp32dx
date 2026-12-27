@@ -32,6 +32,7 @@ int bart_bind(void *payload, size_t bytes) {
         !bart_contains(m->reloc, sizeof(u32), bytes) ||
         !bart_contains(m->image, m->hi - m->lo, bytes))
         return -1;
+    _Static_assert(sizeof(abi) <= sizeof(m->table), "Runtime ABI table");
     memcpy(m->table, abi, sizeof(abi));
     return 0;
 }

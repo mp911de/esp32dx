@@ -48,7 +48,7 @@ static inline bool aot_map_ok(CPUI386 *cpu)
 #ifdef AOT_NO_MAPCHECK
 	return true;
 #endif
-	if (likely(aot_map_gen == tlb_gen && aot_map_exits == vm_exits)) return aot_map_good;
+	if (likely(aot_map_gen == tlb_gen && (aot_map_good || aot_map_exits == vm_exits))) return aot_map_good;
 	aot_map_gen = tlb_gen; aot_map_exits = vm_exits;
 	aot_map_checks++;
 	bool was = aot_map_good;
@@ -85,7 +85,7 @@ static void aot_stats_print(void)
 		if (v[b]) fprintf(stderr, "%s %05x %u\n", k ? "INTERP" : "MISS", b, v[b]); v[b] = 0; }
 }
 #define STAT(n) aot_stat[n]++
-static void aot_why(const u8 *mem, u32 rs, u32 f) { static u8 seen[MAX_FUNCTIONS]; if (seen[f]) return; seen[f] = 1; u32 a = aot_range[f].lo; for (; a < aot_range[f].hi; a++) if (mem[a + (rs << 4)] != aot_image[a - AOT_LO]) break; fprintf(stderr, "CHANGED f%u %05x-%05x first %05x now %02x image %02x\n", f, aot_range[f].lo, aot_range[f].hi, a, mem[a + (rs << 4)], aot_image[a - AOT_LO]); }
+static void aot_why(const u8 *mem, u32 rs, u32 f) { static u8 seen[MAX_FUNCTIONS]; if (seen[f]) return; seen[f] = 1; u32 row = f, a = aot_range[f].lo; while (mem[a + (rs << 4)] == aot_image[a - AOT_LO]) if (++a == aot_range[row].hi) { if (!(row = aot_range[row].more)) return; a = aot_range[row].lo; } fprintf(stderr, "CHANGED f%u %05x-%05x first %05x now %02x image %02x\n", f, aot_range[row].lo, aot_range[row].hi, a, mem[a + (rs << 4)], aot_image[a - AOT_LO]); }
 #define WHY(m, r, f) aot_why(m, r, f)
 #define STATN(n, b) (aot_bytes[n] += (b), aot_bytes[(n) + 8]++)
 #else
@@ -406,9 +406,9 @@ static void aot_export(CPUI386 *cpu)
 }
 
 #define AOT_AT(r) ((r) & 0x7fffffffu)
-static bool aot_same_(const u8 *mem, u32 rs, u32 f)
+static bool aot_same_(const u8 *mem, u32 rs, u32 row, u32 *reloc)
 {
-	u32 o = aot_range[f].lo - AOT_LO, end = aot_range[f].hi - AOT_LO, r = aot_first_reloc[f];
+	u32 o = aot_range[row].lo - AOT_LO, end = aot_range[row].hi - AOT_LO, r = *reloc;
 	mem += AOT_LO + (rs << 4);
 	for (; AOT_AT(aot_reloc[r]) < end; r++) {
 		u32 at = AOT_AT(aot_reloc[r]);
@@ -423,13 +423,21 @@ static bool aot_same_(const u8 *mem, u32 rs, u32 f)
 		if ((u16)(aot_image[at] + (aot_image[at + 1] << 8) + rs) != (u16)(mem[at] | mem[at + 1] << 8)) return false;
 		o = at + 2;
 	}
+	*reloc = r;
 	return o >= end || !memcmp(mem + o, aot_image + o, end - o);
 }
 
 static bool aot_same(const u8 *mem, u32 rs, u32 f)
 {
 	PROF_IN();
-	bart_checks++; bart_checked_bytes+=aot_range[f].hi-aot_range[f].lo; bool r = aot_same_(mem, rs, f); if(!r)bart_reject_ip=aot_range[f].lo;
+	bart_checks++;
+	bool r;
+	u32 row = f, reloc = aot_first_reloc[f];
+	do {
+		bart_checked_bytes += aot_range[row].hi - aot_range[row].lo;
+		r = aot_same_(mem, rs, row, &reloc);
+		if (!r) bart_reject_ip = aot_range[row].lo;
+	} while (r && (row = aot_range[row].more));
 	PROF_OUT(7);
 	return r;
 }
@@ -458,11 +466,7 @@ static inline const AotEntry *aot_find(u32 key)
 static inline bool aot_real(CPUI386 *cpu)
 {
 	if (!(cpu->cr0 & 1)) return !(cpu->cr0 & 0x80000000u) && !(cpu->flags & VM) && cpu->code16;
-#ifdef AOT_V86
 	return (cpu->flags & VM) && (cpu->flags & 0x3000) == 0x3000 && (!(cpu->cr0 & 0x80000000u) || aot_map_ok(cpu));
-#else
-	return false;
-#endif
 }
 
 static noinline void aot_detect(CPUI386 *cpu)
@@ -567,15 +571,8 @@ static inline const AotEntry *aot_enter(CPUI386 *cpu, u32 cs, u32 ip)
             return NULL;
         return e;
     }
-    if (bart_watch_lo >= 0x100000) {
-        const AotRange r = aot_range[e->fn];
-        u32 pc = (cs << 4) + ip;
-        u32 size = r.hi - r.lo;
-        if (!size || size > 3 || cs != cpu->seg[SEG_CS].sel || r.lo + (aot_s.rs << 4) != pc ||
-            !bart_hma_bytes(cpu, pc, size)) return NULL;
-        unsigned op = cpu->phys_mem[pc];
-        if (!bart_hma_opcode(cpu, op, size) || (cpu->flags & (TF | 0x10000))) return NULL;
-    }
+    if (bart_watch_lo >= 0x100000 && (cs != cpu->seg[SEG_CS].sel || cpu->sp_mask != 0xffff ||
+        (cpu->flags & (TF | 0x10000)) || !bart_hma_function(cpu, e->fn))) return NULL;
     if (aot_seen[e->fn] != aot_epoch) {
 		if (!aot_same(cpu->phys_mem, aot_s.rs, e->fn)) { STAT(5); bart_changed++; WHY(cpu->phys_mem, aot_s.rs, e->fn); prof_note(0x1000000 + e->fn); return NULL; }
 		aot_seen[e->fn] = aot_epoch;
@@ -671,6 +668,7 @@ static int aot_exec_(CPUI386 *cpu, int stepcount)
 				if (ret == AOT_CHAIN) {
 					f = s->next >> 16; l = s->next & 0xffff;
 					if (unlikely(f >= AOT_FUNCS || aot_segs[f] != (u16)(s->sel[1] - s->rs))) break;
+					if (bart_watch_lo >= 0x100000 && (s->sel[1] != cpu->seg[SEG_CS].sel || !bart_hma_function(cpu, f))) break;
 					if (likely(aot_seen[f] == aot_epoch)) continue;
 					if (!aot_same(cpu->phys_mem, s->rs, f)) { STAT(5); bart_changed++; WHY(cpu->phys_mem, s->rs, f); prof_note(0x2000000 + f); break; }
 					aot_seen[f] = aot_epoch;

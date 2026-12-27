@@ -7,3 +7,8 @@ IDIOM-05,change,idiom-clear-masked,owner's pattern list 2026-12-24,NOT and AND b
 IDIOM-06,change,idiom-scaled-address,owner's pattern list 2026-12-24,SHL and ADD stand side by side and only the ADD reads the shifted value
 IDIOM-07,none,-,owner's pattern list 2026-12-24,"TEST, JS or JNS and the skipped NEG, excluded: the merged block charges the skipped instruction on both paths, the Guest clock is steps and runs one too many on the skip path, no static count is exact"
 IDIOM-08,change,idiom-single-bit,owner's pattern list 2026-12-24,"SHR r,n and AND r,1 become one extract of length 1 at position n"
+IDIOM-09,change,idiom-loop-region,study of the DOS free-cluster loop 2026-12-26,"The blocks of a short loop become one block: near calls inlined, the return guarded by its address, every other exit kept, one count for each joined block"
+IDIOM-10,change,idiom-forward-values,count of the DOS free-cluster loop 2026-12-26,"A value that a register or temp already holds is read from there across the branches of a block, a value next to one held becomes one add, and a branch that bounds ESP lets a stack step skip the 16-bit wrap"
+IDIOM-11,change,idiom-dead-writes,count of the DOS free-cluster loop 2026-12-26,"A write that every path overwrites before a read, an exit or an access that can fault is removed, flags included"
+IDIOM-12,change,idiom-straight-branches,count of the DOS free-cluster loop 2026-12-26,"A branch over a branch is turned round, a branch to a branch goes to its end, and a branch to the next op is removed"
+IDIOM-13,change,idiom-stack-range,count of the DOS free-cluster loop 2026-12-26,"A joined loop with several stack steps checks once that ESP does not wrap in it, and runs its first part and the blocks it came from when ESP may wrap"

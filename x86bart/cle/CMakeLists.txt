@@ -15,16 +15,14 @@ add_executable(cle-fuzz ../tests/cle-fuzz.c)
 target_link_libraries(cle-fuzz PRIVATE cle)
 target_compile_options(cle-fuzz PRIVATE -Wall -Wextra -Werror)
 
+foreach(test check-clets qgen-ne)
+    add_executable(${test} ../tests/${test}.c)
+    target_compile_features(${test} PRIVATE c_std_11)
+    target_compile_options(${test} PRIVATE -Wall -Wextra -Werror)
+endforeach()
+
 enable_testing()
-foreach(case reads jump entry-header entry-end origin segment short)
-    add_test(NAME check-clets-kernel.${case} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check-clets-kernel.sh"
-        $<TARGET_FILE:clets> ${case})
-endforeach()
-foreach(case reads data cut)
-    add_test(NAME check-clets-ne.${case} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check-clets-ne.sh"
-        $<TARGET_FILE:clets> ${case})
-endforeach()
-foreach(case program damaged older)
-    add_test(NAME check-clets-crc.${case} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check-clets-crc.sh"
-        $<TARGET_FILE:clets> $<TARGET_FILE:cle-fuzz> ${case})
+foreach(case kernel.reads kernel.jump kernel.entry-header kernel.entry-end kernel.origin kernel.segment kernel.short
+        ne.reads ne.data ne.cut crc.program crc.damaged crc.older)
+    add_test(NAME check-clets-${case} COMMAND check-clets $<TARGET_FILE:clets> $<TARGET_FILE:cle-fuzz> ${case})
 endforeach()

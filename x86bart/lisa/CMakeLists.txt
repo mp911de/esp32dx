@@ -62,9 +62,9 @@ set(work "${CMAKE_CURRENT_BINARY_DIR}/test-output")
 file(MAKE_DIRECTORY "${work}")
 add_test(NAME lisa.passes COMMAND lisa-test --jobs=0 "--xml=${work}/lisa.passes.xml" WORKING_DIRECTORY "${work}")
 set(tests lisa.passes)
-set(changes "")
+set_tests_properties(lisa.passes PROPERTIES ENVIRONMENT UBSAN_OPTIONS=halt_on_error=1)
 set(proof_tests "")
-set(fails [=["$@" | grep -E "$0"; [[ ${PIPESTATUS[0]} == 10 ]]]=])
+set(fails [=["$@" | grep -E "$0"; [[ ${PIPESTATUS[*]} == "10 0" ]]]=])
 foreach(path IN LISTS passes)
     get_filename_component(name "${path}" NAME_WE)
     string(REPLACE "-" "_" symbol "${name}")
@@ -72,44 +72,55 @@ foreach(path IN LISTS passes)
     set(kinds output negative)
     if(change)
         list(APPEND kinds idempotent)
-        string(APPEND changes "CHANGE(pass_${symbol})\n")
     endif()
     foreach(kind IN LISTS kinds)
-        add_test(NAME lisa.${name}.${kind} CONFIGURATIONS single COMMAND lisa-test --filter=pass_${symbol}/${kind}
+        add_test(NAME lisa.${name}.${kind} CONFIGURATIONS single COMMAND lisa-test --filter=passes/${kind}
             "--xml=${work}/lisa.${name}.${kind}.xml" WORKING_DIRECTORY "${work}")
         list(APPEND tests lisa.${name}.${kind})
+        set_tests_properties(lisa.${name}.${kind} PROPERTIES ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1;LISA_PASS=${name}")
     endforeach()
     if(NOT change)
         continue()
     endif()
-    set(proof "${CMAKE_CURRENT_SOURCE_DIR}/proofs/${name}.c")
-    if(EXISTS "${proof}")
-        add_test(NAME lisa.${name}.proof COMMAND cbmc --z3 "${proof}")
-        add_test(NAME lisa.${name}.proof-broken COMMAND bash -c "${fails}" ": FAILURE$" cbmc --z3 -DBROKEN "${proof}")
-    else()
-        set(validate bash "${CMAKE_CURRENT_SOURCE_DIR}/proofs/validate.sh" ${name} $<TARGET_FILE:lisa-proof-input>)
-        add_test(NAME lisa.${name}.proof COMMAND ${validate})
-        add_test(NAME lisa.${name}.proof-broken COMMAND bash -c "${fails}" "assertion (old\\.(reg|store)|!old\\.exit)[^:]*: FAILURE$"
-            ${validate} --broken)
-    endif()
+    set(prove bash "${CMAKE_CURRENT_SOURCE_DIR}/proofs/validate.sh" ${name} $<TARGET_FILE:lisa-proof-input> "${CMAKE_CURRENT_BINARY_DIR}/proof-results")
+    add_test(NAME lisa.${name}.proof COMMAND ${prove})
+    add_test(NAME lisa.${name}.proof-broken COMMAND bash -c "${fails}" "assertion .*old\\..*new.*: FAILURE$"
+        ${prove} --broken)
     list(APPEND proof_tests lisa.${name}.proof lisa.${name}.proof-broken)
 endforeach()
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/changes.def" CONTENT "${changes}")
-target_include_directories(lisa-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-set_tests_properties(${tests} PROPERTIES LABELS pass TIMEOUT 60 ENVIRONMENT UBSAN_OPTIONS=halt_on_error=1
+set_tests_properties(${tests} PROPERTIES LABELS pass TIMEOUT 60
     FAIL_REGULAR_EXPRESSION "Tested: 0 ")
 set_tests_properties(${proof_tests} PROPERTIES LABELS proof TIMEOUT 300)
 
-set(starts [=[set -e; rm -f program.*; cp "$1" program.ir; out=$("$0" --tier flags program.ir 2>&1); [[ -z "$out" ]]
-[[ $(echo program.*) == "program.flags.ir program.flags.report.txt program.ir" ]]; grep -x "$2" program.flags.report.txt]=])
-add_test(NAME lisa.program COMMAND bash -c "${starts}" $<TARGET_FILE:lisa-cli>
-    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-less.in.ir" "pass qemu-less matches 1 ops 8 7" WORKING_DIRECTORY "${work}")
-set(named [=[set -e; { head -n 1 "$1"; echo "cle 0badc0de"; tail -n +2 "$1"; } > named.ir; rm -f named.*.ir
-"$0" --tier flags -o plain.flags.ir "$1"; "$0" --tier flags named.ir
-diff <(head -n 1 plain.flags.ir; echo "cle 0badc0de"; tail -n +2 plain.flags.ir) named.flags.ir]=])
-add_test(NAME lisa.cle COMMAND bash -c "${named}" $<TARGET_FILE:lisa-cli>
-    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-less.in.ir" WORKING_DIRECTORY "${work}")
-set_tests_properties(lisa.program lisa.cle PROPERTIES LABELS program TIMEOUT 10)
+add_executable(lisa-program ../tests/lisa-program.c)
+target_compile_features(lisa-program PRIVATE c_std_11)
+target_compile_options(lisa-program PRIVATE -Wall -Wextra -Werror)
+add_test(NAME lisa.program COMMAND lisa-program $<TARGET_FILE:lisa-cli>
+    "${CMAKE_CURRENT_SOURCE_DIR}/../tests/lisa-program.ir" "${CMAKE_CURRENT_SOURCE_DIR}/../tests/lisa-program.flags.ir")
+set_tests_properties(lisa.program PROPERTIES LABELS program TIMEOUT 10)
+
+add_executable(qgen-emit ../qgen/src/emit.c ../qgen/src/emit-main.c)
+target_link_libraries(qgen-emit PRIVATE ir)
+target_compile_features(qgen-emit PRIVATE c_std_11)
+target_compile_options(qgen-emit PRIVATE -Wall -Wextra -Werror)
+set(divide "${CMAKE_CURRENT_BINARY_DIR}/divide-code")
+set(divide_code "")
+foreach(part RANGE 15)
+    list(APPEND divide_code "${divide}/aot_gen${part}.c")
+endforeach()
+add_custom_command(OUTPUT ${divide_code} "${divide}/aot_tab.inc"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${divide}"
+    COMMAND qgen-emit "${CMAKE_CURRENT_SOURCE_DIR}/../tests/divide.ir" "${divide}"
+    DEPENDS qgen-emit ../tests/divide.ir)
+add_executable(divide ../tests/divide.c ${divide_code} ../runtime/aot_rt.c)
+target_include_directories(divide PRIVATE "${divide}" ../runtime)
+target_compile_options(divide PRIVATE -O1 -std=gnu17)
+set_source_files_properties(${divide_code} PROPERTIES COMPILE_OPTIONS -w)
+set_source_files_properties(../tests/divide.c ../runtime/aot_rt.c PROPERTIES
+    COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter;-Werror")
+set_target_properties(divide PROPERTIES C_CLANG_TIDY "")
+add_test(NAME lisa.divide COMMAND divide)
+set_tests_properties(lisa.divide PROPERTIES LABELS program TIMEOUT 60)
 
 add_test(NAME lisa.items COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check-lisa.py")
 set_tests_properties(lisa.items PROPERTIES LABELS items TIMEOUT 10)

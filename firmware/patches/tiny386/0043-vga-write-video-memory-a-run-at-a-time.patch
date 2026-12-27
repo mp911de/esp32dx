@@ -24,7 +24,7 @@ Gate: check-build.sh
 diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -881,8 +881,8 @@
+@@ -869,8 +869,8 @@
  		if (rep_room(cpu, (int) (ss - cpu->seg), 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 1, di, n, dir, mask) < cnt)
  			goto slow;
  		u8 *s, *d;
@@ -35,7 +35,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		if (dir > 0 && (d + cnt * n <= s || d >= s + cnt * n)) {
  			FMEMCPY(d, s, cnt * n);
  		} else {
-@@ -890,6 +890,21 @@
+@@ -878,6 +878,21 @@
  				if (n == 1) fs8(d, *s); else if (n == 2) fs16(d, *(u16a *)s); else fs32(d, *(u32a *)s);
  			}
  		}
@@ -57,7 +57,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		SET_SI(si + cnt * dir);
  		SET_DI(di + cnt * dir);
  		SET_CX(CX_ - cnt);
-@@ -940,7 +955,17 @@
+@@ -928,7 +943,17 @@
  		uword pa = fast_mmio_addr(cpu, mlin, n, 1);
  		if (pa == (uword) -1) goto slow;
  		FV_SKIP;

@@ -6,6 +6,8 @@ from pathlib import Path
 b = Path(__file__).parent.resolve()
 tool = "riscv32-esp-elf-"
 abi = (b / "abi.h").read_text().strip().split(", ")
+if len(abi) > 16:
+    raise SystemExit("The Runtime ABI table has 16 slots")
 
 
 def sections(src, profile, insert):
@@ -117,6 +119,7 @@ def pack(d, src, generation, archive, flags, reverse, profile, insert):
     if len(segments) > 51 and cfg.get("ENTRY_CS") in segments:
         segments = [cfg["ENTRY_CS"]]
     lo, hi = struct.unpack_from("<II", blob, ranges + nums[-1] * 8)
+    hi &= 0x1FFFFF
     reloc = set()
     for off in range(rel, len(blob), 4):
         k = struct.unpack_from("<I", blob, off)[0] & 0x7FFFFFFF

@@ -13,9 +13,15 @@
 #include "qgen.h"
 
 enum { UNITS = 16 };
-static const char *const abi[] = { "aot_code_store", "aot_code_range", "aot_ld8", "aot_ld16", "aot_ld32",
-                                       "aot_ldw8", "aot_ldw16", "aot_ldw32", "aot_st8", "aot_st16", "aot_st32",
-                                       "aot_lods", "aot_movs", "aot_scan", "aot_stos" };
+enum {
+#include "../modules/abi.h"
+    , ABI_FUNCTIONS };
+#define ABI(name) [name] = #name
+static const char *const abi[] = { ABI(aot_code_store), ABI(aot_code_range), ABI(aot_ld8), ABI(aot_ld16),
+                                   ABI(aot_ld32), ABI(aot_ldw8), ABI(aot_ldw16), ABI(aot_ldw32),
+                                   ABI(aot_st8), ABI(aot_st16), ABI(aot_st32), ABI(aot_lods),
+                                   ABI(aot_movs), ABI(aot_scan), ABI(aot_stos) };
+_Static_assert(sizeof abi / sizeof *abi == ABI_FUNCTIONS && ABI_FUNCTIONS <= BARTFILE_ABI_SLOTS, "Runtime ABI table");
 static const char *const machine[] = { "-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f" };
 
 static const char *input[2], *output, *work, *backend, *jobs;

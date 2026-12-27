@@ -28,7 +28,7 @@ Gate: check-build.sh
 diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -882,7 +882,7 @@
+@@ -870,7 +870,7 @@
  			FAR(slow);
  		u8 *s, *d;
  		FPTR_IO(s, ss, si, n, 0, FL(movs_rep_io));
@@ -37,7 +37,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		if (dir > 0 && (d + cnt * n <= s || d >= s + cnt * n)) {
  			FMEMCPY(d, s, cnt * n);
  		} else {
-@@ -901,7 +901,7 @@
+@@ -889,7 +889,7 @@
  		if (ks == 2 && !(s = cpu->cb.iomem_text(cpu->cb.iomem, ps, cnt * n, 0))) FAR(slow);
  		if (kd == 2 && !(d = cpu->cb.iomem_text(cpu->cb.iomem, pd, cnt * n, 1))) FAR(slow);
  		FV_SKIP;
@@ -46,7 +46,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		for (uword i = cnt * n / 2; i; i--, s += sstep, d += dstep) *(u16a *) d = *(u16a *) s;
  	}
  FL(movs_rep_next):
-@@ -957,9 +957,9 @@
+@@ -945,9 +945,9 @@
  		FV_SKIP;
  		if (n > 1 && dir > 0 && cpu->cb.iomem_text && (d = cpu->cb.iomem_text(cpu->cb.iomem, pa, cnt * n, 1))) {
  			u16 lo = v, hi = n == 4 ? v >> 16 : v;

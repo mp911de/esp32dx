@@ -24,6 +24,16 @@
 			.n = (int)(sizeof((IrArg[]){__VA_ARGS__}) / sizeof(IrArg)), \
 			.args = {__VA_ARGS__}})
 
+enum { NONE = -1 };
+enum { SLOT_TEMPS = IR_REGS, SLOTS = SLOT_TEMPS + IR_MAX_TEMPS };
+enum {
+	LOOP_ROUND_INSNS = 100,
+	LOOP_RUN_INSNS = 400,
+	LOOP_PARTS = 256,
+	LOOP_CALLS = 4,
+	LOOP_STACK_STEPS = 4
+};
+
 extern const IrArg ir_regs[IR_REGS];
 
 typedef enum { PASS_CHANGE, PASS_REPORT } PassKind;
@@ -48,6 +58,7 @@ bool op_pure(const IrOp* op);
 bool op_plain(const IrOp* op);
 bool op_may_fault(const IrOp* op);
 bool op_names_its_writes(const IrOp* op);
+unsigned op_hidden_writes(const IrOp* op);
 bool op_accesses_memory(const IrOp* op);
 int op_width(const IrOp* op);
 int op_bytes(const IrOp* op);
@@ -107,6 +118,7 @@ bool can_cross(const IrBlock* block, int at, int from, int to);
 bool stays_in_insn(const IrBlock* block, int at, int to);
 Address address(const IrBlock* block, int at);
 int first_free_temp(const IrBlock* block, int count);
+int first_free_label(const IrBlock* block, int count);
 
 bool change_ops(Ir* ir, unsigned* matches, char* error, size_t size,
 				int (*change)(Ir* ir, IrBlock* block, int at), Resume resume);
@@ -156,6 +168,14 @@ int live_flag_operands(uint64_t cc_op);
 bool unwritten_between_except(const IrBlock* block, int from, int to, int gone,
 							  int also, const IrArg* value);
 bool branches_backward(const IrBlock* block, int at, int branch);
+bool only_branches_forward(const IrBlock* block);
+int find_label(const IrBlock* block, const IrArg* label);
+int find_block(const Ir* ir, uint32_t key);
+IrArg program_key(const Ir* ir, uint32_t key);
+int slot_of(const IrArg* arg);
+bool op_calculates(const IrOp* op);
+bool op_is_branch(const IrOp* op);
+bool op_ends_flow(const IrOp* op);
 bool value_read_once(const IrBlock* block, int def, int use);
 bool is_partial_write(const IrOp* op, int* pos, int* len);
 bool reg_fully_overwritten(const IrBlock* block, int at, int reader);
@@ -207,8 +227,10 @@ void op_remove(IrBlock* block, int at);
 void op_move(IrBlock* block, int from, int to);
 bool op_replace(Ir* ir, IrBlock* block, int at, IrOp op);
 bool op_insert(Ir* ir, IrBlock* block, int at, IrOp op);
+bool op_append(Ir* ir, IrBlock* block, IrOp op);
 bool op_substitute(Ir* ir, IrBlock* block, int at, const IrArg* from,
 				   const IrArg* to);
 unsigned ir_ops(const Ir* ir);
+void* alloc_zeroed(size_t count, size_t size);
 
 #endif

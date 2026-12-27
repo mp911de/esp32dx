@@ -19,7 +19,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  /* host memory is little-endian, as in i386.c; on MIPS or with -DI386_ALIGNED_ONLY (as i386.c), the compiler takes
   * unaligned 16/32-bit accesses apart */
  #if defined(__mips__) || defined(I386_ALIGNED_ONLY)
-@@ -246,28 +248,41 @@
+@@ -167,28 +169,41 @@
  /* offset of a memory operand (mod != 3); sets the default segment unless overridden */
  static const u8 fast_ea16_base[8] = { 3, 3, 5, 5, 6, 7, 5, 3 };
  static const u8 fast_ea16_index[8] = { 6, 7, 6, 7, 0, 0, 0, 0 };
@@ -70,7 +70,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		}
  	} else {
  		int dseg = SEG_DS;
-@@ -298,9 +313,9 @@
+@@ -219,9 +234,9 @@
  			a += *(u32a *) pc;
  			pc += 4;
  		}
@@ -82,7 +82,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	*ppc = pc;
  	return a;
  }
-@@ -480,7 +495,7 @@
+@@ -401,7 +416,7 @@
  	const void *const *ops_cur;   /* ops_32 or ops_16 */
  	uword sp_mask;
  	/* prefixes: bit 0 16-bit operands, bit 1 16-bit addresses, bits 2-3 REP (1) / REPNE (2),
@@ -91,7 +91,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	unsigned pfx, pfx0;
  	/* the generic copy's; the fixed-size copies define their own */
  #define opsz16 (pfx & 1)
-@@ -490,8 +505,9 @@
+@@ -411,8 +426,9 @@
  #define PFX0 pfx0
  #define FAST_DTAB ops_cur
  #define rep ((pfx >> 2) & 3)
@@ -103,7 +103,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	int strn;                     /* string instructions: element size */
  	uword eip;
  	uword mlin;                   /* MMIO access: linear address, size, value (stores), register (loads) */
-@@ -547,17 +563,17 @@
+@@ -468,17 +484,17 @@
  		JUMP_WINDOW; \
  	} while (0)
  #define JUMP_ABS(neweip) do { pc = (const u8 *) (ipd + (uword) (neweip)); PD_JUMPED; JUMP_WINDOW; } while (0)
@@ -126,7 +126,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		uword _pg = _lin >> 12; \
  		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
  		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
-@@ -567,12 +583,12 @@
+@@ -488,12 +504,12 @@
  	} while (0)
  	/* as FPTR, but an access that isn't to RAM goes to LABEL (mlin, msize set) to try MMIO */
  #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
@@ -142,7 +142,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		uword _pg = _lin >> 12; \
  		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
  		if (likely(((wr) ? _e->wtag : _e->rtag) == ((_lin + (size) - 1) >> 12))) \
-@@ -584,17 +600,16 @@
+@@ -505,17 +521,16 @@
  		} \
  	} while (0)
  #define EA_OFF(off, m) \
@@ -205,7 +205,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	fw8(0, fm8(p));
  	NEXT; }
  
-@@ -477,11 +476,11 @@
+@@ -469,11 +468,11 @@
  FL(op_leave): {
  	uword bp = REGi(5) & sp_mask;
  	if (opsz16) {
@@ -219,7 +219,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		set_sp(REGi(5) + 4, sp_mask);
  		sreg32(5, fm32(p));
  	}
-@@ -800,7 +799,7 @@
+@@ -792,7 +791,7 @@
  	NEXT; }
  
  	// string instructions; REP runs in chunks within a page
@@ -228,7 +228,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  #define SI_ (adsz16 ? lreg16(6) : lreg32(6))
  #define DI_ (adsz16 ? lreg16(7) : lreg32(7))
  #define CX_ (adsz16 ? lreg16(1) : lreg32(1))
-@@ -813,20 +812,20 @@
+@@ -805,20 +804,20 @@
  FL(op_movs): strn = opsz16 ? 2 : 4;
  FL(movs): { int n = strn;
  	int dir = (cpu->flags & DF) ? -n : n;
@@ -253,7 +253,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  			int kd = fast_where(cpu, cpu->seg[SEG_ES].base + DI_, n, 1, &d, &pd);
  			if (!ks || !kd) goto slow;
  			FV_SKIP;
-@@ -843,14 +842,14 @@
+@@ -835,14 +834,14 @@
  	int left = steps;
  	while (CX_ != stop_cx) {
  		uword si = SI_, di = DI_;
@@ -271,7 +271,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  			}
  			for (int b = 0; b < n; b++) v[b] = *sb[b];
  			for (int b = 0; b < n; b++) *db[b] = v[b];
-@@ -869,11 +868,11 @@
+@@ -861,11 +860,11 @@
  		int clocks = MOVS_STEPS * (int) cnt;
  		if (misaligned) cnt = rep_fit(cpu, left, MOVS_STEPS, ls, ld, n, dir, cnt, &clocks);
  		uword mask = adsz16 ? 0xffff : (uword) -1;
@@ -285,7 +285,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		if (dir > 0 && (d + cnt * n <= s || d >= s + cnt * n)) {
  			FMEMCPY(d, s, cnt * n);
  		} else {
-@@ -897,7 +896,7 @@
+@@ -889,7 +888,7 @@
  	int dir = (cpu->flags & DF) ? -n : n;
  	u32 v = REGi(0);
  	if (!rep) {
@@ -294,7 +294,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		if (n == 1) fs8(d, v); else if (n == 2) fs16(d, v); else fs32(d, v);
  		SET_DI(DI_ + dir);
  		NEXT;
-@@ -920,7 +919,7 @@
+@@ -912,7 +911,7 @@
  		if (c2 < cnt) cnt = c2;
  		if (rep_room(cpu, SEG_ES, 1, di, n, dir, adsz16 ? 0xffff : (uword) -1) < cnt)
  			goto slow;
@@ -303,7 +303,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		if (n == 1 && dir > 0) FMEMSET(d, v, cnt);
  		else for (uword i = 0; i < cnt; i++, d += dir) {
  			if (n == 1) fs8(d, v); else if (n == 2) fs16(d, v); else fs32(d, v);
-@@ -973,7 +972,7 @@
+@@ -965,7 +964,7 @@
  			if (stop_cx) goto repeat;
  			break;
  		}
@@ -312,7 +312,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		SET_DI(DI_ + dir);
  		if (rep) { SET_CX(CX_ - 1); REP_DONE(8); }
  		if (n == 1) { u8 a = fr8(0), b = fm8(d); FCMPb(a, b, limm, 0, limm, 0) }
-@@ -991,7 +990,7 @@
+@@ -983,7 +982,7 @@
  FL(op_cmps): strn = opsz16 ? 2 : 4;
  FL(cmps): { int n = strn;
  	int dir = (cpu->flags & DF) ? -n : n;
@@ -321,7 +321,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	uword stop_cx = 0;
  	if (rep) {
  		steps = ins_steps - (cpu->repeating ? 0 : 5);
-@@ -999,16 +998,16 @@
+@@ -991,16 +990,16 @@
  		uword mask = adsz16 ? 0xffff : (uword) -1;
  		while (CX_ != stop_cx) {
  			uword si = SI_, di = DI_;
@@ -341,7 +341,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  			uword done = 0;
  			bool stop = false;
  			while (done < cnt) {
-@@ -1042,7 +1041,7 @@
+@@ -1034,7 +1033,7 @@
  		}
  		u8 *s, *d;
  		FPTR(s, ss, SI_, n, 0);
@@ -350,7 +350,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		SET_SI(SI_ + dir);
  		SET_DI(DI_ + dir);
  		if (rep) { SET_CX(CX_ - 1); REP_DONE(9); }
-@@ -1146,8 +1145,7 @@
+@@ -1138,8 +1137,7 @@
  		if (opsz16) { BT_OPS(w, rm, r, lreg16, sreg16, lreg16, sreg16) }
  		else { BT_OPS(d, rm, r, lreg32, sreg32, lreg32, sreg32) }
  	} else {

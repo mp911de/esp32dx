@@ -84,7 +84,7 @@ static bool ne_load(const char *name) {
         printf("BART rejected %s\n", name);
         return false;
     }
-    for (u32 i = 0; i < 16; i++) {
+    for (u32 i = 0; i < BARTFILE_ABI_SLOTS; i++) {
         const u32 to = NE_CALLS + 4 * i;
         memcpy(f->bank + BARTFILE_ABI + 4 * i, &to, 4);
     }
@@ -247,7 +247,7 @@ static const BartfileSlot *ne_entry(const NeFile *f, u32 key) {
 static bool ne_abi(BartRv *m, u32 pc) {
     AotState *s = m->context;
     u32 *a = m->x + 11, n = (pc - NE_CALLS) / 4, r = 0;
-    switch (pc - NE_CALLS < 64 ? n : 16) {
+    switch (pc - NE_CALLS < 4 * BARTFILE_ABI_SLOTS ? n : BARTFILE_ABI_SLOTS) {
     case 2: r = aot_ld8(s, a[0]); break;
     case 3: r = aot_ld16(s, a[0]); break;
     case 4: r = aot_ld32(s, a[0]); break;

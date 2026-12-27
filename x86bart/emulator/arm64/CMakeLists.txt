@@ -99,6 +99,18 @@ add_custom_target(emulator-bios ALL DEPENDS "${CMAKE_BINARY_DIR}/bios.bin" "${CM
 file(CREATE_LINK "${EMULATOR_SOFTWARE}" "${CMAKE_BINARY_DIR}/software" SYMBOLIC)
 
 enable_testing()
+add_custom_target(runtime-tests)
+foreach(name enter smc-notify)
+    add_executable(${name} "${BART}/tests/${name}.c" "${BART}/tests/probe-machine.c" "${runtime}/aot_rt.c" "${tree}/fpu.c")
+    add_dependencies(${name} emulator-sources)
+    add_dependencies(runtime-tests ${name})
+    target_compile_definitions(${name} PRIVATE ${core_features} ${host_definitions} NATIVE_PROGRAMS "BART_DIR=\".\""
+            "BART_FIRMWARE=\"${version}\"")
+    target_compile_options(${name} PRIVATE -std=gnu17 -O2 -w -fno-strict-aliasing)
+    target_include_directories(${name} PRIVATE "${tree}" "${config}" ${component_folders} "${runtime}" "${BART}/modules" "${BART}/frinc")
+    target_link_options(${name} PRIVATE -Wl,-dead_strip -Wl,-export_dynamic)
+    add_test(NAME ${name} COMMAND ${name})
+endforeach()
 file(GLOB apps CONFIGURE_DEPENDS "${EMULATOR_SOFTWARE}/*/emulator.txt")
 foreach(app IN LISTS apps)
     get_filename_component(name "${app}" DIRECTORY)

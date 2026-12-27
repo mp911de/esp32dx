@@ -32,25 +32,28 @@ static uint32_t eval_flags_c(uint32_t dst, uint32_t src1, uint32_t src2,
 	return sem_flags_c(dst, src1, src2, cc_op);
 }
 
+uint8_t __CPROVER_uninterpreted_start_byte(uint32_t address);
+
 #define EVAL_REGS IR_REGS
+#define EVAL_RAM (0xa0000u - 3)
+
+typedef struct {
+	uint32_t reg[EVAL_REGS], env[IR_FIELDS], insn, steps;
+	int nstore;
+} EvalLeave;
 
 typedef struct {
 	uint32_t address, size, value;
 	bool faults;
+	EvalLeave leave;
 } EvalAccess;
 
 typedef struct {
-	EvalAccess seen[2 * EVAL_ACCESSES];
-	int nseen;
-} EvalMemory;
-
-typedef struct {
-	uint32_t reg[EVAL_REGS];
+	uint32_t reg[EVAL_REGS], env[IR_FIELDS], code, steps, insn, insn_cc_op;
 	uint64_t temp[EVAL_TEMPS];
 	bool set[EVAL_TEMPS];
 	bool exited;
 	IrArg exit;
-	EvalMemory* memory;
 	EvalAccess store[EVAL_ACCESSES], load[EVAL_ACCESSES];
 	int nstore, nload;
 } EvalState;
@@ -68,33 +71,46 @@ static uint32_t eval_size_mask(uint32_t size) {
 	return size == 32 ? ~0u : (1u << size) - 1;
 }
 
+static EvalLeave eval_leave_at(const EvalState* state) {
+	EvalLeave leave = {
+		.insn = state->insn, .steps = state->steps, .nstore = state->nstore};
+	for (int reg = 0; reg < EVAL_REGS; reg++) {
+		leave.reg[reg] = state->reg[reg];
+	}
+	for (int field = 0; field < IR_FIELDS; field++) {
+		leave.env[field] = state->env[field];
+	}
+	leave.reg[IR_EIP] = state->insn;
+	if (state->insn_cc_op) {
+		leave.reg[IR_CC_OP] = state->insn_cc_op;
+	}
+	return leave;
+}
+
 static uint32_t eval_load(EvalState* state, uint32_t address, uint32_t size) {
-	bool found = false;
 	uint32_t value = 0;
-	for (int k = state->nstore - 1; k >= 0; k--) {
-		const EvalAccess* store = &state->store[k];
-		if (!found && store->address == address && store->size == size) {
-			value = store->value;
-			found = true;
+	bool faults = address >= EVAL_RAM;
+	for (uint32_t at = 0; at < size / 8; at++) {
+		bool stored = false;
+		uint8_t byte = __CPROVER_uninterpreted_start_byte(address + at);
+		for (int k = EVAL_ACCESSES - 1; k >= 0; k--) {
+			const EvalAccess* store = &state->store[k];
+			for (uint32_t from = 0; from < 4; from++) {
+				if (!stored && k < state->nstore && from < store->size / 8 &&
+					store->address + from == address + at) {
+					byte = (uint8_t)(store->value >> (8 * from));
+					stored = true;
+				}
+			}
 		}
+		faults |= !stored;
+		value |= (uint32_t)byte << (8 * at);
 	}
 	assert(state->nload < EVAL_ACCESSES);
-	state->load[state->nload++] =
-		(EvalAccess){.address = address, .size = size, .faults = !found};
-	EvalMemory* memory = state->memory;
-	for (int k = 0; k < memory->nseen; k++) {
-		const EvalAccess* seen = &memory->seen[k];
-		if (!found && seen->address == address && seen->size == size) {
-			value = seen->value;
-			found = true;
-		}
-	}
-	if (!found) {
-		value = nondet_u32() & eval_size_mask(size);
-	}
-	assert(memory->nseen < 2 * EVAL_ACCESSES);
-	memory->seen[memory->nseen++] =
-		(EvalAccess){.address = address, .size = size, .value = value};
+	state->load[state->nload++] = (EvalAccess){.address = address,
+											   .size = size,
+											   .faults = faults,
+											   .leave = eval_leave_at(state)};
 	return value;
 }
 
@@ -113,10 +129,33 @@ static uint64_t eval_load_as(EvalState* state, int width, uint64_t address,
 static void eval_store(EvalState* state, uint64_t address, uint32_t size,
 					   uint64_t value) {
 	assert(state->nstore < EVAL_ACCESSES);
+	EvalLeave leave = eval_leave_at(state);
 	state->store[state->nstore++] =
 		(EvalAccess){.address = (uint32_t)address,
 					 .size = size,
-					 .value = (uint32_t)value & eval_size_mask(size)};
+					 .value = (uint32_t)value & eval_size_mask(size),
+					 .faults = true,
+					 .leave = leave};
+}
+
+static void eval_exit(EvalState* state, uint32_t kind, uint32_t key) {
+	state->exited = true;
+	state->exit = (IrArg){.value = key, .kind = kind};
+}
+
+static void eval_leave(EvalState* state, uint32_t kind, uint32_t segment) {
+	uint32_t ip = state->reg[IR_EIP];
+	bool near = state->env[IR_SEL1] == state->code && ip <= 0xffff;
+	eval_exit(state, near ? kind : IR_ARG_NONE, near ? segment << 16 | ip : ip);
+}
+
+static void eval_insn(EvalState* state, uint32_t address, uint32_t cc_op) {
+	state->insn = address;
+	state->insn_cc_op = cc_op;
+}
+
+static void eval_charge(EvalState* state, uint64_t count) {
+	state->steps += (uint32_t)count;
 }
 
 #endif

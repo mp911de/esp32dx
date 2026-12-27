@@ -45,26 +45,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	return (u8 *) (uintptr_t) (lin + delta);
  }
  
-@@ -181,6 +207,10 @@ static noinline int fat_count(CPUI386 *cpu, uword ip, int *zeros)
- 	return n;
- }
- 
-+#ifdef NATIVE_PROGRAMS
-+#define fast_copy_key(cpu, ip) ((void) 0)
-+#define fast_find_end(cpu, ip) ((void) 0)
-+#else
- static bool fast_code_is(CPUI386 *cpu, uword lin, const u8 *want, uword size)
- {
- 	while (size) {
-@@ -298,6 +328,7 @@ static noinline void fast_find_end(CPUI386 *cpu, uword ip)
- 	cpu->gprx[0].r32 = left - i;
- 	cpu->cc.src1 = cpu->cc.dst = sext8(s[i - 1]);
- }
-+#endif
- 
- /* MMIO (VGA memory): physical address of an access within one page, or -1 */
- static noinline uword fast_mmio_addr(CPUI386 *cpu, uword lin, int size, int write)
-@@ -686,7 +717,23 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
+@@ -489,7 +515,23 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  #define COUNT_DONE (cpu->cycle = deadline - steps - PD_STEPS)
  #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
  	/* each handler dispatches the next instruction itself */
@@ -89,7 +70,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  #define FAR(label) do { __asm__ volatile("" : : "i"(__COUNTER__)); goto label; } while (0)
  #define NEXT do { \
  		FV_END(EIP_OF(pc)); \
-@@ -714,6 +761,7 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
+@@ -517,6 +559,7 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  #define FPTR(p, sg, off, size, wr) do { \
  		if (FAST_DIRECT && (size) <= 4 && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
@@ -97,7 +78,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
-@@ -729,6 +777,7 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
+@@ -532,6 +575,7 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
  		if (FAST_DIRECT && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
@@ -105,7 +86,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
-@@ -794,6 +843,14 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
+@@ -597,6 +641,14 @@ static bool fast_exec(CPUI386 *cpu, int stepcount)
  	cpu->ifetch.paddr = 0;
  	ftlb_check(cpu);
  reload:   /* after mode, CS or segments changed outside the handlers; eip: the next instruction */
@@ -120,7 +101,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	code16 = cpu->code16;
  	pfx0 = code16 ? 3 : 0;
  	ops_cur = code16 ? ops_16 : ops_32;
-@@ -811,6 +868,116 @@ jump_window:
+@@ -614,6 +666,116 @@ jump_window:
  	WINDOW(eip);
  	NEXT;
  
@@ -237,7 +218,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  #define FAST_SFX _g
  #include "fast_ops.h"
  #undef FAST_SFX
-@@ -930,6 +1097,7 @@ fault:	/* an exception at the current instruction (cpu->excno): counted with it,
+@@ -733,6 +895,7 @@ fault:	/* an exception at the current instruction (cpu->excno): counted with it,
  	return false;
  
  slow:	/* the current instruction goes to tiny386, which counts its clocks */
@@ -245,7 +226,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	eip = EIP_OF(ins);
  	steps = ins_steps;
  slow_eip:
-@@ -982,16 +1150,35 @@ slow_eip:
+@@ -785,16 +948,35 @@ slow_eip:
  #undef REP_BEGIN
  #undef REP_MARK
  #undef ins_steps
@@ -281,7 +262,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  /* tiny386's cpui386_step, with fast_exec for cpu_exec1 */
  void cpui386_step(CPUI386 *cpu, int stepcount)
  {
-@@ -1006,8 +1193,12 @@ again:
+@@ -809,8 +991,12 @@ again:
  		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
  		cpu->ip = cpu->next_ip;
  		unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
@@ -294,7 +275,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		stepcount = (int)(deadline - cpu->cycle);
  		if (stepcount <= 0)
  			return;
-@@ -1028,6 +1219,7 @@ again:
+@@ -831,6 +1017,7 @@ again:
  	cpu->ifetch.paddr = 0;
  	if (!ret) {
  		cpu->next_ip = cpu->ip;
@@ -405,26 +386,10 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 +    }
 +#endif
 +    s8 d = *pc++;
- 	if (fast_cond(cpu, pc[-2] & 15)) {
- 		if (unlikely(d == -74) && pc[-2] == 0x75 && adsz16 && opsz16) fast_copy_key(cpu, EIP_OF(pc));
- 		else if (unlikely(d == -10) && pc[-2] == 0x75 && !adsz16 && !opsz16) fast_find_end(cpu, EIP_OF(pc));
-@@ -441,6 +481,7 @@ FL(op_ret_iw): { u16 n = *(u16a *) pc; pc += 2;
- 	else { u8 *s; STACK_PTR(s, 0, 4, 0); SP_ADD(4 + n); JUMP_ABS(fm32(s)); }
+ 	if (fast_cond(cpu, pc[-2] & 15)) JUMP_REL(d);
  	NEXT; }
- FL(op_loop): { s8 d = *pc++;
-+#ifndef NATIVE_PROGRAMS
- 	if (d == -11 && adsz16 && opsz16) {
- 		int zeros, n = fat_count(cpu, EIP_OF(pc), &zeros);
- 		if (n) {
-@@ -449,6 +490,7 @@ FL(op_loop): { s8 d = *pc++;
- 			sreg16(2, lreg16(2) + zeros);
- 		}
- 	}
-+#endif
- 	if (adsz16) { u16 c = lreg16(1) - 1; sreg16(1, c); if (c) JUMP_REL(d); }
- 	else { u32 c = lreg32(1) - 1; sreg32(1, c); if (c) JUMP_REL(d); }
- 	NEXT; }
-@@ -507,6 +549,11 @@ FL(op_jmpf): {
+ FL(op_jcc_v): {   // rel16/32 by operand size
+@@ -495,6 +535,11 @@ FL(op_jmpf): {
  	if (opsz16) { off = *(u16a *) pc; pc += 2; } else { off = *(u32a *) pc; pc += 4; }
  	u16 sel = *(u16a *) pc;
  	if (PROTECTED) { pc += 2; PM_FAR(pmcall(cpu, opsz16, off, sel, true)); }

@@ -169,6 +169,29 @@ bool op_writes(const IrOp* op, const IrArg* value) {
 	return same_arg(op_dest(op), value);
 }
 
+unsigned op_hidden_writes(const IrOp* op) {
+	switch (op->code) {
+		case IR_OP_COUNT:
+			return 0;
+		case IR_OP_DIV:
+		case IR_OP_IDIV:
+			return 1U << IR_EAX | 1U << IR_EDX;
+		case IR_OP_AAM:
+		case IR_OP_AAD:
+			return 1U << IR_EAX | 1U << IR_CC_DST;
+		case IR_OP_AAA:
+		case IR_OP_AAS:
+		case IR_OP_DAA:
+		case IR_OP_DAS:
+			return 1U << IR_EAX | 1U << IR_CC_SRC;
+		case IR_OP_RCL:
+		case IR_OP_RCR:
+			return 1U << IR_CC_SRC;
+		default:
+			return op_names_its_writes(op) ? 0 : (1U << IR_REGS) - 1;
+	}
+}
+
 int count_reads(const IrBlock* block, const IrArg* value, int from, int to) {
 	int count = 0;
 	for (int i = from; i < to && i < block->nop; i++) {
@@ -197,7 +220,7 @@ int find_prev_impure(const IrBlock* block, int at) {
 
 bool straight_between(const IrBlock* block, int from, int to) {
 	for (int i = from + 1; i < to; i++) {
-		if (facts(&block->op[i]) & (IR_CONTROL | IR_MAY_FAULT)) {
+		if (facts(&block->op[i]) & (IR_CONTROL | IR_MAY_FAULT | IR_STEPS)) {
 			return false;
 		}
 	}
@@ -377,6 +400,17 @@ int first_free_temp(const IrBlock* block, int count) {
 		}
 	}
 	return top + 1 + count <= IR_MAX_TEMPS ? top + 1 : -1;
+}
+
+int first_free_label(const IrBlock* block, int count) {
+	int free = 0;
+	for (int at = 0; at < block->nop; at++) {
+		const IrArg* label = op_label(&block->op[at]);
+		if (label && (int)label->value >= free) {
+			free = (int)label->value + 1;
+		}
+	}
+	return free + count <= IR_MAX_LABELS ? free : NONE;
 }
 
 bool op_accesses_memory(const IrOp* op) { return facts(op) & IR_ACCESS; }
@@ -637,6 +671,10 @@ bool op_insert(Ir* ir, IrBlock* block, int at, IrOp op) {
 	return true;
 }
 
+bool op_append(Ir* ir, IrBlock* block, IrOp op) {
+	return op_insert(ir, block, block->nop, op);
+}
+
 unsigned ir_ops(const Ir* ir) {
 	unsigned count = 0;
 	for (int i = 0; i < ir->nblock; i++) {
@@ -645,6 +683,14 @@ unsigned ir_ops(const Ir* ir) {
 		}
 	}
 	return count;
+}
+
+void* alloc_zeroed(size_t count, size_t size) {
+	void* memory = calloc(count ? count : 1, size);
+	if (!memory) {
+		abort();
+	}
+	return memory;
 }
 
 bool is_temp_or_reg(const IrArg* value) {
@@ -1053,6 +1099,62 @@ bool branches_backward(const IrBlock* block, int at, int branch) {
 		}
 	}
 	return false;
+}
+
+bool only_branches_forward(const IrBlock* block) {
+	for (int at = 0; at < block->nop; at++) {
+		if (branches_backward(block, at, at)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+int find_label(const IrBlock* block, const IrArg* label) {
+	for (int at = 0; at < block->nop; at++) {
+		if (op_is(&block->op[at], IR_OP_LABEL) &&
+			same_arg(op_label(&block->op[at]), label)) {
+			return at;
+		}
+	}
+	return -1;
+}
+
+int find_block(const Ir* ir, uint32_t key) {
+	int low = 0, high = ir->nblock - 1;
+	while (low <= high) {
+		int middle = (low + high) / 2;
+		if (ir->block[middle].key == key) {
+			return middle;
+		}
+		if (ir->block[middle].key < key) {
+			low = middle + 1;
+		} else {
+			high = middle - 1;
+		}
+	}
+	return NONE;
+}
+
+IrArg program_key(const Ir* ir, uint32_t key) {
+	return ARG(ir->marked ? IR_ARG_MOVING_KEY : IR_ARG_KEY, key);
+}
+
+int slot_of(const IrArg* arg) {
+	return is_temp(arg) ? SLOT_TEMPS + (int)arg->value : (int)arg->value;
+}
+
+bool op_calculates(const IrOp* op) {
+	return (facts(op) & (IR_PURE | IR_FLAGS_CALC)) || op_is(op, IR_OP_GETENV);
+}
+
+bool op_is_branch(const IrOp* op) {
+	return op_is(op, IR_OP_BR) || op_is(op, IR_OP_BRCOND);
+}
+
+bool op_ends_flow(const IrOp* op) {
+	return op_is(op, IR_OP_BR) || op_is(op, IR_OP_JUMP) ||
+		   op_is(op, IR_OP_LEAVE);
 }
 
 bool value_read_once(const IrBlock* block, int def, int use) {

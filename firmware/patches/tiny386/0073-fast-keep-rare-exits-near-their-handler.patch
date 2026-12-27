@@ -13,7 +13,7 @@ Gate: check-build.sh
 diff --git a/fast/fast.h b/fast/fast.h
 --- a/fast/fast.h
 +++ b/fast/fast.h
-@@ -683,16 +683,16 @@
+@@ -486,16 +486,16 @@
  #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
  	/* each handler dispatches the next instruction itself */
  #define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; steps--; FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
@@ -34,7 +34,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	} while (0)
  #define SET_BUDGET(n) do { deadline = deadline - steps + (n); steps = (n); } while (0)
  	/* elements of a REP done: tiny386 does not count them again */
-@@ -712,14 +712,14 @@
+@@ -515,14 +515,14 @@
  			p = (sg)->host + (off); \
  			break; \
  		} \
@@ -51,7 +51,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  	} while (0)
  	/* as FPTR, but an access that isn't to RAM goes to LABEL (mlin, msize set) to try MMIO */
  #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
-@@ -727,7 +727,7 @@
+@@ -530,7 +530,7 @@
  			p = (sg)->host + (off); \
  			break; \
  		} \
@@ -60,7 +60,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		uword _lin = (sg)->base + (off); \
  		uword _pg = _lin >> 12; \
  		struct ftlb_entry *_e = &ftlb[_pg & (FTLB_N - 1)]; \
-@@ -736,7 +736,7 @@
+@@ -539,7 +539,7 @@
  		else if (!(p = ftlb_miss(cpu, _lin, (size), (wr)))) { \
  			mlin = _lin; \
  			msize = (size); \
@@ -69,7 +69,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		} \
  	} while (0)
  #define EA_OFF(off, m) \
-@@ -748,7 +748,7 @@
+@@ -551,7 +551,7 @@
  	/* stack slot at SP + d */
  #define STACK_PTR(p, d, size, wr) do { \
  		uword _sp = (REGi(4) + (d)) & sp_mask; \
@@ -214,7 +214,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	FV_SKIP;   // (tiny386 runs the next instruction with it)
  	cpu->flags |= IF;
  	if (cpu->intr || steps < 1) SET_BUDGET(1);   // interrupts after the next instruction
-@@ -465,7 +465,7 @@
+@@ -453,7 +453,7 @@
  	NEXT; }
  FL(op_enter): {   // nesting level 0 only
  	u16 size = *(u16a *) pc;
@@ -223,7 +223,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	pc += 3;
  	int delta = -(opsz16 ? 2 : 4) - size;
  	u8 *last; STACK_PTR(last, delta, 1, 1);
-@@ -548,10 +548,10 @@
+@@ -536,10 +536,10 @@
  	}
  	RELOAD; }
  FL(op_int): {   // INT n, real mode
@@ -236,7 +236,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	v = cpu->phys_mem + vec;
  	u8 *s; STACK_PTR(s, -6, 6, 1);
  	const u32 vector = fm32(v);
-@@ -568,7 +568,7 @@
+@@ -556,7 +556,7 @@
  	RELOAD; }
  FL(op_iret): {   // protected mode by pmret
  	if (PROTECTED) PM_FAR(pmret(cpu, opsz16, 0, true));
@@ -245,7 +245,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	u8 *s; STACK_PTR(s, 0, 6, 0);
  	eip = fm16(s);
  	u16 sel = fm16(s + 2);
-@@ -742,7 +742,7 @@
+@@ -730,7 +730,7 @@
  
  	// FE: INC/DEC Eb; FF: INC/DEC Ev, CALL/JMP Ev, far CALL/JMP Mp, PUSH Ev
  FL(op_grp4): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;
@@ -254,7 +254,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	if (m >= 0xc0) {
  		if (op == 0) { INCb(rm, fr8, fw8) } else { DECb(rm, fr8, fw8) }
  	} else {
-@@ -751,7 +751,7 @@
+@@ -739,7 +739,7 @@
  	}
  	NEXT; }
  FL(op_grp5): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;
@@ -263,7 +263,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	if (op == 3 || op == 5) {   // far CALL/JMP through memory
  		u8 *p;
  		uword off;
-@@ -833,11 +833,11 @@
+@@ -821,11 +821,11 @@
  		NEXT;
  FL(movs_io):   // either side may be MMIO; both checked before any read (reads have side effects)
  		{
@@ -277,7 +277,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  			FV_SKIP;
  			u32 v = ks == 1 ? (n == 1 ? fm8(s) : n == 2 ? fm16(s) : fm32(s)) : fast_io_read(cpu, ps, n);
  			if (kd == 2) fast_io_write(cpu, pd, n, v);
-@@ -855,7 +855,7 @@
+@@ -843,7 +843,7 @@
  		uword ls = ss->base + si, ld = cpu->seg[SEG_ES].base + di;
  		bool misaligned = (ls | ld) & (n - 1);
  		if (misaligned && (rep_straddles(ls, n) || rep_straddles(ld, n))) {
@@ -286,7 +286,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  			u8 *sb[4], *db[4], v[4];
  			for (int b = 0; b < n; b++) {
  				FPTR(sb[b], ss, si + b, 1, 0);
-@@ -879,7 +879,7 @@
+@@ -867,7 +867,7 @@
  		if (misaligned) cnt = rep_fit(cpu, left, MOVS_STEPS, ls, ld, n, dir, cnt, &clocks);
  		uword mask = adsz16 ? 0xffff : (uword) -1;
  		if (rep_room(cpu, (int) (ss - cpu->seg), 0, si, n, dir, mask) < cnt || rep_room(cpu, SEG_ES, 1, di, n, dir, mask) < cnt)
@@ -295,7 +295,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		u8 *s, *d;
  		FPTR_IO(s, ss, si, n, 0, FL(movs_rep_io));
  		FPTR(d, SEGP(SEG_ES), di, n, 1, FL(movs_rep_io));
-@@ -892,14 +892,14 @@
+@@ -880,14 +880,14 @@
  		}
  		goto FL(movs_rep_next);
  FL(movs_rep_io): {   // text and CGA memory on either side
@@ -315,7 +315,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		FV_SKIP;
  		int sstep = ks == 2 ? 4 : 2, dstep = kd == 2 ? 4 : 2;
  		for (uword i = cnt * n / 2; i; i--, s += sstep, d += dstep) *(u16a *) d = *(u16a *) s;
-@@ -928,7 +928,7 @@
+@@ -916,7 +916,7 @@
  		NEXT;
  FL(stos_io): {
  			uword pa = fast_mmio_addr(cpu, mlin, n, 1);
@@ -324,7 +324,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  			FV_SKIP;
  			fast_io_write(cpu, pa, n, v);
  			SET_DI(DI_ + dir);
-@@ -939,12 +939,12 @@
+@@ -927,12 +927,12 @@
  	while (CX_) {
  		uword di = DI_;
  		uword ld = cpu->seg[SEG_ES].base + di;
@@ -339,7 +339,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		u8 *d; FPTR_IO(d, SEGP(SEG_ES), di, n, 1, FL(stos_rep_io));
  		if (n == 1 && dir > 0) FMEMSET(d, v, cnt);
  		else for (uword i = 0; i < cnt; i++, d += dir) {
-@@ -953,7 +953,7 @@
+@@ -941,7 +941,7 @@
  		goto FL(stos_rep_next);
  FL(stos_rep_io): {   // MMIO (video memory): this page's part, element by element
  		uword pa = fast_mmio_addr(cpu, mlin, n, 1);
@@ -348,7 +348,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		FV_SKIP;
  		if (n > 1 && dir > 0 && cpu->cb.iomem_text && (d = cpu->cb.iomem_text(cpu->cb.iomem, pa, cnt * n, 1))) {
  			u16 lo = v, hi = n == 4 ? v >> 16 : v;
-@@ -979,7 +979,7 @@
+@@ -967,7 +967,7 @@
  FL(op_lodsb): strn = 1; goto FL(lods);
  FL(op_lods): strn = opsz16 ? 2 : 4;
  FL(lods): { int n = strn;
@@ -357,7 +357,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	int dir = (cpu->flags & DF) ? -n : n;
  	u8 *s; FPTR_IO(s, STR_SEG, SI_, n, 0, FL(lods_io));
  	if (n == 1) fw8(0, fm8(s)); else if (n == 2) sreg16(0, fm16(s)); else sreg32(0, fm32(s));
-@@ -987,7 +987,7 @@
+@@ -975,7 +975,7 @@
  	NEXT;
  FL(lods_io): {
  		uword pa = fast_mmio_addr(cpu, mlin, n, 0);
@@ -366,7 +366,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		FV_SKIP;
  		u32 v = fast_io_read(cpu, pa, n);
  		if (n == 1) fw8(0, v); else if (n == 2) sreg16(0, v); else sreg32(0, v);
-@@ -1127,7 +1127,7 @@
+@@ -1115,7 +1115,7 @@
  	int port = b < 0xe8 ? *pc++ : lreg16(2);
  	if (!IO_ALLOWED) {
  		COUNT_DONE;
@@ -375,7 +375,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		steps = (int)(deadline - cpu->cycle - PD_STEPS);
  	}
  	FV_SKIP;
-@@ -1144,7 +1144,7 @@
+@@ -1132,7 +1132,7 @@
  	int port = b < 0xe8 ? *pc++ : lreg16(2);
  	if (!IO_ALLOWED) {
  		COUNT_DONE;
@@ -384,7 +384,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		steps = (int)(deadline - cpu->cycle - PD_STEPS);
  	}
  	FV_SKIP;
-@@ -1227,7 +1227,7 @@
+@@ -1215,7 +1215,7 @@
  	}
  	NEXT; }
  FL(op_bt_ib): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;   // 0F BA /4-7 Ev,Ib

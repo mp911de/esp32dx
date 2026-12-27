@@ -1,0 +1,139 @@
+bart-ir 2
+base 2000
+range 20100 20400
+reloc_exits 0
+block 20000100 code 20000103 1 0 0
+  insn 100 0
+  sub 32 t31 %esp $2
+  mov 32 t36 t31
+  zext16 32 t31 t31
+  add 32 t31 t31 %ss_base
+  store 32 $103 t31 16
+  deposit 32 %esp %esp t36 0 16
+  mov 32 %eip $120
+  jump 20000120!
+end
+block 20000103 code 20000105 1 0 0
+  insn 103 27
+  add 32 t32 %ecx $ffffffff
+  deposit 32 %ecx %ecx t32 0 16
+  zext16 32 t32 %ecx
+  brcond 32 ne t32 $0 0
+  mov 32 %eip $105
+  jump 20000105!
+  label 0
+  mov 32 %eip $100
+  jump 20000100!
+end
+block 20000120 code 20000122 1 0 0
+  insn 120 0
+  setenv sel2 %ebx
+  mov 32 %eip $122
+  jump 20000122!
+end
+block 20000122 code 20000123 1 0 0
+  insn 122 0
+  zext16 32 t31 %esp
+  add 32 t31 t31 %ss_base
+  load 32 t29 t31 16u
+  add 32 t32 %esp $2
+  deposit 32 %esp %esp t32 0 16
+  mov 32 %eip t29
+  leave
+end
+block 20000140 code 20000142 60 0 0
+  insn 140 0
+  mov 32 %eip $142
+  jump 20000142!
+end
+block 20000142 code 20000144 41 0 0
+  insn 142 27
+  add 32 t32 %ecx $ffffffff
+  deposit 32 %ecx %ecx t32 0 16
+  zext16 32 t32 %ecx
+  brcond 32 ne t32 $0 0
+  mov 32 %eip $144
+  jump 20000144!
+  label 0
+  mov 32 %eip $140
+  jump 20000140!
+end
+block 20000160 code 20000162 1 0 0
+  insn 160 0
+  mov 32 %eip $162
+  jump 20000162!
+end
+block 20000162 code 20000164 1 0 0
+  insn 162 27
+  add 32 t32 %ecx $ffffffff
+  deposit 32 %ecx %ecx t32 0 16
+  zext16 32 t32 %ecx
+  brcond 32 ne t32 $0 0
+  mov 32 %eip $164
+  jump 20000164!
+  label 0
+  mov 32 %eip $160
+  jump 20000160
+end
+block 20000180 code 20000182 1 0 0
+  insn 180 27
+  add 32 t32 %ecx $ffffffff
+  deposit 32 %ecx %ecx t32 0 16
+  zext16 32 t32 %ecx
+  brcond 32 ne t32 $0 0
+  mov 32 %eip $182
+  jump 20000182!
+  label 0
+  mov 32 %eip $180
+  jump 20000180!
+end
+block 200001a0 code 200001a2 1 0 0
+  insn 1a0 0
+  zext16 32 t29 %ebx
+  brcond 32 eq t29 $0 0
+  mov 32 %eip $1a2
+  jump 200001a2!
+  label 0
+  mov 32 %eip $1a4
+  jump 200001a4!
+end
+block 200001a2 code 200001a4 1 0 0
+  insn 1a2 0
+  mov 32 %eip $1a4
+  jump 200001a4!
+end
+block 200001a4 code 200001a5 1 0 0
+  insn 1a4 0
+  zext16 32 t31 %esp
+  add 32 t31 t31 %ss_base
+  load 32 t29 t31 16u
+  add 32 t32 %esp $2
+  deposit 32 %esp %esp t32 0 16
+  mov 32 %eip t29
+  leave
+end
+block 200001c0 code 200001c2 2 0 0
+  insn 1c0 0
+  add 32 t300 %eax $1
+  deposit 32 %eax %eax t300 0 16
+  insn 1c1 0
+  zext32 64 q300 %edx
+  add 64 q300 q300 $$1
+  lo32 32 t0 q300
+  deposit 32 %edx %edx t0 0 16
+  mov 32 %eip $1c2
+  jump 200001c2!
+end
+block 200001c2 code 200001c4 1 0 0
+  insn 1c2 27
+  add 32 t32 %ecx $ffffffff
+  deposit 32 %ecx %ecx t32 0 16
+  zext16 32 t32 %ecx
+  brcond 32 ne t32 $0 0
+  mov 32 %eip $1c4
+  jump 200001c4!
+  label 0
+  mov 32 %eip $1c0
+  jump 200001c0!
+end
+blocks 14

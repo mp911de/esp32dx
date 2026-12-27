@@ -9,7 +9,7 @@ Gate: check-build.sh
 ---
 --- a/fast/fast.h
 +++ b/fast/fast.h
-@@ -487,6 +487,13 @@
+@@ -408,6 +408,13 @@
  	const uword vm0 = cpu->flags & VM;
  	unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
  	int steps = stepcount;        /* clocks left */
@@ -23,7 +23,7 @@ Gate: check-build.sh
  	const u8 *pc;                 /* next instruction byte (host address) */
  	const u8 *ins;                /* current instruction */
  	const u8 *win_lo, *win_end;   /* code window: instructions start in [win_lo, win_end) */
-@@ -504,6 +511,7 @@
+@@ -425,6 +432,7 @@
  #define FAST_DIRECT 0
  #define PFX0 pfx0
  #define FAST_DTAB ops_cur
@@ -31,7 +31,7 @@ Gate: check-build.sh
  #define rep ((pfx >> 2) & 3)
  #define SEG_OVERRIDE (pfx >> 4)
  #define SEGP(s) (&cpu->seg[s])
-@@ -541,7 +549,7 @@
+@@ -462,7 +470,7 @@
  #define COUNT_DONE (cpu->cycle = deadline - steps - PD_STEPS)
  #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
  	/* each handler dispatches the next instruction itself */
@@ -40,7 +40,7 @@ Gate: check-build.sh
  #define NEXT do { \
  		FV_END(EIP_OF(pc)); \
  		if (unlikely(steps <= 0)) goto out; \
-@@ -555,7 +563,6 @@
+@@ -476,7 +484,6 @@
  	} while (0)
  #define SET_BUDGET(n) do { deadline = deadline - steps + (n); steps = (n); } while (0)
  	/* elements of a REP done: tiny386 does not count them again */
@@ -48,7 +48,7 @@ Gate: check-build.sh
  #define JUMP_REL(d) do { \
  		if (FAST_CODE16) pc = (const u8 *) (ipd + ((EIP_OF(pc) + (d)) & 0xffff)); \
  		else pc += (d); \
-@@ -676,12 +683,14 @@
+@@ -597,12 +604,14 @@
  #undef FAST_DIRECT
  #undef PFX0
  #undef FAST_DTAB
@@ -64,7 +64,7 @@ Gate: check-build.sh
  #define FAST_SFX _32
  #include "fast_ops.h"
  #undef FAST_SFX
-@@ -691,12 +700,14 @@
+@@ -612,12 +621,14 @@
  #undef FAST_DIRECT
  #undef PFX0
  #undef FAST_DTAB
@@ -80,7 +80,7 @@ Gate: check-build.sh
  #define FAST_SFX _16
  #include "fast_ops.h"
  #undef FAST_SFX
-@@ -706,12 +717,14 @@
+@@ -627,12 +638,14 @@
  #undef FAST_DIRECT
  #undef PFX0
  #undef FAST_DTAB
@@ -95,7 +95,7 @@ Gate: check-build.sh
  
  #ifdef FAST_PD
  #include "fast_pd_ops.h"
-@@ -735,6 +748,7 @@
+@@ -656,6 +669,7 @@
  
  	/* ---- leaving */
  repeat:
@@ -103,7 +103,7 @@ Gate: check-build.sh
  	FAST_COUNT();
  	return rep_yield(cpu, EIP_OF(ins));
  
-@@ -808,6 +822,7 @@
+@@ -729,6 +743,7 @@
  #undef FAST_DIRECT
  #undef PFX0
  #undef FAST_DTAB
@@ -111,7 +111,7 @@ Gate: check-build.sh
  #undef FL
  #undef PD_ENTER
  #undef PD_JUMPED
-@@ -817,6 +832,11 @@
+@@ -738,6 +753,11 @@
  #undef PD_GO_ON
  #undef JUMP_WINDOW
  #undef SET_BUDGET
@@ -134,7 +134,7 @@ Gate: check-build.sh
  #define SEG_PREFIX(s) pfx = (pfx & 0x0f) | (offsetof(CPUI386, seg[s]) << 4); PFX_NEXT;
  FL(pfx_es): SEG_PREFIX(SEG_ES)
  FL(pfx_cs): SEG_PREFIX(SEG_CS)
-@@ -837,9 +837,9 @@
+@@ -829,9 +829,9 @@
  			NEXT;
  		}
  	}
@@ -147,7 +147,7 @@ Gate: check-build.sh
  	while (CX_ != stop_cx) {
  		uword si = SI_, di = DI_;
  		uword ls = ss->base + si, ld = cpu->seg[SEG_ES].base + di;
-@@ -888,6 +888,7 @@
+@@ -880,6 +880,7 @@
  		if (misaligned && left <= 0) stop_cx = CX_;
  	}
  	if (stop_cx) goto repeat;
@@ -155,7 +155,7 @@ Gate: check-build.sh
  	cpu->repeating = false;
  	NEXT; }
  FL(op_stosb): strn = 1; goto FL(stos);
-@@ -909,8 +910,8 @@
+@@ -901,8 +902,8 @@
  			NEXT;
  		}
  	}
@@ -166,7 +166,7 @@ Gate: check-build.sh
  	while (CX_ != stop_cx) {
  		uword di = DI_;
  		uword ld = cpu->seg[SEG_ES].base + di;
-@@ -937,6 +938,7 @@
+@@ -929,6 +930,7 @@
  		REP_DONE(STOS_STEPS * (int) cnt);
  	}
  	if (stop_cx) goto repeat;
@@ -174,7 +174,7 @@ Gate: check-build.sh
  	cpu->repeating = false;
  	NEXT; }
  FL(op_lodsb): strn = 1; goto FL(lods);
-@@ -964,8 +966,8 @@
+@@ -956,8 +958,8 @@
  	int dir = (cpu->flags & DF) ? -n : n;
  	uword stop_cx = 0;
  	if (rep) {
@@ -185,7 +185,7 @@ Gate: check-build.sh
  	}
  	do {
  		if (rep && CX_ == stop_cx) {
-@@ -980,10 +982,11 @@
+@@ -972,10 +974,11 @@
  		else { u32 a = lreg32(0), b = fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
  		if (rep && ((cpu->cc.dst == 0) == (rep == 2))) break;
  		if (rep) {
@@ -199,7 +199,7 @@ Gate: check-build.sh
  	cpu->repeating = false;
  	NEXT; }
  FL(op_cmpsb): strn = 1; goto FL(cmps);
-@@ -993,8 +996,8 @@
+@@ -985,8 +988,8 @@
  	struct I386Segment *ss = STR_SEG;
  	uword stop_cx = 0;
  	if (rep) {
@@ -210,7 +210,7 @@ Gate: check-build.sh
  		uword mask = adsz16 ? 0xffff : (uword) -1;
  		while (CX_ != stop_cx) {
  			uword si = SI_, di = DI_;
-@@ -1018,7 +1021,7 @@
+@@ -1010,7 +1013,7 @@
  				bool differ = a != b;
  				done++;
  				if (differ == (rep == 1)) { stop = true; break; }
@@ -219,7 +219,7 @@ Gate: check-build.sh
  			}
  			SET_SI(si + done * dir);
  			SET_DI(di + done * dir);
-@@ -1027,11 +1030,12 @@
+@@ -1019,11 +1022,12 @@
  			else if (n == 2) { u16 a = fm16(s), b = fm16(d); FCMPw(a, b, limm, 0, limm, 0) }
  			else { u32 a = fm32(s), b = fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
  			if (stop) {
@@ -234,7 +234,7 @@ Gate: check-build.sh
  		}
  	}
  	do {
-@@ -1050,10 +1054,11 @@
+@@ -1042,10 +1046,11 @@
  		else { u32 a = fm32(s), b = fm32(d); FCMPd(a, b, limm, 0, limm, 0) }
  		if (rep && ((cpu->cc.dst == 0) == (rep == 2))) break;
  		if (rep) {

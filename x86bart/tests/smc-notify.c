@@ -89,6 +89,36 @@ static const struct {
 	{"beyond code", 0x1000, 0x2000, 0x100, 4, 1, 0},
 };
 
+static int joined(CPUI386* cpu) {
+	static const u8 bytes[] = {0xb0, 0x01, 0, 0, 0xeb, 0xfe, 0, 0, 0x90, 0x90};
+	static const u8 loaded[] = {0xb0, 0x01, 0, 0x10, 0xeb,
+								0x0e, 0,    0, 0x90, 0xa0};
+	static const u32 moved[] = {2, 4, 8, 0x7fffffffu};
+	static const AotRange parts[] = {
+		{0x10, 0x12, 1}, {0x14, 0x16, 2}, {0x18, 0x1a}};
+	const Bart* before = bart;
+	Bart split = *before;
+	split.hi = 0x10 + sizeof bytes;
+	split.range = parts;
+	split.image = bytes;
+	split.reloc = moved;
+	bart = &split;
+	int wrong = 0;
+	for (unsigned i = 0; i < sizeof bytes; i++) {
+		bool code = i % 4 < 2;
+		memcpy(cpu->phys_mem + 0x10010, loaded, sizeof loaded);
+		cpu->phys_mem[0x10010 + i] ^= 1;
+		if (aot_same(cpu->phys_mem, 0x1000, 0) == code) {
+			printf("joined function: changed byte %u %s\n", i,
+				   code ? "is missed" : "is not its code, but it turns stale");
+			wrong++;
+		}
+	}
+	bart = before;
+	printf("joined function: %d wrong\n", wrong);
+	return wrong;
+}
+
 static int intervals(void) {
 	int wrong = 0;
 	for (unsigned i = 0; i < sizeof stores / sizeof *stores; i++) {
@@ -137,6 +167,7 @@ int main(void) {
 	stale += check(cpu, "16-bit word store", words, sizeof words);
 	stale += check(cpu, "16-bit string store", string, sizeof string);
 	stale += check(cpu, "disk read by REP INSW", insw, sizeof insw);
+	stale += joined(cpu);
 	stale += intervals();
 	return stale != 0;
 }

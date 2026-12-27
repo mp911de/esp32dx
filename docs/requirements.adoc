@@ -196,7 +196,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 |QGen takes data for code in some programs. Then checks fire on plain data writes, and translated data fills the Bartfile.
 
 |Translated DOS programs under EMM386 and inside Windows
-|No native code runs in V86 mode today. Measured: EMM386 costs 3% and gives no speedup. Open again when protected mode lands.
+|Native code runs under EMM386 in the Mac emulator, with DOS low and high. The speed on the Device is not measured. DOS programs inside Windows are not tested.
 
 |Panel on two DSI lanes
 |Unproven. The Raspberry Pi driver uses four lanes. A bench spike in stage 1 decides.

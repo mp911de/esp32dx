@@ -1,0 +1,55 @@
+bart-ir 1
+segments 1
+range 0 1000
+reloc_exits 0
+block 00010100 code 00010110 8 0 0
+  zext16 32 t50 %esp
+  add 32 t50 t50 $fffffffc
+  brcond 32 gtu t50 $fffb 9
+  insn 100 0
+  mov 32 %cc_src %edx
+  sub 32 %cc_dst %eax %cc_src
+  mov 32 %cc_op $f
+  insn 101 0
+  sub 32 t31 %esp $2
+  mov 32 t36 t31
+  zext16 32 t31 t31
+  add 32 t31 t31 %ss_base
+  store 32 %ebx t31 16
+  deposit 32 %esp %esp t36 0 16
+  insn 102 0
+  sub 32 t31 %esp $2
+  mov 32 t36 t31
+  zext16 32 t31 t31
+  add 32 t31 t31 %ss_base
+  store 32 %ecx t31 16
+  deposit 32 %esp %esp t36 0 16
+  insn 103 0
+  mov 32 %cc_src %edx
+  sub 32 %cc_dst %ebx %cc_src
+  mov 32 %cc_op $f
+  zext16 32 t29 %cc_dst
+  brcond 32 ne t29 $0 1
+  insn 105 0
+  deposit 32 %ebx %ebx %ebx 0 16
+  mov 32 %cc_src %ecx
+  label 1
+  mov 32 %edi %cc_src
+  insn 106 0
+  zext16 32 t31 %esp
+  add 32 t31 t31 %ss_base
+  load 32 t29 t31 16u
+  add 32 t32 %esp $2
+  deposit 32 %esp %esp t32 0 16
+  deposit 32 %ecx %ecx t29 0 16
+  insn 107 0
+  flags_c t29 %cc_dst %cc_src $0 %cc_op
+  mov 32 %cc_src t29
+  insn 108 0
+  mov 32 %eip $110
+  jump 00010110
+  label 9
+  mov 32 %eip $100
+  jump 00010100
+end
+blocks 1

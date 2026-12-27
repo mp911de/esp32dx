@@ -20,7 +20,7 @@ int aot_code_store(AotState *, u32, u32);
 int aot_code_range(AotState *, u32, u32);
 typedef u32 AotFn(AotState *, u32);
 typedef struct { u32 key; u16 fn, label; } AotEntry;
-typedef struct { u32 lo, hi; } AotRange;
+typedef struct { u32 lo, hi : 21, more : 11; } AotRange;
 #include "aot_cfg.h"
 extern const AotEntry aot_hash[];
 extern AotFn *const aot_fn[];
@@ -196,10 +196,11 @@ static inline bool aot_rep_overlaps(const AotState *s, u32 base, u32 di, u32 byt
 #define NATIVE_POPF(next) do { if (s->vm) INTERP((next) - 1); AOT_NI(1), steps -= 1; u32 v_ = LD16(ss_base + (esp & 0xffff)); SET16(esp, esp + 2); SETFLAGS(v_); \
 	if (IRQ_NOW()) { eip = (next); STOP(); } } while (0)
 #define NATIVE_STI(ip) do { if (*s->irq || s->vm) INTERP(ip); AOT_NI(1), steps -= 1; s->eflags |= 0x200; } while (0)
-#define NATIVE_IRET() do { AOT_NI(1), steps -= 1; u32 a_ = LD16(ss_base + (esp & 0xffff)), c_ = LD16(ss_base + ((esp + 2) & 0xffff)), v_ = LD16(ss_base + ((esp + 4) & 0xffff)); \
+#define NATIVE_IRET(ip) do { fip_ = (ip); fcc_ = 0; AOT_NI(1), steps -= 1; u32 a_ = LD16(ss_base + (esp & 0xffff)), c_ = LD16(ss_base + ((esp + 2) & 0xffff)), v_ = LD16(ss_base + ((esp + 4) & 0xffff)); \
+	if (s->vm) v_ = (v_ & ~0x3000u) | (s->eflags & 0x3000u); \
 	SET16(esp, esp + 6); SETFLAGS(v_); eip = a_; s->sel[1] = c_; cs_base = c_ << 4; if (IRQ_NOW()) STOP(); LEAVE(); } while (0)
-#define NATIVE_IRET_AT(ip) do { if (s->vm) INTERP(ip); NATIVE_IRET(); } while (0)
-#define NATIVE_INT(no, ip, next) do { if (!s->idt0) INTERP(ip); fip_ = (ip); fcc_ = 0; AOT_NI(1), steps -= 1; u32 v_ = LD32(LD8(cs_base + (ip) + 1) * 4); \
+#define NATIVE_IRET_AT(ip) do { if (s->vm) INTERP(ip); NATIVE_IRET(ip); } while (0)
+#define NATIVE_INT(no, ip, next) do { if (!s->idt0 || s->vm) INTERP(ip); fip_ = (ip); fcc_ = 0; AOT_NI(1), steps -= 1; u32 v_ = LD32(LD8(cs_base + (ip) + 1) * 4); \
 	u32 f_ = cc_all(cc_dst, cc_src, cc_src2, cc_op) | (s->df & 0x400) | s->eflags; \
 	ST16(ss_base + ((esp - 2) & 0xffff), f_); ST16(ss_base + ((esp - 4) & 0xffff), s->sel[1]); ST16(ss_base + ((esp - 6) & 0xffff), next); \
 	SET16(esp, esp - 6); s->eflags &= ~0x300u; s->sel[1] = v_ >> 16; cs_base = (v_ >> 16) << 4; eip = v_ & 0xffff; LEAVE(); } while (0)

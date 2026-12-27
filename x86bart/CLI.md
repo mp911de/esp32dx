@@ -165,18 +165,19 @@ Apply a Tier, or a list of Passes, to Translation IR.
 
 `lisa` writes a report with every run. Without `--report` its name is the name of the output with `.report.txt` in place of `.ir`. With `-o -` it is required. The report is text with one line for each Pass, in the order applied: `pass NAME matches N ops BEFORE AFTER`. These are its Matches, and the operations in the Translation IR before and after it.
 
-| Tier | Passes | What they do |
-|---|---|---|
-| `none`, `0` | 0 | Nothing. The output equals the input. |
-| `flags` | 28 | Change how flags are computed and drop flag work nobody reads. |
-| `conditions` | 12 | Change compares, branches and selects. |
-| `constants` | 16 | Change work on known values. |
-| `bit_fields` | 16 | Change masks, shifts and extensions. |
-| `copies` | 6 | Remove moves. |
-| `schedule` | 13 | Change addresses and the order of memory access. |
-| `survey` | 155 | Report only. The Translation IR stays as it is. |
+| Tier | What its Passes do |
+|---|---|
+| `none`, `0` | Nothing. The output equals the input. |
+| `flags` | Change how flags are computed and drop flag work nobody reads. |
+| `conditions` | Change compares, branches and selects. |
+| `constants` | Change work on known values. |
+| `bit_fields` | Change masks, shifts and extensions. |
+| `copies` | Remove moves. |
+| `schedule` | Change addresses and the order of memory access. |
+| `loops` | Join the blocks of a loop into one block, check once per round that the stack pointer does not wrap, and drop repeated calculations, unread writes and needless branches. Nothing changes in a program with segments. |
+| `survey` | Report only. The Translation IR stays as it is. |
 
-`survey` is eleven Tiers in one, each also a Tier of its own: `survey_size`, `survey_flags`, `survey_branches`, `survey_loops`, `survey_registers`, `survey_arithmetic`, `survey_addressing`, `survey_memory_pairs`, `survey_memory_lines`, `survey_fusion`, `survey_fusion_length`.
+`survey` is several Tiers in one, each also a Tier of its own: `survey_size`, `survey_flags`, `survey_branches`, `survey_loops`, `survey_registers`, `survey_arithmetic`, `survey_addressing`, `survey_memory_pairs`, `survey_memory_lines`, `survey_fusion`, `survey_fusion_length`.
 
 A Pass that changes the Translation IR is checked again after it ran. A Pass that reports and still changes the Translation IR stops `lisa` with an error.
 
@@ -213,9 +214,9 @@ Print what is in a CLE file or a Bartfile.
 |---|---|
 | One parser, options in any position, `--help`, exit status 1, `-o` optional, `-v` with times | Built for `clets`, `qgen`, `lisa` and `frinc-dump`, in `cli/cli.c`. `qgen-emit` is not on this page and keeps its old command line. `frinc` uses the parser for a CLE file and a Translation IR, and keeps its old command lines for the Python tools |
 | `clets` | Built |
-| `lisa` | Built: 246 Passes, 91 that change and 155 that report, in the Tiers above. It also takes `--base SEGMENT`, which this page does not have. Without `--tier` it needs `-o` |
+| `lisa` | Built, with the Tiers above. It also takes `--base SEGMENT`, which this page does not have. Without `--tier` it needs `-o` |
 | `lisa` writes a report | Built |
-| One Tier with every Pass that changes | Not built. The six Tiers are applied one by one, or their Passes are named with `--passes` |
+| One Tier with every Pass that changes | Not built. The Tiers are applied one by one, or their Passes are named with `--passes` |
 | `frinc-dump` | Built for a CLE file. It cannot read a Bartfile |
 | `qgen` | Built |
 | CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Built. `clets` and `qgen` write them, and `frinc-dump` prints the first. `frinc` refuses a pair that does not match |

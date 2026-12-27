@@ -10,6 +10,7 @@
 #define IR_MARKED_HEADER "bart-ir 2"
 #define IR_MAX_ARGS 11
 #define IR_MAX_TEMPS 512
+#define IR_MAX_LABELS 65536
 
 typedef enum { IR_CODE, IR_REP, IR_INTERP } IrKind;
 
@@ -78,6 +79,8 @@ typedef enum {
 	IR_OP_NATIVE_POPF,
 	IR_OP_NATIVE_STI,
 	IR_OP_INTERP,
+	IR_OP_COVERS,
+	IR_OP_COUNT,
 	IR_OPS,
 } IrCode;
 
@@ -89,7 +92,8 @@ enum {
 	IR_NAMED_WRITES = 16,
 	IR_FLAGS_CALC = 32,
 	IR_ACCESS = 64,
-	IR_SIZED = 128
+	IR_SIZED = 128,
+	IR_STEPS = 256
 };
 
 typedef struct IrForm {

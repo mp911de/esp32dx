@@ -12,7 +12,7 @@ Gate: check-build.sh
 ---
 --- a/fast/fast.h
 +++ b/fast/fast.h
-@@ -439,6 +439,8 @@
+@@ -360,6 +360,8 @@
   * sizes fixed, and a generic copy that 66/67 prefixes switch to.
   * (reorder-blocks-algorithm=simple: GCC's default moves cold paths out of branch range in this big function.)
   */
@@ -21,7 +21,7 @@ Gate: check-build.sh
  /* i386.c's #DE (DIV, IDIV) leaves fast_exec through fault, as the other exceptions */
  #pragma push_macro("THROW0")
  #undef THROW0
-@@ -797,6 +799,9 @@
+@@ -718,6 +720,9 @@
  /* tiny386's cpui386_step, with fast_exec for cpu_exec1 */
  void cpui386_step(CPUI386 *cpu, int stepcount)
  {
@@ -31,7 +31,7 @@ Gate: check-build.sh
  	if (cpu->shutdown)
  		return;
  	if ((cpu->flags & IF) && cpu->intr) {
-@@ -820,11 +825,16 @@
+@@ -741,11 +746,16 @@
  	if (cpu != ftlb_cpu || cpu->phys_mem != ftlb_mem)
  		ftlb_cr0 = -1;   /* another CPU or RAM: flush */
  	int ret = fast_exec(cpu, stepcount);
@@ -51,7 +51,7 @@ Gate: check-build.sh
  }
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -1087,6 +1087,7 @@
+@@ -1079,6 +1079,7 @@
  	else cpu->cb.io_write32(cpu->cb.io, port, lreg32(0));
  	if (unlikely(cpu->stop == CPU_RESCHEDULE)) {
  		cpu->stop = CPU_RUNNING;

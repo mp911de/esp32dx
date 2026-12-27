@@ -1,8 +1,3 @@
-static bool bart_hma_opcode(CPUI386 *cpu, unsigned op, u32 size)
-{
-    if (op == 0xfa) return size == 1 && get_IOPL(cpu) >= cpu->cpl;
-    return op >= 0xb0 && op <= 0xbf && size == (op < 0xb8 ? 2 : 3);
-}
 static bool bart_hma_range(CPUI386 *cpu, u32 pos, u32 n)
 {
     u32 cs = cpu->seg[SEG_CS].sel, base = cpu->seg[SEG_CS].base;
@@ -46,4 +41,20 @@ static bool bart_hma_bytes(CPUI386 *cpu, u32 pos, u32 n)
     struct fast_win w;
     return fast_window(cpu, pos - cpu->seg[SEG_CS].base, &w) &&
            w.pc == cpu->phys_mem + pos && w.pc + n - 1 < w.lo + w.len + 15;
+}
+static bool bart_hma_function(CPUI386 *cpu, u32 row)
+{
+    static unsigned generation;
+    static u32 accepted;
+    if (generation != tlb_gen) generation = tlb_gen, accepted = 0;
+    do {
+        u32 pos = aot_range[row].lo + (aot_s.rs << 4), n = aot_range[row].hi - aot_range[row].lo;
+        if (!bart_hma_range(cpu, pos, n)) return false;
+        for (u32 pg = pos >> 12; (cpu->cr0 & CR0_PG) && pg <= (pos + n - 1) >> 12; pg++) {
+            if (accepted >> (pg & 31) & 1) continue;
+            if (!bart_hma_page(cpu, pg << 12, true)) return false;
+            accepted |= 1u << (pg & 31);
+        }
+    } while ((row = aot_range[row].more));
+    return true;
 }

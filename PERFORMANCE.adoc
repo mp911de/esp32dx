@@ -39,11 +39,6 @@ Dirty tracking of 1024 individual memory regions, 256 bytes each.
 | Reset the AdLib "chip"
 | 0.1 to 1.5 sec
 
-3+| `Disk Free Space slow`
-| DOS calculates free space by iterating all FAT entries
-| Detect loop in emulator, use own implementation (Replaces functionality)
-| 1.4 sec
-
 3+| `Slow emulator fallbacks`
 | The emulator has a fast and a slow mode (both interpreters) and often the fast mode assumptions require slow-mode fallback when e.g. memory pages not align, code accesses a port or after faults/interrupts
 | Various patches, keeping decoded instructions instead re-decode, exchange with video memory, and hardware ports, keep going after a fault, interrupt or mode switch

@@ -16,9 +16,16 @@ add_test(NAME hook-stop.unit COMMAND python3 -B "${FIRMWARE}/../tools/test_hook_
 set_tests_properties(docs.paths PROPERTIES LABELS docs)
 
 add_test(NAME lisa COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${FIRMWARE}/../x86bart/lisa" "${CMAKE_CURRENT_BINARY_DIR}/lisa"
-        --build-generator "${CMAKE_GENERATOR}" --build-options -DLISA_TIDY=ON
+        --build-generator "${CMAKE_GENERATOR}" --build-noclean --build-options -DLISA_TIDY=ON
         --test-command "${CMAKE_CTEST_COMMAND}" -j8 --output-on-failure)
 set_tests_properties(lisa PROPERTIES LABELS lisa TIMEOUT 900)
+
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no-software")
+add_test(NAME runtime COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${FIRMWARE}/../x86bart/emulator/arm64" "${CMAKE_CURRENT_BINARY_DIR}/runtime"
+        --build-generator "${CMAKE_GENERATOR}" --build-noclean --build-target runtime-tests
+        --build-options "-DEMULATOR_SOFTWARE=${CMAKE_CURRENT_BINARY_DIR}/no-software"
+        --test-command "${CMAKE_CTEST_COMMAND}" --no-tests=error --output-on-failure)
+set_tests_properties(runtime PROPERTIES LABELS runtime TIMEOUT 900)
 
 add_test(NAME rules.unit COMMAND python3 -B -I "${CMAKE_CURRENT_LIST_DIR}/rules-test.py")
 

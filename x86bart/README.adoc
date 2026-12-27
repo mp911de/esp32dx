@@ -149,8 +149,8 @@ Today QEMU optimizes the TCG operations and GCC optimizes the generated C.
 |File |Contents
 
 |`aot_cold0.c` |Functions `u32 aot_fN(AotState *s, u32 entry)`.
-|`aot_tab.c` |`aot_hash[]` from `cs << 16 \| ip` to function and label, `aot_fn[]`, `aot_range[]`, `aot_segs[]`, `aot_reloc[]` and `aot_image[]`, the expected program bytes.
-|`aot_cfg.h` |`AOT_LO`, `AOT_HI`, `AOT_FUNCS`, `AOT_ENTRIES`, the hash size and the signature function.
+|`aot_tab.c` |`aot_hash[]` from `cs << 16 \| ip` to function and label, `aot_fn[]`, `aot_range[]`, the code ranges of each function, `aot_segs[]`, `aot_reloc[]` and `aot_image[]`, the expected program bytes.
+|`aot_cfg.h` |`AOT_LO`, `AOT_HI`, `AOT_FUNCS`, `AOT_RANGES`, `AOT_ENTRIES`, the hash size and the signature function.
 |===
 
 The generated C uses the macros and functions in `runtime/aot_gen.h` and `runtime/aot_rt.c`.

@@ -10,7 +10,7 @@ Gate: check-build.sh
 diff --git a/fast/fast.h b/fast/fast.h
 --- a/fast/fast.h
 +++ b/fast/fast.h
-@@ -486,6 +486,7 @@
+@@ -407,6 +407,7 @@
  #define opsz16 (pfx & 1)
  #define adsz16 ((pfx >> 1) & 1)
  #define FAST_CODE16 code16
@@ -18,7 +18,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  #define PFX0 pfx0
  #define FAST_DTAB ops_cur
  #define rep ((pfx >> 2) & 3)
-@@ -551,6 +552,10 @@
+@@ -472,6 +473,10 @@
  	/* host address of a memory operand, or the instruction goes to tiny386. The tag is compared with the
  	 * page of the last byte, so an access across pages misses (and ftlb_miss refuses it). */
  #define FPTR(p, sg, off, size, wr) do { \
@@ -29,7 +29,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
  		uword _lin = cpu->seg[sg].base + (off); \
  		uword _pg = _lin >> 12; \
-@@ -562,6 +567,10 @@
+@@ -483,6 +488,10 @@
  	} while (0)
  	/* as FPTR, but an access that isn't to RAM goes to LABEL (mlin, msize set) to try MMIO */
  #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
@@ -40,7 +40,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  		if (unlikely(!SEG_OK(sg, off, size, wr))) goto slow; \
  		uword _lin = cpu->seg[sg].base + (off); \
  		uword _pg = _lin >> 12; \
-@@ -649,11 +658,13 @@
+@@ -570,11 +579,13 @@
  #undef opsz16
  #undef adsz16
  #undef FAST_CODE16
@@ -54,7 +54,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  #define PFX0 0u
  #define FAST_DTAB ops_32
  #define FAST_SFX _32
-@@ -662,11 +673,13 @@
+@@ -583,11 +594,13 @@
  #undef opsz16
  #undef adsz16
  #undef FAST_CODE16
@@ -68,7 +68,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  #define PFX0 3u
  #define FAST_DTAB ops_16
  #define FAST_SFX _16
-@@ -675,11 +688,13 @@
+@@ -596,11 +609,13 @@
  #undef opsz16
  #undef adsz16
  #undef FAST_CODE16
@@ -82,7 +82,7 @@ diff --git a/fast/fast.h b/fast/fast.h
  #define PFX0 pfx0
  #define FAST_DTAB ops_cur
  
-@@ -775,6 +790,7 @@
+@@ -696,6 +711,7 @@
  #undef adsz16
  #undef rep
  #undef FAST_CODE16

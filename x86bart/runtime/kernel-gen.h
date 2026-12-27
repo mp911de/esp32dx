@@ -9,7 +9,7 @@
     COUNT(1);                                                                  \
   } while (0)
 #undef NATIVE_IRET
-#define NATIVE_IRET()                                                          \
+#define NATIVE_IRET(ip)                                                        \
   do {                                                                         \
     u32 off = LD16(ss_base + (esp & 65535u)),                                  \
         cs = LD16(ss_base + ((esp + 2) & 65535u)),                             \

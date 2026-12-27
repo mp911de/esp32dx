@@ -211,6 +211,15 @@ def check_guards(args, work):
             if int(following, 16) & 0xFFFF <= int(key, 16) & 0xFFFF:
                 failures.append(f"{name}: {kind} block {key} ends at {following}")
 
+    for service in (0x81, 0x82):
+        code = bytes.fromhex("80fc0177148adc32ffd1e3b4") + bytes([service]) + bytes.fromhex("cd2a2effa72001")
+        data = com_image((0x100, code), (0x119, b"\xf4"), (0x120, bytes.fromhex("2401260190f490f4")))
+        _, marked = translated(args, work / f"critical{service}", data, ".com")
+        count["tables behind INT 2Ah"] += 1
+        found = {key for key in ("20000124", "20000126") if f"block {key} " in marked.read_text()}
+        if len(found) != (2 if service == 0x82 else 0):
+            failures.append(f"INT 2Ah with AH {service:02x}h: {len(found)} of 2 table targets found")
+
     folder = work / "functions"
     folder.mkdir()
     for functions in (65535, 65536):

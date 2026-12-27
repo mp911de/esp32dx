@@ -8,7 +8,7 @@
 #define DEPTH 64
 #define PATHS 4096
 
-enum { ABSOLUTE_READ = 0x25, ABSOLUTE_WRITE = 0x26 };
+enum { ABSOLUTE_READ = 0x25, ABSOLUTE_WRITE = 0x26, DOS_CRITICAL = 0x2a, END_ALL_SECTIONS = 0x82 };
 
 typedef struct { int from, to, end; bool returns; } Edge;
 
@@ -134,9 +134,13 @@ static void forget_registers(State *s)
 
 static void after_interrupt(State *s, uint64_t vector)
 {
-    Value top = s->reg[IR_ESP], stack = s->reg[IR_SS_BASE];
+    Value top = s->reg[IR_ESP], stack = s->reg[IR_SS_BASE], before[IR_EDI + 1];
     bool flags_left = vector == ABSOLUTE_READ || vector == ABSOLUTE_WRITE;
+    const Value *ax = &s->reg[IR_EAX];
+    bool kept = vector == DOS_CRITICAL && !ax->kind && ax->from[1] == FREE && (ax->number >> 8 & 0xff) == END_ALL_SECTIONS;
+    memcpy(before, s->reg, sizeof before);
     forget_registers(s);
+    if (kept) memcpy(&s->reg[IR_EAX + 1], &before[IR_EAX + 1], (IR_EDI - IR_EAX) * sizeof *before);
     s->reg[IR_ESP] = flags_left ? value_sum(top, (Value){ .number = 2 }, true) : top;
     s->reg[IR_SS_BASE] = stack;
 }

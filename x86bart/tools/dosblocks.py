@@ -43,9 +43,13 @@ def tables(directory, lo, length, delta, limit=1024):
         if not extent:
             raise ValueError("invalid qgen table record")
         fn, start, end = (int(value, 0) for value in extent.groups())
-        if fn != len(ranges) or not lo <= start < end <= lo + length:
+        more = fn == len(ranges) - 1 and ranges[fn][-1] < start - lo
+        if not (more or fn == len(ranges)) or not lo <= start < end <= lo + length:
             raise ValueError("invalid translated block extent")
-        ranges.append((start - lo, end - lo))
+        if more:
+            ranges[fn] += (start - lo, end - lo)
+        else:
+            ranges.append((start - lo, end - lo))
     if not 0 < len(ranges) <= limit or any(
         fn >= len(ranges) for ip, fn, label in entries
     ):
@@ -120,7 +124,7 @@ def lower(args, work, loaded, additional_entries, limit, fixed=False):
     signature = next(
         (
             i
-            for i, (start, end) in enumerate(bounds)
+            for i, (start, end, *_) in enumerate(bounds)
             if end - start >= 16
             and len(set(image[start : start + 16])) > 5
             and protected.isdisjoint(range(start, start + 16))
@@ -144,7 +148,7 @@ def in_place(args, work, image, lo, entries, fixups):
         previous_cs, previous_end = None, None
         for key, fn, label in sorted(block_entries):
             cs, ip = key >> 16, key & 65535
-            start, end = ranges[fn]
+            start, end = ranges[fn][0], ranges[fn][-1]
             if cs == previous_cs and start == previous_end:
                 continuations.add((cs, ip))
             previous_cs, previous_end = cs, end
@@ -173,8 +177,16 @@ def write_unit(
         while h[pos] != "{0}":
             pos = (pos + 1) % slots
         h[pos] = f"{{{key},{fn},{label}}}"
+    ranges = [tuple(bound[:2]) for bound in bounds]
+    for row, bound in enumerate(bounds):
+        for i in range(2, len(bound), 2):
+            ranges[row] += (len(ranges),)
+            row = len(ranges)
+            ranges.append(bound[i : i + 2])
+    if len(ranges) > 2048:
+        raise ValueError("code ranges exceed module format")
     (work / "aot_cfg.h").write_text(
-        config + f"#define AOT_HASH_N {slots}\n#define AOT_HASH_SHIFT {shift}\n"
+        config + f"#define AOT_RANGES {len(ranges)}\n#define AOT_HASH_N {slots}\n#define AOT_HASH_SHIFT {shift}\n"
         f"#define AOT_SIGNATURE {signature}\n#define AOT_ENTRY_CS {entry[0]}\n"
     )
     shutil.copyfile(runtime / "aot_gen.h", work / "aot_gen.h")
@@ -182,10 +194,10 @@ def write_unit(
     (work / "aot_cold0.c").write_text(
         '#include "aot_gen.h"\n'
         "static int touches_code(u32 address, u32 n, AotState *s) {\n"
-        "    u32 start = address - s->code_lo + AOT_LO;\n"
+        "    u32 start = address - s->code_lo + AOT_LO, end = start + n;\n"
         "    if (!aot_store_overlaps(address, n, s->code_lo, s->code_n)) return 0;\n"
-        "    for (u32 i = 0; i < AOT_FUNCS; i++)\n"
-        "        if (aot_store_overlaps(start, n, aot_range[i].lo, aot_range[i].hi - aot_range[i].lo)) return 1;\n"
+        "    for (u32 i = 0; i < AOT_RANGES; i++)\n"
+        "        if (start < aot_range[i].hi && end > aot_range[i].lo) return 1;\n"
         "    return 0;\n"
         "}\n"
         "static int rep_touches_code(AotState *s, u32 base, u32 di, u32 n, u32 size) {\n"
@@ -217,7 +229,8 @@ def write_unit(
         + array("const AotEntry aot_hash", h)
         + array("AotFn *const aot_fn", (f"aot_f{i}" for i in range(len(bounds))))
         + array(
-            "const AotRange aot_range", (f"{{{lo + a},{lo + b}}}" for a, b in bounds)
+            "const AotRange aot_range",
+            (f"{{{','.join(map(str, (lo + a, lo + b, *more)))}}}" for a, b, *more in ranges),
         )
         + array("const u16 aot_segs", segments)
         + array("const u32 aot_reloc", [*sorted(fixups), 0x7FFFFFFF])

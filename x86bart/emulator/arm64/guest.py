@@ -15,7 +15,10 @@ import fat_disk_image
 BART = Path(__file__).resolve().parents[2]
 BUILD = BART.parent / "firmware/build/emulator"
 sys.path.insert(0, str(BART / "tools"))
+import dos622
+import dosblocks
 import le
+import rvmodule
 import seal
 
 DISK = 67092480
@@ -26,7 +29,8 @@ TRANSLATORS = [*sorted((BART / "tools").glob("*.py")), *sorted((BART / "runtime"
                *(BART / "modules" / name for name in ("le-ops.h", "le-frame.h", "pack.py", "abi.h")),
                BART.parent / "firmware/version.txt"]
 SUITE = BART.parent / "firmware/build/bart-verify/mac"
-CLETS, QGEN, LISA, FRINC = (SUITE / name for name in ("frinc/cle/clets", "_deps/qemu-src/build/qgen", "lisa/lisa", "frinc/frinc"))
+CLETS, QGEN, LISA, FRINC, EMIT = (SUITE / name for name in (
+    "frinc/cle/clets", "_deps/qemu-src/build/qgen", "lisa/lisa", "frinc/frinc", "_deps/qemu-src/build/qgen-emit"))
 
 
 def say(message):
@@ -104,7 +108,7 @@ class Product:
                 raise SystemExit(f"{self.name} left no {rest[0]}\n{done.stdout[-2000:]}")
 
     def modules(self):
-        return modules(self.build, self.layer(), digest(str(TOOLCHAIN), *TRANSLATORS, *(tool for tool in (CLETS, QGEN, LISA, FRINC) if tool.exists())))
+        return modules(self.build, self.layer(), digest(str(TOOLCHAIN), *TRANSLATORS, *(tool for tool in (CLETS, QGEN, LISA, FRINC, EMIT) if tool.exists())))
 
     def play(self, mode, *options, name=None):
         given = "--report" in options
@@ -146,7 +150,7 @@ def jobs(disk):
                         found.append((f"{Path(name).stem}-{member}-{ordinal}".lower(), f"l{len(found):03}.bin", data, [
                             "tools/le32full.py", "IN", "OUT", "--member", member, "--object", ordinal, "--host-code", "HOST"]))
         elif name == "MSDOS.SYS":
-            found.append(("msdos.sys", "bhma.bin", data, ["tools/translate-mov.py", "IN", "OUT", "--msdos622", "--flags", "FLAGS"]))
+            found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, EMIT, "--tier", "loops"]))
         elif windows(data):
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC]))
     return found
@@ -178,7 +182,35 @@ def bartfile(folder, data, tools):
     (folder / "row").write_text(row)
 
 
+def kernel(folder, data, tools):
+    clets, qgen, lisa, emit, *tier = tools
+    work = folder / "work"
+    (work / "code").mkdir(parents=True)
+    program, cle, ir, lowered = (work / name for name in ("in", "p.cle", "p.ir", "t.ir"))
+    program.write_bytes(data)
+    for step in ([clets, "--format", "kernel", program, "-o", cle], [qgen, cle, "-o", ir], [lisa, *tier, ir, "-o", lowered],
+                 [emit, lowered, work / "code"]):
+        subprocess.run(step, check=True, stdout=subprocess.DEVNULL)
+    _, origin, copied = dos622.layout(data)
+    segment = dosblocks.SEGMENT
+    base = segment * 16 + origin
+    entries, bounds = dosblocks.tables(work / "code", base, len(data), 0)
+    count = len(bounds)
+    code = "\n".join((work / f"code/aot_gen{part}.c").read_text() for part in range(16))
+    code += f"\nu32 aot_f{count}(AotState *s, u32 entry) {{ return AOT_INTERP; }}\n"
+    config = (work / "code/aot_cfg.h").read_text().replace(
+        f"#define AOT_FUNCS {count}\n", f"#define AOT_FUNCS {count + 1}\nu32 aot_f{count}(AotState *, u32);\n")
+    dosblocks.write_unit(work, BART / "runtime", (data, base, (segment, 0), ()), code, entries, [*bounds, (copied, copied + 32)],
+                         count, config + "#define AOT_MODE 1\n", segment)
+    (work / "flags").write_text("\n".join(FLAGS))
+    rvmodule.publish(work, work / "flags", 1, folder / "b.bin", optimize=True, quiet=True)
+    shutil.rmtree(work)
+    (folder / "row").write_text(f"translated {len(entries)} entries {count} functions")
+
+
 def translate(folder, data, command, sealed):
+    if EMIT in command:
+        return kernel(folder, data, command)
     if command[0] == CLETS:
         return bartfile(folder, data, command)
     names = {"IN": folder / "in", "OUT": folder / "b.bin", "HOST": folder / "host", "FLAGS": folder / "flags"}

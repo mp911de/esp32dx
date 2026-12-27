@@ -11,7 +11,7 @@ Gate: check-build.sh
 diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -936,12 +936,12 @@
+@@ -924,12 +924,12 @@
  		}
  	}
  	REP_BEGIN;
@@ -27,7 +27,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		if (c2 < cnt) cnt = c2;
  		if (rep_room(cpu, SEG_ES, 1, di, n, dir, adsz16 ? 0xffff : (uword) -1) < cnt)
  			goto slow;
-@@ -962,17 +962,17 @@
+@@ -950,17 +950,17 @@
  				*(u16a *) (d + 4) = hi;
  			}
  			if (cnt * n & 2) *(u16a *) d = lo;

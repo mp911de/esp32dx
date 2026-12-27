@@ -15,7 +15,7 @@ Gate: check-build.sh
 diff --git a/fast/fast.h b/fast/fast.h
 --- a/fast/fast.h
 +++ b/fast/fast.h
-@@ -202,6 +202,21 @@
+@@ -123,6 +123,21 @@
  	else raw_store32(cpu, &addr, v);
  }
  
@@ -40,7 +40,7 @@ diff --git a/fast/fast.h b/fast/fast.h
 diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -1065,26 +1065,34 @@
+@@ -1057,26 +1057,34 @@
  	// port I/O without permission checks (real mode, or CPL <= IOPL)
  #define IO_ALLOWED (!PMODE || (!(cpu->flags & VM) && cpu->cpl <= get_IOPL(cpu)))
  FL(op_in_ib): FL(op_in_dx): {

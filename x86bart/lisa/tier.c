@@ -128,13 +128,28 @@ static bool unchanged(const Ir* ir, Snapshot copy) {
 	return same;
 }
 
+static bool needs_real_mode(const PassInfo* pass) {
+	for (const int* step = steps_loops; *step >= 0; step++) {
+		if (pass_list()[*step] == pass) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool pass_run(const PassInfo* pass, Ir* ir, unsigned* matches, char* error,
+			  size_t size) {
+	return (ir->segments && needs_real_mode(pass)) ||
+		   pass->run(ir, matches, error, size);
+}
+
 bool pass_apply(const PassInfo* pass, Ir* ir, FILE* report, char* error,
 				size_t size) {
 	char detail[400] = "failed";
 	unsigned matches = 0, before = ir_ops(ir);
 	bool reports = pass->kind == PASS_REPORT;
 	Snapshot copy = reports ? snapshot(ir) : (Snapshot){0};
-	bool ran = pass->run(ir, &matches, detail, sizeof detail);
+	bool ran = pass_run(pass, ir, &matches, detail, sizeof detail);
 	bool kept = !reports || unchanged(ir, copy);
 	if (!ran || !ir_validate(ir, detail, sizeof detail)) {
 		(void)snprintf(error, size, "pass %s: %s", pass->name, detail);

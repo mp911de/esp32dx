@@ -67,6 +67,12 @@ static bool spoil(const IrBlock* before, IrBlock* after) {
 	if (at == before->nop && at == after->nop) {
 		return false;
 	}
+	for (int last = after->nop - 1; last >= at; last--) {
+		if (op_is(&after->op[last], IR_OP_COUNT)) {
+			after->op[last].args[0].value++;
+			return true;
+		}
+	}
 	for (; at < after->nop; at++) {
 		IrOp* op = &after->op[at];
 		for (int k = op->n - 1; k >= 0; k--) {
@@ -154,6 +160,23 @@ static bool print_op(const IrOp* op) {
 					 (unsigned long long)args[3].value, values[0]);
 		return true;
 	}
+	if (op_is(op, IR_OP_GETENV)) {
+		(void)snprintf(expression, sizeof expression,
+					   "state->env[%llu] & eval_size_mask(%llu)",
+					   (unsigned long long)args[1].value,
+					   (unsigned long long)args[2].value);
+		return print_put(&args[0], expression);
+	}
+	if (op_is(op, IR_OP_SETENV)) {
+		(void)printf("    state->env[%llu] = (uint32_t)%s;\n",
+					 (unsigned long long)args[0].value, values[0]);
+		return true;
+	}
+	if (op_is(op, IR_OP_COUNT)) {
+		(void)printf("    eval_charge(state, %llu);\n",
+					 (unsigned long long)args[0].value);
+		return true;
+	}
 	const char* name = semantics[op->code];
 	if (!name || (width != 32 && width != 64)) {
 		return false;
@@ -188,22 +211,31 @@ static bool print_op(const IrOp* op) {
 	return print_put(&args[1], expression);
 }
 
-static bool print_runner(const IrBlock* block, const char* side, int index) {
+static bool print_runner(const IrBlock* block, uint32_t kind, const char* side,
+						 int index) {
 	(void)printf("static void run_%s%d(EvalState* state) {\n", side, index);
+	(void)printf("    eval_charge(state, %u);\n", block->icount);
 	for (int at = 0; at < block->nop; at++) {
 		const IrOp* op = &block->op[at];
 		const IrArg* last = &op->args[op->n > 0 ? op->n - 1 : 0];
 		char left[64], right[64];
+		if (op_is(op, IR_OP_COVERS)) {
+			continue;
+		}
 		if (op_is(op, IR_OP_INSN)) {
+			(void)printf("    eval_insn(state, 0x%llxu, %llu);\n",
+						 (unsigned long long)op->args[0].value,
+						 (unsigned long long)op->args[1].value);
 			continue;
 		}
 		if (op_is(op, IR_OP_LABEL)) {
 			(void)printf("label_%llu:;\n", (unsigned long long)last->value);
 		} else if (op_is(op, IR_OP_JUMP)) {
-			(void)printf(
-				"    state->exited = true;\n    state->exit = "
-				"(IrArg){0x%llxull, %u, %u};\n    return;\n",
-				(unsigned long long)last->value, last->kind, last->wide);
+			(void)printf("    eval_exit(state, %u, 0x%llxu);\n    return;\n",
+						 last->kind, (unsigned long long)last->value);
+		} else if (op_is(op, IR_OP_LEAVE)) {
+			(void)printf("    eval_leave(state, %u, 0x%xu);\n    return;\n",
+						 kind, block->key >> 16);
 		} else if (op_is(op, IR_OP_BR) || op_is(op, IR_OP_BRCOND)) {
 			if (!label_later(block, at, last)) {
 				return false;
@@ -232,12 +264,13 @@ static bool print_runner(const IrBlock* block, const char* side, int index) {
 	return true;
 }
 
-static void measure(const Ir* ir, int* temps, int* accesses) {
+static void measure(const Ir* ir, int* temps, int* accesses, int* steps) {
 	for (int index = 0; index < ir->nblock; index++) {
 		const IrBlock* block = &ir->block[index];
-		int count = 0;
+		int count = 0, parts = 1;
 		for (int at = 0; at < block->nop; at++) {
 			const IrOp* op = &block->op[at];
+			parts += op_is(op, IR_OP_COUNT);
 			count += op_is(op, IR_OP_LOAD) || op_is(op, IR_OP_STORE);
 			for (int k = 0; k < op->n; k++) {
 				if (op->args[k].kind == IR_ARG_TEMP &&
@@ -247,12 +280,26 @@ static void measure(const Ir* ir, int* temps, int* accesses) {
 			}
 		}
 		*accesses = count > *accesses ? count : *accesses;
+		*steps = parts > *steps ? parts : *steps;
 	}
+}
+
+static bool is_joined(const Ir* ir) {
+	for (int index = 0; index < ir->nblock; index++) {
+		if (block_has_op(&ir->block[index], IR_OP_COUNT)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static uint32_t key_kind(const Ir* ir) {
+	return ir->marked ? IR_ARG_MOVING_KEY : IR_ARG_KEY;
 }
 
 static bool print_blocks(const Ir* ir, const char* side) {
 	for (int index = 0; index < ir->nblock; index++) {
-		if (!print_runner(&ir->block[index], side, index)) {
+		if (!print_runner(&ir->block[index], key_kind(ir), side, index)) {
 			return false;
 		}
 	}
@@ -286,13 +333,15 @@ int main(int argc, char** argv) {
 		(void)fprintf(stderr, "input: no op to spoil\n");
 		return 1;
 	}
-	int temps = 1, accesses = 1;
-	measure(before, &temps, &accesses);
-	measure(after, &temps, &accesses);
+	int temps = 1, accesses = 1, steps = 1;
+	measure(before, &temps, &accesses, &steps);
+	measure(after, &temps, &accesses, &steps);
 	(void)printf(
-		"#define INPUT_BLOCKS %d\n#define EVAL_TEMPS %d\n"
+		"#define INPUT_BLOCKS %d\n#define INPUT_STEPS %d\n"
+		"#define INPUT_JOINED %d\n"
+		"#define EVAL_TEMPS %d\n"
 		"#define EVAL_ACCESSES %d\n#include \"proofs/eval.h\"\n",
-		before->nblock, temps, accesses);
+		before->nblock, steps, is_joined(before), temps, accesses);
 	if (!print_blocks(before, "before") || !print_blocks(after, "after")) {
 		(void)fprintf(stderr, "input: a block cannot be modelled\n");
 		return 1;
@@ -304,6 +353,17 @@ int main(int argc, char** argv) {
 			"    if (index == %d) {\n        run_before%d(old);\n"
 			"        run_after%d(new);\n    }\n",
 			index, index, index);
+	}
+	(void)printf(
+		"}\n\nstatic void run_next(EvalState* state) {\n"
+		"    uint32_t key = (uint32_t)state->exit.value;\n"
+		"    assert(state->exited && state->exit.kind == %u);\n"
+		"    state->exited = false;\n",
+		key_kind(before));
+	for (int index = 0; index < before->nblock; index++) {
+		(void)printf(
+			"    %sif (key == 0x%xu) {\n        run_before%d(state);\n    }\n",
+			index ? "else " : "", before->block[index].key, index);
 	}
 	(void)printf("}\n");
 	ir_free(before);

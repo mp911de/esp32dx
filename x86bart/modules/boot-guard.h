@@ -340,7 +340,7 @@ static int boot_exec(CPUI386* cpu, int budget) {
 	if (e && e->fn < bart->functions) {
 		AotRange r = bart->range[e->fn];
 		u32 lo = r.lo - bart->lo, n = r.hi - r.lo, pc = cs * 16 + ip;
-		if (lo == ip && n && n <= extent - ip) {
+		if (lo == ip && n && !r.more && n <= extent - ip) {
 			if (memcmp(cpu->phys_mem + pc, bart->image + ip, n) ||
 				boot_direct_store(cpu, bart->image + ip, n, cs * 16, extent))
 				return boot_block_original(cpu, budget, &bart->range[e->fn]);

@@ -156,14 +156,19 @@ compared with `dosdriver.entry_points`.
 `x86bart/tests/cle-fuzz.c` damages good CLE files and fails if
 `cle_file_read` accepts one. Give it CLE files.
 
-`x86bart/tests/check-clets-crc.sh` makes the CLE file of a small MZ program. It checks
-the program CRC in it, and runs `cle-fuzz` on it. It also
-checks the reason for refusing a CLE file without the program CRC. `ctest` in the
-build folder of `cle` runs it.
+`x86bart/tests/check-clets.c` runs `clets` and `cle-fuzz` on small files that it
+writes itself. `ctest` in the build folder of `cle` runs its 13 cases.
 
-`x86bart/tests/check-clets-kernel.sh` gives `clets` small DOS kernel files, one good
-and six damaged. It checks the CLE file of the good one, and the reason and exit
-status for the others. `ctest` in the build folder of `cle` runs it.
+| Cases | Program | Checks |
+|---|---|---|
+| `check-clets-kernel.*` | One good DOS kernel and six damaged ones | The CLE file of the good one. For the others the reason, the exit status and that no CLE file is left. |
+| `check-clets-ne.*` | One good Windows NE program, one with a data segment only, one cut off | The same. |
+| `check-clets-crc.*` | A small MZ program, and a CLE file without the program CRC | The program CRC in the CLE file, that `cle-fuzz` accepts no damaged copy, and the reason for refusing the older file. |
+
+`x86bart/tests/qgen-ne.c` writes a small NE program, runs `clets` and `qgen` on it
+and compares the blocks in the Translation IR with `x86bart/tests/qgen-ne.ir`.
+The build of `cle` makes it, but `ctest` does not run it, because `qgen/build.sh`
+builds `qgen`. `x86bart/tests/verify.py` runs it as the Gate `segments`.
 
 ## Order
 

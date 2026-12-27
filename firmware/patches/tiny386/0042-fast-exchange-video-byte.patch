@@ -14,7 +14,7 @@ Gate: check-build.sh
 diff --git a/fast/fast.h b/fast/fast.h
 --- a/fast/fast.h
 +++ b/fast/fast.h
-@@ -752,6 +752,14 @@
+@@ -673,6 +673,14 @@
  	FV_SKIP;
  	fast_io_write(cpu, pa, msize, mval);
  	NEXT; }

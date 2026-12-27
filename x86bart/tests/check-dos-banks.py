@@ -39,8 +39,12 @@ def check(source, work, directory):
             assert 0 < fn < h[5] and key not in keys
             address = struct.unpack_from("<I", p, h[10] - base + 4 * fn)[0]
             assert base + 256 <= address < base + len(p)
-            lo, hi = struct.unpack_from("<II", p, h[11] - base + 8 * fn)
-            keys[key] = (label, (lo - h[3], hi - h[3]))
+            row, extents = fn, ()
+            while row or not extents:
+                lo, hi = struct.unpack_from("<II", p, h[11] - base + 8 * row)
+                extents += (lo - h[3], (hi & 0x1FFFFF) - h[3])
+                row = hi >> 21
+            keys[key] = (label, extents)
             local.append(key)
         assert struct.unpack_from("<II", p, 184) == (min(local), max(local))
     expected, bounds = tables(work / "code", h[3], len(image), 0, 65536)

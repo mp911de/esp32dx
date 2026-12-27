@@ -143,12 +143,16 @@ def seal(payload, kind=1, firmware=FIRMWARE):
                 raise ValueError("Invalid table extent")
         for i in range(count):
             pc = struct.unpack_from("<I", payload, functions - base + i * 4)[0]
-            start, end = struct.unpack_from("<II", payload, ranges - base + i * 8)
-            if not (
-                base + 256 <= pc < base + length
-                and not pc % 2
-                and lo <= start < end <= hi
-            ):
+            valid = base + 256 <= pc < base + length and not pc % 2
+            row, last = i, 0
+            while valid and (row or not last):
+                if ranges + row * 8 + 8 > base + length:
+                    raise ValueError(f"Invalid translation {i}")
+                start, end = struct.unpack_from("<II", payload, ranges - base + row * 8)
+                row, end = end >> 21, end & 0x1FFFFF
+                valid = max(lo, last) <= start < end <= hi and (not row or row >= count)
+                last = end
+            if not valid:
                 raise ValueError(f"Invalid translation {i}")
     return envelope(payload, kind, firmware)
 

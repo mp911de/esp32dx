@@ -96,7 +96,7 @@ def lower_sites(code, seg, instructions):
             x in body
             for x in (
                 "NATIVE_POPF(",
-                "NATIVE_IRET();",
+                "NATIVE_IRET(",
                 "NATIVE_INT(",
                 "NATIVE_STI(",
                 "REP_",

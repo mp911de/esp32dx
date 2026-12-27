@@ -1,0 +1,161 @@
+bart-ir 1
+range 10000 20000
+reloc_exits 0
+block 10000100 code 10000110 8 0 0
+  zext16 32 t50 %esp
+  add 32 t50 t50 $fffffffc
+  brcond 32 gtu t50 $fffb 9
+  insn 100 0
+  mov 32 %cc_src %edx
+  sub 32 %cc_dst %eax %edx
+  mov 32 %cc_op $f
+  insn 101 0
+  sub 32 t54 %esp $2
+  mov 32 t31 t54
+  mov 32 t36 t54
+  add 32 t31 t50 $2
+  add 32 t53 t31 %ss_base
+  mov 32 t31 t53
+  store 32 %ebx t53 16
+  add 32 %esp %esp $fffffffe
+  insn 102 0
+  sub 32 t52 t54 $2
+  mov 32 t31 t52
+  mov 32 t36 t52
+  mov 32 t31 t50
+  add 32 t51 t53 $fffffffe
+  mov 32 t31 t51
+  store 32 %ecx t51 16
+  add 32 %esp %esp $fffffffe
+  insn 103 0
+  sub 32 %cc_dst %ebx %edx
+  zext16 32 t29 %cc_dst
+  brcond 32 ne t29 $0 1
+  insn 105 0
+  mov 32 %cc_src %ecx
+  label 1
+  mov 32 %edi %cc_src
+  insn 106 0
+  mov 32 t31 t50
+  mov 32 t31 t51
+  load 32 t29 t51 16u
+  mov 32 t32 t54
+  add 32 %esp %esp $2
+  deposit 32 %ecx %ecx t29 0 16
+  insn 107 0
+  flags_c t29 %cc_dst %cc_src $0 $f
+  mov 32 %cc_src t29
+  insn 108 0
+  mov 32 %eip $110
+  jump 10000110
+  label 9
+  mov 32 %eip $100
+  jump 10000100
+end
+block 10000110 code 10000118 3 0 0
+  insn 110 0
+  getenv t29 sel2 32
+  setenv sel3 t29
+  mov 32 t30 t29
+  deposit 32 %eax %eax t29 0 16
+  insn 112 0
+  sub 32 t34 %esp $2
+  mov 32 t31 t34
+  zext16 32 t33 t34
+  mov 32 t31 t33
+  add 32 t32 t33 %ss_base
+  mov 32 t31 t32
+  store 32 %eax t32 16
+  insn 114 0
+  mov 32 t31 t34
+  mov 32 t31 t33
+  mov 32 t31 t32
+  load 32 t29 t32 16u
+  mov 32 %edi t29
+  mov 32 %eip $118
+  jump 10000118
+end
+block 10000118 code 10000120 2 0 0
+  zext16 32 t50 %esp
+  add 32 t50 t50 $fffffffe
+  brcond 32 gtu t50 $fffd 9
+  insn 118 0
+  sub 32 t31 %esp $4
+  deposit 32 %esp %esp t31 0 16
+  zext16 32 t52 %esp
+  mov 32 t31 t52
+  add 32 t51 t52 %ss_base
+  mov 32 t31 t51
+  store 32 %eax t51 16
+  insn 11c 0
+  mov 32 t31 t52
+  mov 32 t31 t51
+  store 32 %eax t51 16
+  label 9
+  mov 32 %eip $120
+  jump 10000120
+end
+block 10000120 code 10000130 3 0 0
+  insn 120 0
+  mov 32 t1 $1234
+  add 32 %eax %ebx $1234
+  mov 32 t2 $1238
+  mov 32 %ecx $1238
+  mov 32 t3 $12
+  mov 32 %edx $12
+  insn 124 0
+  mov 32 t4 $56
+  mov 32 t5 $1256
+  mov 32 %esi $1256
+  zext8 32 t6 %ebx
+  mov 32 t7 $0
+  mov 32 %edi $0
+  insn 128 0
+  sub 32 t8 %ebp $3
+  mov 32 %eip $130
+  jump 10000130
+end
+block 10000130 code 10000140 4 0 0
+  insn 130 0
+  deposit 32 %eax %eax %ebx 8 8
+  zext8 32 t1 %eax
+  mov 32 %ecx t1
+  extract 32 t2 %eax 8 8
+  mov 32 %edx t2
+  extract 32 t3 %eax 16 8
+  mov 32 %esi t3
+  zext16 32 t4 %eax
+  mov 32 %edi t4
+  insn 134 0
+  zext16 32 t5 %ebp
+  extract 32 t6 t5 4 8
+  mov 32 %cc_src t6
+  zext8 32 t7 t5
+  mov 32 %cc_dst t7
+  insn 138 0
+  mov 32 t8 t7
+  mov 32 %cc_src2 t7
+  and 32 t9 %ebp $f0
+  mov 32 %ebp t9
+  insn 13c 0
+  mov 32 %eip $140
+  jump 10000140
+end
+block 10000140 code 10000150 2 0 0
+  insn 140 0
+  deposit 32 t1 %eax %ebx 0 8
+  deposit 32 t2 t1 %ecx 0 16
+  mov 32 %edx t2
+  mov 32 t3 t2
+  mov 32 %esi t2
+  insn 148 0
+  setcond 32 ltu t4 %eax %ebx
+  mov 32 t5 t4
+  mov 32 %edi t4
+  add 32 t6 %eax %ebx
+  zext8 32 t7 t6
+  mov 32 %ebp t7
+  mov 32 %eip $150
+  jump 10000150
+end
+blocks 6

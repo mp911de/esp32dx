@@ -594,7 +594,7 @@ static void aot_block(CPUState *cpu, TCGContext *s, uint32_t key)
         uint8_t op = aot_mem[pc];
         b->kind = B_REP; end = pc + (op == 0xcd ? 2 : 1);
         uint32_t ip = key & 0xffff, nx = (end - aot_cs * 16) & 0xffff;
-        if (op == 0xcf) OUT("native_iret\n");
+        if (op == 0xcf) OUT("native_iret %x\n", ip);
         else if (op == 0xcd) OUT("native_int %x %x %x\n", aot_mem[pc + 1], ip, nx);
         else {
             if (op == 0x9d) OUT("native_popf %x\n", nx); else OUT("native_sti %x\n", ip);

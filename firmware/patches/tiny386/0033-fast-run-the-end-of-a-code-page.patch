@@ -20,7 +20,7 @@ Gate: check-build.sh
 ---
 --- a/fast/fast.h
 +++ b/fast/fast.h
-@@ -363,6 +363,24 @@
+@@ -284,6 +284,24 @@
  /* ---- code window: the RAM around CS:eip (unpaged: below 640K, or from the BIOS up; paged: the page).
   * It ends 15 bytes early, so any instruction starting in it lies in it. */
  struct fast_win { const u8 *pc, *lo; uword len; uintptr_t ipd; };
@@ -45,7 +45,7 @@ Gate: check-build.sh
  static noinline bool fast_window(CPUI386 *cpu, uword eip, struct fast_win *w)
  {
  	uword lin = cpu->seg[SEG_CS].base + eip;
-@@ -402,7 +420,7 @@
+@@ -323,7 +341,7 @@
  		size = b1 - b0;
  	}
  	if (size <= 15 || (uword) (host - start) >= size - 15)

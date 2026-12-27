@@ -8,4 +8,12 @@ block 10000100 code 10000104 1 0 0
   load 32 %eax t0 16u
   jump 10000104
 end
-blocks 1
+block 10000104 code 10000108 1 0 0
+  insn 104 0
+  mov 32 t1 %ebx
+  add 32 t0 t1 $4
+  count 5
+  load 32 %eax t0 16u
+  jump 10000108
+end
+blocks 2

@@ -1,0 +1,107 @@
+bart-ir 1
+segments 1
+range 0 1000
+reloc_exits 0
+block 00010100 code 00010102 0 0 0
+  count 1
+  insn 100 0
+  zext16 32 t29 %ebx
+  brcond 32 eq t29 $0 256
+  br 1
+  label 256
+  br 2
+  label 1
+  count 1
+  insn 102 0
+  sub 32 t31 %esp $2
+  mov 32 t36 t31
+  zext16 32 t31 t31
+  add 32 t31 t31 %ss_base
+  store 32 $105 t31 16
+  deposit 32 %esp %esp t36 0 16
+  label 3
+  count 3
+  insn 120 0
+  sub 32 t31 %esp $2
+  mov 32 t36 t31
+  zext16 32 t31 t31
+  add 32 t31 t31 %ss_base
+  store 32 %ebx t31 16
+  deposit 32 %esp %esp t36 0 16
+  insn 121 0
+  zext16 32 t31 %esp
+  add 32 t31 t31 %ss_base
+  load 32 t29 t31 16u
+  add 32 t32 %esp $2
+  deposit 32 %esp %esp t32 0 16
+  deposit 32 %eax %eax t29 0 16
+  insn 122 0
+  zext16 32 t31 %esp
+  add 32 t31 t31 %ss_base
+  load 32 t29 t31 16u
+  add 32 t32 %esp $2
+  deposit 32 %esp %esp t32 0 16
+  mov 32 %eip t29
+  brcond 32 eq %eip $105 2
+  leave
+  label 2
+  count 1
+  insn 105 0
+  add 32 t32 %ecx $ffffffff
+  deposit 32 %ecx %ecx t32 0 16
+  zext16 32 t32 %ecx
+  brcond 32 ne t32 $0 257
+  mov 32 %eip $107
+  jump 00010107
+  label 257
+  mov 32 %eip $100
+  jump 00010100
+end
+block 00010102 code 00010105 1 0 0
+  insn 102 0
+  sub 32 t31 %esp $2
+  mov 32 t36 t31
+  zext16 32 t31 t31
+  add 32 t31 t31 %ss_base
+  store 32 $105 t31 16
+  deposit 32 %esp %esp t36 0 16
+  mov 32 %eip $120
+  jump 00010120
+end
+block 00010105 code 00010107 1 0 0
+  insn 105 0
+  add 32 t32 %ecx $ffffffff
+  deposit 32 %ecx %ecx t32 0 16
+  zext16 32 t32 %ecx
+  brcond 32 ne t32 $0 0
+  mov 32 %eip $107
+  jump 00010107
+  label 0
+  mov 32 %eip $100
+  jump 00010100
+end
+block 00010120 code 00010123 3 0 0
+  insn 120 0
+  sub 32 t31 %esp $2
+  mov 32 t36 t31
+  zext16 32 t31 t31
+  add 32 t31 t31 %ss_base
+  store 32 %ebx t31 16
+  deposit 32 %esp %esp t36 0 16
+  insn 121 0
+  zext16 32 t31 %esp
+  add 32 t31 t31 %ss_base
+  load 32 t29 t31 16u
+  add 32 t32 %esp $2
+  deposit 32 %esp %esp t32 0 16
+  deposit 32 %eax %eax t29 0 16
+  insn 122 0
+  zext16 32 t31 %esp
+  add 32 t31 t31 %ss_base
+  load 32 t29 t31 16u
+  add 32 t32 %esp $2
+  deposit 32 %esp %esp t32 0 16
+  mov 32 %eip t29
+  leave
+end
+blocks 4
