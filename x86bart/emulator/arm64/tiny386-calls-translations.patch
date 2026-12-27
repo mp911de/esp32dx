@@ -674,7 +674,7 @@ diff --git a/i8257.c b/i8257.c
 diff --git a/pc.c b/pc.c
 --- a/pc.c
 +++ b/pc.c
-@@ -823,6 +823,13 @@ static void video_drawn(void *opaque)
+@@ -846,6 +846,13 @@ static void video_drawn(void *opaque)
  	}
  }
  

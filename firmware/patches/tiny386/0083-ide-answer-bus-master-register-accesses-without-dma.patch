@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 27 Dec 2026 10:00:00 +0100
+Subject: [PATCH] ide: answer bus-master register accesses without DMA
+
+The IDE function is a PIIX3 and reports no bus-master registers. The
+DOS CD driver UDVD2 reads the base address at offset 20h of the PCI
+configuration, finds none, and prints "BAD Controller at I-O address
+0000h".
+
+The function now reports programming interface 80h and a 16-port I/O
+region at offset 20h. The region holds the command, status and
+descriptor table address registers of both channels, with the bit
+rules of the PIIX3: the two status bits that report an error and an
+interrupt clear when written with one, and the table address is
+dword aligned. Byte, word and dword access all reach them. No DMA
+runs. The drives still report none, so every driver stays on
+programmed I/O.
+
+Verified with a host program around the register code: write and read
+back at all three widths, clearing of the status bits, read-only bits.
+UDVD2 from the FreeDOS 1.4 download on the Mac emulator then prints
+"IDE0 Controller at I-O address C000h" without BAD, together with the
+SeaBIOS change that sets the bus master bit.
+
+Gate: check-build.sh
+---
+diff --git a/ide.c b/ide.c
+--- a/ide.c
++++ b/ide.c
+@@ -2996,11 +2996,43 @@ void ide_watch_disk_error(IDEIFState *sif, IDEDiskErrorFunc *failed, void *opaqu
+     sif->disk_error_opaque = opaque;
+ }
+ 
+-PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn)
++#define BM_OFF 0x80000000
++
++static void piix3_bm_set_base(void *opaque, int bar_num, uint32_t addr,
++                              bool enabled)
++{
++    PIIX3BusMaster *bm = opaque;
++    bm->base = enabled ? addr : BM_OFF;
++}
++
++uint32_t piix3_bm_read(PIIX3BusMaster *bm, int offset, int size)
++{
++    uint32_t val = 0;
++    for (int i = 0; i < size; i++)
++        val |= (uint32_t) bm->reg[offset + i] << (8 * i);
++    return val;
++}
++
++void piix3_bm_write(PIIX3BusMaster *bm, int offset, int size, uint32_t val)
++{
++    static const uint8_t rw[8] = {0x09, 0x00, 0x60, 0x00, 0xfc, 0xff, 0xff, 0xff};
++    static const uint8_t w1c[8] = {0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00};
++    for (int i = 0; i < size; i++) {
++        uint8_t *r = &bm->reg[offset + i];
++        uint8_t v = val >> (8 * i);
++        int m = (offset + i) & 7;
++        *r = (*r & ~rw[m] & ~w1c[m]) | (v & rw[m]) | (*r & w1c[m] & ~v);
++    }
++}
++
++PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn, PIIX3BusMaster *bm)
+ {
+     PCIDevice *d;
+     d = pci_register_device(pci_bus, "PIIX3 IDE", devfn, 0x8086, 0x7010, 0x00, 0x0101);
+-    pci_device_set_config8(d, 0x09, 0x00); /* ISA IDE ports, no DMA */
++    pci_device_set_config8(d, 0x09, 0x80);
++    memset(bm, 0, sizeof(*bm));
++    bm->base = BM_OFF;
++    pci_register_bar(d, 4, 16, PCI_ADDRESS_SPACE_IO, bm, piix3_bm_set_base);
+     return d;
+ }
+ 
+diff --git a/ide.h b/ide.h
+--- a/ide.h
++++ b/ide.h
+@@ -85,7 +85,14 @@ void ide_cmd_write(void *opaque, uint32_t val);
+ uint32_t ide_status_read(void *opaque);
+ 
+ #include "pci.h"
+-PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn);
++typedef struct {
++	uint32_t base;
++	uint8_t reg[16];
++} PIIX3BusMaster;
++
++PCIDevice *piix3_ide_init(PCIBus *pci_bus, int devfn, PIIX3BusMaster *bm);
++uint32_t piix3_bm_read(PIIX3BusMaster *bm, int offset, int size);
++void piix3_bm_write(PIIX3BusMaster *bm, int offset, int size, uint32_t val);
+ 
+ void ide_fill_cmos(IDEIFState *s, void *cmos,
+                    uint8_t (*set)(void *cmos, int addr, uint8_t val));
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -220,9 +220,16 @@ static void sound_write(PC *pc, int addr, u8 val)
+ 	}
+ }
+ 
++static inline bool bm_hit(PC *pc, int addr, int size)
++{
++	return (uint32_t) addr - pc->bm.base <= 16u - size;
++}
++
+ static u8 pc_io_read(void *o, int addr)
+ {
+ 	PC *pc = begin_io(o);
++	if (bm_hit(pc, addr, 1))
++		return piix3_bm_read(&pc->bm, addr - pc->bm.base, 1);
+ 	u8 val;
+ 
+ 	switch(addr) {
+@@ -352,6 +359,8 @@ static u8 pc_io_read(void *o, int addr)
+ static u16 pc_io_read16(void *o, int addr)
+ {
+ 	PC *pc = begin_io(o);
++	if (bm_hit(pc, addr, 2))
++		return piix3_bm_read(&pc->bm, addr - pc->bm.base, 2);
+ 	u16 val;
+ 
+ 	switch(addr) {
+@@ -390,6 +399,8 @@ static u16 pc_io_read16(void *o, int addr)
+ static u32 pc_io_read32(void *o, int addr)
+ {
+ 	PC *pc = begin_io(o);
++	if (bm_hit(pc, addr, 4))
++		return piix3_bm_read(&pc->bm, addr - pc->bm.base, 4);
+ 	u32 val;
+ 	switch(addr) {
+ 	case 0x1f0:
+@@ -436,6 +447,10 @@ static int pc_io_read_string(void *o, int addr, uint8_t *buf, int size, int coun
+ static void pc_io_write(void *o, int addr, u8 val)
+ {
+ 	PC *pc = begin_io(o);
++	if (bm_hit(pc, addr, 1)) {
++		piix3_bm_write(&pc->bm, addr - pc->bm.base, 1, val);
++		return;
++	}
+ 	switch(addr) {
+ 	case 0x80: case 0xed:
+ 		/* used by linux, for io delay */
+@@ -586,6 +601,10 @@ static void pc_io_write(void *o, int addr, u8 val)
+ static void pc_io_write16(void *o, int addr, u16 val)
+ {
+ 	PC *pc = begin_io(o);
++	if (bm_hit(pc, addr, 2)) {
++		piix3_bm_write(&pc->bm, addr - pc->bm.base, 2, val);
++		return;
++	}
+ 	switch(addr) {
+ 	case 0x1f0:
+ 		ide_data_writew(pc->ide, val);
+@@ -623,6 +642,10 @@ static void pc_io_write16(void *o, int addr, u16 val)
+ static void pc_io_write32(void *o, int addr, u32 val)
+ {
+ 	PC *pc = begin_io(o);
++	if (bm_hit(pc, addr, 4)) {
++		piix3_bm_write(&pc->bm, addr - pc->bm.base, 4, val);
++		return;
++	}
+ 	switch(addr) {
+ 	case 0x1f0:
+ 		ide_data_writel(pc->ide, val);
+@@ -917,7 +940,7 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void *redraw_data,
+ 
+ 	int piix3_devfn;
+ 	pc->i440fx = i440fx_init(&pc->pcibus, &piix3_devfn);
+-	pc->pci_ide = piix3_ide_init(pc->pcibus, piix3_devfn + 1);
++	pc->pci_ide = piix3_ide_init(pc->pcibus, piix3_devfn + 1, &pc->bm);
+ 
+ 	pc->phys_mem = mem;
+ 	pc->phys_mem_size = conf->mem_size;
+diff --git a/pc.h b/pc.h
+--- a/pc.h
++++ b/pc.h
+@@ -75,6 +75,7 @@ typedef struct {
+ 	I440FXState *i440fx;
+ 	PCIBus *pcibus;
+ 	PCIDevice *pci_ide;
++	PIIX3BusMaster bm;
+ 	PCIDevice *pci_vga;
+ 	uword pci_vga_ram_addr;
+ 	bool video_mapped;

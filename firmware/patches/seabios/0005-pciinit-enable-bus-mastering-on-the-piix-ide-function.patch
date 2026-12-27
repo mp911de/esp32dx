@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 27 Dec 2026 10:00:00 +0100
+Subject: [PATCH] pciinit: enable bus mastering on the PIIX IDE function
+
+SeaBIOS sets the bus master bit of an IDE controller only inside its
+DMA setup in ata.c. A build without CONFIG_ATA_DMA leaves the bit
+clear, and a DOS CD driver such as UDVD2 refuses the controller with
+"BAD Controller".
+
+piix_ide_setup now sets the bit. SeaBIOS still reads the disks
+without DMA.
+
+Verified with UDVD2 from the FreeDOS 1.4 download on the Mac emulator:
+the start-up line no longer says BAD and the drive is found.
+
+Gate: check-build.sh
+---
+diff --git a/src/fw/pciinit.c b/src/fw/pciinit.c
+--- a/src/fw/pciinit.c
++++ b/src/fw/pciinit.c
+@@ -235,6 +235,7 @@
+     u16 bdf = pci->bdf;
+     pci_config_writew(bdf, 0x40, 0x8000); // enable IDE0
+     pci_config_writew(bdf, 0x42, 0x8000); // enable IDE1
++    pci_config_maskw(bdf, PCI_COMMAND, 0, PCI_COMMAND_MASTER);
+ }
+ 
+ static void pic_ibm_setup(struct pci_device *pci, void *arg)
