@@ -13,7 +13,7 @@ Gate: check-build.sh
 ---
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -981,6 +981,26 @@
+@@ -1003,6 +1003,26 @@
  	if (rep) {
  		REP_BEGIN;
  		stop_cx = rep_stop(CX_, REP_STEPS, 8);

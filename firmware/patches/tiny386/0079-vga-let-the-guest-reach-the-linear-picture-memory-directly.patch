@@ -53,10 +53,10 @@ diff --git a/i386.h b/i386.h
  	bool (*iomem_write_string)(void *, uword, uint8_t *, int);
  	bool (*iomem_fill)(void *, uword, u8, uword);
 +	u8 *(*iomem_page)(void *, uword, int write);
+ 	u8 *(*iomem_text)(void *, uword, uword len, int write);
  
  	void *fault_data;
- 	void (*fault)(void *, const CPUI386_Fault *);
-@@ -82,6 +83,7 @@
+@@ -83,6 +84,7 @@
  
  void cpui386_get_state(CPUI386 *cpu, CPUI386_State *state);
  int cpui386_get_excno(CPUI386 *cpu);
@@ -67,10 +67,12 @@ diff --git a/i386.h b/i386.h
 diff --git a/pc.c b/pc.c
 --- a/pc.c
 +++ b/pc.c
-@@ -797,6 +797,28 @@
- 		vga_mem_fill(pc->vga, addr - 0xa0000, val, len);
- }
- 
+@@ -803,8 +803,30 @@
+ 	if (addr >= 0xc0000)
+ 		return NULL;
+ 	return vga_text_window(pc->vga, addr - 0xa0000, len, write);
++}
++
 +static u8 *iomem_page(void *iomem, uword addr, int write)
 +{
 +	PC *pc = iomem;
@@ -82,8 +84,8 @@ diff --git a/pc.c b/pc.c
 +		pc->video_mapped = true;
 +	}
 +	return pc->vga_mem + offset;
-+}
-+
+ }
+ 
 +static void video_drawn(void *opaque)
 +{
 +	PC *pc = opaque;
@@ -96,7 +98,7 @@ diff --git a/pc.c b/pc.c
  static bool iomem_write_string(void *iomem, uword addr, uint8_t *buf, int len)
  {
  	PC *pc = iomem;
-@@ -914,6 +936,7 @@
+@@ -922,6 +944,7 @@
  	pc->vga = vga_init(pc->vga_mem, pc->vga_mem_size,
  			   fb, conf->width, conf->height, clock,
  			   conf->retrace, conf->retrace_data);
@@ -104,14 +106,14 @@ diff --git a/pc.c b/pc.c
  	vga_set_force_8dm(pc->vga, conf->vga_force_8dm);
  	pc->pci_vga = vga_pci_init(pc->vga, pc->pcibus, pc, set_pci_vga_bar);
  	pc->pci_vga_ram_addr = -1;
-@@ -937,6 +960,7 @@
+@@ -945,6 +968,7 @@
  	cb->iomem_write32 = iomem_write32;
  	cb->iomem_write_string = iomem_write_string;
  	cb->iomem_fill = iomem_fill;
 +	cb->iomem_page = iomem_page;
+ 	cb->iomem_text = iomem_text;
  #if defined(USE_AMD64)
  	cb->iomem_read64 = iomem_read64;
- 	cb->iomem_write64 = iomem_write64;
 diff --git a/pc.h b/pc.h
 --- a/pc.h
 +++ b/pc.h
@@ -135,7 +137,7 @@ diff --git a/vga.c b/vga.c
      int retrace_phase;
      int force_8dm;
  
-@@ -1829,6 +1831,12 @@
+@@ -1834,6 +1836,12 @@
      mark(s, addr, len);
  }
  
@@ -148,7 +150,7 @@ diff --git a/vga.c b/vga.c
  bool vga_changed(const VGAState *s)
  {
      return s->redraw_whole || memchr(s->marks, 1, sizeof(s->marks)) ||
-@@ -1870,6 +1878,8 @@
+@@ -1875,6 +1883,8 @@
      }
      memset(s->marks, 0, sizeof(s->marks));
      s->redraw_whole = false;

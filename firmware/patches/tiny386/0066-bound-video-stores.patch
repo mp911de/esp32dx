@@ -11,7 +11,7 @@ Gate: check-build.sh
 diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 --- a/fast/fast_ops.h
 +++ b/fast/fast_ops.h
-@@ -921,12 +921,12 @@
+@@ -936,12 +936,12 @@
  		}
  	}
  	REP_BEGIN;
@@ -27,15 +27,15 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		if (c2 < cnt) cnt = c2;
  		if (rep_room(cpu, SEG_ES, 1, di, n, dir, adsz16 ? 0xffff : (uword) -1) < cnt)
  			goto slow;
-@@ -940,17 +940,17 @@
- 		uword pa = fast_mmio_addr(cpu, mlin, n, 1);
- 		if (pa == (uword) -1) goto slow;
- 		FV_SKIP;
--		if ((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
+@@ -962,17 +962,17 @@
+ 				*(u16a *) (d + 4) = hi;
+ 			}
+ 			if (cnt * n & 2) *(u16a *) d = lo;
+-		} else if ((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
 -		    cpu->cb.iomem_fill && cpu->cb.iomem_fill(cpu->cb.iomem, dir > 0 ? pa : pa + (cnt - 1) * dir, v, cnt * n))
 -			;
 -		else for (uword i = 0; i < cnt; i++) fast_io_write(cpu, pa + i * dir, n, v);
-+		if (!((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
++		} else if (!((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
 +		      cpu->cb.iomem_fill && cpu->cb.iomem_fill(cpu->cb.iomem, dir > 0 ? pa : pa + (cnt - 1) * dir, v, cnt * n))) {
 +			for (uword i = 0; i < cnt; i++) fast_io_write(cpu, pa + i * dir, n, v);
 +		}

@@ -11,7 +11,7 @@ Gate: check-build.sh
 diff --git a/vga.c b/vga.c
 --- a/vga.c
 +++ b/vga.c
-@@ -1563,6 +1563,29 @@
+@@ -1568,6 +1568,29 @@
          }
  #endif
  

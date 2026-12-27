@@ -293,9 +293,29 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 -			goto slow;
 +			FAR(slow);
  		u8 *s, *d;
- 		FPTR(s, ss, si, n, 0);
- 		FPTR(d, SEGP(SEG_ES), di, n, 1);
-@@ -913,7 +913,7 @@
+ 		FPTR_IO(s, ss, si, n, 0, FL(movs_rep_io));
+ 		FPTR(d, SEGP(SEG_ES), di, n, 1, FL(movs_rep_io));
+@@ -892,14 +892,14 @@
+ 		}
+ 		goto FL(movs_rep_next);
+ FL(movs_rep_io): {   // text and CGA memory on either side
+-		if (n == 1 || dir < 0 || misaligned || !cpu->cb.iomem_text) goto slow;
+-		if (unlikely(!SEG_OK(SEGP(SEG_ES), di, n, 1))) goto slow;
++		if (n == 1 || dir < 0 || misaligned || !cpu->cb.iomem_text) FAR(slow);
++		if (unlikely(!SEG_OK(SEGP(SEG_ES), di, n, 1))) FAR(slow);
+ 		uword ps, pd;
+ 		int ks = fast_where(cpu, ls, n, 0, &s, &ps);
+ 		int kd = fast_where(cpu, ld, n, 1, &d, &pd);
+-		if (!ks || !kd) goto slow;
+-		if (ks == 2 && !(s = cpu->cb.iomem_text(cpu->cb.iomem, ps, cnt * n, 0))) goto slow;
+-		if (kd == 2 && !(d = cpu->cb.iomem_text(cpu->cb.iomem, pd, cnt * n, 1))) goto slow;
++		if (!ks || !kd) FAR(slow);
++		if (ks == 2 && !(s = cpu->cb.iomem_text(cpu->cb.iomem, ps, cnt * n, 0))) FAR(slow);
++		if (kd == 2 && !(d = cpu->cb.iomem_text(cpu->cb.iomem, pd, cnt * n, 1))) FAR(slow);
+ 		FV_SKIP;
+ 		int sstep = ks == 2 ? 4 : 2, dstep = kd == 2 ? 4 : 2;
+ 		for (uword i = cnt * n / 2; i; i--, s += sstep, d += dstep) *(u16a *) d = *(u16a *) s;
+@@ -928,7 +928,7 @@
  		NEXT;
  FL(stos_io): {
  			uword pa = fast_mmio_addr(cpu, mlin, n, 1);
@@ -304,7 +324,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  			FV_SKIP;
  			fast_io_write(cpu, pa, n, v);
  			SET_DI(DI_ + dir);
-@@ -924,12 +924,12 @@
+@@ -939,12 +939,12 @@
  	while (CX_) {
  		uword di = DI_;
  		uword ld = cpu->seg[SEG_ES].base + di;
@@ -319,16 +339,16 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		u8 *d; FPTR_IO(d, SEGP(SEG_ES), di, n, 1, FL(stos_rep_io));
  		if (n == 1 && dir > 0) FMEMSET(d, v, cnt);
  		else for (uword i = 0; i < cnt; i++, d += dir) {
-@@ -938,7 +938,7 @@
+@@ -953,7 +953,7 @@
  		goto FL(stos_rep_next);
  FL(stos_rep_io): {   // MMIO (video memory): this page's part, element by element
  		uword pa = fast_mmio_addr(cpu, mlin, n, 1);
 -		if (pa == (uword) -1) goto slow;
 +		if (pa == (uword) -1) FAR(slow);
  		FV_SKIP;
- 		if (!((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
- 		      cpu->cb.iomem_fill && cpu->cb.iomem_fill(cpu->cb.iomem, dir > 0 ? pa : pa + (cnt - 1) * dir, v, cnt * n))) {
-@@ -957,7 +957,7 @@
+ 		if (n > 1 && dir > 0 && cpu->cb.iomem_text && (d = cpu->cb.iomem_text(cpu->cb.iomem, pa, cnt * n, 1))) {
+ 			u16 lo = v, hi = n == 4 ? v >> 16 : v;
+@@ -979,7 +979,7 @@
  FL(op_lodsb): strn = 1; goto FL(lods);
  FL(op_lods): strn = opsz16 ? 2 : 4;
  FL(lods): { int n = strn;
@@ -337,7 +357,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  	int dir = (cpu->flags & DF) ? -n : n;
  	u8 *s; FPTR_IO(s, STR_SEG, SI_, n, 0, FL(lods_io));
  	if (n == 1) fw8(0, fm8(s)); else if (n == 2) sreg16(0, fm16(s)); else sreg32(0, fm32(s));
-@@ -965,7 +965,7 @@
+@@ -987,7 +987,7 @@
  	NEXT;
  FL(lods_io): {
  		uword pa = fast_mmio_addr(cpu, mlin, n, 0);
@@ -346,7 +366,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		FV_SKIP;
  		u32 v = fast_io_read(cpu, pa, n);
  		if (n == 1) fw8(0, v); else if (n == 2) sreg16(0, v); else sreg32(0, v);
-@@ -1105,7 +1105,7 @@
+@@ -1127,7 +1127,7 @@
  	int port = b < 0xe8 ? *pc++ : lreg16(2);
  	if (!IO_ALLOWED) {
  		COUNT_DONE;
@@ -355,7 +375,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		steps = (int)(deadline - cpu->cycle - PD_STEPS);
  	}
  	FV_SKIP;
-@@ -1122,7 +1122,7 @@
+@@ -1144,7 +1144,7 @@
  	int port = b < 0xe8 ? *pc++ : lreg16(2);
  	if (!IO_ALLOWED) {
  		COUNT_DONE;
@@ -364,7 +384,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
  		steps = (int)(deadline - cpu->cycle - PD_STEPS);
  	}
  	FV_SKIP;
-@@ -1205,7 +1205,7 @@
+@@ -1227,7 +1227,7 @@
  	}
  	NEXT; }
  FL(op_bt_ib): { u8 m = *pc++; int op = (m >> 3) & 7, rm = m & 7;   // 0F BA /4-7 Ev,Ib

@@ -191,24 +191,24 @@ uint8_t *pc_text_window(void *iomem, uint32_t addr, uint32_t len, int write);
 
 static inline void aot_text_out(u8 *p, const u8 *q, u32 n)
 {
-	if (((uintptr_t)q & 2) && n) { AOT_M16(p) = AOT_M16(q); p += 4; q += 2; n--; }
-	for (; n >= 8; n -= 8, p += 32, q += 16) {
+	if (((uintptr_t)q & 2) && n) { AOT_M16(p) = AOT_M16(q); p += 8; q += 2; n--; }
+	for (; n >= 8; n -= 8, p += 64, q += 16) {
 		u32 a = AOT_M32(q), b = AOT_M32(q + 4), c = AOT_M32(q + 8), d = AOT_M32(q + 12);
-		AOT_M16(p) = a; AOT_M16(p + 4) = a >> 16; AOT_M16(p + 8) = b; AOT_M16(p + 12) = b >> 16;
-		AOT_M16(p + 16) = c; AOT_M16(p + 20) = c >> 16; AOT_M16(p + 24) = d; AOT_M16(p + 28) = d >> 16;
+		AOT_M16(p) = a; AOT_M16(p + 8) = a >> 16; AOT_M16(p + 16) = b; AOT_M16(p + 24) = b >> 16;
+		AOT_M16(p + 32) = c; AOT_M16(p + 40) = c >> 16; AOT_M16(p + 48) = d; AOT_M16(p + 56) = d >> 16;
 	}
-	for (; n; n--, p += 4, q += 2) AOT_M16(p) = AOT_M16(q);
+	for (; n; n--, p += 8, q += 2) AOT_M16(p) = AOT_M16(q);
 }
 
 static inline void aot_text_in(u8 *q, const u8 *p, u32 n)
 {
-	for (; n >= 8; n -= 8, p += 32, q += 16) {
-		u32 a = AOT_M16(p), b = AOT_M16(p + 4), c = AOT_M16(p + 8), d = AOT_M16(p + 12);
-		u32 e = AOT_M16(p + 16), f = AOT_M16(p + 20), g = AOT_M16(p + 24), h = AOT_M16(p + 28);
+	for (; n >= 8; n -= 8, p += 64, q += 16) {
+		u32 a = AOT_M16(p), b = AOT_M16(p + 8), c = AOT_M16(p + 16), d = AOT_M16(p + 24);
+		u32 e = AOT_M16(p + 32), f = AOT_M16(p + 40), g = AOT_M16(p + 48), h = AOT_M16(p + 56);
 		AOT_M16(q) = a; AOT_M16(q + 2) = b; AOT_M16(q + 4) = c; AOT_M16(q + 6) = d;
 		AOT_M16(q + 8) = e; AOT_M16(q + 10) = f; AOT_M16(q + 12) = g; AOT_M16(q + 14) = h;
 	}
-	for (; n; n--, p += 4, q += 2) AOT_M16(q) = AOT_M16(p);
+	for (; n; n--, p += 8, q += 2) AOT_M16(q) = AOT_M16(p);
 }
 
 static u32 aot_nskip, aot_skip[16];

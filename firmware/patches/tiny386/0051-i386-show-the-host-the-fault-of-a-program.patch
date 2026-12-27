@@ -115,14 +115,15 @@ Gate: check-build.sh
  int cpui386_get_excno(CPUI386 *cpu)
  {
  	return cpu->excno;
+diff --git a/i386.h b/i386.h
 --- a/i386.h
 +++ b/i386.h
-@@ -23,6 +23,23 @@
+@@ -23,7 +23,24 @@
  
  typedef struct CPUI386 CPUI386;
  
 +/* what a program at ring 3 of protected mode had when an instruction of it failed */
-+typedef struct {
+ typedef struct {
 +	int no;
 +	u32 error;
 +	u32 gpr[8];
@@ -138,20 +139,21 @@ Gate: check-build.sh
 +	int stack_size;
 +} CPUI386_Fault;
 +
- typedef struct {
++typedef struct {
  	void *pic;
  	int (*pic_read_irq)(void *);
-@@ -46,6 +63,9 @@
- 	void (*iomem_write32)(void *, uword, u32);
+ 
+@@ -47,6 +64,9 @@
  	bool (*iomem_write_string)(void *, uword, uint8_t *, int);
  	bool (*iomem_fill)(void *, uword, u8, uword);
+ 	u8 *(*iomem_text)(void *, uword, uword len, int write);
 +
 +	void *fault_data;
 +	void (*fault)(void *, const CPUI386_Fault *);
  } CPU_CB;
  
  typedef struct {
-@@ -62,6 +82,7 @@
+@@ -63,6 +83,7 @@
  
  void cpui386_get_state(CPUI386 *cpu, CPUI386_State *state);
  int cpui386_get_excno(CPUI386 *cpu);

@@ -1,0 +1,320 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Sun, 27 Dec 2026 16:00:00 +0100
+Subject: [PATCH] vga: keep odd/even bytes at their plane offset
+
+A VGA in odd/even mode picks the plane with address bit 0 and keeps the
+rest of the address: the byte at B9000h is at offset 1000h of plane 0.
+The code halved the offset instead, so text mode filled every offset of
+a plane where the hardware fills every second one. Text drawn and read
+in text mode looked right. A program that writes in text mode and reads
+the planes one by one found the wrong bytes.
+
+The display driver of Windows 3.1 in 386 enhanced mode does that when a
+full screen DOS program goes into a window. It lost everything from
+byte 4096 of the text on, the lower half of a screen of 50 lines.
+
+Odd/even accesses now keep the offset, with address bit 16 in place of
+bit 0 in the 128 KB map. The text picture, the cursor, the text
+terminal and the CGA graphics modes count in words as the CRTC does in
+word mode.
+
+Verified on the Mac emulator with Windows for Workgroups 3.11: EDIT /H
+from full screen to a window and back, and after two task switches.
+All 50 lines stay.
+
+Gate: check-build.sh
+---
+diff --git a/fast/fast_ops.h b/fast/fast_ops.h
+--- a/fast/fast_ops.h
++++ b/fast/fast_ops.h
+@@ -882,7 +882,7 @@
+ 			FAR(slow);
+ 		u8 *s, *d;
+ 		FPTR_IO(s, ss, si, n, 0, FL(movs_rep_io));
+-		FPTR(d, SEGP(SEG_ES), di, n, 1, FL(movs_rep_io));
++		FPTR_IO(d, SEGP(SEG_ES), di, n, 1, FL(movs_rep_io));
+ 		if (dir > 0 && (d + cnt * n <= s || d >= s + cnt * n)) {
+ 			FMEMCPY(d, s, cnt * n);
+ 		} else {
+@@ -901,7 +901,7 @@
+ 		if (ks == 2 && !(s = cpu->cb.iomem_text(cpu->cb.iomem, ps, cnt * n, 0))) FAR(slow);
+ 		if (kd == 2 && !(d = cpu->cb.iomem_text(cpu->cb.iomem, pd, cnt * n, 1))) FAR(slow);
+ 		FV_SKIP;
+-		int sstep = ks == 2 ? 4 : 2, dstep = kd == 2 ? 4 : 2;
++		int sstep = ks == 2 ? 8 : 2, dstep = kd == 2 ? 8 : 2;
+ 		for (uword i = cnt * n / 2; i; i--, s += sstep, d += dstep) *(u16a *) d = *(u16a *) s;
+ 	}
+ FL(movs_rep_next):
+@@ -957,9 +957,9 @@
+ 		FV_SKIP;
+ 		if (n > 1 && dir > 0 && cpu->cb.iomem_text && (d = cpu->cb.iomem_text(cpu->cb.iomem, pa, cnt * n, 1))) {
+ 			u16 lo = v, hi = n == 4 ? v >> 16 : v;
+-			for (uword i = cnt * n / 4; i; i--, d += 8) {
++			for (uword i = cnt * n / 4; i; i--, d += 16) {
+ 				*(u16a *) d = lo;
+-				*(u16a *) (d + 4) = hi;
++				*(u16a *) (d + 8) = hi;
+ 			}
+ 			if (cnt * n & 2) *(u16a *) d = lo;
+ 		} else if (!((n == 1 || (v & 0xff) == (v >> 8 & 0xff)) && (n < 4 || (u16) v == v >> 16) &&
+diff --git a/term.c b/term.c
+--- a/term.c
++++ b/term.c
+@@ -334,12 +334,12 @@
+ 		SET_CURSOR(i + 1, 1);
+ 		for (int j = 0; j < width; j++) {
+ 			uint32_t a1 = i * width + j;
+-			int t = ram[a1 * 4 + 1];
++			int t = ram[a1 * 8 + 1];
+ 			int fg = cmap[t & 0xf];
+ 			int bg = cmap[(t >> 4) & 0xf];
+ 			SET_ATTR(fg >= 8 ? 82 + fg : 30 + fg,
+ 				 bg >= 8 ? 92 + bg : 40 + bg);
+-			putchar_cp437gr(ram[a1 * 4]);
++			putchar_cp437gr(ram[a1 * 8]);
+ 		}
+ 	}
+ 	printf("\033[?25h\0338");
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -902,7 +902,7 @@
+                       int cursor_first, int cursor_last)
+ {
+     const TextCell cell =
+-        text_cell(s, palette, *(uint16_t *)(s->vga_ram + (address & 0x1fffe)));
++        text_cell(s, palette, *(uint16_t *)(s->vga_ram + (address & 0x3fffe)));
+     if (cell.fg == cell.bg)
+         return false;
+     const bool nine = text_nine_dots(s);
+@@ -956,7 +956,7 @@
+             height = (height + 1) / cheight;
+             s->vga_text_ops->refresh(
+                 s->vga_text_obj,
+-                s->vga_ram + start_addr * 4,
++                s->vga_ram + start_addr * 8,
+                 width, height);
+             s->term_refresh = 0;
+         }
+@@ -980,7 +980,7 @@
+     vga_ram = s->vga_ram;
+ 
+     line_offset = s->cr[0x13];
+-    line_offset <<= 3;
++    line_offset <<= 4;
+ 
+     start_addr = s->cr[0x0d] | (s->cr[0x0c] << 8);
+     
+@@ -1088,11 +1088,11 @@
+     cursor_offset = ((s->cr[0x0e] << 8) | s->cr[0x0f]) - start_addr;
+     cursor_start = s->cr[0xa];
+     cursor_end = s->cr[0xb];
+-    const uint32_t left_cursor = (start_addr + s->last_cursor_offset) * 4;
++    const uint32_t left_cursor = (start_addr + s->last_cursor_offset) * 8;
+     s->last_cursor_offset = cursor_offset;
+ 
+-    ch_addr1 = (start_addr * 4);
+-    cursor_offset = (start_addr + cursor_offset) * 4;
++    ch_addr1 = (start_addr * 8);
++    cursor_offset = (start_addr + cursor_offset) * 8;
+     
+ #if 0
+     printf("text refresh %dx%d font=%dx%d start_addr=0x%x line_offset=0x%x\n",
+@@ -1108,12 +1108,12 @@
+     {
+     int yt = 0;
+     int yy = 0;
+-    ch_addr1 = (start_addr * 4) + cxbegin * 4;
++    ch_addr1 = (start_addr * 8) + cxbegin * 8;
+ #endif
+     for(cy = 0; cy < height; cy++) {
+         ch_addr = ch_addr1;
+-        const uint32_t row = ch_addr1 & 0x1ffff, row_bytes = width * 4;
+-        if (!full_update && !blink_changed && row + row_bytes <= 0x20000 &&
++        const uint32_t row = ch_addr1 & 0x3ffff, row_bytes = width * 8;
++        if (!full_update && !blink_changed && row + row_bytes <= 0x40000 &&
+             !marked(s, row, row_bytes) &&
+             cursor_offset - ch_addr1 >= row_bytes &&
+             left_cursor - ch_addr1 >= row_bytes) {
+@@ -1140,7 +1140,7 @@
+ #else
+         for(cx = 0; cx < width; cx++) {
+ #endif
+-            ch_attr = *(uint16_t *)(vga_ram + (ch_addr & 0x1fffe));
++            ch_attr = *(uint16_t *)(vga_ram + (ch_addr & 0x3fffe));
+ #ifdef FULL_UPDATE
+             if (1) {
+ #else
+@@ -1188,7 +1188,7 @@
+                     }
+                 }
+             }
+-            ch_addr += 4;
++            ch_addr += 8;
+             dst += (BPP / 8) * cwidth * dw;
+         }
+ #if defined(SCALE_3_2) || defined(SCALE_2_1) || defined(SWAPXY)
+@@ -1276,8 +1276,11 @@
+     multi_run = multi_scan;
+ 
+     uint32_t start_addr = s->cr[0x0d] | (s->cr[0x0c] << 8);
+-    uint32_t line_offset = s->cr[0x13];
+-    line_offset <<= 3;
++    const bool word_mode = !vbe_enabled(s) && shift_control < 2 &&
++        !(s->cr[0x17] & 0x40) && !(s->cr[0x14] & 0x40);
++    const int unit_shift = word_mode ? 3 : 2;
++    const int unit = 1 << unit_shift;
++    uint32_t line_offset = s->cr[0x13] * 2 * unit;
+ //    uint32_t line_compare = s->cr[0x18] |
+ //        ((s->cr[0x07] & 0x10) << 4) |
+ //        ((s->cr[0x09] & 0x40) << 3);
+@@ -1286,7 +1289,7 @@
+         start_addr = s->vbe_start_addr;
+ //        line_compare = 65535;
+     }
+-    uint32_t addr1 = 4 * start_addr;
++    uint32_t addr1 = unit * start_addr;
+     uint8_t *vram = s->vga_ram;
+     uint32_t palette[256];
+     int xdiv = 1;
+@@ -1442,7 +1445,7 @@
+     /* how many bytes of video memory one line of the picture reads */
+     uint32_t line_bytes;
+     if (shift_control == 0 || shift_control == 1)
+-        line_bytes = 4 * ((((w - 1) / xdiv + pan) >> 3) + 1);
++        line_bytes = unit * ((((w - 1) / xdiv + pan) >> 3) + 1);
+     else
+         line_bytes = ((w - 1) / xdiv + pan + 1) * ((bpp + 7) / 8);
+ #ifdef VGA_PLANAR_FAST
+@@ -1472,7 +1475,7 @@
+      */
+     int dots = 8 * xdiv;        /* pixels of the screen from one word */
+     int cols = (w + dots - 1) / dots;
+-    bool fast = vga_planar_fast && shift_control == 0 && plane_mask != 1 &&
++    bool fast = vga_planar_fast && !word_mode && shift_control == 0 && plane_mask != 1 &&
+         (xdiv == 1 || xdiv == 2) && pan == 0 && h > 0 && cols > 0;
+     bool trust = false;
+     if (fast && (s->seen_cols < cols || s->seen_rows < h)) {
+@@ -1517,11 +1520,11 @@
+         if (!(s->cr[0x17] & 1)) {
+             int shift;
+             /* CGA compatibility handling */
+-            shift = 14 + ((s->cr[0x17] >> 6) & 1);
++            shift = word_mode ? 15 : 14 + ((s->cr[0x17] >> 6) & 1);
+             addr = (addr & ~(1 << shift)) | ((y1 & 1) << shift);
+         }
+         if (!(s->cr[0x17] & 2)) {
+-            addr = (addr & ~0x8000) | ((y1 & 2) << 14);
++            addr = (addr & ~(0x2000 * unit)) | ((y1 & 2) * 0x1000 * unit);
+         }
+         /* A VGA's display address wraps at 256 KB; and a line that would
+            read past the end of video memory is not drawn. */
+@@ -1634,25 +1637,25 @@
+                         /* a colour for every four pixels, from the first
+                            pixel of a panned line too */
+                         if (!(x1 & 3) || x == x0) {
+-                            int k = vram[addr + 4 * (x1 >> 3)];
++                            int k = vram[addr + ((x1 >> 3) << unit_shift)];
+                             if (!(x1 & 4))
+                                 k >>= 4;
+                             color_comp = ntsc_color_lut[k & 0xf];
+                         }
+                         color = color_comp;
+                     } else {
+-                        int k = ((vram[addr + 4 * (x1 >> 3)] >> (7 - (x1 & 7))) & 1);
++                        int k = ((vram[addr + ((x1 >> 3) << unit_shift)] >> (7 - (x1 & 7))) & 1);
+                         color = palette[k];
+                     }
+                 } else {
+-                    int k = ((vram[addr + 4 * (x1 >> 3)] >> (7 - (x1 & 7))) & 1) << 0;
+-                    k |= ((vram[addr + 4 * (x1 >> 3) + 1] >> (7 - (x1 & 7))) & 1) << 1;
+-                    k |= ((vram[addr + 4 * (x1 >> 3) + 2] >> (7 - (x1 & 7))) & 1) << 2;
+-                    k |= ((vram[addr + 4 * (x1 >> 3) + 3] >> (7 - (x1 & 7))) & 1) << 3;
++                    int k = ((vram[addr + ((x1 >> 3) << unit_shift)] >> (7 - (x1 & 7))) & 1) << 0;
++                    k |= ((vram[addr + ((x1 >> 3) << unit_shift) + 1] >> (7 - (x1 & 7))) & 1) << 1;
++                    k |= ((vram[addr + ((x1 >> 3) << unit_shift) + 2] >> (7 - (x1 & 7))) & 1) << 2;
++                    k |= ((vram[addr + ((x1 >> 3) << unit_shift) + 3] >> (7 - (x1 & 7))) & 1) << 3;
+                     color = palette[k];
+                 }
+             } else if (shift_control == 1) {
+-                int k = ((vram[addr + 4 * (x1 >> 3) + ((x1 & 4) >> 2)] >>
++                int k = ((vram[addr + ((x1 >> 3) << unit_shift) + ((x1 & 4) >> 2)] >>
+                           (6 - 2 * (x1 & 3))) & 3);
+                 color = palette[k];
+             } else
+@@ -2160,7 +2163,7 @@
+         case 0x0e:
+         case 0x0f:
+             s->cr[s->cr_index] = val;
+-            mark(s, (s->cr[0x0e] << 8 | s->cr[0x0f]) * 4, 1);
++            mark(s, (s->cr[0x0e] << 8 | s->cr[0x0f]) * 8, 1);
+             break;
+         default:
+             s->cr[s->cr_index] = val;
+@@ -2396,8 +2399,8 @@
+     if (addr >= 0x8000 || len > 0x8000 - addr)
+         return NULL;
+     if (write)
+-        mark_pieces(s, addr * 2, len * 2);
+-    return s->vga_ram + addr * 2;
++        mark_pieces(s, addr * 4, len * 4);
++    return s->vga_ram + addr * 4;
+ }
+ 
+ void IRAM_ATTR vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val16)
+@@ -2552,6 +2555,11 @@
+     return false;
+ }
+ 
++static inline uint32_t odd_even_address(uint32_t addr, int plane)
++{
++    return ((addr & 0xfffe) << 2) | ((addr >> 14) & 4) | plane;
++}
++
+ static inline __attribute__((always_inline)) void write_planes(VGAState *s,
+     uint32_t addr, uint8_t val8, uint32_t len)
+ {
+@@ -2609,7 +2617,7 @@
+         plane = (s->gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
+         mask = (1 << plane);
+         if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
+-            addr = ((addr & ~1) << 1) | plane;
++            addr = odd_even_address(addr, plane);
+             if (addr >= s->vga_ram_size) {
+                 return;
+             }
+@@ -2618,10 +2626,10 @@
+             if (s->vga_text_ops && s->graphic_mode == 1 && !s->term_refresh) {
+                 int width = (s->cr[0x01] + 1);
+                 uint32_t start_addr = s->cr[0x0d] | (s->cr[0x0c] << 8);
+-                uint32_t aoff = addr - start_addr * 4;
++                uint32_t aoff = addr - start_addr * 8;
+                 s->vga_text_ops->put_char2(
+                     s->vga_text_obj,
+-                    aoff / 4 / width, aoff / 4 % width,
++                    aoff / 8 / width, aoff / 8 % width,
+                     s->vga_ram[addr & ~1], s->vga_ram[addr | 1]);
+             }
+ 
+@@ -2771,7 +2779,7 @@
+     } else if (s->gr[VGA_GFX_MODE] & 0x10) {
+         /* odd/even mode (aka text mode mapping) */
+         plane = (s->gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
+-        addr = ((addr & ~1) << 1) | plane;
++        addr = odd_even_address(addr, plane);
+         if (addr >= s->vga_ram_size) { // s->vram_size) {
+             return 0xff;
+         }
+diff --git a/vga.h b/vga.h
+--- a/vga.h
++++ b/vga.h
+@@ -39,7 +39,7 @@
+ 
+ void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val);
+ bool vga_mem_fill(VGAState *s, uint32_t addr, uint8_t val, uint32_t len);
+-/* text and CGA memory: two bytes in every four from here */
++/* text and CGA memory: two bytes in every eight from here */
+ uint8_t *vga_text_window(VGAState *s, uint32_t addr, uint32_t len, int write);
+ uint8_t vga_mem_read(VGAState *s, uint32_t addr);
+ void vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val);

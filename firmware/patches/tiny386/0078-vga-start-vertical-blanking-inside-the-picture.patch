@@ -12,7 +12,7 @@ Gate: check-build.sh
 diff --git a/vga.c b/vga.c
 --- a/vga.c
 +++ b/vga.c
-@@ -1398,6 +1398,15 @@
+@@ -1403,6 +1403,15 @@
          s->last_gh = h;
      }
      bool vbe = vbe_enabled(s);
@@ -28,7 +28,7 @@ diff --git a/vga.c b/vga.c
      /* Horizontal pel panning (AR13h): each line begins this many pixels
         further on.  The 256-colour modes count it in half pixels. */
      int pan = 0;
-@@ -1470,11 +1479,11 @@
+@@ -1475,11 +1484,11 @@
      }
      if (fast) {
          trust = s->seen_valid && !full_update &&
@@ -42,7 +42,7 @@ diff --git a/vga.c b/vga.c
          s->seen_i0 = i0;
          s->seen_xdiv = xdiv;
          memcpy(s->seen_palette, palette, sizeof(s->seen_palette));
-@@ -1493,7 +1502,10 @@
+@@ -1498,7 +1507,10 @@
  #else
      const bool whole = full_update || s->redraw_whole;
  #endif

@@ -49,17 +49,17 @@ void capture_text(PC* pc, int canvas_width, int canvas_height,
 	vga_text_palette(vga, palette);
 	for (int y = 0; y < height; y++) {
 		for (int x = 0; x < width; x++) {
-			unsigned int address = start * 4 + (unsigned int)y * cr[0x13] * 8 +
-								   (unsigned int)x * 4;
+			unsigned int address = start * 8 + (unsigned int)y * cr[0x13] * 16 +
+								   (unsigned int)x * 8;
 			unsigned char character =
-				(unsigned char)pc->vga_mem[address & 0x1fffe];
+				(unsigned char)pc->vga_mem[address & 0x3fffe];
 			int cell_top = y * cell_height - preset;
 			int first = cell_top < 0 ? -cell_top : 0;
 			int last =
 				cell_height < lines - cell_top ? cell_height : lines - cell_top;
 			int cursor_first = -1;
 			int cursor_last = -1;
-			if (address == cursor * 4 && !(cr[0xa] & 0x20)) {
+			if (address == cursor * 8 && !(cr[0xa] & 0x20)) {
 				cursor_first = (int)(cr[0xa] & 31);
 				cursor_last = (int)(cr[0xb] & 31);
 			}

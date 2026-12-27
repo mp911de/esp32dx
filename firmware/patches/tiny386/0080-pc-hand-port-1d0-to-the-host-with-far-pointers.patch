@@ -66,7 +66,7 @@ Gate: check-build.sh
  	int rwm = write ? 2 : 1;
 --- a/i386.h
 +++ b/i386.h
-@@ -100,6 +100,10 @@
+@@ -101,6 +101,10 @@
  bool cpui386_shutdown(CPUI386 *cpu);
  void cpui386_raise_irq(CPUI386 *cpu);
  void cpui386_set_gpr(CPUI386 *cpu, int i, u32 val);
@@ -90,7 +90,7 @@ Gate: check-build.sh
  	case 0xcf8:
  		i440fx_write_addr(pc->i440fx, 0, val, 2);
  		return;
-@@ -986,6 +990,7 @@
+@@ -995,6 +999,7 @@
  	pc->shutdown_state = 0;
  	pc->reset_request = 0;
  	pc->vmport = NULL;

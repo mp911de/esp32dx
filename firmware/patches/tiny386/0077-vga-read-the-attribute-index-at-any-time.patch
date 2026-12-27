@@ -13,7 +13,7 @@ Gate: check-build.sh
 diff --git a/vga.c b/vga.c
 --- a/vga.c
 +++ b/vga.c
-@@ -1902,11 +1902,7 @@
+@@ -1907,11 +1907,7 @@
      } else {
          switch(addr) {
          case 0x3c0:

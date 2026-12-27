@@ -12,7 +12,7 @@ Gate: check-build.sh
 diff --git a/vga.c b/vga.c
 --- a/vga.c
 +++ b/vga.c
-@@ -842,7 +842,9 @@
+@@ -847,7 +847,9 @@
      s->gr[VGA_GFX_MODE] = (s->gr[VGA_GFX_MODE] & ~0x60) |
          (shift_control << 5);
      s->cr[VGA_CRTC_MAX_SCAN] &= ~0x9f; /* no double scan */

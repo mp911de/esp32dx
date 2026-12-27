@@ -674,11 +674,10 @@ diff --git a/i8257.c b/i8257.c
 diff --git a/pc.c b/pc.c
 --- a/pc.c
 +++ b/pc.c
-@@ -846,6 +846,13 @@ static void video_drawn(void *opaque)
+@@ -854,6 +854,12 @@ static void video_drawn(void *opaque)
  	}
  }
  
-+uint8_t *vga_text_window(VGAState *s, uint32_t addr, uint32_t len, int write);
 +uint8_t *pc_text_window(void *iomem, uint32_t addr, uint32_t len, int write)
 +{
 +	PC *pc = iomem;
@@ -691,7 +690,7 @@ diff --git a/pc.c b/pc.c
 diff --git a/vga.c b/vga.c
 --- a/vga.c
 +++ b/vga.c
-@@ -2134,6 +2134,10 @@ void vga_ioport_write(VGAState *s, uint32_t addr, uint32_t val)
+@@ -2142,6 +2142,10 @@ void vga_ioport_write(VGAState *s, uint32_t addr, uint32_t val)
  #ifdef DEBUG_VGA_REG
          printf("vga: write CR%x = 0x%02x\n", s->cr_index, val);
  #endif
@@ -702,31 +701,3 @@ diff --git a/vga.c b/vga.c
          /* handle CR0-7 protection */
          if ((s->cr[0x11] & 0x80) && s->cr_index <= 7) {
              /* can always write bit 4 of CR7 */
-@@ -2696,6 +2700,27 @@ bool vga_mem_fill(VGAState *s, uint32_t addr, uint8_t val, uint32_t len)
-     return true;
- }
- 
-+uint8_t *vga_text_window(VGAState *s, uint32_t addr, uint32_t len, int write)
-+{
-+    if (!(s->msr & MSR_RAM_ENABLE) || (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
-+        !(s->gr[VGA_GFX_MODE] & 0x10) || (s->gr[VGA_GFX_PLANE_READ] & 2) || s->vga_text_ops ||
-+        (write && (s->sr[VGA_SEQ_PLANE_WRITE] & 3) != 3) || (addr & 1))
-+        return NULL;
-+    switch ((s->gr[VGA_GFX_MISC] >> 2) & 3) {
-+    case 2:
-+        addr -= 0x10000;
-+        break;
-+    case 3:
-+        addr -= 0x18000;
-+        break;
-+    default:
-+        return NULL;
-+    }
-+    if (addr >= 0x8000 || len > 0x8000 - addr || (addr + len) * 2 > s->vga_ram_size)
-+        return NULL;
-+    return s->vga_ram + addr * 2;
-+}
-+
- uint8_t vga_mem_read(VGAState *s, uint32_t addr)
- {
-     int memory_map_mode, plane;

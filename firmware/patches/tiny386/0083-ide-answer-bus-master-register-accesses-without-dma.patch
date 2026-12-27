@@ -164,7 +164,7 @@ diff --git a/pc.c b/pc.c
  	switch(addr) {
  	case 0x1f0:
  		ide_data_writel(pc->ide, val);
-@@ -917,7 +940,7 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void *redraw_data,
+@@ -925,7 +948,7 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void *redraw_data,
  
  	int piix3_devfn;
  	pc->i440fx = i440fx_init(&pc->pcibus, &piix3_devfn);

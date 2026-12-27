@@ -4,8 +4,10 @@ PORT            equ 01D0h
 TEXT_MODE       equ 0003h
 GET_VECTOR      equ 352Fh
 SET_VECTOR      equ 252Fh
+SWITCHES_ON     equ 4000h
 TO_BACKGROUND   equ 4001h
 TO_FOREGROUND   equ 4002h
+SWITCHES_OFF    equ 4007h
 INQUIRE_INFO    equ 0001h
 INFO_CONTEXT    equ 8000h
 DEFAULT_WIDTH   equ 960
@@ -249,6 +251,8 @@ Enable proc far
         jz      enabled
         push    ax
         call    hook
+        mov     ax, SWITCHES_ON
+        int     2Fh
         pop     ax
 enabled:
         pop     ds
@@ -266,9 +270,11 @@ Disable proc far
         push    ds
         mov     ax, DGROUP
         mov     ds, ax
-        call    unhook
         mov     ax, TEXT_MODE
         int     10h
+        mov     ax, SWITCHES_OFF
+        int     2Fh
+        call    unhook
         pop     ds
         mov     ax, -1
         pop     bp

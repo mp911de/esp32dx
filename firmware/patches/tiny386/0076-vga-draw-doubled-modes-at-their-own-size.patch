@@ -13,7 +13,7 @@ Gate: check-build.sh
 diff --git a/vga.c b/vga.c
 --- a/vga.c
 +++ b/vga.c
-@@ -1305,6 +1305,21 @@
+@@ -1310,6 +1310,21 @@
          }
      }
  
@@ -35,7 +35,7 @@ diff --git a/vga.c b/vga.c
      int y1 = 0;
      int i0 = 0;
  #if defined(SCALE_3_2) || defined(SCALE_2_1) || defined(SWAPXY)
-@@ -1400,6 +1415,8 @@
+@@ -1405,6 +1420,8 @@
          ((s->cr[0x09] & 0x40) << 3);
      if (vbe)
          line_compare = 0xffff;

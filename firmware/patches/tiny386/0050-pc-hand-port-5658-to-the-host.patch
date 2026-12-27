@@ -27,7 +27,7 @@ Gate: check-build.sh
  	default:
  		SOUND_EVENT("port", addr, 0, 0, 1);
  	}
-@@ -957,6 +961,7 @@
+@@ -966,6 +970,7 @@
  	pc->port92 = 0x2;
  	pc->shutdown_state = 0;
  	pc->reset_request = 0;
