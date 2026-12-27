@@ -27,6 +27,11 @@ STORED = {".ppm", ".wav", ".sha256"}
 PSRAM_ALLOCATOR = "components/runtime/psram.c"
 PSRAM_ITEMS = "components/runtime/psram.h"
 PSRAM_BUDGET = "main/memory-budget.c"
+FATFS_OWNER = "components/storage/storage-idf.c"
+FATFS_ZEROED = "calloc(1, sizeof(*image))"
+FATFS_MEMBER = re.compile(r"^\tFIL file;$")
+FATFS_OPEN = re.compile(r"\bf_open\(&image->file,")
+FATFS_TOKEN = re.compile(r"\bFIL\b|\bf_open\s*\(")
 PSRAM_TOKEN = re.compile(r"\bMALLOC_CAP_SPIRAM\b|\bxStreamBufferCreateWithCaps\b|\bxTaskCreateWithCaps\b")
 PSRAM_FOREIGN = re.compile(r"\bjpeg_alloc_encoder_mem\s*\(|\.num_fbs\s*=")
 
@@ -160,7 +165,28 @@ def psram():
     return findings
 
 
-CHECKS = {"gates": gates, "pins": pins, "hashes": hashes, "patches": patches, "psram": psram}
+def fatfs():
+    findings = 0
+    for path in owned():
+        relative = path.relative_to(FIRMWARE).as_posix()
+        if path.suffix not in (".c", ".h") or relative.split("/")[0] not in ("main", "components"):
+            continue
+        seen = {FATFS_MEMBER: 0, FATFS_OPEN: 0}
+        for number, line in enumerate(lines(path), 1):
+            if not FATFS_TOKEN.search(line):
+                continue
+            kind = next((pattern for pattern in seen if relative == FATFS_OWNER and pattern.search(line)), None)
+            if kind is not None and seen[kind] == 0:
+                seen[kind] = 1
+            else:
+                findings += fail("fatfs", path, number, f"uses FIL or f_open: only the Image member and its one f_open in {FATFS_OWNER} may, where the FIL comes zeroed from calloc")
+    owner = FIRMWARE / FATFS_OWNER
+    if FATFS_ZEROED not in owner.read_text():
+        findings += fail("fatfs", owner, 0, f"the FIL must come zeroed: allocate its holder with {FATFS_ZEROED}")
+    return findings
+
+
+CHECKS = {"gates": gates, "pins": pins, "hashes": hashes, "patches": patches, "psram": psram, "fatfs": fatfs}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CHECKS:
