@@ -128,11 +128,15 @@ endif()
 get_filename_component(clang_directory "${CLANG_TIDY_EXECUTABLE}" DIRECTORY)
 find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format HINTS "${clang_directory}" NO_DEFAULT_PATH REQUIRED)
 find_program(CLANG_EXECUTABLE NAMES clang HINTS "${clang_directory}" NO_DEFAULT_PATH REQUIRED)
-add_custom_target(format-check
+set(format_checked "${CMAKE_BINARY_DIR}/format-checked")
+add_custom_command(OUTPUT "${format_checked}"
         COMMAND "${CLANG_FORMAT_EXECUTABLE}" "--style=file:${CMAKE_SOURCE_DIR}/.clang-format" --dry-run --Werror ${ESP386_FORMAT_SOURCES}
+        COMMAND "${CMAKE_COMMAND}" -E touch "${format_checked}"
+        DEPENDS ${ESP386_FORMAT_SOURCES} "${CMAKE_SOURCE_DIR}/.clang-format"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Checking C/C++ formatting"
         VERBATIM)
+add_custom_target(format-check DEPENDS "${format_checked}")
 
 function(wait_for_format_check directory)
     get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)

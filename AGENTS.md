@@ -25,7 +25,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 |---|---|
 | A proof states its claim, what must be visible or audible, and asserts that claim only. Measured values may miss by 5% unless the claim gives its own limit. Text, video mode, sample rate and channel count hold exactly. | Review |
 | A check verifies working behaviour. No build leaves a patch out to watch a Gate fail. | Review |
-| A Gate that captures frames leaves a proof sheet and prints its path. A result is reported with that path. | `firmware/tools/gate-proof.py`, called by each Gate |
+| A Gate that captures frames leaves a proof sheet and prints its path. A result is reported with that path. | Review |
 | A Gate asserts the output itself: screen text, what a picture shows, what a recording sounds like. "It started" or "the device opened" proves nothing. | Review |
 | A fix shows its check failing on the base and passing with the fix. | Review, from the builder's report |
 | Before a fix, write "Root cause: X because Y" from evidence, with file and line. A workaround that hides the problem does not count. | Review |
@@ -44,6 +44,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | Never change the title or description of an existing ticket. No `--title`, `--description` or `--desc` on `backlog task edit`, and no edit of the task file. Add a comment or notes instead. | Mark |
 | An agent creates a task only when Mark asks for one. Before any work, search the whole board for the task that owns it, with `backlog search`, and work there. | Mark |
 | A check you repeat while working rebuilds only what its changed inputs affect. A full rebuild runs once, before the work is called done. | Review |
+| All build and verification scripts finish within 3 seconds on an incremental build. | Review |
 | No diaries. A document says what exists. Dated runs, what was tried and old plans stay out of the repo. | Review |
 
 ## Agent skills

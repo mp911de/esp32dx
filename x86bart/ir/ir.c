@@ -834,7 +834,8 @@ bool ir_fill(Ir* ir, unsigned base, char* error, size_t size) {
 				IrArg* a = &block->op[j].args[k];
 				uint32_t v = (uint32_t)a->value;
 				if (a->kind == IR_ARG_MOVING_KEY) {
-					*a = (IrArg){.value = rebase_key(v, delta), .kind = IR_ARG_KEY};
+					*a = (IrArg){.value = rebase_key(v, delta),
+								 .kind = IR_ARG_KEY};
 				} else if (a->kind == IR_ARG_SELECTOR) {
 					*a = (IrArg){.value = (v + delta) & 0xffff,
 								 .kind = IR_ARG_CONST};

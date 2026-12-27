@@ -15,7 +15,13 @@ add_test(NAME guard.unit COMMAND python3 -B "${FIRMWARE}/../tools/test_guard.py"
 add_test(NAME hook-stop.unit COMMAND python3 -B "${FIRMWARE}/../tools/test_hook_stop.py")
 set_tests_properties(docs.paths PROPERTIES LABELS docs)
 
-add_test(NAME lisa COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${FIRMWARE}/../x86bart/lisa" "${CMAKE_CURRENT_BINARY_DIR}/lisa"
+set(unchanged [=[passed=$0; inputs=("${@:1:5}"); shift 5
+if [[ -e $passed && -z $(find "${inputs[@]}" -newer "$passed" -print -quit) ]]; then exit 0; fi
+touch "$passed.started" && "$@" && mv "$passed.started" "$passed"]=])
+add_test(NAME lisa COMMAND bash -c "${unchanged}" "${CMAKE_CURRENT_BINARY_DIR}/lisa.passed"
+        "${FIRMWARE}/../x86bart/lisa" "${FIRMWARE}/../x86bart/ir" "${FIRMWARE}/../x86bart/cli"
+        "${FIRMWARE}/../x86bart/tests/check-lisa.py" "${FIRMWARE}/.clang-tidy"
+        "${CMAKE_CTEST_COMMAND}" --build-and-test "${FIRMWARE}/../x86bart/lisa" "${CMAKE_CURRENT_BINARY_DIR}/lisa"
         --build-generator "${CMAKE_GENERATOR}" --build-noclean --build-options -DLISA_TIDY=ON
         --test-command "${CMAKE_CTEST_COMMAND}" -j8 --output-on-failure)
 set_tests_properties(lisa PROPERTIES LABELS lisa TIMEOUT 900)

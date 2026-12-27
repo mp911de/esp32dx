@@ -1,6 +1,8 @@
-file(GLOB_RECURSE scripts CONFIGURE_DEPENDS "${FIRMWARE}/*.sh" "${FIRMWARE}/../tools/*.sh" "${FIRMWARE}/../.claude/skills/*.sh"
-        "${FIRMWARE}/../x86bart/*.sh")
-list(FILTER scripts EXCLUDE REGEX "/firmware/(build|managed_components)/")
+file(GLOB_RECURSE scripts CONFIGURE_DEPENDS "${FIRMWARE}/cmake/*.sh" "${FIRMWARE}/components/*.sh" "${FIRMWARE}/main/*.sh"
+        "${FIRMWARE}/patches/*.sh" "${FIRMWARE}/tests/*.sh" "${FIRMWARE}/tools/*.sh" "${FIRMWARE}/../tools/*.sh"
+        "${FIRMWARE}/../.claude/skills/*.sh" "${FIRMWARE}/../x86bart/*.sh")
+file(GLOB top CONFIGURE_DEPENDS "${FIRMWARE}/*.sh")
+list(APPEND scripts ${top})
 add_test(NAME lint.ruff
         COMMAND ruff check --no-cache --select F --extend-exclude "build,managed_components" . ../tools ../claude-win311 ../esp386vga.drv ../edx ../x86bart
         WORKING_DIRECTORY "${FIRMWARE}")

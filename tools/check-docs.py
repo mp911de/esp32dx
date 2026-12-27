@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -18,11 +19,13 @@ PLACEHOLDER = re.compile(r"[<>*$|{}]|^-|^[A-Z_]+=|^https?:|^\.\.\.")
 
 
 def documents():
-    for name in ("README.md", "README.adoc", "AGENTS.md"):
-        for document in ROOT.rglob(name):
-            relative = document.relative_to(ROOT).as_posix()
-            if not relative.startswith(FOREIGN) and not document.is_symlink():
-                yield document
+    for directory, folders, files in os.walk(ROOT):
+        here = Path(directory)
+        folders[:] = [folder for folder in folders
+                      if not (here / folder).relative_to(ROOT).as_posix().startswith(FOREIGN)]
+        for name in ("README.md", "README.adoc", "AGENTS.md"):
+            if name in files and not (here / name).is_symlink():
+                yield here / name
     for pattern in MORE:
         yield from ROOT.glob(pattern)
 

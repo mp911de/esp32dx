@@ -16,6 +16,23 @@ case "${1:-}" in
   "") ;;
   *) VARIANTS="$1" ;;
 esac
+if [ -z "${IDF_PATH:-}" ] && [ -z "${ESP386_ACTIVATED:-}" ]; then
+  export ESP386_ACTIVATED=1
+  exec "$HERE/idf-run.sh" "$0" "$@"
+fi
+
+stale() {
+  [ ! -f "$2/build.ninja" ] ||
+    [ -n "$(find "$1/CMakePresets.json" "$1"/sdkconfig* -newer "$2/build.ninja" -print -quit 2> /dev/null)" ]
+}
+
+build() {
+  if stale "$1" "$2"; then
+    [ "$3" != poe-iso ] || rm -f "$2/sdkconfig"
+    (cd "$1" && cmake --preset "$3" -B "$2") || return 1
+  fi
+  cmake --build "$2"
+}
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/esp386dx-build.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
@@ -27,10 +44,8 @@ for variant in $VARIANTS; do
   if [ "$variant" = radio ]; then
     source="$ROOT/../radio"
     preset=poe-iso
-    rm -f "$ROOT/build/radio/sdkconfig"
   fi
-  if (cd "$source" && "$HERE/idf-run.sh" cmake --preset "$preset" -B "$ROOT/build/$variant" &&
-      "$HERE/idf-run.sh" cmake --build "$ROOT/build/$variant") > "$TMP/build.log" 2>&1; then
+  if build "$source" "$ROOT/build/$variant" "$preset" > "$TMP/build.log" 2>&1; then
     printf 'ok   build    %s\n' "$variant"
   else
     printf 'FAIL build    %s\n' "$variant"

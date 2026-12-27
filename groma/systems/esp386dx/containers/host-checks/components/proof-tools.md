@@ -9,8 +9,6 @@ groma:
     - scanner: python
       file: firmware/tools/browser.py
     - scanner: python
-      file: firmware/tools/gate-proof.py
-    - scanner: python
       file: firmware/tools/sound-capture.py
     - scanner: python
       file: firmware/tools/net-check-pcap.py

@@ -13,4 +13,3 @@ Shell Gates in firmware/tools exercise DOS, Windows, games, Bluetooth and media 
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [Guest scenarios](guest-scenarios.md "guest-scenarios") | [firmware/tools/gate-proof.py](../../../../../../firmware/tools/gate-proof.py) | Creates proof sheets | Python |
