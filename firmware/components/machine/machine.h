@@ -126,5 +126,7 @@ void machine_rom_reader(bool (*read_rom)(const char* file, void* destination,
 						size_t bios_size, size_t vga_size);
 void machine_roms(const void* bios, size_t bios_size, const void* vga,
 				  size_t vga_size);
+enum { MACHINE_BANNER_CELLS = 80 };
+void machine_rom_banner(const uint16_t* cells, size_t count);
 
 #endif

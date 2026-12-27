@@ -296,6 +296,30 @@ static void discard_startup(void) {
 	}
 }
 
+static void announce(const char* version, const char* variant) {
+	enum { WHITE = 0x0F, GREEN = 0x02, DARK_GREY = 0x08, GREY = 0x07 };
+	char rest[MACHINE_BANNER_CELLS - sizeof("ESP386DX\r\n")];
+	(void)snprintf(rest, sizeof(rest), " (version %s %s)",
+				   version != NULL ? version : "unknown", variant);
+	const struct {
+		uint8_t colour;
+		const char* text;
+	} parts[] = {{WHITE, "ESP"},
+				 {GREEN, "386"},
+				 {DARK_GREY, "DX"},
+				 {GREY, rest},
+				 {GREY, "\r\n"}};
+	uint16_t cells[MACHINE_BANNER_CELLS];
+	size_t count = 0;
+	for (size_t part = 0; part < sizeof(parts) / sizeof(parts[0]); part++) {
+		for (const char* at = parts[part].text; *at; at++) {
+			cells[count++] =
+				(uint16_t)((uint8_t)*at | (parts[part].colour << 8));
+		}
+	}
+	machine_rom_banner(cells, count);
+}
+
 bool guest_start(const GuestConfig* config) {
 	stage = "Guest configuration";
 	if ((config->disk && strlen(config->disk) >= GUEST_PATH) ||
@@ -308,6 +332,7 @@ bool guest_start(const GuestConfig* config) {
 	leds = config->leds;
 	user_led = config->user_led;
 	sound_sink = config->sound;
+	announce(config->version, config->variant);
 	const ConsoleSettings stored = console_settings();
 	guest.settings = (MachineConfig){
 		.hold_reset = true,

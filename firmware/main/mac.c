@@ -252,6 +252,7 @@ void app_main(void) {
 		.floppy = getenv("ESP386_FLOPPY"),
 		.cdrom = getenv("ESP386_CDROM"),
 		.version = "Mac",
+		.variant = ESP386_VARIANT,
 		.address = address,
 		.leds = bluetooth_leds,
 		.disk_failed = disk_failed};

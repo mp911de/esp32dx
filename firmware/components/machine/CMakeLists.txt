@@ -21,6 +21,14 @@ idf_component_register(SRCS ${marks} machine.c audio.c cpu-clock.c core-guard.c 
         PRIV_REQUIRES media ${platform_requires} storage trace vgafont)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC MACHINE_SLICE_US=2048 TINY386_MIXER_FRAMES=${mixer_frames})
 include(tiny386.cmake)
+find_program(NASM_EXECUTABLE nasm REQUIRED)
+set(stub "${CMAKE_CURRENT_BINARY_DIR}/rom-banner.bin")
+add_custom_command(OUTPUT "${stub}"
+        COMMAND "${NASM_EXECUTABLE}" -f bin "${CMAKE_CURRENT_LIST_DIR}/rom-banner.asm" -o "${stub}"
+        DEPENDS "${CMAKE_CURRENT_LIST_DIR}/rom-banner.asm" VERBATIM)
+add_custom_target(rom_banner DEPENDS "${stub}")
+add_dependencies(${COMPONENT_LIB} rom_banner)
+target_add_binary_data(${COMPONENT_LIB} "${stub}" BINARY)
 
 if(IDF_TARGET STREQUAL "linux")
     return()

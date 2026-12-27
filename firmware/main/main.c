@@ -218,6 +218,7 @@ void esp386_app_main(void) {
 			.bios = ":bios",
 			.vga_bios = ":vgabios",
 			.version = esp_app_get_description()->version,
+			.variant = ESP386_VARIANT,
 			.address = service_url,
 			.keyboard = keyboard_connected,
 			.base_mac = base_mac,

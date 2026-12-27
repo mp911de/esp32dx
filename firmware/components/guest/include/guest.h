@@ -40,6 +40,7 @@ typedef struct {
 	const char* floppy;
 	const char* cdrom;
 	const char* version;
+	const char* variant;
 	void (*address)(char* url, size_t capacity);
 	bool (*keyboard)(void);
 	const uint8_t* base_mac;
