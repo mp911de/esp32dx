@@ -36,24 +36,52 @@ static void copy_image(struct cle_image *out, const uint8_t *data, size_t size)
     out->size = size;
 }
 
-static int expand(struct cle_program *program, char error[CLE_ERROR])
+enum layer { LAYER_COM, LAYER_MZ, LAYER_NESTED_MZ, LAYER_DONE };
+
+static enum layer outer_layer(const struct cle_program *program)
 {
+    return !program->mz ? LAYER_COM : program->npacker ? LAYER_NESTED_MZ : LAYER_MZ;
+}
+
+static int remove_packer(struct cle_program *program, enum layer *layer, char error[CLE_ERROR])
+{
+    const struct cle_image *in = &program->image;
     struct cle_image out = {0};
-    enum cle_packer packer = CLE_EXEPACK;
-    enum cle_unpack_result result = cle_unpack_exepack(&program->image, &out, error);
-    if (result == CLE_NOT_PACKED) {
-        packer = CLE_SLR;
-        result = cle_unpack_slr(&program->image, &out, error);
+    bool mz = *layer != LAYER_COM, nested = *layer == LAYER_NESTED_MZ, plain = mz && !in->nfixup;
+    enum cle_packer packer;
+    enum cle_unpack_result result;
+    if (nested && cle_is_pklite_image(in)) return cle_fail(error, "PKLITE program inside another packer is unsupported");
+    if (nested && (result = cle_unpack_lzexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_LZEXE;
+    else if ((result = cle_unpack_diet(in->data, in->size, &mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_DIET;
+    else if (mz && (result = cle_unpack_upx(in->data, in->size, in->cs * 16u + in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_UPX;
+    else if (plain && (result = cle_unpack_exepack(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_EXEPACK;
+    else if (plain && (result = cle_unpack_slr(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_SLR;
+    else {
+        *layer = LAYER_DONE;
+        return 0;
+    }
+    if (result == CLE_UNPACKED && program->npacker == CLE_PACKERS) {
+        cle_fail(error, "too many packers inside each other");
+        result = CLE_UNPACK_REJECTED;
     }
     if (result == CLE_UNPACK_REJECTED) {
         cle_image_free(&out);
         return -1;
     }
-    if (result == CLE_NOT_PACKED) return 0;
     cle_image_free(&program->image);
     program->image = out;
+    program->mz = mz;
     program->packer[program->npacker++] = packer;
+    *layer = outer_layer(program);
     return 0;
+}
+
+static int remove_packers(struct cle_program *program, char error[CLE_ERROR])
+{
+    enum layer layer = outer_layer(program);
+    int status = 0;
+    while (!status && layer != LAYER_DONE) status = remove_packer(program, &layer, error);
+    return status;
 }
 
 static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_program *out, char error[CLE_ERROR])
@@ -88,7 +116,6 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
         out->trailing = size - (size_t)end;
     }
     struct cle_image *image = &out->image;
-    enum cle_unpack_result result;
     if (size >= 32 && !memcmp(data + 28, "LZ91", 4)) {
         uint16_t stack[2];
         if (cle_lzexe(data, (size_t)end, image, stack, error)) return -1;
@@ -96,10 +123,6 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     } else if (size >= 36 && (!memcmp(data + 30, "PKLITE", 6) || !memcmp(data + 30, "PKlite", 6))) {
         if (cle_unpack_pklite(data, (size_t)end, (size_t)header, image, error) != CLE_UNPACKED) return -1;
         out->packer[out->npacker++] = CLE_PKLITE;
-    } else if ((result = cle_unpack_diet(data + header, (size_t)(end - header), &out->mz, image, error)) != CLE_NOT_PACKED) {
-        if (result == CLE_UNPACK_REJECTED) return -1;
-        out->packer[out->npacker++] = CLE_DIET;
-        if (!out->mz) return 0;
     } else {
         copy_image(image, data + header, (size_t)(end - header));
         image->cs = (uint16_t)cs;
@@ -109,7 +132,7 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
             cle_push(image, cle_u16(record + 2) * 16u + cle_u16(record));
         }
     }
-    return image->nfixup ? 0 : expand(out, error);
+    return remove_packers(out, error);
 }
 
 int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_program *out, char error[CLE_ERROR])
@@ -119,18 +142,11 @@ int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_progra
     if (!is_mz(data, size)) {
         if (!(flags & CLE_COM) || !size || size > 0xff00)
             return cle_fail(error, "expected a DOS MZ or a 1..65280 byte flat COM file");
-        enum cle_unpack_result result = cle_unpack_diet(data, size, &out->mz, &out->image, error);
-        if (result == CLE_UNPACK_REJECTED) return -1;
-        if (result == CLE_UNPACKED) {
-            out->packer[out->npacker++] = CLE_DIET;
-            return 0;
-        }
         copy_image(&out->image, data, size);
         out->image.ip = 0x100;
-        return 0;
     }
-    out->mz = true;
-    int status = read_mz(data, size, flags, out, error);
+    out->mz = is_mz(data, size);
+    int status = out->mz ? read_mz(data, size, flags, out, error) : remove_packers(out, error);
     if (status) cle_image_free(&out->image);
     return status ? -1 : 0;
 }

@@ -102,9 +102,9 @@ $ clets --help
 Usage: clets [options] FILE
 
 Read a Guest program and write its CLE file.
-Unpacks LZEXE, PKLITE, DIET, EXEPACK and SLR. Reads the code
-segments of a Windows NE program and the 32-bit code objects of
-LE and W3.
+Unpacks LZEXE, PKLITE, DIET, UPX, EXEPACK and SLR. Reads the
+code segments of a Windows NE program and the 32-bit code
+objects of LE and W3.
 
   -o FILE          write the CLE file to FILE
   --format KIND    take FILE as com, exe, kernel or le, whatever its name.

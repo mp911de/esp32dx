@@ -9,8 +9,8 @@
 #define CLE_ERROR 128
 
 enum { CLE_COM = 1, CLE_SHORT_FINAL_PAGE = 2, CLE_DOS_PRIMARY = 4 };
-enum cle_packer { CLE_LZEXE, CLE_PKLITE, CLE_EXEPACK, CLE_SLR, CLE_DIET };
-enum { CLE_HEADER = 16 };
+enum cle_packer { CLE_LZEXE, CLE_PKLITE, CLE_EXEPACK, CLE_SLR, CLE_DIET, CLE_UPX };
+enum { CLE_HEADER = 16, CLE_PACKERS = 4 };
 #define CLE_SEGMENTED 0x80000000u
 #define CLE_FLAT32 0x40000000u
 #define CLE_FLAT32_SEGMENT 0xa0000u
@@ -47,7 +47,7 @@ struct cle_image {
 struct cle_program {
     struct cle_image image;
     bool mz;
-    enum cle_packer packer[2];
+    enum cle_packer packer[CLE_PACKERS];
     size_t npacker;
     size_t short_by, root_end, trailing;
 };

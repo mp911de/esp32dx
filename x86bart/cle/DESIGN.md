@@ -9,7 +9,7 @@ Its steps spell SPUCLR:
 
 1. Scan the file and detect the format.
 2. Parse headers and fixups.
-3. Unpack: LZEXE, PKLITE, DIET, EXEPACK and SLR.
+3. Unpack: LZEXE, PKLITE, DIET, UPX, EXEPACK and SLR.
 4. Check which bytes depend on the load address.
 5. Load the program as the Guest would.
 6. Reject parts that cannot be parsed or processed, each with its reason.
@@ -133,12 +133,28 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
   whose stored original header disagrees with the image. A COM file packed by
   PKLITE has no MZ header and is read as a flat program. The format reference
   was `pklite.c` of the Deark project. No code was copied from it.
-- Packers stack. First the header packer, LZEXE, PKLITE or DIET. Then, only if
-  no fixups remain, EXEPACK or SLR.
+- Packers stack. First the header packer, LZEXE, PKLITE, DIET or UPX. Then,
+  only if no fixups remain, EXEPACK or SLR.
+- An unpacked image that is itself packed is unpacked again, up to 4 packers.
+  Its own DOS header is gone, so LZEXE and PKLITE are known by their code there.
+  PKLITE inside another packer is rejected, because its reader needs that header.
 - DIET 1.00 to 1.45f is read, for EXE and COM programs. DIET keeps the original
   DOS header behind the image, and the entry and the fixups come from there. A
   COM program that DIET wrote as an MZ file is read as the original COM file. A
   device driver packed with DIET stays packed.
+- UPX is read in its `dos/exe` format with NRV2B, NRV2D, NRV2E or
+  LZMA. The checksums of the packed and the unpacked data have to match.
+  `cle/lzma.c` was written from the LZMA specification by Igor Pavlov,
+  `lzma-specification.7z` on 7-zip.org. Its reference decoder is in the public
+  domain.
+- aPACK leaves no signature. `cle_unpack_apack` knows a COM or MZ file by the code of
+  its depacker and reads every encoding parameter from that code. It knows the
+  depackers of aPACK 1.00. A file with an unknown start or decoder is read as not
+  packed. A known decoder followed by unknown code is rejected.
+- A COM file is unpacked only when it is known by its `.com` name. `--format com`
+  takes the bytes as they are.
+- WWPack files of the commands `P` and `PR` are read, from 3.00 to 3.05 beta 5.
+  Any other file with the `WWP ` mark is rejected.
 - With `CLE_DOS_PRIMARY` the result is the DOS program in front of an NE, LE or
   W3 header. Without it such a file is rejected.
 - A file without `MZ` is only accepted as COM. A device driver is read with
@@ -179,12 +195,13 @@ a mistake that both builds make is not found.
 `cle_file_read` accepts one. Give it CLE files.
 
 `x86bart/tests/check-clets.c` runs `clets` and `cle-fuzz` on small files that it
-writes itself. `ctest` in the build folder of `cle` runs its 17 cases.
+writes itself. `ctest` in the build folder of `cle` runs its 20 cases.
 
 | Cases | Program | Checks |
 |---|---|---|
 | `check-clets-kernel.*` | One good DOS kernel and six damaged ones | The CLE file of the good one. For the others the reason, the exit status and that no CLE file is left. |
 | `check-clets-diet.unpacks` | A small MZ program packed with DIET | The image, the fixups and the entry. |
+| `check-clets-upx.*` | The same program packed with UPX, and with LZEXE inside UPX. PKLITE inside UPX | The same. For PKLITE the reason, the exit status and that no CLE file is left. |
 | `check-clets-ne.*` | One good Windows NE program, one with a data segment only, one cut off | The same. |
 | `check-clets-le.*` | One good LE driver, one with a data object only, one cut off | The same. |
 | `check-clets-crc.*` | A small MZ program, and a CLE file without the program CRC | The program CRC in the CLE file, that `cle-fuzz` accepts no damaged copy, and the reason for refusing the older file. |
@@ -198,7 +215,7 @@ both as the Gate `segments`.
 
 ## Order
 
-1. Flat and MZ with LZEXE, PKLITE, DIET, EXEPACK and SLR. Built.
+1. Flat and MZ with LZEXE, PKLITE, DIET, UPX, EXEPACK and SLR. Built.
 2. Producers read through `frinc`, and `exepack.py`, `slr.py`, `pklite.py`,
    `mz_members.py` and `load_image` are deleted. Built.
 3. NE. Built.

@@ -75,6 +75,14 @@ static inline unsigned cle_bit(struct cle_stream *s)
     return value;
 }
 
+static inline unsigned cle_high_bit(struct cle_stream *s, unsigned width)
+{
+    unsigned value = s->bits >> (width - 1) & 1;
+    s->bits <<= 1;
+    cle_spend_bit(s);
+    return value;
+}
+
 static inline uint8_t *cle_alloc(size_t size)
 {
     uint8_t *data = calloc(size ? size : 1, 1);
@@ -94,10 +102,16 @@ static inline void cle_push(struct cle_image *image, uint32_t fixup)
 
 enum cle_unpack_result { CLE_UNPACK_REJECTED = -1, CLE_NOT_PACKED = 0, CLE_UNPACKED = 1 };
 
+enum cle_unpack_result cle_unpack_lzexe_image(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
+bool cle_is_pklite_image(const struct cle_image *in);
 enum cle_unpack_result cle_unpack_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR]);
 size_t cle_diet_stream_at(const uint8_t *data, size_t size);
 enum cle_unpack_result cle_unpack_diet(const uint8_t *data, size_t size, bool *mz, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_upx(const uint8_t *body, size_t size, size_t entry, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
+bool cle_pmw1_unpack(const uint8_t *in, size_t size, uint8_t *out, size_t room);
+const char *cle_lzma(const uint8_t *data, size_t size, unsigned lc, unsigned lp, unsigned pb, uint8_t *out,
+                     size_t unpacked);
 enum cle_unpack_result cle_unpack_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 
 #endif

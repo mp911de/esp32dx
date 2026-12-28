@@ -134,6 +134,27 @@ static bool stream_start(const Stub *stub, size_t *setup, size_t *start)
     return true;
 }
 
+static Stub copy_stub(const uint8_t *code, size_t size)
+{
+    Stub stub = { .size = size < sizeof stub.code - 64 ? size : sizeof stub.code - 64 };
+    memcpy(stub.code, code, stub.size);
+    return stub;
+}
+
+static size_t beta_setup(const Stub *stub)
+{
+    return memcmp(stub->code, "\x2e\x8c\x1e", 3) ? 0 : locate(stub, 0, "\xfc\x8c\xc8\x2e\x2b\x06", 6);
+}
+
+bool cle_is_pklite_image(const struct cle_image *in)
+{
+    size_t entry = (in->cs * 16u + in->ip) & 0xfffff, setup, start;
+    if (in->ip != 0x100 || entry >= in->size) return false;
+    Stub stub = copy_stub(in->data + entry, in->size - entry);
+    if (entry) return beta_setup(&stub);
+    return stub.code[stub.code[0] == 0x50] == 0xb8 && descramble(&stub) && stream_start(&stub, &setup, &start);
+}
+
 static const char *unpack(const uint8_t *data, size_t size, size_t header, struct cle_image *out)
 {
     static const uint8_t table_end[] = {
@@ -144,13 +165,10 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
     size_t length = size - header, entry = (cle_u16(data + 22) * 16u + cle_u16(data + 20)) & 0xfffff;
     if (cle_u16(data + 20) != 0x100 || entry >= length) return "unsupported PKLITE DOS entry";
     const uint8_t *packed = data + header;
-    Stub stub = { .size = length - entry < sizeof stub.code - 64 ? length - entry : sizeof stub.code - 64 };
-    memcpy(stub.code, packed + entry, stub.size);
+    Stub stub = copy_stub(packed + entry, length - entry);
     size_t setup = 0, start = 0;
     if (entry) {
-        static const char beta[] = "\xfc\x8c\xc8\x2e\x2b\x06";
-        if (memcmp(stub.code, "\x2e\x8c\x1e", 3) || !(setup = locate(&stub, 0, beta, sizeof beta - 1)))
-            return "unsupported PKLITE DOS entry";
+        if (!(setup = beta_setup(&stub))) return "unsupported PKLITE DOS entry";
         length = entry;
     } else {
         if (stub.code[stub.code[0] == 0x50] != 0xb8) return "unsupported PKLITE DOS entry";
