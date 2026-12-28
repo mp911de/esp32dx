@@ -41,8 +41,8 @@ class NvsSeed(unittest.TestCase):
         generator = (sys.executable, "-m", "esp_idf_nvs_partition_gen")
         for made in (
             run(*generator, "generate", "seed.csv", "seed.bin", "0x3000", cwd=cls.work),
-            run(*generator, "generate", "nvs.csv", "plain.bin", "0x6000", cwd=cls.work),
-            run(*generator, "encrypt", "nvs.csv", "encrypted.bin", "0x6000", "--inputkey", "keys.bin", cwd=cls.work),
+            run(*generator, "generate", "nvs.csv", "plain.bin", "0x4000", cwd=cls.work),
+            run(*generator, "encrypt", "nvs.csv", "encrypted.bin", "0x4000", "--inputkey", "keys.bin", cwd=cls.work),
             run(sys.executable, IDF / "components/partition_table/gen_esp32part.py", "--flash-size", "16MB", FIRMWARE / "partitions.csv", cls.work / "table.bin"),
         ):
             assert made.returncode == 0, made.stdout + made.stderr
@@ -55,11 +55,11 @@ class NvsSeed(unittest.TestCase):
     def dump(self, nvs, seed=SEED):
         image = bytearray(b"\xff" * 0x1000000)
         image[0x8000 : 0x8000 + len(self.table)] = self.table
-        image[0x9000:0xF000] = (self.work / nvs).read_bytes()
+        image[0x9000:0xD000] = (self.work / nvs).read_bytes()
         stored = bytearray((self.work / "seed.bin").read_bytes())
         at = stored.index(SEED)
         stored[at : at + 32] = seed
-        image[0xF7D000:0xF80000] = stored
+        image[0xD000:0x10000] = stored
         path = self.work / "dump.bin"
         path.write_bytes(image)
         return path
@@ -79,9 +79,9 @@ class NvsSeed(unittest.TestCase):
     def test_seed_partition_keeps_the_other_partitions_in_place(self):
         listed = run(sys.executable, IDF / "components/partition_table/gen_esp32part.py", self.work / "table.bin").stdout
         for line in (
-            "nvs,data,nvs,0x9000,24K,",
-            "factory,app,factory,0x90000,15284K,",
-            "seed,data,nvs,0xf7d000,12K,",
+            "nvs,data,nvs,0x9000,16K,",
+            "factory,app,factory,0x90000,13248K,",
+            "seed,data,nvs,0xd000,12K,",
             "coredump,data,coredump,0xf80000,512K,",
         ):
             self.assertIn(line, listed)

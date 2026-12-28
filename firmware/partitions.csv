@@ -1,8 +1,9 @@
 # Name,     Type, SubType,  Offset,   Size,     Flags
-nvs,        data, nvs,      0x9000,   0x6000,
+nvs,        data, nvs,      0x9000,   0x4000,
+seed,       data, nvs,      0xd000,   0x3000,
 seabios,    data, 0x40,     0x10000,  192K,     readonly
 vgabios,    data, 0x41,     0x40000,  64K,      readonly
 resources,  data, fat,      0x50000,  256K,     readonly
-factory,    app,  factory,  0x90000,  0xeed000,
-seed,       data, nvs,      0xf7d000, 0x3000,
+factory,    app,  factory,  0x90000,  0xcf0000,
+mt32,       data, 0x42,     0xd80000, 2M,       readonly
 coredump,   data, coredump, 0xf80000, 512K,
