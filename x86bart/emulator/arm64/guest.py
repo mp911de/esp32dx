@@ -134,13 +134,20 @@ def product(purpose, recording):
 def jobs(disk):
     found = []
     for name, data in fat_disk_image.Fat(disk.read_bytes()).files():
-        if name.endswith(".386") or name == "WINDOWS/SYSTEM/WIN386.EXE":
-            found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC, "le"]))
+        required = name.endswith(".386") or name == "WINDOWS/SYSTEM/WIN386.EXE"
+        if required or is_dos4g(data):
+            found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC, "le"], required))
         elif name == "MSDOS.SYS":
-            found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, FRINC, "kernel"]))
+            found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, FRINC, "kernel"], True))
         elif windows(data):
-            found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC]))
+            found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC], False))
     return found
+
+
+def is_dos4g(data):
+    last, pages = (int.from_bytes(data[at:at + 2], "little") for at in (2, 4))
+    bound = pages * 512 - (512 - last if last else 0)
+    return data[:2] == b"MZ" and data[bound:bound + 2] == b"BW" and b"DOS/4G" in data[:bound]
 
 
 def windows(data):
@@ -148,7 +155,7 @@ def windows(data):
     return data[:2] == b"MZ" and data[header:header + 2] == b"NE"
 
 
-def bartfile(folder, data, tools, label):
+def bartfile(folder, data, tools, label, required):
     clets, qgen, lisa, frinc, *kind = tools
     if not all(tool.exists() for tool in (clets, qgen, lisa, frinc)):
         raise SystemExit(f"Build the BART suite first: {sys.executable} {BART / 'tests/verify.py'} focused")
@@ -160,7 +167,7 @@ def bartfile(folder, data, tools, label):
     for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, cle, "-o", ir], [lisa, "--tier", "loops" if kind == ["kernel"] else "none", ir, "-o", tier],
                  [frinc, "-j", "2", "-w", folder / "work", cle, tier, "-o", folder / "b.bin"]):
         done = subprocess.run(step, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if done.returncode and kind:
+        if done.returncode and required:
             raise SystemExit(f"{label}: {step[0].name} failed with {done.returncode}\n{done.stdout[-2000:]}")
         if done.returncode:
             row = f"refused {''.join(done.stdout.strip().splitlines()[-1:]).replace(str(folder), '')}"
@@ -177,9 +184,9 @@ def modules(build, disk, tools):
         folder.mkdir()
 
         def one(job):
-            label, name, data, command = job
+            label, name, data, command, required = job
             made = kept(build / "translations", digest(tools, data, *command),
-                        lambda place: bartfile(place, data, command, label))
+                        lambda place: bartfile(place, data, command, label, required))
             if (made / "b.bin").exists():
                 (folder / name).symlink_to(made / "b.bin")
             return f"{name} {label} {(made / 'row').read_text()}"

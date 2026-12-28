@@ -388,9 +388,9 @@ static NeBinding *ne_bind(CPUI386 *cpu) {
 
 static inline NeBinding *ne_owner(CPUI386 *cpu) {
     if (!ne_scanned) ne_scan();
-    if (!ne_on || ne_stepping || (cpu->cr0 & 0x80000001u) != 0x80000001u || (cpu->flags & (VM | TF | 0x10000))) return NULL;
-    if (cpu->code16) return cpu->cpl == 3 && cpu->sp_mask == 0xffff ? ne_bind(cpu) : NULL;
-    return ne_flat && cpu->sp_mask == 0xffffffffu && le_mode(cpu) ? ne_flat_bind(cpu) : NULL;
+    if (!ne_on || ne_stepping || !(cpu->cr0 & 1) || (cpu->flags & (VM | TF | 0x10000))) return NULL;
+    if (cpu->code16) return cpu->cr0 & 0x80000000u && cpu->cpl == 3 && cpu->sp_mask == 0xffff ? ne_bind(cpu) : NULL;
+    return ne_flat && cpu->sp_mask == 0xffffffffu && le_flat_kernel(cpu) ? ne_flat_bind(cpu) : NULL;
 }
 
 static inline bool ne_owns(CPUI386 *cpu) { return ne_owner(cpu) != NULL; }
@@ -399,6 +399,7 @@ static inline bool ne_owns(CPUI386 *cpu) { return ne_owner(cpu) != NULL; }
 static bool ne_accessed(CPUI386 *cpu, u32 page) {
     if (ftlb[page & (FTLB_N - 1)].rtag == page) return true;
     if (!ne_at(cpu, page << 12, 1)) return false;
+    if (!(cpu->cr0 & 0x80000000u)) return true;
     const u32 pde = le_word(cpu->phys_mem + (cpu->cr3 & ~4095u) + (page >> 10) * 4);
     return pde & le_word(cpu->phys_mem + (pde & ~4095u) + (page & 1023) * 4) & 0x20;
 }

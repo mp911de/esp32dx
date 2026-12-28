@@ -1,13 +1,16 @@
-static bool le_mode(CPUI386 *cpu) {
+static bool le_flat_kernel(CPUI386 *cpu) {
   const struct I386Segment *cs = &cpu->seg[SEG_CS];
   return !cpu->code16 && !cpu->cpl && !(cpu->flags & (VM | TF | 0x10000)) &&
-         (cpu->cr0 & 0x80000001u) == 0x80000001u &&
-         (cs->flags & 0x40fc) == 0x4098 && !(cs->sel & 7) && !cs->base &&
+         (cpu->cr0 & 1) && (cs->flags & 0x40fc) == 0x4098 && !(cs->sel & 7) && !cs->base &&
          (cs->limit == 0xffffffffu);
 }
 static const u8 *le_page(CPUI386 *cpu, u32 address, u32 count) {
   u32 root = cpu->cr3 & ~4095u, off = address & 4095;
-  if (!count || count > 4096 - off || !bart_ne_ram(cpu, root))
+  if (!count || count > 4096 - off)
+    return NULL;
+  if (!(cpu->cr0 & 0x80000000u))
+    return bart_ne_ram(cpu, address - off) ? cpu->phys_mem + address : NULL;
+  if (!bart_ne_ram(cpu, root))
     return NULL;
   u32 pde = ((u32 *)(cpu->phys_mem + root))[address >> 22], pt = pde & ~4095u;
   if ((pde & 129) != 1 || !bart_ne_ram(cpu, pt))
@@ -18,7 +21,7 @@ static const u8 *le_page(CPUI386 *cpu, u32 address, u32 count) {
     return NULL;
   return cpu->phys_mem + pg + off;
 }
-static bool le_bytes(CPUI386 *cpu, u32 address, const u8 *key, unsigned n) {
+static bool le_bytes_match(CPUI386 *cpu, u32 address, const u8 *key, unsigned n) {
   while (n) {
     unsigned length = 4096 - (address & 4095u);
     if (length > n)
@@ -38,13 +41,19 @@ static bool le_match(CPUI386 *cpu, const Candidate *c, u32 base) {
     return false;
   for (unsigned i = 0; i < 3; i++) {
     unsigned off = bart_u16(h + 24 + 18 * i);
-    if (!le_bytes(cpu, base + off, h + 26 + 18 * i, 16))
+    if (!le_bytes_match(cpu, base + off, h + 26 + 18 * i, 16))
       return false;
   }
   return true;
 }
 static bool bart_le_kind(const Candidate *c) {
   return c && c->hint.segs[HINT_MODE] == BART_LE32;
+}
+typedef enum { SEARCH_TRY, SEARCH_WAITING, SEARCH_RETRY } SearchState;
+static SearchState search_state(CPUI386 *cpu, bool missed, u32 until) {
+  if (!missed)
+    return SEARCH_TRY;
+  return (s32)(until - (u32)cpu->cycle) > 0 ? SEARCH_WAITING : SEARCH_RETRY;
 }
 typedef struct {
   const Candidate *owner;
@@ -69,8 +78,9 @@ static bool le_locate(CPUI386 *cpu, const Candidate *c, unsigned index, u32 ip,
   u32 page = ip >> 12;
   const u8 *frame = fetched - (ip & 4095);
   LeMiss *miss = &le_misses[(index ^ page ^ (page >> 5)) % 32];
-  if (miss->owner == c && miss->page == page && miss->root == cpu->cr3 &&
-      miss->physical == frame && (s32)(miss->until - (u32)cpu->cycle) > 0)
+  bool missed = miss->owner == c && miss->page == page &&
+                miss->root == cpu->cr3 && miss->physical == frame;
+  if (search_state(cpu, missed, miss->until) == SEARCH_WAITING)
     return false;
   const u8 *hint = (const u8 *)&c->hint;
   unsigned anchor = bart_u16(hint + 24);
@@ -102,7 +112,7 @@ static bool le_locate(CPUI386 *cpu, const Candidate *c, unsigned index, u32 ip,
   return false;
 }
 
-static bool le_current_page(CPUI386 *cpu, const u32 *h, const u8 *payload,
+static bool le_page_matches(CPUI386 *cpu, const u32 *h, const u8 *payload,
                             u32 base, u32 ip) {
   u32 page = ip & ~4095u, first = page < base ? 0 : page - base;
   u32 last = first + (page < base ? 4096 - (base - page) : 4096);
@@ -120,7 +130,7 @@ static bool le_current_page(CPUI386 *cpu, const u32 *h, const u8 *payload,
   for (unsigned i = first >> 12; i <= (last - 1) >> 12; i++) {
     unsigned anchor = bart_u16(table + 2 * i), off = i * 4096 + anchor;
     if (anchor <= 4080 && off >= first && off + 16 <= last &&
-        le_bytes(cpu, base + off, image + off, 16))
+        le_bytes_match(cpu, base + off, image + off, 16))
       return true;
   }
   return false;
@@ -131,21 +141,27 @@ extern void *bart_le_load(const char *, size_t *);
 #include "le-host.h"
 #endif
 
-static Candidate *le_owner(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 *base) {
+typedef enum { LE_ABSENT, LE_ACTIVE, LE_RESIDENT, LE_HANDOFF } LeModule;
+
+static LeModule le_module(CPUI386 *cpu, u32 ip, const u8 *fetched,
+                          Candidate **owner, u32 *base) {
   if (bart_le_kind(bart_active)) {
     unsigned index = (unsigned)(bart_active - candidates);
+    *owner = bart_active;
     if (le_locate(cpu, bart_active, index, ip, fetched, base))
-      return bart_active;
+      return LE_ACTIVE;
     if ((u32)cpu->cycle - ne_last_load.cycle < NE_RESIDENCY_CYCLES)
-      return NULL;
+      return LE_RESIDENT;
   }
   for (unsigned i = 0; i < ncandidates; i++) {
     Candidate *c = &candidates[i];
     if (c != bart_active && bart_le_kind(c) && c->state != BART_DISABLED &&
-        le_locate(cpu, c, i, ip, fetched, base))
-      return c;
+        le_locate(cpu, c, i, ip, fetched, base)) {
+      *owner = c;
+      return LE_HANDOFF;
+    }
   }
-  return NULL;
+  return LE_ABSENT;
 }
 
 static bool le_target(CPUI386 *cpu, const u32 *h, const u8 *payload, u32 base,
@@ -171,12 +187,12 @@ static bool le_target(CPUI386 *cpu, const u32 *h, const u8 *payload, u32 base,
     return false;
   for (unsigned j = 3; j <= 5; j += 2) {
     u32 value = t + r[j + 1];
-    if (!le_current_page(cpu, h, payload, base, base + r[j]) ||
-        !le_bytes(cpu, base + r[j], (const u8 *)&value, 4))
+    if (!le_page_matches(cpu, h, payload, base, base + r[j]) ||
+        !le_bytes_match(cpu, base + r[j], (const u8 *)&value, 4))
       return false;
   }
   for (unsigned j = 7; j < 22; j += 5)
-    if (!le_bytes(cpu, t + r[j], (const u8 *)(r + j + 1), 16))
+    if (!le_bytes_match(cpu, t + r[j], (const u8 *)(r + j + 1), 16))
       return false;
   *target = t;
   return true;
@@ -187,19 +203,23 @@ static int bart_le_execute(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *re
   bool branch = *fetched == 0x74 || *fetched == 0x75;
   bool move = *fetched == 0x8b;
   unsigned width = move ? 2 + ((fetched[1] >> 6) == 1) : carry ? 1 : branch ? 2 : 5;
-  if (!le_mode(cpu) || fetched != le_page(cpu, ip, width))
+  if (!le_flat_kernel(cpu) || fetched != le_page(cpu, ip, width))
     return BART_NOT_HANDLED;
   u32 base;
-  Candidate *c = le_owner(cpu, ip, fetched, &base);
-  if (!c)
+  Candidate *c;
+  switch (le_module(cpu, ip, fetched, &c, &base)) {
+  case LE_ABSENT:
+  case LE_RESIDENT:
     return BART_NOT_HANDLED;
-  u32 limit = c->hi - c->lo;
-  if (c != bart_active) {
+  case LE_HANDOFF:
     if (bart_handoff_tried_now(cpu))
       return BART_NOT_HANDLED;
     bart_request_handoff(c);
     return BART_HANDOFF;
+  case LE_ACTIVE:
+    break;
   }
+  u32 limit = c->hi - c->lo;
 #ifdef BUILD_ESP32
   const u8 *payload = (const u8 *)bart;
 #else
@@ -209,7 +229,7 @@ static int bart_le_execute(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *re
   u32 off = ip - base;
   if ((move && h[1] != 0x10004) || h[4] != limit || limit < width || off > limit - width)
     return BART_NOT_HANDLED;
-  if (!le_current_page(cpu, h, payload, base, ip))
+  if (!le_page_matches(cpu, h, payload, base, ip))
     return BART_NOT_HANDLED;
   u32 imm, regs[10], next = ip;
   regs[9] = (u32)(uintptr_t)read;

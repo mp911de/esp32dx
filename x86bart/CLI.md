@@ -117,7 +117,7 @@ and the 32-bit code objects of LE and W3.
 
 A DOS kernel, such as `MSDOS.SYS`, needs `--format kernel`. Its header is a near jump and the origin, with no signature. COM files and some drivers start the same way, so `clets` does not guess.
 
-A Windows 386 driver, such as `VPMTD.386`, and `WIN386.EXE` need `--format le`. Both start with a DOS program. A file that starts with `LE` needs no option.
+A Windows 386 driver, such as `VPMTD.386`, and `WIN386.EXE` need `--format le`, and so does a program bound to DOS/4G or DOS/4GW, such as `DOOM.EXE`. All of them start with a DOS program. A file that starts with `LE` needs no option.
 
 ## qgen
 

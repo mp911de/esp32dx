@@ -306,7 +306,7 @@ static void ne_cut(void) {
 
 static const uint8_t le_code[] = {0xb8, 0x05, 0, 0, 0, 0xc3};
 
-static void write_le(uint32_t object_flags) {
+static void write_le(uint32_t object_flags, uint8_t fixup, uint32_t header_at) {
 	const LeStart start = {
 		.header =
 			{
@@ -320,7 +320,7 @@ static void write_le(uint32_t object_flags) {
 				.page_map_at = offsetof(LeStart, page_map),
 				.fixup_pages_at = offsetof(LeStart, fixup_page),
 				.fixup_records_at = offsetof(LeStart, record),
-				.pages_at = sizeof start,
+				.pages_at = header_at + sizeof start,
 			},
 		.object = {.size = sizeof le_code + 2,
 				   .flags = object_flags,
@@ -328,14 +328,13 @@ static void write_le(uint32_t object_flags) {
 				   .pages = 1},
 		.page_map = {0, 0, 1, 0},
 		.fixup_page = {0, sizeof start.record},
-		.record = {7, 0, 1, 0, 1, 5, 0},
+		.record = {fixup, 0, 1, 0, 1, 5, 0},
 	};
 	add_bytes("driver.386", &start, sizeof start);
 	add_bytes("driver.386", le_code, sizeof le_code);
 }
 
-static void le_reads(void) {
-	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT);
+static void expect_le(void) {
 	run(0, (char*[]){clets, "--format", "le", "driver.386", NULL});
 	expect_text("stdout", "");
 	expect_text("stderr", "");
@@ -348,14 +347,48 @@ static void le_reads(void) {
 	expect_bytes("driver.386.cle", 0, &cle, sizeof cle);
 }
 
+static void le_reads(void) {
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT, LE_OFFSET32, 0);
+	expect_le();
+}
+
+static void le_bound(void) {
+	const struct {
+		char extender[2];
+		uint16_t bytes_in_last_page, pages;
+		uint8_t rest[26];
+		char module[2];
+		uint8_t fields[26];
+		uint32_t next;
+		NeStub program;
+	} bound = {
+		.extender = {'M', 'Z'},
+		.bytes_in_last_page = offsetof(__typeof__(bound), module),
+		.pages = 1,
+		.module = {'B', 'W'},
+		.next = offsetof(__typeof__(bound), program),
+		.program = {.signature = {'M', 'Z'}, .ne_header_at = sizeof(NeStub)}};
+	add_bytes("driver.386", &bound, sizeof bound);
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT, LE_OFFSET32,
+			 sizeof(NeStub));
+	expect_le();
+}
+
+static void le_offset16(void) {
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT, LE_OFFSET16, 0);
+	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
+	expect_refusal("driver.386",
+				   "LE program has no entry in a 32-bit code object");
+}
+
 static void le_data(void) {
-	write_le(LE_READABLE | LE_32BIT);
+	write_le(LE_READABLE | LE_32BIT, LE_OFFSET32, 0);
 	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
 	expect_refusal("driver.386", "LE program has no 32-bit code object");
 }
 
 static void le_cut(void) {
-	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT);
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT, LE_OFFSET32, 0);
 	if (truncate("driver.386", sizeof(LeStart) + sizeof le_code / 2)) {
 		fail("driver.386: cannot cut");
 	}
@@ -429,6 +462,8 @@ static const struct {
 	{"ne.data", ne_data},
 	{"ne.cut", ne_cut},
 	{"le.reads", le_reads},
+	{"le.bound", le_bound},
+	{"le.offset16", le_offset16},
 	{"le.data", le_data},
 	{"le.cut", le_cut},
 	{"crc.program", crc_program},

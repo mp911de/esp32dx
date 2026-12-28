@@ -36,7 +36,9 @@ without a recording of a real run is open, see
 - `--format` overrides the file name and the content. `com` takes 1 to 65,280
   bytes as they are, also when they start with `MZ`. `exe` rejects a file that
   does not start with `MZ`. `kernel` takes a DOS kernel file. `le` takes an LE
-  or W3 file, with or without a DOS program in front.
+  or W3 file, with or without a DOS program in front. It also takes a program bound
+  to DOS/4G or DOS/4GW: an MZ extender, a chain of `BW` modules, then an MZ
+  program with the LE header.
 - An MZ file that also holds LE or W3 is read as a DOS program without
   `--format le`. A file that starts with `LE` is read as LE without it.
 - A DOS kernel file starts with a near jump, `E9` and a 16-bit distance, then a
@@ -82,7 +84,7 @@ A flat 32-bit program, which is an LE or W3 file, has one segment for each 32-bi
 |---|---|
 | Offset 0 | `0xC0000000` plus the number of segments |
 | Segment size | At most `0xA0000` bytes |
-| Fixups | Each is one byte that the loader changes, so an LE fixup of 4 bytes gives four |
+| Fixups | Each is one byte that the loader changes, so an LE fixup of 4 bytes gives four and a 16-bit offset fixup gives two |
 | Entries | Two 32-bit words, the number of the segment, counted from 1, then the offset |
 
 - A reader uses nothing from the file before the CRC has matched. Memory after the image reads as zero. Every entry is a `proc` start.
@@ -120,7 +122,7 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_next_member(data, size, from, member)` | embedded MZ images | `mz_members.members` |
 | `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
 | `cle_read_ne(data, size, ne, error)` | the code segments of an NE program, the bytes its loader changes, and its entries: the entry table, the start address and the far addresses inside the program that its relocations name | none. It replaced `win16.code_segment` with the same bytes and fixups for all 1,567 code segments of the Windows for Workgroups 3.11 disk. It adds the three bytes `1E 58 90` or `8C D8 90` at an exported entry, which the loader changes |
-| `cle_le(data, size, segments, error)` | the 32-bit code objects of an LE or W3 file, the bytes its loader changes, and its entries: the places in 32-bit code objects that its fixups name | none |
+| `cle_le(data, size, segments, error)` | the 32-bit code objects of an LE or W3 file, the bytes its loader changes, and its entries: the places in 32-bit code objects that its 32-bit fixups name | none |
 | `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, layout, segment, nsegment)` | a CLE file | none |
 | `cle_file_read(data, size, file)` | the parts of a CLE file, or the reason it is refused | none |
 
@@ -197,7 +199,7 @@ a mistake that both builds make is not found.
 `cle_file_read` accepts one. Give it CLE files.
 
 `x86bart/tests/check-clets.c` runs `clets` and `cle-fuzz` on small files that it
-writes itself. `ctest` in the build folder of `cle` runs its 24 cases.
+writes itself. `ctest` in the build folder of `cle` runs its 26 cases.
 
 | Cases | Program | Checks |
 |---|---|---|
@@ -209,7 +211,7 @@ writes itself. `ctest` in the build folder of `cle` runs its 24 cases.
 | `check-clets-ucexe.unpacks` | The same program packed with UCEXE | The same. |
 | `check-clets-kernel.*` | One good DOS kernel and six damaged ones | The CLE file of the good one. For the others the reason, the exit status and that no CLE file is left. |
 | `check-clets-ne.*` | One good Windows NE program, one with a data segment only, one cut off | The same. |
-| `check-clets-le.*` | One good LE driver, one with a data object only, one cut off | The same. |
+| `check-clets-le.*` | One good LE driver, the same behind a bound DOS extender, one whose only fixup is a 16-bit offset, one with a data object only, one cut off | The same. |
 | `check-clets-crc.*` | A small MZ program, and a CLE file without the program CRC | The program CRC in the CLE file, that `cle-fuzz` accepts no damaged copy, and the reason for refusing the older file. |
 
 `x86bart/tests/qgen-ne.c` writes a small NE program, runs `clets` and `qgen` on it

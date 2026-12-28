@@ -11,17 +11,20 @@ enum {
 	LE_32BIT = 0x2000
 };
 enum {
+	LE_OFFSET16 = 5,
 	LE_OFFSET32 = 7,
 	LE_RELATIVE32 = 8,
 	LE_LIST = 32,
 	LE_ADDEND32 = 0x10,
 	W3_HEADER = 16,
-	W3_MEMBER = 16
+	W3_MEMBER = 16,
+	MZ_HEADER = 64,
+	BW_NEXT = 0x1c
 };
 
 struct site {
 	int64_t offset;
-	uint32_t object, addend;
+	uint32_t object, addend, width;
 	bool relative;
 };
 
@@ -151,7 +154,8 @@ static const char* read_fixups(const struct module* m, uint64_t page,
 		}
 		unsigned source = at[0], flags = at[1], kind = source & ~LE_LIST,
 				 count = 1;
-		if ((kind != LE_OFFSET32 && kind != LE_RELATIVE32) ||
+		if ((kind != LE_OFFSET16 && kind != LE_OFFSET32 &&
+			 kind != LE_RELATIVE32) ||
 			(flags && flags != LE_ADDEND32)) {
 			return "unsupported LE fixup";
 		}
@@ -161,7 +165,9 @@ static const char* read_fixups(const struct module* m, uint64_t page,
 			return table;
 		}
 		const uint8_t* offset = at + 2;
-		struct site s = {.object = at[head], .relative = kind == LE_RELATIVE32};
+		struct site s = {.object = at[head],
+						 .width = kind == LE_OFFSET16 ? 2 : 4,
+						 .relative = kind == LE_RELATIVE32};
 		s.addend = flags ? cle_u32(at + head + 1) : cle_u16(at + head + 1);
 		if (!s.object || s.object > m->objects) {
 			return "LE fixup names no object";
@@ -179,11 +185,11 @@ static const char* read_fixups(const struct module* m, uint64_t page,
 		}
 		for (unsigned i = 0; i < count; i++) {
 			int value = (int16_t)cle_u16(offset + 2 * i);
-			if (value < -3 || value >= LE_PAGE) {
+			if (value <= -(int)s.width || value >= LE_PAGE) {
 				return "LE fixup source does not touch its page";
 			}
 			s.offset = start + value;
-			if (s.offset < 0 || s.offset + 4 > size) {
+			if (s.offset < 0 || s.offset + s.width > size) {
 				return "LE fixup outside its object";
 			}
 			if (!more(site, *nsite, sizeof **site)) {
@@ -243,12 +249,12 @@ static const char* read_object(const struct module* m, const uint8_t* object,
 		const struct site *a = *site + kept - 1, *b = *site + i;
 		if (a->offset == b->offset) {
 			if (a->object != b->object || a->addend != b->addend ||
-				a->relative != b->relative) {
+				a->relative != b->relative || a->width != b->width) {
 				return "conflicting LE fixups at a page boundary";
 			}
 			continue;
 		}
-		if (b->offset - a->offset < 4) {
+		if (b->offset - a->offset < a->width) {
 			return "overlapping LE fixups";
 		}
 		(*site)[kept++] = *b;
@@ -279,7 +285,7 @@ static const char* add_object(const struct module* m, const uint8_t* object,
 	for (uint32_t i = 0; !why && i < nsite; i++) {
 		const uint8_t* target =
 			m->object + LE_OBJECT * (size_t)(site[i].object - 1);
-		for (uint32_t b = 0; !why && code && b < 4; b++) {
+		for (uint32_t b = 0; !why && code && b < site[i].width; b++) {
 			if (!more(&out->fixup, out->nfixup, sizeof *out->fixup)) {
 				why = memory;
 			} else {
@@ -287,7 +293,8 @@ static const char* add_object(const struct module* m, const uint8_t* object,
 					out->size + (uint32_t)site[i].offset + b;
 			}
 		}
-		if (why || !is_code(target) || site[i].addend >= cle_u32(target)) {
+		if (why || site[i].width != 4 || !is_code(target) ||
+			site[i].addend >= cle_u32(target)) {
 			continue;
 		}
 		if (!more(&out->entry, out->nentry, 2 * sizeof *out->entry)) {
@@ -396,9 +403,44 @@ static const char* add_members(const uint8_t* data, size_t size, size_t w3,
 	return NULL;
 }
 
+enum chain { CHAIN_BW, CHAIN_NEXT, CHAIN_MZ };
+
+static size_t bound_program(const uint8_t* data, size_t size) {
+	if (size < MZ_HEADER || memcmp(data, "MZ", 2)) {
+		return 0;
+	}
+	uint32_t last = cle_u16(data + 2), pages = cle_u16(data + 4);
+	uint64_t bw = (uint64_t)pages * 512 - (last ? 512 - last : 0);
+	uint32_t next = 0;
+	for (enum chain chain = CHAIN_BW;;) {
+		switch (chain) {
+			case CHAIN_BW:
+				if (!inside(bw, BW_NEXT + 4, size) ||
+					memcmp(data + bw, "BW", 2)) {
+					return 0;
+				}
+				next = cle_u32(data + bw + BW_NEXT);
+				if (next <= bw || !inside(next, MZ_HEADER, size)) {
+					return 0;
+				}
+				chain = memcmp(data + next, "MZ", 2) ? CHAIN_NEXT : CHAIN_MZ;
+				break;
+			case CHAIN_NEXT:
+				bw = next;
+				chain = CHAIN_BW;
+				break;
+			case CHAIN_MZ:
+				return next;
+		}
+	}
+}
+
 int cle_le(const uint8_t* data, size_t size, struct cle_segments* out,
 		   char error[CLE_ERROR]) {
 	struct cle_segments s = {.layout = CLE_LAYOUT_FLAT32};
+	size_t bound = bound_program(data, size);
+	data += bound;
+	size -= bound;
 	size_t at = size >= 64 && !memcmp(data, "MZ", 2) ? cle_u32(data + 60) : 0;
 	const char* why = NULL;
 	if (!inside(at, 2, size)) {

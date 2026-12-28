@@ -24,6 +24,6 @@ endforeach()
 enable_testing()
 foreach(case kernel.reads kernel.jump kernel.entry-header kernel.entry-end kernel.origin kernel.segment kernel.short
         diet.unpacks upx.unpacks upx.lzexe upx.pklite apack.unpacks wwpack.unpacks ainexe.unpacks ucexe.unpacks
-        ne.reads ne.data ne.cut le.reads le.data le.cut crc.program crc.damaged crc.older)
+        ne.reads ne.data ne.cut le.reads le.bound le.offset16 le.data le.cut crc.program crc.damaged crc.older)
     add_test(NAME check-clets-${case} COMMAND check-clets $<TARGET_FILE:clets> $<TARGET_FILE:cle-fuzz> ${case})
 endforeach()
