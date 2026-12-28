@@ -1,0 +1,11 @@
+menu "esp386dx MT-32"
+
+config ESP386_MT32_BUFFER_MS
+	int "Milliseconds of MT-32 sound rendered ahead"
+	default 20
+	range 5 80
+	help
+		The synthesizer task on the devices core keeps this much sound ready
+		for the mixer. A note sounds later by this time.
+
+endmenu

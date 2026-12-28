@@ -1,0 +1,278 @@
+From 0ac4b188753a0423e5ecd0b5c391466e61626c98 Mon Sep 17 00:00:00 2001
+From: Mark Paluch <mpaluch@paluch.biz>
+Date: Mon, 28 Dec 2026 14:23:54 +0100
+Subject: [PATCH 2/5] mt32emu: Add a setting to render several samples per pass
+ during a voice steal
+
+While a poly is aborting, the renderer advances one sample per pass so
+that the freed partials become available at the exact sample. A steal
+lasts about 80 samples and steals chain, so songs with dense note-ons
+spend up to 165 of 256 samples in single-sample passes.
+
+With Synth::setChunkedVoiceStealEnabled(true) the renderer asks the
+aborting poly how many samples are certain to pass before one of its
+partials ends, and renders that many at once, at most 8. A pass never
+spans a partial that ends on its first sample. Partials that end
+inside such a pass return to the free list in the order of their end
+time, as they do with single-sample passes. The float renderer keeps
+single-sample passes. The setting is off by default.
+
+With the setting on, the order of libc rand() calls between partials
+changes, so the output differs from the default like a different seed.
+With rand() held constant the output is bit-identical to the default:
+seven songs, and random MIDI runs with 32, 16 and 8 partials on the
+MT-32 1.07 and CM-32L 1.02 ROMs.
+---
+ mt32emu/src/LA32Ramp.h         |  4 ++++
+ mt32emu/src/Partial.cpp        | 24 +++++++++++++++++++++++-
+ mt32emu/src/Partial.h          |  3 +++
+ mt32emu/src/PartialManager.cpp | 16 +++++++++++++++-
+ mt32emu/src/PartialManager.h   |  3 +++
+ mt32emu/src/Poly.cpp           |  7 +++++++
+ mt32emu/src/Poly.h             |  1 +
+ mt32emu/src/Synth.cpp          | 18 +++++++++++++++++-
+ mt32emu/src/Synth.h            |  3 +++
+ 9 files changed, 76 insertions(+), 3 deletions(-)
+
+diff --git a/mt32emu/src/LA32Ramp.h b/mt32emu/src/LA32Ramp.h
+index f9e0b7a9..dac5549f 100644
+--- a/mt32emu/src/LA32Ramp.h
++++ b/mt32emu/src/LA32Ramp.h
+@@ -98,6 +98,10 @@ public:
+ 
+ 	void reset();
+ 	bool isBelowCurrent(Bit8u target) const;
++	Bit32u getSamplesToInterrupt(Bit32u limit) const {
++		if (limit > Bit32u(INTERRUPT_TIME + 1)) limit = INTERRUPT_TIME + 1;
++		return interruptCountdown > 0 && Bit32u(interruptCountdown) < limit ? interruptCountdown : limit;
++	}
+ };
+ 
+ } // namespace MT32Emu
+diff --git a/mt32emu/src/Partial.cpp b/mt32emu/src/Partial.cpp
+index 5e9b48af..b2d25861 100644
+--- a/mt32emu/src/Partial.cpp
++++ b/mt32emu/src/Partial.cpp
+@@ -84,7 +84,7 @@ static void ensureTables() {
+ }
+ 
+ Partial::Partial(Synth *useSynth, int usePartialIndex) :
+-	synth(useSynth), partialIndex(usePartialIndex), sampleNum(0),
++	synth(useSynth), partialIndex(usePartialIndex), sampleNum(0), endTime(0),
+ 	floatMode(useSynth->getSelectedRendererType() == RendererType_FLOAT) {
+ 	ensureTables();
+ 	// Initialisation of tva, tvp and tvf uses 'this' pointer
+@@ -146,6 +146,7 @@ void Partial::deactivate() {
+ 		return;
+ 	}
+ 	ownerPart = -1;
++	endTime = synth->renderedSampleCount + (isRingModulatingSlave() ? pair->sampleNum : sampleNum);
+ 	synth->partialManager->partialDeactivated(partialIndex);
+ 	if (poly != NULL) {
+ 		poly->partialDeactivated(this);
+@@ -333,6 +334,27 @@ bool Partial::isRingModulatingSlave() const {
+ 	return pair != NULL && structurePosition == 1 && (mixType == 1 || mixType == 2);
+ }
+ 
++Bit32u Partial::getEndTime() const {
++	return endTime;
++}
++
++Bit32u Partial::getSamplesToEnd(Bit32u limit) const {
++	if (floatMode) return 1;
++	const bool slave = isRingModulatingSlave();
++	const LA32IntPartialPair *la32IntPair = static_cast<const LA32IntPartialPair *>(slave ? pair->la32Pair : la32Pair);
++	const LA32WaveGenerator &wg = slave ? la32IntPair->slave : la32IntPair->master;
++	if (!tva->isPlaying() || !wg.active) return 1;
++
++	limit = ampRamp.getSamplesToInterrupt(limit);
++	if (isPCM() && !wg.pcmWaveLooped) {
++		if (currentPitch != tvp->pitch) return 1;
++		if (Bit32u(tvp->counter) < limit) limit = tvp->counter + 1;
++		const Bit32u distance = (wg.pcmWaveLength << 8) - wg.wavePosition;
++		while (limit > 1 && (limit - 1) * wg.pcmSampleStep >= distance) limit--;
++	}
++	return limit;
++}
++
+ bool Partial::isRingModulatingNoMix() const {
+ 	return pair != NULL && ((structurePosition == 1 && mixType == 1) || mixType == 2);
+ }
+diff --git a/mt32emu/src/Partial.h b/mt32emu/src/Partial.h
+index fe3ff00e..9a3732e0 100644
+--- a/mt32emu/src/Partial.h
++++ b/mt32emu/src/Partial.h
+@@ -43,6 +43,7 @@ private:
+ 	const int partialIndex; // Index of this Partial in the global partial table
+ 	// Number of the sample currently being rendered by produceOutput(), or 0 if no run is in progress
+ 	Bit32u sampleNum;
++	Bit32u endTime;
+ 
+ 	// Actually, LA-32 receives only 3 bits as a pan setting, but we abuse these to emulate
+ 	// the inverted partial mixing as well. Also we double the values (making them correspond
+@@ -128,6 +129,8 @@ public:
+ 	bool isRingModulatingNoMix() const;
+ 	bool hasRingModulatingSlave() const;
+ 	bool isRingModulatingSlave() const;
++	Bit32u getSamplesToEnd(Bit32u limit) const;
++	Bit32u getEndTime() const;
+ 	bool isPCM() const;
+ 	const ControlROMPCMStruct *getControlROMPCMStruct() const;
+ 	Synth *getSynth() const;
+diff --git a/mt32emu/src/PartialManager.cpp b/mt32emu/src/PartialManager.cpp
+index 409e8061..80488470 100644
+--- a/mt32emu/src/PartialManager.cpp
++++ b/mt32emu/src/PartialManager.cpp
+@@ -40,6 +40,8 @@ PartialManager::PartialManager(Synth *useSynth) {
+ 	inactivePartials = new int[inactivePartialCount];
+ 	freePolys = new Poly *[synth->getPartialCount()];
+ 	firstFreePolyIndex = 0;
++	abortPass = false;
++	abortPassStart = 0;
+ 	for (unsigned int i = 0; i < synth->getPartialCount(); i++) {
+ 		partialTable[i] = new Partial(synth, i);
+ 		inactivePartials[i] = inactivePartialCount - i - 1;
+@@ -122,6 +124,11 @@ const Poly *PartialManager::getAbortingPoly() {
+ 	return synth->abortingPoly;
+ }
+ 
++void PartialManager::setAbortPass(bool useAbortPass) {
++	abortPass = useAbortPass;
++	abortPassStart = inactivePartialCount;
++}
++
+ // Finds the lowest-priority part that is exceeding its reserved partial allocation and has a poly
+ // in POLY_Releasing, then kills its first releasing poly.
+ // Parts with higher priority than minPart are not checked.
+@@ -349,7 +356,14 @@ void PartialManager::polyFreed(Poly *poly) {
+ 
+ void PartialManager::partialDeactivated(int partialIndex) {
+ 	if (inactivePartialCount < synth->getPartialCount()) {
+-		inactivePartials[inactivePartialCount++] = partialIndex;
++		unsigned int position = inactivePartialCount++;
++		if (abortPass) {
++			const Bit32u endTime = partialTable[partialIndex]->getEndTime();
++			for (; position > abortPassStart && Bit32s(partialTable[inactivePartials[position - 1]]->getEndTime() - endTime) > 0; position--) {
++				inactivePartials[position] = inactivePartials[position - 1];
++			}
++		}
++		inactivePartials[position] = partialIndex;
+ 		return;
+ 	}
+ 	synth->printDebug("PartialManager Error: Cannot return deactivated partial %d, current partial state:\n", partialIndex);
+diff --git a/mt32emu/src/PartialManager.h b/mt32emu/src/PartialManager.h
+index 2e875f29..cf7b86fa 100644
+--- a/mt32emu/src/PartialManager.h
++++ b/mt32emu/src/PartialManager.h
+@@ -39,6 +39,8 @@ private:
+ 	Bit32u firstFreePolyIndex;
+ 	int *inactivePartials; // Holds indices of inactive Partials in the Partial table
+ 	Bit32u inactivePartialCount;
++	bool abortPass;
++	unsigned int abortPassStart;
+ 
+ 	bool abortFirstReleasingPolyWhereReserveExceeded(int minPart);
+ 	bool abortFirstPolyPreferHeldWhereReserveExceeded(int minPart);
+@@ -55,6 +57,7 @@ public:
+ 	unsigned int getFreePartialCount();
+ 	void getPerPartPartialUsage(unsigned int perPartPartialUsage[9]);
+ 	const Poly *getAbortingPoly();
++	void setAbortPass(bool abortPass);
+ 	bool freePartials(unsigned int needed, int partNum);
+ 	unsigned int setReserve(Bit8u *rset);
+ 	void deactivateAll();
+diff --git a/mt32emu/src/Poly.cpp b/mt32emu/src/Poly.cpp
+index 0306e51f..6fec82cc 100644
+--- a/mt32emu/src/Poly.cpp
++++ b/mt32emu/src/Poly.cpp
+@@ -194,4 +194,11 @@ void Poly::setNext(Poly *poly) {
+ 	next = poly;
+ }
+ 
++Bit32u Poly::getSamplesToPartialEnd(Bit32u limit) const {
++	for (int i = 0; i < 4; i++) {
++		if (partials[i] != NULL) limit = partials[i]->getSamplesToEnd(limit);
++	}
++	return limit;
++}
++
+ } // namespace MT32Emu
+diff --git a/mt32emu/src/Poly.h b/mt32emu/src/Poly.h
+index dd6def09..d62822fc 100644
+--- a/mt32emu/src/Poly.h
++++ b/mt32emu/src/Poly.h
+@@ -54,6 +54,7 @@ public:
+ 
+ 	void backupCacheToPartials(PatchCache cache[4]);
+ 
++	Bit32u getSamplesToPartialEnd(Bit32u limit) const;
+ 	unsigned int getKey() const;
+ 	unsigned int getVelocity() const;
+ 	bool canSustain() const;
+diff --git a/mt32emu/src/Synth.cpp b/mt32emu/src/Synth.cpp
+index 257e45d3..8c5017a7 100644
+--- a/mt32emu/src/Synth.cpp
++++ b/mt32emu/src/Synth.cpp
+@@ -254,6 +254,7 @@ public:
+ 	bool niceAmpRamp;
+ 	bool nicePanning;
+ 	bool nicePartialMixing;
++	bool chunkedVoiceSteal;
+ 
+ 	// Here we keep the reverse mapping of assigned parts per MIDI channel.
+ 	// NOTE: value above 8 means that the channel is not assigned
+@@ -328,6 +329,7 @@ Synth::Synth(ReportHandler *useReportHandler) :
+ 	setNiceAmpRampEnabled(true);
+ 	setNicePanningEnabled(false);
+ 	setNicePartialMixingEnabled(false);
++	setChunkedVoiceStealEnabled(false);
+ 	selectRendererType(RendererType_BIT16S);
+ 
+ 	patchTempMemoryRegion = NULL;
+@@ -603,6 +605,14 @@ bool Synth::isNicePartialMixingEnabled() const {
+ 	return extensions.nicePartialMixing;
+ }
+ 
++void Synth::setChunkedVoiceStealEnabled(bool enabled) {
++	extensions.chunkedVoiceSteal = enabled;
++}
++
++bool Synth::isChunkedVoiceStealEnabled() const {
++	return extensions.chunkedVoiceSteal;
++}
++
+ bool Synth::loadControlROM(const ROMImage &controlROMImage) {
+ 	File *file = controlROMImage.getFile();
+ 	const ROMInfo *controlROMInfo = controlROMImage.getROMInfo();
+@@ -2452,7 +2462,13 @@ void RendererImpl<Sample>::doRenderStreams(const DACOutputStreams<Sample> &strea
+ 	while (len > 0) {
+ 		// We need to ensure zero-duration notes will play so add minimum 1-sample delay.
+ 		Bit32u thisLen = 1;
+-		if (!isAbortingPoly()) {
++		getPartialManager().setAbortPass(false);
++		if (isAbortingPoly()) {
++			if (synth.isChunkedVoiceStealEnabled()) {
++				thisLen = getPartialManager().getAbortingPoly()->getSamplesToPartialEnd(len);
++				getPartialManager().setAbortPass(thisLen > 1);
++			}
++		} else {
+ 			const volatile MidiEventQueue::MidiEvent *nextEvent = getMidiQueue().peekMidiEvent();
+ 			Bit32s samplesToNextEvent = (nextEvent != NULL) ? Bit32s(nextEvent->timestamp - getRenderedSampleCount()) : MAX_SAMPLES_PER_RUN;
+ 			if (samplesToNextEvent > 0) {
+diff --git a/mt32emu/src/Synth.h b/mt32emu/src/Synth.h
+index 38097200..3b9b2046 100644
+--- a/mt32emu/src/Synth.h
++++ b/mt32emu/src/Synth.h
+@@ -545,6 +545,9 @@ public:
+ 	// Returns whether NicePartialMixing mode is enabled.
+ 	MT32EMU_EXPORT bool isNicePartialMixingEnabled() const;
+ 
++	MT32EMU_EXPORT void setChunkedVoiceStealEnabled(bool enabled);
++	MT32EMU_EXPORT bool isChunkedVoiceStealEnabled() const;
++
+ 	// Selects new type of the wave generator and renderer to be used during subsequent calls to open().
+ 	// By default, RendererType_BIT16S is selected.
+ 	// See RendererType for details.
+-- 
+2.98.0
+

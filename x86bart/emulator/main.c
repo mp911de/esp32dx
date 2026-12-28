@@ -7,6 +7,7 @@
 
 #include "cp437.h"
 #include "machine-internal.h"
+#include "mt32.h"
 #include "pcm.h"
 #include "text-screen.h"
 #include "vga-text.h"
@@ -620,6 +621,20 @@ static const char* option(int argc, char** argv, const char* name) {
 	return NULL;
 }
 
+static bool synth_start(const char* path) {
+	FILE* file = fopen(path, "rb");
+	char magic[4];
+	uint32_t length = 0;
+	const bool headed = file != NULL && fread(magic, 4, 1, file) == 1 && memcmp(magic, "MT32", 4) == 0 &&
+						fread(&length, 4, 1, file) == 1 && fseek(file, 4, SEEK_CUR) == 0;
+	void* image = headed ? malloc(length) : NULL;
+	const bool ok = image != NULL && fread(image, length, 1, file) == 1 && mt32_open(image, length);
+	if (file != NULL) {
+		fclose(file);
+	}
+	return ok;
+}
+
 int main(int argc, char** argv) {
 	int mode = -1;
 	for (int i = 0; argc > 1 && i < 4; i++) {
@@ -628,12 +643,17 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (mode < 0 || argc < 6 || argc % 2 != 0) {
-		fprintf(stderr, "%s install|interpret|run|check BIOS VGABIOS DISK SCRIPT [--modules FOLDER] [--places FILE] [--floppy FILE] [--record FILE] [--report FILE] [--log debug]\n", argv[0]);
+		fprintf(stderr, "%s install|interpret|run|check BIOS VGABIOS DISK SCRIPT [--modules FOLDER] [--places FILE] [--floppy FILE] [--mt32 FILE] [--record FILE] [--report FILE] [--log debug]\n", argv[0]);
 		return 2;
 	}
 	const char* modules = option(argc, argv, "--modules");
 	const char* places = option(argc, argv, "--places");
 	record_path = option(argc, argv, "--record");
+	const char* synth = option(argc, argv, "--mt32");
+	if (synth != NULL && !synth_start(synth)) {
+		fprintf(stderr, "no MT-32 image %s\n", synth);
+		return 2;
+	}
 	debugging = option(argc, argv, "--log") != NULL;
 	const char* report = getcwd(start_folder, sizeof(start_folder)) ? path_from_start(option(argc, argv, "--report")) : NULL;
 	const bool translated = mode == RUN || mode == CHECK;

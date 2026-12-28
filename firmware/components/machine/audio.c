@@ -5,6 +5,14 @@
 #ifdef MACHINE_OPTICAL
 #include "cdda.h"
 #endif
+#ifdef MACHINE_MT32
+#include "mt32.h"
+
+static void midi_out(void* opaque, uint8_t byte) {
+	(void)opaque;
+	mt32_midi(byte);
+}
+#endif
 
 static Machine* speaker_machine;
 
@@ -67,6 +75,11 @@ void machine_speaker_write(void* speaker, uint32_t value) {
 void audio_attach(Machine* machine) {
 	speaker_machine = machine;
 	sb16_set_dac(machine->pc->sb16, dac_write, machine);
+#ifdef MACHINE_MT32
+	if (mt32_ready()) {
+		machine->pc->midi_out = midi_out;
+	}
+#endif
 }
 
 void audio_reset(Machine* machine) {
@@ -144,5 +157,8 @@ void machine_mix_audio(Machine* machine, int16_t* stereo, unsigned int frames) {
 	}
 #ifdef MACHINE_OPTICAL
 	cdda_mix(stereo, frames);
+#endif
+#ifdef MACHINE_MT32
+	mt32_mix(stereo, frames);
 #endif
 }

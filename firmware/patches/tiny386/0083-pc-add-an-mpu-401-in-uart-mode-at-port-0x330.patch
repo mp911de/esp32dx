@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0100
+Subject: [PATCH] pc: add an MPU-401 in UART mode at port 0x330
+
+DOS programs reach a MIDI synthesizer such as the Roland MT-32 through
+an MPU-401 interface at ports 0x330 and 0x331. The machine had none, so
+such a program found no interface and stayed silent.
+
+The machine now answers at both ports once the host names a function
+in midi_out. Without a function the interface is absent as before. A
+command at 0x331 is acknowledged with 0xfe, read at 0x330. Command 0x3f
+enters UART mode. From then on the host receives each byte the guest
+writes to 0x330 through that function. A reset (0xff) in UART mode
+leaves UART mode without an acknowledge, as on the hardware. The
+version (0xac) and revision (0xad) commands answer 1.5 and 1.
+
+The interface raises no interrupt and has no MIDI input. Outside UART
+mode it acknowledges every command but does nothing else, so a program
+that plays through the intelligent mode makes no sound.
+
+Verified in the Mac emulator with a DOS program that resets the
+interface, enters UART mode, sends two MIDI messages, resets again and
+reads the version. The host received the six bytes in order. The same
+program reports a failure on a machine without this change.
+---
+--- a/pc.c
++++ b/pc.c
+@@ -159,6 +159,55 @@
+ 	return pc;
+ }
+ 
++static void mpu_reply(PC *pc, u8 val)
++{
++	if (pc->mpu_replies < sizeof(pc->mpu_reply))
++		pc->mpu_reply[pc->mpu_replies++] = val;
++}
++
++static u8 mpu_read(PC *pc, int addr)
++{
++	if (!pc->midi_out)
++		return 0xff;
++	if (addr & 1)
++		return pc->mpu_replies ? 0x3f : 0xbf;
++	if (!pc->mpu_replies)
++		return 0xff;
++	u8 val = pc->mpu_reply[0];
++	pc->mpu_reply[0] = pc->mpu_reply[1];
++	pc->mpu_replies--;
++	return val;
++}
++
++static void mpu_write(PC *pc, int addr, u8 val)
++{
++	if (!pc->midi_out)
++		return;
++	if (!(addr & 1)) {
++		if (pc->mpu_uart)
++			pc->midi_out(pc->midi_out_data, val);
++		return;
++	}
++	if (pc->mpu_uart) {
++		if (val == 0xff)
++			pc->mpu_uart = false;
++		return;
++	}
++	pc->mpu_replies = 0;
++	mpu_reply(pc, 0xfe);
++	switch (val) {
++	case 0x3f:
++		pc->mpu_uart = true;
++		break;
++	case 0xac:
++		mpu_reply(pc, 0x15);
++		break;
++	case 0xad:
++		mpu_reply(pc, 0x01);
++		break;
++	}
++}
++
+ static bool sound_absent(const PC *pc, int addr)
+ {
+ 	return pc->sound == SOUND_NONE ||
+@@ -298,6 +347,8 @@
+ 		return val;
+ 	case 0x220 ... 0x22f: case 0x388 ... 0x38b:
+ 		return sound_read(pc, addr);
++	case 0x330: case 0x331:
++		return mpu_read(pc, addr);
+ 	case 0xcfc: case 0xcfd: case 0xcfe: case 0xcff:
+ 		val = i440fx_read_data(pc->i440fx, addr - 0xcfc, 0);
+ 		return val;
+@@ -520,6 +571,9 @@
+ 		return;
+ 	case 0x220 ... 0x22f: case 0x388 ... 0x38b:
+ 		sound_write(pc, addr, val);
++		return;
++	case 0x330: case 0x331:
++		mpu_write(pc, addr, val);
+ 		return;
+ 	case 0x8900:
+ 		switch (val) {
+@@ -1023,6 +1077,9 @@
+ 	pc->reset_request = 0;
+ 	pc->vmport = NULL;
+ 	pc->display_call = NULL;
++	pc->midi_out = NULL;
++	pc->mpu_uart = false;
++	pc->mpu_replies = 0;
+ 	return pc;
+ }
+ 
+@@ -1090,6 +1147,8 @@
+ 	if (pc->adlib)
+ 		adlib_reset(pc->adlib);
+ 	pcspk_ioport_write(pc->pcspk, 0);
++	pc->mpu_uart = false;
++	pc->mpu_replies = 0;
+ 	cpui386_remove_fpu(pc->cpu);
+ 	if (fpu)
+ 		cpu_enable_fpu(pc->cpu);
+--- a/pc.h
++++ b/pc.h
+@@ -105,6 +105,12 @@
+ 
+ 	void (*display_call)(void *opaque, u32 block);
+ 	void *display_call_data;
++
++	void (*midi_out)(void *opaque, u8 byte);
++	void *midi_out_data;
++	bool mpu_uart;
++	u8 mpu_reply[2];
++	u8 mpu_replies;
+ } PC;
+ 
+ // if filled by ini_parse(), all strings are malloc'd

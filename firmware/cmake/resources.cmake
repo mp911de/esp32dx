@@ -36,6 +36,17 @@ else()
         add_dependencies(${rom}_image embedded_${input})
         esp_partition_register_target(${rom} "${image}" FLASH_IN_PROJECT DEPENDS ${rom}_image)
     endforeach()
+    idf_build_get_property(mt32 ESP386_MT32)
+    if(mt32)
+        esp386_dependency(mt32_control)
+        esp386_dependency(mt32_pcm)
+        set(image "${CMAKE_BINARY_DIR}/mt32.bin")
+        add_custom_command(OUTPUT "${image}"
+                COMMAND "${python}" "${pack}" mt32 "${image}" "${mt32_control_FILE}" "${mt32_pcm_FILE}"
+                DEPENDS "${pack}" "${mt32_control_FILE}" "${mt32_pcm_FILE}" VERBATIM)
+        add_custom_target(mt32_image ALL DEPENDS "${image}")
+        esp_partition_register_target(mt32 "${image}" FLASH_IN_PROJECT DEPENDS mt32_image)
+    endif()
 endif()
 
 if(NOT IDF_TARGET STREQUAL "linux")

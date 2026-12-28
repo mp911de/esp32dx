@@ -132,9 +132,10 @@ def product(purpose, recording):
     if recording:
         parser.add_argument("--record", type=Path, help="write RECORD.mov and RECORD.mp4")
         parser.add_argument("--report", type=Path, help="write the figures of the run as JSON")
+        parser.add_argument("--mt32", type=Path, help="MT-32 image that flash-assets.py made, plays what the guest sends to port 0x330")
     parser.add_argument("--debug", action="store_true", help="log what the BIOS reports as well")
     given = parser.parse_args()
-    options = [option for name in ("record", "report") if recording and getattr(given, name)
+    options = [option for name in ("record", "report", "mt32") if recording and getattr(given, name)
                for option in (f"--{name}", getattr(given, name).resolve())] + (["--log", "debug"] if given.debug else [])
     return Product(given.build.resolve(), given.app), options
 

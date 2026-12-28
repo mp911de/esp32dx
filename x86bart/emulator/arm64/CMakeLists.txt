@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(tiny386-bart C)
+project(tiny386-bart C CXX)
 
 get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(BART "${ROOT}/x86bart")
@@ -13,7 +13,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 include("${ROOT}/firmware/cmake/dependencies.cmake")
 include("${ROOT}/firmware/cmake/tiny386.cmake")
+include("${ROOT}/firmware/cmake/mt32.cmake")
 esp386_dependency(tiny386)
+esp386_dependency(munt)
 
 set(patch "${HERE}/tiny386-calls-translations.patch")
 set(tree "${CMAKE_BINARY_DIR}/tiny386")
@@ -46,7 +48,7 @@ set(machine_files machine audio cpu-clock core-guard faults pointer ps2 sound-ca
         windows-surface windows-text)
 list(TRANSFORM machine_files PREPEND "${COMPONENTS}/machine/")
 list(TRANSFORM machine_files APPEND .c)
-set(component_folders machine framebuffer media/include network/include runtime storage trace)
+set(component_folders machine framebuffer media/include mt32 network/include runtime storage trace)
 list(TRANSFORM component_folders PREPEND "${COMPONENTS}/")
 
 add_library(emulator-core OBJECT ${core_files})
@@ -54,7 +56,15 @@ target_compile_definitions(emulator-core PRIVATE ${core_features} ${host_definit
         fopen=open_discarding_writes time=guest_time usleep=skip_usleep printf=core_say fprintf=core_write putchar=bios_say)
 add_executable(emulator $<TARGET_OBJECTS:emulator-core> ${machine_files}
         "${COMPONENTS}/framebuffer/framebuffer.c" "${BART}/emulator/main.c")
-target_compile_definitions(emulator PRIVATE ${TINY386_FEATURES} ${host_definitions})
+target_compile_definitions(emulator PRIVATE ${TINY386_FEATURES} ${host_definitions} MACHINE_MT32)
+set(munt "${munt_SOURCE_DIR}/mt32emu/src")
+list(TRANSFORM MT32_SOURCES PREPEND "${munt}/" OUTPUT_VARIABLE synth_files)
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/mt32/config.h" CONTENT "${MT32_CONFIG}")
+add_library(synth OBJECT "${COMPONENTS}/mt32/mt32.cpp" ${synth_files})
+target_compile_options(synth PRIVATE -std=gnu++17 -O2 -w -fno-exceptions -fno-rtti)
+target_include_directories(synth PRIVATE "${munt}" "${CMAKE_BINARY_DIR}/mt32" "${COMPONENTS}/mt32" "${COMPONENTS}/runtime")
+target_sources(emulator PRIVATE $<TARGET_OBJECTS:synth>)
+set_target_properties(emulator PROPERTIES LINKER_LANGUAGE CXX)
 target_compile_options(emulator-core PRIVATE -std=gnu17)
 target_compile_options(emulator PRIVATE -std=gnu23)
 foreach(part emulator-core emulator)

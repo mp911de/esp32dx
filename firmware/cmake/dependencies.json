@@ -155,6 +155,26 @@
 		"license": "Proprietary, owner-supplied media, no redistribution",
 		"gates": ["windows", "display", "baseline", "winnet", "claude", "diskview", "bad-states", "device"]
 	},
+	"mt32_control": {
+		"local": "../../software/mt32",
+		"file": "MT32_CONTROL.ROM",
+		"sha256": "a73a06c23ed38370e58a11fb1b86f7ea4c547061a60d7aa62bae446235fd2dff",
+		"license": "Proprietary, owner-supplied ROM, no redistribution",
+		"gates": []
+	},
+	"mt32_pcm": {
+		"local": "../../software/mt32",
+		"file": "MT32_PCM.ROM",
+		"sha256": "d9164063f293410cf33f2f64cdcea6893b44723fe41938e07ec9aef58b406238",
+		"license": "Proprietary, owner-supplied ROM, no redistribution",
+		"gates": []
+	},
+	"munt": {
+		"url": "https://codeload.github.com/munt/munt/tar.gz/f5b968c4faf180c7e687346a4e0ad426eee5f2af",
+		"file": "munt-f5b968c4faf180c7e687346a4e0ad426eee5f2af.tar.gz",
+		"sha256": "f5bc415d6d34bee640fda61f563745e867b227ff91984eda30d1426d60926b21",
+		"license": "LGPL-2.1-or-later"
+	},
 	"miniz": {
 		"url": "https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip",
 		"file": "miniz-3.1.2.zip",

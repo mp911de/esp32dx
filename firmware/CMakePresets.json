@@ -70,6 +70,11 @@
    "name": "p4pc+radio-s3",
    "displayName": "ESP32-P4-PC with the Seeed XIAO ESP32S3 radio module",
    "inherits": "p4pc"
+  },
+  {
+   "name": "p4pc+radio+mt32",
+   "displayName": "ESP32-P4-PC with the ESP32-POE-ISO radio module and the Roland MT-32",
+   "inherits": "p4pc"
   }
  ],
  "buildPresets": [
@@ -152,6 +157,17 @@
   {
    "name": "p4pc+radio-s3-flash",
    "configurePreset": "p4pc+radio-s3",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "p4pc+radio+mt32",
+   "configurePreset": "p4pc+radio+mt32"
+  },
+  {
+   "name": "p4pc+radio+mt32-flash",
+   "configurePreset": "p4pc+radio+mt32",
    "targets": [
     "flash-device"
    ]
@@ -366,6 +382,32 @@
     {
      "type": "build",
      "name": "p4pc+radio-s3-flash"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio+mt32",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio+mt32"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio+mt32"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio+mt32-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio+mt32"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio+mt32-flash"
     }
    ]
   },
