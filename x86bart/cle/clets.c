@@ -23,14 +23,14 @@ static const Cli cli = {
     .help = "Read a Guest program and write its CLE file.\n"
             "Unpacks LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE,\n"
             "EXEPACK and SLR. Reads the code segments of a Windows NE program\n"
-            "and the 32-bit code objects of LE, W3 and PMW1, the compressed\n"
-            "LE of PMODE/W.\n"
+            "and the 32-bit code objects of LE, W3, PMW1, the compressed LE\n"
+            "of PMODE/W, and CauseWay 3P, compressed or not.\n"
             "\n"
             "  -o FILE          write the CLE file to FILE\n"
             "  --format KIND    take FILE as com, exe, kernel or le, whatever its name.\n"
             "                   A DOS kernel is read only with --format kernel.\n"
-            "                   A DOS program that also holds LE, W3 or PMW1 is read\n"
-            "                   as a DOS program without --format le.\n"
+            "                   A DOS program that also holds LE, W3, PMW1 or 3P is\n"
+            "                   read as a DOS program without --format le.\n"
             "  -v               print how long it took and the file written\n"
             "  --help           print this help\n",
     .option = option,
@@ -126,11 +126,15 @@ static int convert(int argc, char **argv)
         add_entry(roots[1]);
         return save(0, data, size, NULL, 0);
     }
-    static const unsigned attempt[] = { 0, CLE_SHORT_FINAL_PAGE, CLE_DOS_PRIMARY,
-                                        CLE_SHORT_FINAL_PAGE | CLE_DOS_PRIMARY };
+    enum attempt { STRICT, SHORT_FINAL_PAGE, DOS_PRIMARY, SHORT_DOS_PRIMARY, ATTEMPTS };
+    static const unsigned flags[ATTEMPTS] = {
+        [SHORT_FINAL_PAGE] = CLE_SHORT_FINAL_PAGE,
+        [DOS_PRIMARY] = CLE_DOS_PRIMARY,
+        [SHORT_DOS_PRIMARY] = CLE_SHORT_FINAL_PAGE | CLE_DOS_PRIMARY,
+    };
     struct cle_program program;
-    for (int i = 0; i < 4; i++) {
-        if (!cle_read(data, size, base | attempt[i], &program, error)) {
+    for (enum attempt attempt = STRICT; attempt < ATTEMPTS; attempt++) {
+        if (!cle_read(data, size, base | flags[attempt], &program, error)) {
             struct cle_image *m = &program.image;
             uint32_t origin = program.mz ? 0 : 0x100, at = (m->cs * 16u + m->ip) & 0xfffff;
             if (at < origin || at - origin >= m->size || m->size > 0x100000)
@@ -146,7 +150,7 @@ static int convert(int argc, char **argv)
             }
             return save(origin, m->data, m->size, m->fixup, m->nfixup);
         }
-        if (!i) memcpy(first, error, sizeof first);
+        if (attempt == STRICT) memcpy(first, error, sizeof first);
     }
     return cli_fail(&cli, input, first);
 }

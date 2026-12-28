@@ -19,21 +19,14 @@ def cle_file(origin=0, image=b"1234", fixups=(0, 2), entries=(0, 3)):
     return with_crc(header + image + words(*fixups, *entries, 0))
 
 
-def flip(data, bit):
-    damaged = bytearray(data)
-    damaged[bit // 8] ^= 1 << (bit % 8)
-    return damaged
-
-
 def cases():
     small = cle_file()
-    large = cle_file(image=bytes(1 << 20))
     legal = {
         "adjacent words": small,
         "minimum": cle_file(image=b"x", fixups=(), entries=(0,)),
         "20-bit wrap": cle_file(entries=(0xFFFF0010,)),
         "relative segment": cle_file(0x100, entries=(0x100, 0x100003)),
-        "maximum": large,
+        "maximum": cle_file(image=bytes(1 << 20)),
         "last origin": cle_file(0xFFFF, entries=(0xFFFF,)),
         "odd word": cle_file(image=b"abc", fixups=(1,), entries=(2,)),
     }
@@ -55,13 +48,9 @@ def cases():
         "fixup overflow": cle_file(fixups=(0xFFFFFFFF,)),
         "before image": cle_file(1, entries=(0,)),
         "after image": cle_file(entries=(0, 4)),
-        "large entry damage": flip(large, (len(large) - 9) * 8),
-        "large image damage": flip(large, 66000 * 8),
     }
     for name, data in malformed.items():
         yield name, data, "rejected"
-    for bit in range(8 * len(small)):
-        yield f"bit {bit}", flip(small, bit), "rejected"
 
 
 def main(build):

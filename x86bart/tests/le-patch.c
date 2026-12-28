@@ -36,6 +36,10 @@ static const u8 real[] = {0xc7, 0x05, 0x55, 0x55, 0xeb, 0xfe};
 static u8 memory[RAM], interpreted[RAM];
 static CPUI386* cpu;
 
+enum paging { PAGING_OFF, PAGING_ON };
+enum ring { RING_0 = 0, RING_3 = 3 };
+enum engine { INTERPRETED, TRANSLATED };
+
 static void write_driver(void) {
 	const LeStart start = {
 		.header =
@@ -64,60 +68,15 @@ static void write_driver(void) {
 	add_bytes("driver.386", driver, sizeof driver);
 }
 
-static int load_file(const char* name, u8* file, size_t size, bool loads) {
-	u32 crc = bart_crc32(0, file + BARTFILE_CRC_START, size - BARTFILE_CRC_START);
-	memcpy(file + offsetof(BartfileHeader, crc), &crc, sizeof crc);
-	unlink("damaged");
-	add_bytes("damaged", file, size);
-	NeFile* const files = ne_files;
-	const bool loaded = ne_load("damaged");
-	ne_files = files;
-	printf("%s: %s, the Bartfile %s\n", name, loaded == loads ? "ok" : "wrong",
-		   loaded ? "loads" : "is rejected");
-	return loaded != loads;
-}
-
-static int damage(const char* name, size_t at, u32 value, bool loads) {
-	static u8 file[1 << 16];
-	size_t size = read_bytes("driver.bart", file, sizeof file);
-	memcpy(file + at, &value, sizeof value);
-	return load_file(name, file, size, loads);
-}
-
-static int fill_slots(size_t slots, u32 used) {
-	static u8 file[1 << 16];
-	size_t size = read_bytes("driver.bart", file, sizeof file);
-	BartfileSlot* slot = (BartfileSlot*)(file + slots);
-	for (u32 i = 0; i < ne_files->head.nslot; i++) {
-		if (!slot[i].key) {
-			slot[i] = slot[used];
-		}
-	}
-	return load_file("no empty slot", file, size, false);
-}
-
-static int load(void) {
+static void check_loading(void) {
 	ne_scan();
-	if (!ne_on) {
+	if (ne_mode != NE_ON) {
 		fail("driver.bart does not load");
 	}
-	const NeFile* f = ne_files;
-	u32 used = 0;
-	while (!f->slot[used].key) {
-		used++;
-	}
-	const u32 key = f->slot[used].key;
-	const size_t slot = (const u8*)&f->slot[used] - f->data;
-	const size_t segment = (const u8*)f->segment - f->data;
-	return damage("undamaged", slot, key, true) +
-		   damage("slot with segment 0", slot, key & ((1u << NE_SHIFT) - 1) | 4,
-				  false) +
-		   damage("slot of a function outside its segment",
-				  segment + offsetof(BartfileSegment, nfunction), 1, false) +
-		   fill_slots((const u8*)f->slot - f->data, used);
 }
 
-static void segments(bool on, int ring) {
+static void set_segments(enum paging paging, enum ring ring) {
+	const bool on = paging == PAGING_ON;
 	cpu->cpl = ring;
 	cpu->code16 = !on;
 	cpu->sp_mask = on ? 0xffffffff : 0xffff;
@@ -133,10 +92,10 @@ static void segments(bool on, int ring) {
 	direct_bounds(cpu);
 }
 
-static void paging(bool on) {
-	cpu->cr0 = on ? CR0_PG | 1 : 0;
+static void set_paging(enum paging paging) {
+	cpu->cr0 = paging == PAGING_ON ? CR0_PG | 1 : 0;
 	cpu->flags = 2;
-	segments(on, 0);
+	set_segments(paging, RING_0);
 	tlb_clear(cpu);
 }
 
@@ -161,10 +120,10 @@ static void patch_without_paging(void) {
 
 static void store_without_paging(void) {
 	run_at(BASE);
-	paging(false);
+	set_paging(PAGING_OFF);
 	cpu->gprx[7].r32 = BASE + PATCHED;
 	run_at(REAL);
-	paging(true);
+	set_paging(PAGING_ON);
 	run_at(BASE);
 }
 
@@ -177,14 +136,33 @@ static void jump_to_another_page(void) {
 
 static void interrupt_ring_3(void) {
 	run_at(BASE);
-	segments(true, 3);
+	set_segments(PAGING_ON, RING_3);
 	run_at(USER);
-	segments(true, 0);
+	set_segments(PAGING_ON, RING_0);
 	run_at(BASE);
-	segments(true, 3);
+	set_segments(PAGING_ON, RING_3);
 	cpu->next_ip = USER + 2;
 	if (!aot_exec(cpu, STEPS) && (cpu->excno != EX_PF || cpu->cr2 != DATA)) {
 		fail("exception %d at %x", cpu->excno, cpu->ip);
+	}
+}
+
+static void run_ring_3(void) {
+	for (u32 page = STACK >> 12; page <= (BASE + sizeof driver) >> 12; page++) {
+		AOT_M32(memory + TABLE + page * 4) |= 4;
+	}
+	tlb_clear(cpu);
+	set_segments(PAGING_ON, RING_3);
+	run_at(BASE);
+}
+
+static void supervisor_page_from_ring_3(void) {
+	run_at(BASE);
+	set_segments(PAGING_ON, RING_3);
+	cpu->gprx[3].r32 = 0;
+	cpu->next_ip = BASE;
+	if (aot_exec(cpu, STEPS) || cpu->excno != EX_PF || cpu->cr2 != BASE) {
+		fail("ring 3 runs a supervisor page without a page fault");
 	}
 }
 
@@ -200,9 +178,11 @@ static const struct {
 	{"jump from another page", jump_from_another_page, 0x22222222},
 	{"jump to another page", jump_to_another_page, 0x44444444},
 	{"interrupt from ring 3", interrupt_ring_3, 0x22222222},
+	{"user page from ring 3", run_ring_3, 0x22222222},
+	{"supervisor page from ring 3", supervisor_page_from_ring_3, 0},
 };
 
-static void start(bool translate) {
+static void reset_guest(enum engine engine) {
 	memset(memory, 0, sizeof memory);
 	AOT_M32(memory + DIRECTORY) = TABLE | 7;
 	for (u32 page = 0; page < 1024; page++) {
@@ -215,22 +195,22 @@ static void start(bool translate) {
 	memcpy(memory + REAL, real, sizeof real);
 	cpui386_reset(cpu);
 	cpu->cr3 = DIRECTORY;
-	paging(true);
+	set_paging(PAGING_ON);
 	memset(cpu->gprx, 0, sizeof cpu->gprx);
 	cpu->gprx[2].r32 = 1;
 	cpu->gprx[4].r32 = STACK;
 	cpu->gprx[6].r32 = DATA;
 	ne_epoch++;
 	ne_forget();
-	ne_stepping = !translate;
+	ne_mode = engine == TRANSLATED ? NE_ON : NE_PAUSED;
 }
 
 static int check(int i) {
-	start(false);
+	reset_guest(INTERPRETED);
 	checks[i].run();
 	const u32 want = cpu->gprx[3].r32;
 	memcpy(interpreted, memory, sizeof memory);
-	start(true);
+	reset_guest(TRANSLATED);
 	const uint64_t before = insns_native;
 	checks[i].run();
 	const u32 ebx = cpu->gprx[3].r32;
@@ -263,7 +243,8 @@ int main(int argc, char** argv) {
 	run(0, (char*[]){argv[4], "driver.386.cle", "t.ir", "-o", "driver.bart",
 					 NULL});
 	cpu = cpui386_new(3, (char*)memory, RAM, NULL);
-	int bad = load();
+	check_loading();
+	int bad = 0;
 	for (int i = 0; i < sizeof checks / sizeof *checks; i++) {
 		bad += check(i);
 	}

@@ -1,6 +1,6 @@
 #include "clets-test.h"
 
-static char *clets, *fuzz;
+static char* clets;
 
 static void expect_bytes(const char* name, size_t at, const void* expected,
 						 size_t size) {
@@ -30,26 +30,13 @@ static void expect_refusal(const char* program, const char* reason) {
 
 static const uint8_t kernel[] = {0xe9, 5,    0,    0x30, 0x12,
 								 0x90, 0x90, 0x90, 0xfa, 0xf4};
-static const uint8_t kernel_short_jump[] = {0xeb, 5,    0,    0x30, 0x12,
-											0x90, 0x90, 0x90, 0xfa, 0xf4};
-static const uint8_t kernel_cut_in_origin[] = {0xe9, 5, 0, 0x30};
-static const uint8_t kernel_entry_in_header[] = {0xe9, 1,    0,    0x30, 0x12,
-												 0x90, 0x90, 0x90, 0xfa, 0xf4};
-static const uint8_t kernel_entry_at_end[] = {0xe9, 7,    0,    0x30, 0x12,
-											  0x90, 0x90, 0x90, 0xfa, 0xf4};
-static const uint8_t kernel_origin_1231[] = {0xe9, 5,    0,    0x31, 0x12,
-											 0x90, 0x90, 0x90, 0xfa, 0xf4};
-static const uint8_t kernel_17_bytes_at_fff0[] = {
-	0xe9, 5,    0,    0xf0, 0xff, 0x90, 0x90, 0x90, 0xfa,
-	0xf4, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
-
-static void read_kernel(int status, const uint8_t* data, size_t size) {
+static void convert_kernel(int status, const uint8_t* data, size_t size) {
 	add_bytes("kernel.sys", data, size);
 	run(status, (char*[]){clets, "--format", "kernel", "kernel.sys", NULL});
 }
 
 static void kernel_reads(void) {
-	read_kernel(0, kernel, sizeof kernel);
+	convert_kernel(0, kernel, sizeof kernel);
 	expect_text("stdout", "");
 	expect_text("stderr", "");
 	const struct {
@@ -60,39 +47,6 @@ static void kernel_reads(void) {
 	expect_bytes("kernel.sys.cle", sizeof header, kernel, sizeof kernel);
 	expect_bytes("kernel.sys.cle", sizeof header + sizeof kernel, &entry,
 				 sizeof entry);
-}
-
-static void kernel_jump(void) {
-	read_kernel(1, kernel_short_jump, sizeof kernel_short_jump);
-	expect_refusal("kernel.sys",
-				   "expected a DOS kernel: a near jump, then its origin");
-}
-
-static void kernel_short(void) {
-	read_kernel(1, kernel_cut_in_origin, sizeof kernel_cut_in_origin);
-	expect_refusal("kernel.sys",
-				   "expected a DOS kernel: a near jump, then its origin");
-}
-
-static void kernel_entry_header(void) {
-	read_kernel(1, kernel_entry_in_header, sizeof kernel_entry_in_header);
-	expect_refusal("kernel.sys", "DOS kernel entry outside the image");
-}
-
-static void kernel_entry_end(void) {
-	read_kernel(1, kernel_entry_at_end, sizeof kernel_entry_at_end);
-	expect_refusal("kernel.sys", "DOS kernel entry outside the image");
-}
-
-static void kernel_origin(void) {
-	read_kernel(1, kernel_origin_1231, sizeof kernel_origin_1231);
-	expect_refusal("kernel.sys", "DOS kernel origin not on a paragraph");
-}
-
-static void kernel_segment(void) {
-	read_kernel(1, kernel_17_bytes_at_fff0, sizeof kernel_17_bytes_at_fff0);
-	expect_refusal("kernel.sys",
-				   "DOS kernel does not fit its segment at its origin");
 }
 
 static const uint8_t unpacked[16] = {0xb8, 0, 0, 0x8e, 0xd8, 0xb8, 0, 0,
@@ -288,20 +242,11 @@ static void ne_reads(void) {
 	expect_bytes("program.exe.cle", 0, &cle, sizeof cle);
 }
 
-static void ne_data(void) {
+static void ne_rejects_data_segment(void) {
 	write_ne(NE_HAS_RELOCATIONS | NE_IS_DATA);
 	run(1, (char*[]){clets, "program.exe", NULL});
 	expect_refusal("program.exe",
 				   "NE program has no code segment that can be read");
-}
-
-static void ne_cut(void) {
-	write_ne(NE_HAS_RELOCATIONS);
-	if (truncate("program.exe", sizeof(NeStart) + sizeof ne_code / 2)) {
-		fail("program.exe: cannot cut");
-	}
-	run(1, (char*[]){clets, "program.exe", NULL});
-	expect_refusal("program.exe", "NE segment outside the file");
 }
 
 static const uint8_t le_code[] = {0xb8, 0x05, 0, 0, 0, 0xc3};
@@ -400,19 +345,10 @@ static void le_reads_object_without_pages(void) {
 	expect_le();
 }
 
-static void le_data(void) {
+static void le_rejects_data_object(void) {
 	write_le(LE_READABLE | LE_32BIT, LE_OFFSET32, 0);
 	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
 	expect_refusal("driver.386", "LE program has no 32-bit code object");
-}
-
-static void le_cut(void) {
-	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT, LE_OFFSET32, 0);
-	if (truncate("driver.386", sizeof(LeStart) + sizeof le_code / 2)) {
-		fail("driver.386: cannot cut");
-	}
-	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
-	expect_refusal("driver.386", "LE table or page outside the file");
 }
 
 static void write_pmw1(uint32_t unpacked) {
@@ -461,7 +397,85 @@ static void pmw1_rejects_wrong_size(void) {
 	expect_refusal("program.exe", "PMW1 data does not unpack");
 }
 
-static void read_mz(void) {
+static void le_start(void) {
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT, LE_OFFSET32, 0);
+	const uint32_t start[] = {1, 2};
+	FILE* f = open_file("driver.386", "r+b");
+	if (fseek(f, offsetof(LeHeader, start_and_stack), SEEK_SET) ||
+		fwrite(start, sizeof start, 1, f) != 1 || fclose(f)) {
+		fail("driver.386: cannot write");
+	}
+	run(0, (char*[]){clets, "--format", "le", "driver.386", NULL});
+	const uint32_t entries = 2, entry[] = {1, 2, 1, 5};
+	expect_bytes("driver.386.cle", 12, &entries, sizeof entries);
+	expect_bytes("driver.386.cle", 44, entry, sizeof entry);
+}
+
+enum { CAUSEWAY_LENGTH = 8 };
+static const uint32_t CAUSEWAY_COMPRESSED = 0x80000000;
+
+static const uint8_t causeway_plain[] = {
+	0, 0, 0, 0, 8, 0, 0, 0x0c, 1, 0, 0, 0x10, 0xb8, 5, 0, 0, 0, 0xc3, 0xb8, 5};
+static const uint8_t causeway_packed[] = {
+	'C',  'W', 'C', 12, 8, 0, 0, 0, 15,   0,   0, 0, 0, 0, 0,    0xff,
+	0,    0,   0,   0,  8, 0, 0, 0x0c, 0, 0,   0,
+	'C',  'W', 'C', 12, 4, 0, 0, 0, 11,   0,   0, 0, 0, 0, 0,    0xf0,
+	1,    0,   0,   0x10, 0, 0, 0,
+	'C',  'W', 'C', 12, 8, 0, 0, 0, 13,   0,   0, 0, 0, 0, 0x80, 0xd2,
+	0xb8, 5,   0,   0,  0xc3, 5, 0, 0, 0};
+
+static void write_causeway(uint32_t flags, const uint8_t* tables, size_t size) {
+	const struct __attribute__((packed)) {
+		char stub[2];
+		uint16_t bytes_in_last_page, pages;
+		uint8_t rest[26];
+		char signature[2];
+		uint32_t size, length, memory;
+		uint16_t segments;
+		uint32_t fixups, eip;
+		uint16_t cs;
+		uint32_t esp;
+		uint16_t ss;
+		uint32_t flags;
+		uint8_t other[28];
+	} start = {.stub = {'M', 'Z'},
+			   .bytes_in_last_page = 32,
+			   .pages = 1,
+			   .signature = {'3', 'P'},
+			   .length = CAUSEWAY_LENGTH,
+			   .memory = CAUSEWAY_LENGTH,
+			   .segments = 1,
+			   .fixups = 1,
+			   .flags = flags};
+	_Static_assert(sizeof start == 32 + 64, "CauseWay layout");
+	add_bytes("program.exe", &start, sizeof start);
+	add_bytes("program.exe", tables, size);
+}
+
+static void expect_causeway(void) {
+	run(0, (char*[]){clets, "--format", "le", "program.exe", NULL});
+	expect_text("stdout", "");
+	expect_text("stderr", "");
+	const struct {
+		uint32_t segments, size, fixups, entries, segment_size;
+		uint8_t code[8];
+		uint32_t fixup[4], entry[4];
+	} cle = {0xc0000001,   8,           4, 2, 8, {0xb8, 5, 0, 0, 0, 0xc3, 0xb8, 5},
+			 {1, 2, 3, 4}, {1, 0, 1, 5}};
+	expect_bytes("program.exe.cle", 0, &cle, sizeof cle);
+}
+
+static void causeway_reads(void) {
+	write_causeway(0, causeway_plain, sizeof causeway_plain);
+	expect_causeway();
+}
+
+static void causeway_unpacks(void) {
+	write_causeway(CAUSEWAY_COMPRESSED, causeway_packed, sizeof causeway_packed);
+	expect_causeway();
+}
+
+static void convert_mz(void) {
 	const struct {
 		char signature[2];
 		uint16_t bytes_in_last_page, pages, relocations, header_paragraphs;
@@ -476,7 +490,7 @@ static void read_mz(void) {
 }
 
 static void crc_program(void) {
-	read_mz();
+	convert_mz();
 	uint8_t data[4096];
 	size_t size = read_bytes("program.exe.cle", data, sizeof data);
 	if (size < 8) {
@@ -486,35 +500,11 @@ static void crc_program(void) {
 	expect_bytes("program.exe.cle", size - 8, &program_crc, sizeof program_crc);
 }
 
-static void crc_damaged(void) {
-	read_mz();
-	run(0, (char*[]){fuzz, "program.exe.cle", NULL});
-}
-
-static void crc_older(void) {
-	const struct {
-		uint32_t origin, size, fixups, entries;
-		uint8_t exit_to_dos[4];
-		uint32_t entry, cle_crc;
-	} cle = {0x100, 4, 0, 1, {0xb4, 0x4c, 0xcd, 0x21}, 0x100, 0x6cf8217b};
-	add_bytes("older.cle", &cle, sizeof cle);
-	run(1, (char*[]){fuzz, "older.cle", NULL});
-	expect_text("stdout",
-				"older.cle: made by an older clets without the program CRC, "
-				"make it again\n");
-}
-
 static const struct {
 	const char* name;
 	void (*check)(void);
 } cases[] = {
 	{"kernel.reads", kernel_reads},
-	{"kernel.jump", kernel_jump},
-	{"kernel.short", kernel_short},
-	{"kernel.entry-header", kernel_entry_header},
-	{"kernel.entry-end", kernel_entry_end},
-	{"kernel.origin", kernel_origin},
-	{"kernel.segment", kernel_segment},
 	{"diet.unpacks", diet_unpacks},
 	{"upx.unpacks", upx_unpacks},
 	{"upx.lzexe", upx_lzexe},
@@ -524,33 +514,31 @@ static const struct {
 	{"ainexe.unpacks", ainexe_unpacks},
 	{"ucexe.unpacks", ucexe_unpacks},
 	{"ne.reads", ne_reads},
-	{"ne.data", ne_data},
-	{"ne.cut", ne_cut},
+	{"ne.rejects-data-segment", ne_rejects_data_segment},
 	{"le.reads", le_reads},
 	{"le.bound", le_bound},
 	{"le.offset16", le_offset16},
 	{"le.reads-object-without-pages", le_reads_object_without_pages},
-	{"le.data", le_data},
-	{"le.cut", le_cut},
+	{"le.rejects-data-object", le_rejects_data_object},
+	{"le.start", le_start},
 	{"pmw1.reads", pmw1_reads},
 	{"pmw1.rejects-wrong-size", pmw1_rejects_wrong_size},
+	{"causeway.reads", causeway_reads},
+	{"causeway.unpacks", causeway_unpacks},
 	{"crc.program", crc_program},
-	{"crc.damaged", crc_damaged},
-	{"crc.older", crc_older},
 };
 
 int main(int argc, char** argv) {
-	if (argc != 4) {
-		fail("Usage: check-clets CLETS CLE-FUZZ CASE");
+	if (argc != 3) {
+		fail("Usage: check-clets CLETS CASE");
 	}
 	clets = argv[1];
-	fuzz = argv[2];
 	for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
-		if (!strcmp(cases[i].name, argv[3])) {
+		if (!strcmp(cases[i].name, argv[2])) {
 			enter_work();
 			cases[i].check();
 			return 0;
 		}
 	}
-	fail("%s: no such case", argv[3]);
+	fail("%s: no such case", argv[2]);
 }

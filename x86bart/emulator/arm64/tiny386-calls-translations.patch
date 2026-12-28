@@ -1,7 +1,7 @@
 diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 --- t0/fast/fast.h	2026-12-27 18:23:32
 +++ t/fast/fast.h	2026-12-27 18:23:37
-@@ -40,6 +40,24 @@
+@@ -40,6 +40,26 @@
  static unsigned ftlb_gen;
  static CPUI386 *ftlb_cpu;           /* the CPU and RAM it maps for (one TLB for all CPUs) */
  static const void *ftlb_mem;
@@ -12,7 +12,9 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +static uword fast_stop_lo, fast_stop_n;
 +static bool bart_request_dos_handoff(CPUI386 *cpu, u32 ip);
 +static bool bart_has_ne, bart_has_le;
-+static bool ne_on, ne_flat;
++enum ne_mode { NE_UNSCANNED, NE_OFF, NE_ON, NE_PAUSED };
++static enum ne_mode ne_mode;
++static bool ne_flat;
 +static inline bool ne_owns(CPUI386 *cpu);
 +static int bart_le_dispatch(CPUI386 *,u32,const u8 *);
 +static int bart_le_execute(CPUI386 *,u32,const u8 *,const u8 *);
@@ -26,7 +28,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  /* without paging, linear = physical in real and protected mode alike */
  #define FTLB_CR0 (CR0_PG | CR0_WP)
  
-@@ -97,8 +115,15 @@
+@@ -97,8 +117,15 @@
  		e->wtag = -1;
  	e->delta = delta;
  	e->rtag = pg;
@@ -44,7 +46,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  	return (u8 *) (uintptr_t) (lin + delta);
  }
  
-@@ -489,7 +514,18 @@
+@@ -489,7 +516,18 @@
  #define COUNT_DONE (cpu->cycle = deadline - steps - PD_STEPS)
  #define EIP_OF(p) ((uword) ((uintptr_t) (p) - ipd))
  	/* each handler dispatches the next instruction itself */
@@ -64,7 +66,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  #define FAR(label) do { __asm__ volatile("" : : "i"(__COUNTER__)); goto label; } while (0)
  #define NEXT do { \
  		FV_END(EIP_OF(pc)); \
-@@ -517,6 +553,7 @@
+@@ -517,6 +555,7 @@
  #define FPTR(p, sg, off, size, wr) do { \
  		if (FAST_DIRECT && (size) <= 4 && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
@@ -72,7 +74,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
-@@ -532,6 +569,7 @@
+@@ -532,6 +571,7 @@
  #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
  		if (FAST_DIRECT && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
@@ -80,7 +82,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
-@@ -597,6 +635,13 @@
+@@ -597,6 +637,13 @@
  	cpu->ifetch.paddr = 0;
  	ftlb_check(cpu);
  reload:   /* after mode, CS or segments changed outside the handlers; eip: the next instruction */
@@ -89,12 +91,12 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +#endif
 +	if (unlikely(bart_has_full) && cpu->cpl==3 && bart_full_covers(cpu,eip)) goto slow_eip;
 +	cpu->next_ip = eip;
-+	if (unlikely(FAST_STOP(cpu, eip)) || (unlikely(ne_on) && ne_owns(cpu)))
++	if (unlikely(FAST_STOP(cpu, eip)) || (unlikely(ne_mode == NE_ON) && ne_owns(cpu)))
 +		goto out_ip;
  	code16 = cpu->code16;
  	pfx0 = code16 ? 3 : 0;
  	ops_cur = code16 ? ops_16 : ops_32;
-@@ -606,11 +651,15 @@
+@@ -606,11 +653,15 @@
  	DISPATCH;
  refill:   /* the next instruction is outside the window */
  	eip = EIP_OF(pc);
@@ -110,7 +112,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  	WINDOW(eip);
  	NEXT;
  
-@@ -733,6 +782,7 @@
+@@ -733,6 +784,7 @@
  	return false;
  
  slow:	/* the current instruction goes to tiny386, which counts its clocks */
@@ -118,7 +120,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  	eip = EIP_OF(ins);
  	steps = ins_steps;
  slow_eip:
-@@ -785,16 +835,30 @@
+@@ -785,16 +837,30 @@
  #undef REP_BEGIN
  #undef REP_MARK
  #undef ins_steps
@@ -149,7 +151,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  /* tiny386's cpui386_step, with fast_exec for cpu_exec1 */
  void cpui386_step(CPUI386 *cpu, int stepcount)
  {
-@@ -811,6 +875,9 @@
+@@ -811,6 +877,9 @@
  		unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
  		if (!deliver(cpu, no, true))
  			return;

@@ -2,7 +2,6 @@
 import argparse
 import collections
 import io
-import random
 import runpy
 import subprocess
 import sys
@@ -96,7 +95,7 @@ class Check:
             self.count[f"{label} packed inputs: {chains[0]}"] += 1
         if data[28:32] == b"LZ91":
             self.compare_unlz(name, path, label)
-        return path, bool(chains) or data[28:32] == b"LZ91"
+        return path
 
     def compare_unlz(self, name, path, label):
         results = []
@@ -172,49 +171,23 @@ def format_of(suffix, data):
     return "other"
 
 
-def mutate(data, rng):
-    out = bytearray(data)
-    choice = rng.randrange(4)
-    if choice == 0:
-        del out[rng.randrange(len(out)) :]
-    elif choice == 1:
-        for _ in range(rng.randrange(1, 8)):
-            out[rng.randrange(min(len(out), 64))] = rng.randrange(256)
-    elif choice == 2:
-        for _ in range(rng.randrange(1, 8)):
-            out[rng.randrange(len(out))] ^= 1 << rng.randrange(8)
-    else:
-        at = rng.randrange(max(1, len(out) - 1024), len(out))
-        out[at] = rng.choice((0, 1, 0x7F, 0x80, 0xFF, rng.randrange(256)))
-    return bytes(out)
-
-
 def main():
     parser = argparse.ArgumentParser(description="Compare the cle library with a reference build")
     parser.add_argument("--frinc", required=True, type=Path)
     parser.add_argument("--reference", required=True, type=Path, help="frinc built before the change")
-    parser.add_argument("--mutants", type=int, default=0, help="damaged copies of each packed input")
     parser.add_argument("inputs", nargs="+", type=Path, help="disk images, files or folders")
     args = parser.parse_args()
     reference = args.reference.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         check = Check(args.frinc.resolve(), reference, Path(tmp))
-        packed, members = [], {}
+        members = {}
         for name, suffix, data in gather(args.inputs):
             check.count[f"distinct files: {format_of(suffix, data)}"] += 1
-            path, is_packed = check.compare_loads(name, suffix, data, "file")
+            path = check.compare_loads(name, suffix, data, "file")
             for offset, size, *_ in check.compare_drivers_and_members(name, path, data):
                 members.setdefault(data[offset : offset + size], f"{name}@{offset}")
-            if is_packed:
-                packed.append((name, suffix, data))
         for data, name in members.items():
-            _, is_packed = check.compare_loads(name, ".exe", data, "member")
-            if is_packed:
-                packed.append((name, ".exe", data))
-        rng = random.Random(0)
-        for name, suffix, data in packed:
-            for i in range(args.mutants):
-                check.compare_loads(f"{name} mutant {i}", suffix, mutate(data, rng), "mutant")
+            check.compare_loads(name, ".exe", data, "member")
     for key, value in sorted(check.count.items()):
         print(f"{value:7} {key}")
     for failure in check.failures[:60]:

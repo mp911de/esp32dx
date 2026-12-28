@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from enum import Enum
 from pathlib import Path
 
 import fat_disk_image
@@ -22,6 +23,13 @@ TRANSLATORS = [*sorted((BART / "runtime").glob("*.[ch]")), BART / "modules/abi.h
 SUITE = BART.parent / "firmware/build/bart-verify/mac"
 CLETS, QGEN, LISA, FRINC = (SUITE / name for name in (
     "frinc/cle/clets", "_deps/qemu-src/build/qgen", "lisa/lisa", "frinc/frinc"))
+
+
+class Translation(Enum):
+    MISSING = "missing"
+    BUILDING = "building"
+    TRANSLATED = "translated"
+    REFUSED = "refused"
 
 
 def say(message):
@@ -131,15 +139,15 @@ def product(purpose, recording):
     return Product(given.build.resolve(), given.app), options
 
 
-def jobs(disk):
+def translation_jobs(disk):
     found = []
     for name, data in fat_disk_image.Fat(disk.read_bytes()).files():
         required = name.endswith(".386") or name == "WINDOWS/SYSTEM/WIN386.EXE"
-        if required or is_dos4g(data) or is_pmodew(data):
+        if required or is_dos4g(data) or is_pmodew(data) or is_causeway(data):
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC, "le"], required))
         elif name == "MSDOS.SYS":
             found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, FRINC, "kernel"], True))
-        elif windows(data):
+        elif is_ne(data):
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC], False))
     return found
 
@@ -150,7 +158,13 @@ def is_dos4g(data):
     return data[:2] == b"MZ" and data[bound:bound + 2] == b"BW" and b"DOS/4G" in data[:bound]
 
 
-def windows(data):
+def is_causeway(data):
+    last, pages = (int.from_bytes(data[at:at + 2], "little") for at in (2, 4))
+    end = pages * 512 - (512 - last if last else 0)
+    return data[:2] == b"MZ" and data[end:end + 2] in (b"LE", b"3P") and b"CauseWay" in data[:end]
+
+
+def is_ne(data):
     header = int.from_bytes(data[60:64], "little")
     return data[:2] == b"MZ" and data[header:header + 2] == b"NE"
 
@@ -160,7 +174,14 @@ def is_pmodew(data):
     return data[:2] == b"MZ" and data[header:header + 4] in (b"LE\0\0", b"PMW1") and b"PMODE/W" in data[:header]
 
 
-def bartfile(folder, data, tools, label, required):
+def translation(place):
+    if not place.exists():
+        return Translation.MISSING, ""
+    state, _, reason = (place / "row").read_text().partition(" ")
+    return Translation(state), reason
+
+
+def translate(folder, data, tools, label, required):
     clets, qgen, lisa, frinc, *kind = tools
     if not all(tool.exists() for tool in (clets, qgen, lisa, frinc)):
         raise SystemExit(f"Build the BART suite first: {sys.executable} {BART / 'tests/verify.py'} focused")
@@ -168,19 +189,21 @@ def bartfile(folder, data, tools, label, required):
     program, cle, ir, tier = (folder / name for name in ("in", "p.cle", "p.ir", "t.ir"))
     program.write_bytes(data)
     (folder / "work").mkdir()
-    row = "translated"
+    state, reason = Translation.BUILDING, ""
     for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, cle, "-o", ir], [lisa, "--tier", "loops" if kind == ["kernel"] else "none", ir, "-o", tier],
                  [frinc, "-j", "2", "-w", folder / "work", cle, tier, "-o", folder / "b.bin"]):
         done = subprocess.run(step, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode and required:
             raise SystemExit(f"{label}: {step[0].name} failed with {done.returncode}\n{done.stdout[-2000:]}")
         if done.returncode:
-            row = f"refused {''.join(done.stdout.strip().splitlines()[-1:]).replace(str(folder), '')}"
+            state, reason = Translation.REFUSED, "".join(done.stdout.strip().splitlines()[-1:]).replace(str(folder), "")
             break
+    if state is Translation.BUILDING:
+        state = Translation.TRANSLATED
     for name in (program, cle, ir, tier, folder / "t.report.txt"):
         name.unlink(missing_ok=True)
     shutil.rmtree(folder / "work", ignore_errors=True)
-    (folder / "row").write_text(row)
+    (folder / "row").write_text(f"{state.value} {reason}" if state is Translation.REFUSED else state.value)
 
 
 def modules(build, disk, tools):
@@ -190,19 +213,22 @@ def modules(build, disk, tools):
 
         def one(job):
             label, name, data, command, required = job
-            made = kept(build / "translations", digest(tools, data, *command),
-                        lambda place: bartfile(place, data, command, label, required))
-            if (made / "b.bin").exists():
-                (folder / name).symlink_to(made / "b.bin")
-            return f"{name} {label} {(made / 'row').read_text()}"
+            translations, key = build / "translations", digest(tools, data, *command)
+            if translation(translations / key)[0] is Translation.MISSING:
+                kept(translations, key, lambda place: translate(place, data, command, label, required))
+            state, reason = translation(translations / key)
+            if state is Translation.TRANSLATED:
+                (folder / name).symlink_to(translations / key / "b.bin")
+            return state, f"{name} {label} {state.value}{' ' + reason if state is Translation.REFUSED else ''}"
 
-        found = jobs(disk)
+        found = translation_jobs(disk)
         say(f"translate {len(found)} programs")
         with ThreadPoolExecutor(JOBS) as pool:
             rows = list(pool.map(one, found))
-        if all(row.split()[2] == "refused" for row in rows):
+        refused = sum(state is Translation.REFUSED for state, _ in rows)
+        if refused == len(rows):
             raise SystemExit("no program was translated")
-        (folder / "modules.txt").write_text("\n".join(rows))
-        say(f"translated {sum(row.split()[2] == 'translated' for row in rows)} refused {sum(row.split()[2] == 'refused' for row in rows)}")
+        (folder / "modules.txt").write_text("\n".join(row for _, row in rows))
+        say(f"translated {len(rows) - refused} refused {refused}")
 
     return kept(build / "modules", digest(disk.name, tools), make)

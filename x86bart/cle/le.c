@@ -52,7 +52,7 @@ static bool inside(uint64_t start, uint64_t size, uint64_t end) {
 	return start <= end && size <= end - start;
 }
 
-static bool more(void* list, size_t count, size_t each) {
+static bool grow(void* list, size_t count, size_t each) {
 	if (count & (count + 1)) {
 		return true;
 	}
@@ -227,7 +227,7 @@ static const char* read_fixups(const struct module* m, uint64_t page,
 			if (s.offset < 0 || s.offset + s.width > size) {
 				return "LE fixup outside its object";
 			}
-			if (!more(site, *nsite, sizeof **site)) {
+			if (!grow(site, *nsite, sizeof **site)) {
 				return memory;
 			}
 			(*site)[(*nsite)++] = s;
@@ -349,7 +349,7 @@ static const char* read_pmw1_fixups(const struct module* m,
 				why = "PMW1 fixup names no object";
 			} else if (s.offset < 0 || s.offset + 4 > size) {
 				why = "PMW1 fixup outside its object";
-			} else if (!more(site, *nsite, sizeof **site)) {
+			} else if (!grow(site, *nsite, sizeof **site)) {
 				why = memory;
 			} else {
 				(*site)[(*nsite)++] = s;
@@ -389,7 +389,7 @@ static const char* read_pmw1_object(const struct module* m,
 
 static const char* add_entry(struct cle_segments* out, uint32_t segment,
 							 uint32_t offset) {
-	if (!more(&out->entry, out->nentry, 2 * sizeof *out->entry)) {
+	if (!grow(&out->entry, out->nentry, 2 * sizeof *out->entry)) {
 		return memory;
 	}
 	out->entry[2 * (size_t)out->nentry] = segment;
@@ -417,22 +417,23 @@ static const char* add_object(const struct module* m, const uint8_t* object,
 	}
 	why = m->pmw1 ? read_pmw1_object(m, object, image, &site, &nsite)
 				  : read_object(m, object, used, image, &site, &nsite);
-	if (!why) {
+	if (cle_stage(why) == CLE_RUNNING) {
 		why = sort_sites(&site, &nsite);
 	}
-	for (uint32_t i = 0; !why && i < nsite; i++) {
+	for (uint32_t i = 0; cle_stage(why) == CLE_RUNNING && i < nsite; i++) {
 		const uint8_t* target =
 			m->object + LE_OBJECT * (size_t)(site[i].object - 1);
-		for (uint32_t b = 0; !why && code && b < site[i].width; b++) {
-			if (!more(&out->fixup, out->nfixup, sizeof *out->fixup)) {
+		for (uint32_t b = 0;
+			 cle_stage(why) == CLE_RUNNING && code && b < site[i].width; b++) {
+			if (!grow(&out->fixup, out->nfixup, sizeof *out->fixup)) {
 				why = memory;
 			} else {
 				out->fixup[out->nfixup++] =
 					out->size + (uint32_t)site[i].offset + b;
 			}
 		}
-		if (why || site[i].width != 4 || !is_code(target) ||
-			site[i].addend >= cle_u32(target)) {
+		if (cle_stage(why) == CLE_FAILED || site[i].width != 4 ||
+			!is_code(target) || site[i].addend >= cle_u32(target)) {
 			continue;
 		}
 		why = add_entry(out, number[site[i].object - 1], site[i].addend);
@@ -461,25 +462,26 @@ static const char* add_module(const uint8_t* data, size_t at, size_t end,
 	if (!number || !used) {
 		why = memory;
 	}
-	for (uint32_t i = 0; !why && i < m.objects; i++) {
+	for (uint32_t i = 0; cle_stage(why) == CLE_RUNNING && i < m.objects; i++) {
 		const uint8_t* object = m.object + LE_OBJECT * (size_t)i;
 		if (!is_code(object)) {
 			continue;
 		}
 		if (out->nsegment == 0xffff) {
 			why = "more than 65535 LE code objects";
-		} else if (!more(&out->segment, out->nsegment, sizeof *out->segment)) {
+		} else if (!grow(&out->segment, out->nsegment, sizeof *out->segment)) {
 			why = memory;
 		} else {
 			out->segment[out->nsegment++] = cle_u32(object);
 			number[i] = out->nsegment;
 		}
 	}
-	for (uint32_t i = 0; !why && i < m.objects; i++) {
+	for (uint32_t i = 0; cle_stage(why) == CLE_RUNNING && i < m.objects; i++) {
 		why =
 			add_object(&m, m.object + LE_OBJECT * (size_t)i, number, used, out);
 	}
-	if (!why && m.entry_object && m.entry_object <= m.objects) {
+	if (cle_stage(why) == CLE_RUNNING && m.entry_object &&
+		m.entry_object <= m.objects) {
 		const uint8_t* object =
 			m.object + LE_OBJECT * (size_t)(m.entry_object - 1);
 		if (is_code(object) && m.entry < cle_u32(object)) {
@@ -583,22 +585,25 @@ int cle_le(const uint8_t* data, size_t size, struct cle_segments* out,
 	size_t bound = bound_program(data, size);
 	data += bound;
 	size -= bound;
-	size_t at = size >= 64 && !memcmp(data, "MZ", 2) ? cle_u32(data + 60) : 0;
+	size_t at = size >= 64 && !memcmp(data, "MZ", 2) ? cle_u32(data + 60) : 0,
+		   causeway = cle_causeway_at(data, size);
 	const char* why = NULL;
-	if (!inside(at, 2, size)) {
+	if (causeway) {
+		why = cle_causeway(data, size, causeway, &s);
+	} else if (!inside(at, 2, size)) {
 		why = "expected an Intel LE module";
 	} else if (!memcmp(data + at, "W3", 2)) {
 		why = add_members(data, size, at, &s);
 	} else {
 		why = add_module(data, at, size, size, &s);
 	}
-	if (!why && !s.nsegment) {
+	if (cle_stage(why) == CLE_RUNNING && !s.nsegment) {
 		why = "LE program has no 32-bit code object";
 	}
-	if (!why && !s.nentry) {
+	if (cle_stage(why) == CLE_RUNNING && !s.nentry) {
 		why = "LE program has no entry in a 32-bit code object";
 	}
-	if (why) {
+	if (cle_stage(why) == CLE_FAILED) {
 		cle_segments_free(&s);
 		snprintf(error, CLE_ERROR, "%s", why);
 		return 1;
