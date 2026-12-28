@@ -484,7 +484,7 @@ bool ir_validate(const Ir* ir, char* error, size_t size) {
 			return fail(error, size, where, "out of order or repeated");
 		}
 		uint32_t segment = block->key >> (ir->flat32 ? IR_FLAT32_SHIFT : 16);
-		uint32_t at = ir->flat32	 ? block->key & IR_FLAT32_OFFSET
+		uint32_t at = ir->flat32     ? block->key & IR_FLAT32_OFFSET
 					  : ir->segments ? block->key & 0xffff
 									 : LIN(block->key);
 		if (ir->segments && (!segment || segment > ir->segments)) {

@@ -11,6 +11,18 @@
     "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
     "SDKCONFIG": "${sourceDir}/../firmware/build/radio/sdkconfig"
    }
+  },
+  {
+   "name": "xiao-s3",
+   "displayName": "Radio module firmware for the Seeed XIAO ESP32S3",
+   "generator": "Ninja",
+   "binaryDir": "${sourceDir}/../firmware/build/radio-s3",
+   "cacheVariables": {
+    "IDF_TARGET": "esp32s3",
+    "PYTHON": "$env{IDF_PYTHON_ENV_PATH}/bin/python",
+    "SDKCONFIG": "${sourceDir}/../firmware/build/radio-s3/sdkconfig",
+    "SDKCONFIG_DEFAULTS": "${sourceDir}/sdkconfig.xiao-s3"
+   }
   }
  ],
  "buildPresets": [
@@ -21,6 +33,17 @@
   {
    "name": "poe-iso-flash",
    "configurePreset": "poe-iso",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "xiao-s3",
+   "configurePreset": "xiao-s3"
+  },
+  {
+   "name": "xiao-s3-flash",
+   "configurePreset": "xiao-s3",
    "targets": [
     "flash-device"
    ]
@@ -50,6 +73,32 @@
     {
      "type": "build",
      "name": "poe-iso-flash"
+    }
+   ]
+  },
+  {
+   "name": "xiao-s3",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "xiao-s3"
+    },
+    {
+     "type": "build",
+     "name": "xiao-s3"
+    }
+   ]
+  },
+  {
+   "name": "xiao-s3-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "xiao-s3"
+    },
+    {
+     "type": "build",
+     "name": "xiao-s3-flash"
     }
    ]
   }

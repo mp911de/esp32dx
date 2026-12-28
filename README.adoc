@@ -110,6 +110,9 @@ Choose the preset by the hardware you have.
 
 |`p4pc+radio-flash`
 |The Device with the Radio module, for Wi-Fi and Bluetooth.
+
+|`p4pc+radio-s3-flash`
+|The Device with the Seeed XIAO ESP32S3 as Radio module, for Wi-Fi.
 |===
 
 To build without a board, drop `-flash` from the preset name.
@@ -124,6 +127,9 @@ The name of the build folder chooses the features.
 
 |`+radio`
 |Support for the Radio module.
+
+|`+radio-s3`
+|Support for the Seeed XIAO ESP32S3 as Radio module, instead of `+radio`.
 
 |`+trace`
 |Timing events for the link:docs/logicanalyzer.md[logic analyzer].
@@ -196,6 +202,48 @@ image::docs/images/radio-wiring.svg[Wiring between UEXT1 of the Device and UEXT1
 |===
 
 CAUTION: A straight UEXT1 ribbon cable does not work, because Device pin 4 goes to Radio module pin 3 and the reset wire goes to `EXT1`.
+
+=== Seeed XIAO ESP32S3 Flashing
+
+Flash the XIAO before you wire it to the Device:
+
+* Connect the USB port of the XIAO to the Mac.
+* Build the firmware, flash it, and open the log.
+
++
+[source,sh]
+----
+cmake --workflow --preset xiao-s3-flash
+----
+
+=== Seeed XIAO ESP32S3 Wiring
+
+The https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/[Seeed XIAO ESP32S3] can be the Radio module instead.
+The ESP32-S3 has no SDIO slave, so the link is SPI full-duplex.
+The two boards connect using 9 wires.
+Seven signals and ground go from `UEXT1` of the Device. 5 V comes from `EXT1` pin 2 of the Device, because `UEXT1` carries only 3.3 V and the XIAO has no 3.3 V input.
+The USB cable of the XIAO stays unplugged.
+Reset is a GPIO that the XIAO firmware watches, not the chip EN line.
+
+image::docs/images/radio-wiring-s3.svg[Wiring between UEXT1 and EXT1 of the Device and the Seeed XIAO ESP32S3]
+
+[cols="1,1,2,1"]
+|===
+|Device pin |Device GPIO |Signal |XIAO pin
+
+|`EXT1` 2 |- |5 V |5V
+|2 |- |GND |GND
+|3 |GPIO37 |Handshake |GPIO1
+|4 |GPIO38 |SPI CS |GPIO4
+|5 |GPIO23 |Data Ready |GPIO2
+|7 |GPIO54 |SPI MISO |GPIO8
+|8 |GPIO53 |SPI MOSI |GPIO9
+|9 |GPIO4 |SPI SCK |GPIO7
+|10 |GPIO5 |Reset |GPIO5
+|===
+
+`UEXT1` pins 1 and 6 and the XIAO pins 3V3, GPIO3, GPIO6, GPIO43 and GPIO44 stay unconnected.
+GPIO3 is a strapping pin of the ESP32-S3.
 
 == License
 

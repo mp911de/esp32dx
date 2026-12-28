@@ -5,6 +5,8 @@ esp_err_t bluetooth_start(InputSink target) {
 	return ESP_ERR_NOT_SUPPORTED;
 }
 
+void bluetooth_run(void) {}
+
 void bluetooth_status(Pairing* snapshot) {
 	*snapshot = (Pairing){.state = PAIRING_ABSENT};
 }

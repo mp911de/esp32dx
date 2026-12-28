@@ -15,7 +15,12 @@ idf_build_set_property(MINIMAL_BUILD ON)
 project(radio)
 
 idf_build_get_property(python PYTHON)
+set(system_reset "")
+if(IDF_TARGET STREQUAL "esp32s3")
+    set(system_reset COMMAND sh -c "exec \"$0\" -m esptool $\{ESPPORT:+-p $ESPPORT} --chip esp32s3 --after watchdog-reset read-mac" "${python}")
+endif()
 add_custom_target(flash-device
+        ${system_reset}
         COMMAND "${python}" "$ENV{IDF_PATH}/tools/idf.py" -B "${CMAKE_BINARY_DIR}" monitor
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         DEPENDS flash USES_TERMINAL VERBATIM)

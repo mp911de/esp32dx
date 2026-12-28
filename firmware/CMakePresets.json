@@ -65,6 +65,11 @@
    "name": "p4pc+radio",
    "displayName": "ESP32-P4-PC with the ESP32-POE-ISO radio module",
    "inherits": "p4pc"
+  },
+  {
+   "name": "p4pc+radio-s3",
+   "displayName": "ESP32-P4-PC with the Seeed XIAO ESP32S3 radio module",
+   "inherits": "p4pc"
   }
  ],
  "buildPresets": [
@@ -136,6 +141,17 @@
   {
    "name": "p4pc+radio-flash",
    "configurePreset": "p4pc+radio",
+   "targets": [
+    "flash-device"
+   ]
+  },
+  {
+   "name": "p4pc+radio-s3",
+   "configurePreset": "p4pc+radio-s3"
+  },
+  {
+   "name": "p4pc+radio-s3-flash",
+   "configurePreset": "p4pc+radio-s3",
    "targets": [
     "flash-device"
    ]
@@ -324,6 +340,32 @@
     {
      "type": "build",
      "name": "p4pc+radio-flash"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio-s3",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio-s3"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio-s3"
+    }
+   ]
+  },
+  {
+   "name": "p4pc+radio-s3-flash",
+   "steps": [
+    {
+     "type": "configure",
+     "name": "p4pc+radio-s3"
+    },
+    {
+     "type": "build",
+     "name": "p4pc+radio-s3-flash"
     }
    ]
   },

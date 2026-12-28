@@ -197,7 +197,9 @@ void esp386_app_main(void) {
 	}
 	Bridge* network = ethernet_device_start(ethernet_started);
 #if CONFIG_ESP_HOSTED
+#if CONFIG_BT_ENABLED
 	report("Bluetooth input", bluetooth_start(sink));
+#endif
 	wifi_start();
 #endif
 	uint8_t base_mac[6] = {0};

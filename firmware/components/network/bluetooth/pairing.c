@@ -283,9 +283,11 @@ size_t pairing_format_status(const Pairing* pairing, char* text,
 	int length = 0;
 	switch (pairing->state) {
 		case PAIRING_ABSENT:
-			length = snprintf(text, capacity,
-							  "No Radio module is connected, so Bluetooth is "
-							  "off.");
+#ifdef BLUETOOTH_UNSUPPORTED
+			length = snprintf(text, capacity, "Bluetooth not supported.");
+#else
+			length = snprintf(text, capacity, "No radio module.");
+#endif
 			break;
 		case PAIRING_STARTING:
 			length = snprintf(text, capacity, "The Radio module is starting.");

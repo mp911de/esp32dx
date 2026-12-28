@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bluetooth.h"
@@ -312,6 +313,11 @@ static void reconnect(void) {
 	}
 }
 
+static int by_name(const void* left, const void* right) {
+	return strcmp(((const WifiNetwork*)left)->ssid,
+				  ((const WifiNetwork*)right)->ssid);
+}
+
 static void scan(void) {
 	EXT_RAM_BSS_ATTR static wifi_ap_record_t found[SCAN];
 	uint16_t count = SCAN;
@@ -321,14 +327,28 @@ static void scan(void) {
 		count = 0;
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
+	uint16_t kept = 0;
 	for (uint16_t index = 0; index < count; index++) {
-		(void)snprintf(networks_seen[index].ssid,
-					   sizeof(networks_seen[index].ssid), "%s",
-					   (const char*)found[index].ssid);
-		networks_seen[index].signal = (int)found[index].rssi;
-		networks_seen[index].secured = found[index].authmode != WIFI_AUTH_OPEN;
+		const char* ssid = (const char*)found[index].ssid;
+		uint16_t at = 0;
+		while (at < kept && strcmp(networks_seen[at].ssid, ssid) != 0) {
+			at++;
+		}
+		const int signal = (int)found[index].rssi;
+		if (at < kept) {
+			if (signal > networks_seen[at].signal) {
+				networks_seen[at].signal = signal;
+			}
+			continue;
+		}
+		(void)snprintf(networks_seen[kept].ssid,
+					   sizeof(networks_seen[kept].ssid), "%s", ssid);
+		networks_seen[kept].signal = signal;
+		networks_seen[kept].secured = found[index].authmode != WIFI_AUTH_OPEN;
+		kept++;
 	}
-	networks_count = count;
+	qsort(networks_seen, kept, sizeof(networks_seen[0]), by_name);
+	networks_count = kept;
 	xSemaphoreGive(lock);
 }
 
@@ -478,13 +498,6 @@ static void open_portal(void) {
 	(void)snprintf(portal, sizeof(portal), "http://" IPSTR "/",
 				   IP2STR(&setup.ip));
 	setup_mask = setup.netmask.addr;
-	const esp_err_t result = esp_netif_dhcps_option(
-		setup_netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, portal,
-		(uint32_t)strlen(portal));
-	if (result != ESP_OK) {
-		ESP_LOGW(TAG, "The setup network announces no portal: %s",
-				 esp_err_to_name(result));
-	}
 	atomic_store(&portal_address, setup.ip.addr);
 	if (xTaskCreatePinnedToCore(answer_names, "setup names", NAMES_STACK, NULL,
 								PRIORITY_WIFI, NULL, CORE_DEVICES) != pdPASS) {

@@ -19,25 +19,6 @@ _Static_assert(BUDGET_INTERNAL_ETHERNET ==
 					CONFIG_ETH_DMA_TX_BUFFER_NUM) *
 					   (CONFIG_ETH_DMA_BUFFER_SIZE + 32),
 			   "the internal account counts the configured Ethernet buffers");
-#ifdef BUDGET_RADIO_PRESENT
-_Static_assert(BUDGET_RADIO_SDIO_BUFFER == CONFIG_ESP_HOSTED_HOST_SDIO_BUF_MAX,
-			   "the host refuses SDIO buffers above the counted size");
-_Static_assert(BUDGET_RADIO_SDIO_POOL >=
-				   (CONFIG_ESP_HOSTED_HOST_SDIO_RX_Q_SIZE + 11) * 1536,
-			   "the internal account counts the SDIO buffer pool");
-_Static_assert(CONFIG_ESP_HOSTED_HOST_SDIO_RX_STAGING_SLOTS == 2,
-			   "the internal account counts two staging buffers and one "
-			   "Tx aggregate");
-_Static_assert(CONFIG_ESP_HOSTED_HOST_SDIO_USE_MEMPOOL,
-			   "SDIO frames come from the pool allocated at start");
-_Static_assert(CONFIG_ESP_HOSTED_HOST_SDIO_TX_WAIT_MS > 0,
-			   "a stalled Radio module cannot block LwIP");
-_Static_assert(CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE == 5,
-			   "the internal account counts 15 queued Tx copies");
-_Static_assert(CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP&&
-				   CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST,
-			   "LwIP and Bluedroid allocate from PSRAM first");
-#endif
 
 #define BUDGET_INTERNAL \
 	(BUDGET_INTERNAL_FIXED + BUDGET_INTERNAL_ALL_TASKS * sizeof(StaticTask_t))

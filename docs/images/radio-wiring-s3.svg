@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3920" height="1120" viewBox="0 0 1960 560">
+<title>Wiring between UEXT1 and EXT1 of the Device, an Olimex ESP32-P4-PC, and the Radio module, a Seeed XIAO ESP32S3</title>
+<style>
+text{font-family:Montserrat,"Avenir Next","Helvetica Neue",Arial,sans-serif;font-weight:700}
+.t{font-size:15px;fill:#fff;text-anchor:middle}
+.tt{font-size:15px;fill:#2f3437;text-anchor:middle}
+.n{font-size:11px;fill:#3b2c08;text-anchor:middle}
+.h{font-size:22px;fill:#2f3437;text-anchor:middle}
+.sub{font-size:13px;fill:#7b878d;text-anchor:middle}
+.l{fill:none;stroke:#9aa5ab;stroke-width:1.4}
+.pad{fill:#e2b34a;stroke:#b98a25;stroke-width:1.2}
+.pin{fill:#7a564a}.pwr{fill:#e5484d}.gnd{fill:#2f3437}.sdio{fill:#a24bbf}.sys{fill:#7890a0}.spi{fill:#d9780f}
+.to{fill:#fff;stroke:#2f3437;stroke-width:1.6}
+</style>
+<defs><linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f1f2f3"/><stop offset=".35" stop-color="#cdd1d4"/><stop offset=".6" stop-color="#e6e8ea"/><stop offset="1" stop-color="#b8bdc1"/></linearGradient></defs>
+<rect width="100%" height="100%" fill="#fff"/>
+<text class="h" x="454.7" y="62">P4 UEXT1</text>
+<text class="sub" x="454.7" y="84">Olimex ESP32-P4-PC Rev D</text>
+<text class="h" x="1420.0" y="62">Radio module XIAO</text>
+<text class="sub" x="1420.0" y="84">Seeed XIAO ESP32S3</text>
+<rect x="408.6" y="131.5" width="92.2" height="192.4" rx="6" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
+<g id="P4-1"><title>P4 pin 1: 3V3, not connected</title>
+<rect class="pad" x="422.7" y="138.5" width="26" height="26" rx="3"/>
+<text class="n" x="435.7" y="155.5">1</text>
+<rect class="pwr" x="289.0" y="137.5" width="112" height="28" rx="5"/><text class="t" x="345.0" y="156.5">3V3</text>
+</g>
+<g id="P4-2"><title>P4 pin 2: GND, XIAO GND</title>
+<path class="l" d="M486.7,151.5 H812.5"/>
+<circle class="pad" cx="473.7" cy="151.5" r="13"/>
+<text class="n" x="473.7" y="155.5">2</text>
+<rect class="gnd" x="508.5" y="137.5" width="112" height="28" rx="5"/><text class="t" x="564.5" y="156.5">GND</text>
+<rect class="to" x="756.5" y="137.5" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="156.5">XIAO GND</text>
+</g>
+<g id="P4-3"><title>P4 pin 3: GPIO37, HANDSHAKE, XIAO GPIO1</title>
+<path class="l" d="M422.7,189.6 H97.0"/>
+<circle class="pad" cx="435.7" cy="189.6" r="13"/>
+<text class="n" x="435.7" y="193.6">3</text>
+<rect class="pin" x="289.0" y="175.6" width="112" height="28" rx="5"/><text class="t" x="345.0" y="194.6">GPIO37</text>
+<rect class="sys" x="165.0" y="175.6" width="112" height="28" rx="5"/><text class="t" x="221.0" y="194.6">HANDSHAKE</text>
+<rect class="to" x="41.0" y="175.6" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="194.6">XIAO GPIO1</text>
+</g>
+<g id="P4-4"><title>P4 pin 4: GPIO38, SPI CS, XIAO GPIO4</title>
+<path class="l" d="M486.7,189.6 H812.5"/>
+<circle class="pad" cx="473.7" cy="189.6" r="13"/>
+<text class="n" x="473.7" y="193.6">4</text>
+<rect class="pin" x="508.5" y="175.6" width="112" height="28" rx="5"/><text class="t" x="564.5" y="194.6">GPIO38</text>
+<rect class="spi" x="632.5" y="175.6" width="112" height="28" rx="5"/><text class="t" x="688.5" y="194.6">SPI CS</text>
+<rect class="to" x="756.5" y="175.6" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="194.6">XIAO GPIO4</text>
+</g>
+<g id="P4-5"><title>P4 pin 5: GPIO23, DATA READY, XIAO GPIO2</title>
+<path class="l" d="M422.7,227.7 H97.0"/>
+<circle class="pad" cx="435.7" cy="227.7" r="13"/>
+<text class="n" x="435.7" y="231.7">5</text>
+<rect class="pin" x="289.0" y="213.7" width="112" height="28" rx="5"/><text class="t" x="345.0" y="232.7">GPIO23</text>
+<rect class="sys" x="165.0" y="213.7" width="112" height="28" rx="5"/><text class="t" x="221.0" y="232.7">DATA READY</text>
+<rect class="to" x="41.0" y="213.7" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="232.7">XIAO GPIO2</text>
+</g>
+<g id="P4-6"><title>P4 pin 6: not connected</title>
+<circle class="pad" cx="473.7" cy="227.7" r="13"/>
+<text class="n" x="473.7" y="231.7">6</text>
+</g>
+<g id="P4-7"><title>P4 pin 7: GPIO54, SPI MISO, XIAO GPIO8</title>
+<path class="l" d="M422.7,265.8 H97.0"/>
+<circle class="pad" cx="435.7" cy="265.8" r="13"/>
+<text class="n" x="435.7" y="269.8">7</text>
+<rect class="pin" x="289.0" y="251.8" width="112" height="28" rx="5"/><text class="t" x="345.0" y="270.8">GPIO54</text>
+<rect class="spi" x="165.0" y="251.8" width="112" height="28" rx="5"/><text class="t" x="221.0" y="270.8">SPI MISO</text>
+<rect class="to" x="41.0" y="251.8" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="270.8">XIAO GPIO8</text>
+</g>
+<g id="P4-8"><title>P4 pin 8: GPIO53, SPI MOSI, XIAO GPIO9</title>
+<path class="l" d="M486.7,265.8 H812.5"/>
+<circle class="pad" cx="473.7" cy="265.8" r="13"/>
+<text class="n" x="473.7" y="269.8">8</text>
+<rect class="pin" x="508.5" y="251.8" width="112" height="28" rx="5"/><text class="t" x="564.5" y="270.8">GPIO53</text>
+<rect class="spi" x="632.5" y="251.8" width="112" height="28" rx="5"/><text class="t" x="688.5" y="270.8">SPI MOSI</text>
+<rect class="to" x="756.5" y="251.8" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="270.8">XIAO GPIO9</text>
+</g>
+<g id="P4-9"><title>P4 pin 9: GPIO4, SPI SCK, XIAO GPIO7</title>
+<path class="l" d="M422.7,303.9 H97.0"/>
+<circle class="pad" cx="435.7" cy="303.9" r="13"/>
+<text class="n" x="435.7" y="307.9">9</text>
+<rect class="pin" x="289.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="345.0" y="308.9">GPIO4</text>
+<rect class="spi" x="165.0" y="289.9" width="112" height="28" rx="5"/><text class="t" x="221.0" y="308.9">SPI SCK</text>
+<rect class="to" x="41.0" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="97.0" y="308.9">XIAO GPIO7</text>
+</g>
+<g id="P4-10"><title>P4 pin 10: GPIO5, RESET, XIAO GPIO5</title>
+<path class="l" d="M486.7,303.9 H812.5"/>
+<circle class="pad" cx="473.7" cy="303.9" r="13"/>
+<text class="n" x="473.7" y="307.9">10</text>
+<rect class="pin" x="508.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="564.5" y="308.9">GPIO5</text>
+<rect class="sys" x="632.5" y="289.9" width="112" height="28" rx="5"/><text class="t" x="688.5" y="308.9">RESET</text>
+<rect class="to" x="756.5" y="289.9" width="112" height="28" rx="5"/><text class="tt" x="812.5" y="308.9">XIAO GPIO5</text>
+</g>
+<rect x="408.6" y="334.0" width="92.2" height="36.0" rx="6" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
+<text class="t" x="434.6" y="357.0">EXT1</text>
+<g id="P4-EXT1-2"><title>P4 EXT1 pin 2: 5V, XIAO 5V</title>
+<path class="l" d="M490.7,352.0 H812.5"/>
+<circle class="pad" cx="477.7" cy="352.0" r="13"/>
+<text class="n" x="477.7" y="356.0">2</text>
+<rect class="pwr" x="512.5" y="338.0" width="112" height="28" rx="5"/><text class="t" x="568.5" y="357.0">5V</text>
+<rect class="to" x="760.5" y="338.0" width="112" height="28" rx="5"/><text class="tt" x="816.5" y="357.0">XIAO 5V</text>
+</g>
+<rect x="1302.0" y="158.0" width="236.0" height="320.6" rx="22" fill="#1b1c1e" stroke="#3a3d41" stroke-width="1.2"/>
+<rect x="1374.0" y="138.0" width="92" height="66" rx="10" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<rect x="1392.0" y="166.0" width="56" height="14" rx="7" fill="#2b2d30"/>
+<rect x="1338.0" y="170.0" width="24" height="24" rx="4" fill="#f2f2f0" stroke="#c9cbcc"/><circle cx="1350.0" cy="182.0" r="6" fill="#8f969b"/><text x="1350.0" y="208.0" text-anchor="middle" font-size="11" fill="#fff">R</text>
+<rect x="1478.0" y="170.0" width="24" height="24" rx="4" fill="#f2f2f0" stroke="#c9cbcc"/><circle cx="1490.0" cy="182.0" r="6" fill="#8f969b"/><text x="1490.0" y="208.0" text-anchor="middle" font-size="11" fill="#fff">B</text>
+<rect x="1346.0" y="234.0" width="148" height="160.0" rx="6" fill="url(#metal)" stroke="#8f969b" stroke-width="1"/>
+<text x="1420.0" y="310.0" text-anchor="middle" font-size="16" fill="#2f3437">XIAO</text><text x="1420.0" y="330.0" text-anchor="middle" font-size="16" fill="#2f3437">ESP32S3</text>
+<circle cx="1360.0" cy="458.6" r="11" fill="#f2f2f0" stroke="#b98a25" stroke-width="2"/><circle cx="1360.0" cy="458.6" r="3" fill="#b98a25"/>
+<g id="XIAO-D0"><title>XIAO D0: GPIO1, HANDSHAKE, P4 3</title>
+<path class="l" d="M1316.0,216.0 H982.0"/>
+<circle class="pad" cx="1316.0" cy="216.0" r="12"/><circle cx="1316.0" cy="216.0" r="5" fill="#fff"/>
+<rect class="pin" x="1174.0" y="202.0" width="112" height="28" rx="5"/><text class="t" x="1230.0" y="221.0">GPIO1</text>
+<rect class="sys" x="1050.0" y="202.0" width="112" height="28" rx="5"/><text class="t" x="1106.0" y="221.0">HANDSHAKE</text>
+<rect class="to" x="926.0" y="202.0" width="112" height="28" rx="5"/><text class="tt" x="982.0" y="221.0">P4 3</text>
+</g>
+<g id="XIAO-D1"><title>XIAO D1: GPIO2, DATA READY, P4 5</title>
+<path class="l" d="M1316.0,254.1 H982.0"/>
+<circle class="pad" cx="1316.0" cy="254.1" r="12"/><circle cx="1316.0" cy="254.1" r="5" fill="#fff"/>
+<rect class="pin" x="1174.0" y="240.1" width="112" height="28" rx="5"/><text class="t" x="1230.0" y="259.1">GPIO2</text>
+<rect class="sys" x="1050.0" y="240.1" width="112" height="28" rx="5"/><text class="t" x="1106.0" y="259.1">DATA READY</text>
+<rect class="to" x="926.0" y="240.1" width="112" height="28" rx="5"/><text class="tt" x="982.0" y="259.1">P4 5</text>
+</g>
+<g id="XIAO-D2"><title>XIAO D2: GPIO3, not connected</title>
+<path class="l" d="M1316.0,292.2 H1230.0"/>
+<circle class="pad" cx="1316.0" cy="292.2" r="12"/><circle cx="1316.0" cy="292.2" r="5" fill="#fff"/>
+<rect class="pin" x="1174.0" y="278.2" width="112" height="28" rx="5"/><text class="t" x="1230.0" y="297.2">GPIO3</text>
+</g>
+<g id="XIAO-D3"><title>XIAO D3: GPIO4, SPI CS, P4 4</title>
+<path class="l" d="M1316.0,330.3 H982.0"/>
+<circle class="pad" cx="1316.0" cy="330.3" r="12"/><circle cx="1316.0" cy="330.3" r="5" fill="#fff"/>
+<rect class="pin" x="1174.0" y="316.3" width="112" height="28" rx="5"/><text class="t" x="1230.0" y="335.3">GPIO4</text>
+<rect class="spi" x="1050.0" y="316.3" width="112" height="28" rx="5"/><text class="t" x="1106.0" y="335.3">SPI CS</text>
+<rect class="to" x="926.0" y="316.3" width="112" height="28" rx="5"/><text class="tt" x="982.0" y="335.3">P4 4</text>
+</g>
+<g id="XIAO-D4"><title>XIAO D4: GPIO5, RESET, P4 10</title>
+<path class="l" d="M1316.0,368.4 H982.0"/>
+<circle class="pad" cx="1316.0" cy="368.4" r="12"/><circle cx="1316.0" cy="368.4" r="5" fill="#fff"/>
+<rect class="pin" x="1174.0" y="354.4" width="112" height="28" rx="5"/><text class="t" x="1230.0" y="373.4">GPIO5</text>
+<rect class="sys" x="1050.0" y="354.4" width="112" height="28" rx="5"/><text class="t" x="1106.0" y="373.4">RESET</text>
+<rect class="to" x="926.0" y="354.4" width="112" height="28" rx="5"/><text class="tt" x="982.0" y="373.4">P4 10</text>
+</g>
+<g id="XIAO-D5"><title>XIAO D5: GPIO6, not connected</title>
+<path class="l" d="M1316.0,406.5 H1230.0"/>
+<circle class="pad" cx="1316.0" cy="406.5" r="12"/><circle cx="1316.0" cy="406.5" r="5" fill="#fff"/>
+<rect class="pin" x="1174.0" y="392.5" width="112" height="28" rx="5"/><text class="t" x="1230.0" y="411.5">GPIO6</text>
+</g>
+<g id="XIAO-D6"><title>XIAO D6: GPIO43, not connected</title>
+<path class="l" d="M1316.0,444.6 H1230.0"/>
+<circle class="pad" cx="1316.0" cy="444.6" r="12"/><circle cx="1316.0" cy="444.6" r="5" fill="#fff"/>
+<rect class="pin" x="1174.0" y="430.6" width="112" height="28" rx="5"/><text class="t" x="1230.0" y="449.6">GPIO43</text>
+</g>
+<g id="XIAO-5V"><title>XIAO 5V: P4 EXT1 2</title>
+<path class="l" d="M1524.0,216.0 H1858.0"/>
+<circle class="pad" cx="1524.0" cy="216.0" r="12"/><circle cx="1524.0" cy="216.0" r="5" fill="#fff"/>
+<rect class="pwr" x="1554.0" y="202.0" width="112" height="28" rx="5"/><text class="t" x="1610.0" y="221.0">5V</text>
+<rect class="to" x="1802.0" y="202.0" width="112" height="28" rx="5"/><text class="tt" x="1858.0" y="221.0">P4 EXT1 2</text>
+</g>
+<g id="XIAO-GND"><title>XIAO GND: P4 2</title>
+<path class="l" d="M1524.0,254.1 H1858.0"/>
+<circle class="pad" cx="1524.0" cy="254.1" r="12"/><circle cx="1524.0" cy="254.1" r="5" fill="#fff"/>
+<rect class="gnd" x="1554.0" y="240.1" width="112" height="28" rx="5"/><text class="t" x="1610.0" y="259.1">GND</text>
+<rect class="to" x="1802.0" y="240.1" width="112" height="28" rx="5"/><text class="tt" x="1858.0" y="259.1">P4 2</text>
+</g>
+<g id="XIAO-3V3"><title>XIAO 3V3: not connected</title>
+<path class="l" d="M1524.0,292.2 H1610.0"/>
+<circle class="pad" cx="1524.0" cy="292.2" r="12"/><circle cx="1524.0" cy="292.2" r="5" fill="#fff"/>
+<rect class="pwr" x="1554.0" y="278.2" width="112" height="28" rx="5"/><text class="t" x="1610.0" y="297.2">3V3 OUT</text>
+</g>
+<g id="XIAO-D10"><title>XIAO D10: GPIO9, SPI MOSI, P4 8</title>
+<path class="l" d="M1524.0,330.3 H1858.0"/>
+<circle class="pad" cx="1524.0" cy="330.3" r="12"/><circle cx="1524.0" cy="330.3" r="5" fill="#fff"/>
+<rect class="pin" x="1554.0" y="316.3" width="112" height="28" rx="5"/><text class="t" x="1610.0" y="335.3">GPIO9</text>
+<rect class="spi" x="1678.0" y="316.3" width="112" height="28" rx="5"/><text class="t" x="1734.0" y="335.3">SPI MOSI</text>
+<rect class="to" x="1802.0" y="316.3" width="112" height="28" rx="5"/><text class="tt" x="1858.0" y="335.3">P4 8</text>
+</g>
+<g id="XIAO-D9"><title>XIAO D9: GPIO8, SPI MISO, P4 7</title>
+<path class="l" d="M1524.0,368.4 H1858.0"/>
+<circle class="pad" cx="1524.0" cy="368.4" r="12"/><circle cx="1524.0" cy="368.4" r="5" fill="#fff"/>
+<rect class="pin" x="1554.0" y="354.4" width="112" height="28" rx="5"/><text class="t" x="1610.0" y="373.4">GPIO8</text>
+<rect class="spi" x="1678.0" y="354.4" width="112" height="28" rx="5"/><text class="t" x="1734.0" y="373.4">SPI MISO</text>
+<rect class="to" x="1802.0" y="354.4" width="112" height="28" rx="5"/><text class="tt" x="1858.0" y="373.4">P4 7</text>
+</g>
+<g id="XIAO-D8"><title>XIAO D8: GPIO7, SPI SCK, P4 9</title>
+<path class="l" d="M1524.0,406.5 H1858.0"/>
+<circle class="pad" cx="1524.0" cy="406.5" r="12"/><circle cx="1524.0" cy="406.5" r="5" fill="#fff"/>
+<rect class="pin" x="1554.0" y="392.5" width="112" height="28" rx="5"/><text class="t" x="1610.0" y="411.5">GPIO7</text>
+<rect class="spi" x="1678.0" y="392.5" width="112" height="28" rx="5"/><text class="t" x="1734.0" y="411.5">SPI SCK</text>
+<rect class="to" x="1802.0" y="392.5" width="112" height="28" rx="5"/><text class="tt" x="1858.0" y="411.5">P4 9</text>
+</g>
+<g id="XIAO-D7"><title>XIAO D7: GPIO44, not connected</title>
+<path class="l" d="M1524.0,444.6 H1610.0"/>
+<circle class="pad" cx="1524.0" cy="444.6" r="12"/><circle cx="1524.0" cy="444.6" r="5" fill="#fff"/>
+<rect class="pin" x="1554.0" y="430.6" width="112" height="28" rx="5"/><text class="t" x="1610.0" y="449.6">GPIO44</text>
+</g>
+<rect class="pwr" x="614.0" y="506.0" width="112" height="28" rx="5"/><text class="t" x="670.0" y="525.0">POWER</text>
+<rect class="gnd" x="738.0" y="506.0" width="112" height="28" rx="5"/><text class="t" x="794.0" y="525.0">GND</text>
+<rect class="pin" x="862.0" y="506.0" width="112" height="28" rx="5"/><text class="t" x="918.0" y="525.0">PIN NAME</text>
+<rect class="spi" x="986.0" y="506.0" width="112" height="28" rx="5"/><text class="t" x="1042.0" y="525.0">SPI</text>
+<rect class="sys" x="1110.0" y="506.0" width="112" height="28" rx="5"/><text class="t" x="1166.0" y="525.0">SYSTEM</text>
+<rect class="to" x="1234.0" y="506.0" width="112" height="28" rx="5"/><text class="tt" x="1290.0" y="525.0">WIRE TO</text>
+</svg>

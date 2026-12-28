@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0100
+Subject: [PATCH] cp: restart from a task after the reset pulse
+
+Root cause: gpio_resetpin_isr_handler calls esp_restart() inside the GPIO
+interrupt. esp_restart runs the shutdown handlers and calls
+vTaskSuspendAll (esp-idf v6.1 components/esp_system/esp_system.c:40-53),
+neither of which is allowed in an interrupt.
+
+The interrupt keeps the pulse length check and notifies a task at the
+highest priority. The task calls esp_restart() once the interrupt has
+returned.
+
+Gate: radio firmware build for esp32s3 with SPI and
+CONFIG_EH_TRANSPORT_CP_SPI_GPIO_RESET=5.
+---
+--- a/coprocessor/eh_cp_core/src/eh_cp_core.c
++++ b/coprocessor/eh_cp_core/src/eh_cp_core.c
+@@ -836,6 +836,14 @@
+ #if defined(ESP_GPIO_SLAVE_RESET) && (ESP_GPIO_SLAVE_RESET != -1)
+ /* Host drives this like EN: parked HIGH, pulsed LOW. Host pulse is 10 ms. */
+ #define SLAVE_RESET_MIN_PULSE_US 2000
++
++static TaskHandle_t reset_task;
++
++static void reset_task_fn(void* arg)
++{
++	ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
++	esp_restart();
++}
+ 
+ static void IRAM_ATTR gpio_resetpin_isr_handler(void* arg)
+ {
+@@ -847,7 +855,9 @@
+ 		return;
+ 	}
+ 	if (now_us - fall_us >= SLAVE_RESET_MIN_PULSE_US) {
+-		esp_restart();
++		BaseType_t woken = pdFALSE;
++		vTaskNotifyGiveFromISR(reset_task, &woken);
++		portYIELD_FROM_ISR(woken);
+ 	}
+ }
+ 
+@@ -855,6 +865,11 @@
+ {
+ 	ESP_LOGI(TAG, "Using GPIO [%d] as slave reset pin (soft reset; EN still resets the chip)", gpio_num);
+ 	gpio_reset_pin(gpio_num);
++
++	if (xTaskCreate(reset_task_fn, "slave_reset", CONFIG_ESP_HOSTED_DEFAULT_TASK_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, &reset_task) != pdPASS) {
++		ESP_LOGE(TAG, "reset pin: task create failed");
++		return;
++	}
+ 
+ 	gpio_config_t slave_reset_pin_conf = {
+ 		.intr_type    = GPIO_INTR_ANYEDGE,
