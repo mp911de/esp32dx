@@ -14,7 +14,6 @@ Builds firmware and translations and examines verification evidence.
 | --- | --- | --- | --- |
 | [Developer](developer.md "developer") | [Firmware build](../systems/esp386dx/containers/image-builder/components/firmware-build.md "firmware-build") | Selects target | CMake presets |
 | [Developer](developer.md "developer") | [light-eye/eye.py](../../light-eye/eye.py) | Collects readings | Python |
-| [Developer](developer.md "developer") | [x86bart/tools/translate-mov.py](../../x86bart/tools/translate-mov.py) | Selects DOS executable | CLI |
 | [Developer](developer.md "developer") | [x86bart/lisa/main.c](../../x86bart/lisa/main.c) | Runs optional IR stage | CLI |
 | [Developer](developer.md "developer") | [x86bart/tests/ratio/check.py](../../x86bart/tests/ratio/check.py) | Checks translation ratios | Python |
 | [Developer](developer.md "developer") | [Repository checks](../systems/esp386dx/containers/host-checks/components/project-rules.md "project-rules") | Checks repository conventions | Python |

@@ -53,7 +53,7 @@ groma:
 description: Recognises, checks and binds translated code for the runtime. The Device firmware does not contain it yet.
 ---
 
-The files it loads today are the modules that x86bart/modules/pack.py writes. ADR 0010 names the Bartfile, written by FRINC, as their successor.
+The files it loads today are the modules that x86bart/frinc/kernel.c writes. ADR 0010 names the Bartfile, written by FRINC, as their successor.
 
 ## Relationships
 

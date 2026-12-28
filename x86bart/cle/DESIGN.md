@@ -101,7 +101,7 @@ Flat, MZ, the DOS kernel, NE, LE and W3 are built.
 ## Intent
 
 One C library that reads Guest program files and writes and reads CLE files. It
-does format detection, unpacking and fixup parsing. The Python producers call it
+does format detection, unpacking and fixup parsing. The Gate `corpus` calls it
 through `frinc` and `tools/frinc.py`.
 
 It returns what is in the file, unrelocated. The caller picks the load segment
@@ -114,8 +114,8 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_read(data, size, flags, program, error)` | image, header CS and IP, fixups, packers in the order removed | `load_image` before relocation |
 | `cle_place(program, segment, start, error)` | the load rules: entry and image limits, sorted non-overlapping fixups, relocated image | rest of `load_image` |
 | `cle_lzexe(data, size, image, stack, error)` | LZEXE 0.91 image, relocations, entry, stack | `frinc unlz` |
-| `cle_driver(data, size, roots, error)` | strategy and interrupt offsets | `dosdriver.entry_points` |
-| `cle_kernel(data, size, origin, entry, error)` | origin and entry of a DOS kernel file | header part of `dos622.layout` |
+| `cle_driver(data, size, roots, error)` | strategy and interrupt offsets | none |
+| `cle_kernel(data, size, origin, entry, error)` | origin and entry of a DOS kernel file | none |
 | `cle_next_member(data, size, from, member)` | embedded MZ images | `mz_members.members` |
 | `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
 | `cle_ne(data, size, ne, error)` | the code segments of an NE program, the bytes its loader changes, and its entries: the entry table, the start address and the far addresses inside the program that its relocations name | none. It replaced `win16.code_segment` with the same bytes and fixups for all 1,567 code segments of the Windows for Workgroups 3.11 disk. It adds the three bytes `1E 58 90` or `8C D8 90` at an exported entry, which the loader changes |
@@ -135,9 +135,8 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
   `cle_driver`, a DOS kernel with `cle_kernel`.
 - `tools/frinc.py` adds a SHA-256 per member for the inventory. No producer
   input depends on it, so the library does not compute it.
-- The end of the resident part of the DOS kernel (`dos622.py`) and the boot file
-  layouts (`dosboot.py`) are not container formats and stay with their
-  producers.
+- The end of the resident part of the DOS kernel is not a container format.
+  `frinc/kernel.c` finds it.
 
 `frinc load`, `frinc driver`, `frinc members` and `frinc unlz` use the library.
 
@@ -163,8 +162,8 @@ gives for the same program.
 
 `x86bart/tests/check-cle.py` compares a new `frinc` with one built before
 the change, on every distinct file it is given, in all four flag combinations,
-and on damaged copies of the packed ones. Device driver entries are also
-compared with `dosdriver.entry_points`.
+and on damaged copies of the packed ones. No second reader checks `cle_driver`:
+a mistake that both builds make is not found.
 
 `x86bart/tests/cle-fuzz.c` damages good CLE files and fails if
 `cle_file_read` accepts one. Give it CLE files.

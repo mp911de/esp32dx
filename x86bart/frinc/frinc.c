@@ -5,14 +5,11 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "bartfile.h"
-#include "cle.h"
+#include "build.h"
 #include "cli.h"
 #include "file.h"
-#include "ir.h"
 #include "qgen.h"
 
-enum { UNITS = 16 };
 enum {
 #include "../modules/abi.h"
     , ABI_FUNCTIONS };
@@ -80,11 +77,120 @@ static int finish(void)
     return failed;
 }
 
-static bool text(const char *name, const char *content)
+const char *work_folder(void) { return work; }
+
+static bool work_path(char path[FILENAME_MAX], const char *name)
+{
+    return snprintf(path, FILENAME_MAX, "%s/%s", work, name) < FILENAME_MAX;
+}
+
+FILE *work_open(const char *name, const char *mode)
 {
     char path[FILENAME_MAX];
-    if (snprintf(path, sizeof path, "%s/%s", work, name) >= (int)sizeof path) return false;
-    return dry || write_file(path, content, strlen(content));
+    return work_path(path, name) ? fopen(path, mode) : NULL;
+}
+
+bool work_close(FILE *file)
+{
+    bool bad = ferror(file);
+    return !fclose(file) && !bad;
+}
+
+static bool text(const char *name, const char *content)
+{
+    if (dry) return true;
+    FILE *file = work_open(name, "w");
+    if (!file) return false;
+    fputs(content, file);
+    return work_close(file);
+}
+
+static uint8_t *work_read(const char *name, size_t *size)
+{
+    char path[FILENAME_MAX];
+    return work_path(path, name) ? read_file(path, size) : NULL;
+}
+
+const char *code_table(CodeTable *t)
+{
+    size_t size = 0;
+    char *rows = (char *)work_read("aot_tab.inc", &size);
+    if (!rows) return "cannot read the entry table";
+    *t = (CodeTable){ calloc(size / 8 + 1, sizeof *t->entry), calloc(size / 8 + 1, sizeof *t->range), 0, 0, 0 };
+    for (char *line = rows; line && line < rows + size; line = memchr(line, '\n', rows + size - line) + 1) {
+        unsigned key, function, label, lo, hi;
+        if (sscanf(line, "E(%x, %u, %u)", &key, &function, &label) == 3)
+            t->entry[t->nentry++] = (BartfileSlot){ key, (uint16_t)function, (uint16_t)label };
+        else if (sscanf(line, "F(%u, %x, %x)", &function, &lo, &hi) == 3) {
+            t->range[t->nrange++] = (CodeRange){ function, lo, hi };
+            t->nfunction = function + 1;
+        }
+    }
+    free(rows);
+    if (t->nentry && t->nfunction) return NULL;
+    code_table_free(t);
+    return "the Translation IR holds no code";
+}
+
+void code_table_free(CodeTable *t)
+{
+    free(t->entry);
+    free(t->range);
+    *t = (CodeTable){ 0 };
+}
+
+BartfileSlot *code_slots(const CodeTable *t, uint32_t *nslot, unsigned *shift)
+{
+    *nslot = 4;
+    while (*nslot < 2 * t->nentry) *nslot *= 2;
+    *shift = 32;
+    for (uint32_t v = *nslot; v > 1; v /= 2) --*shift;
+    BartfileSlot *slot = calloc(*nslot, sizeof *slot);
+    for (uint32_t i = 0; i < t->nentry; i++) {
+        uint32_t h = (t->entry[i].key * BARTFILE_SLOT) >> *shift;
+        while (slot[h].key) h = (h + 1) & (*nslot - 1);
+        slot[h] = t->entry[i];
+    }
+    return slot;
+}
+
+void compile(const char *source, const char *object, bool paged)
+{
+    char *argv[] = { "riscv32-esp-elf-gcc", (char *)machine[0], (char *)machine[1], "-O2", "-fno-strict-aliasing",
+                     "-g0", "-std=gnu17", "-w", "-ffunction-sections", "-fdata-sections", "-I", ".",
+                     "-I", FRINC_RUNTIME, "-c", (char *)source, "-o", (char *)object, paged ? "-DAOT_PAGED" : NULL, NULL };
+    run(argv);
+}
+
+const char *link_code(const char *header, unsigned room, const char *const *object, int nobject, uint8_t **code, size_t *size)
+{
+    static char stubs[4096];
+    char *s = stubs;
+    s += sprintf(s, ".section .header,\"a\"\n.long %s\n.org %u\n.text\n", header, room);
+    for (size_t i = 0; i < sizeof abi / sizeof *abi; i++)
+        s += sprintf(s, ".globl %s\n%s:\n lui t0,0x4a000\n lw t0,%u(t0)\n jr t0\n", abi[i], abi[i],
+                     (unsigned)(BARTFILE_ABI + 4 * i));
+    if (!text("frinc_bind.S", stubs) ||
+        !text("frinc.ld", "SECTIONS {\n . = 0x4a000000;\n .header : { KEEP(*(.header)) }\n .text : { *(.text .text.*) }\n"
+                          " .rodata : { *(.rodata .rodata.* .srodata .srodata.*) }\n"
+                          " .data : { *(.data .data.* .sdata .sdata.*) }\n .bss : { *(.bss .bss.* .sbss .sbss.* COMMON) }\n"
+                          " ASSERT(SIZEOF(.bss) == 0 && SIZEOF(.data) == 0, \"writable data\")\n}\n"))
+        return "cannot write into the working folder";
+    char *link[UNITS + 16] = { "riscv32-esp-elf-gcc", (char *)machine[0], (char *)machine[1], "-nostdlib",
+                                    "-Wl,-T,frinc.ld,--gc-sections", "-o", "frinc.elf", "frinc_bind.S" };
+    int n = 8;
+    for (int i = 0; i < nobject; i++) link[n++] = (char *)object[i];
+    link[n++] = "-lgcc";
+    link[n] = NULL;
+    if (finish()) return "the compiler failed";
+    run(link);
+    if (finish()) return "the linker failed";
+    char *copy[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "frinc.elf", "frinc.bin", NULL };
+    run(copy);
+    if (finish()) return "objcopy failed";
+    if (dry) return NULL;
+    *code = work_read("frinc.bin", size);
+    return *code ? NULL : "cannot read the linked code";
 }
 
 static int ascending(const void *a, const void *b)
@@ -136,78 +242,36 @@ static void checksums(const uint8_t *image, const BartfileCover *cover, uint32_t
 
 static const char *build(const struct cle_file *c, const Ir *ir, const char *out)
 {
-    char path[FILENAME_MAX], source[UNITS + 2][FILENAME_MAX], object[UNITS + 2][24];
-    static char stubs[4096], table[1 << 20];
-    snprintf(path, sizeof path, "%s/aot_tab.inc", work);
     const uint8_t **image = calloc(c->nsegment, sizeof *image);
     for (uint32_t i = 0, at = 0; i < c->nsegment; at += cle_u32(c->segment + 4 * i++)) image[i] = c->image + at;
     int broken = dry ? 0 : qgen_emit(input[1], work, -1, true, image);
     free(image);
     if (broken) return "cannot write the code";
-    size_t size = 0;
-    char *rows = dry ? NULL : (char *)read_file(path, &size);
-    if (!dry && !rows) return "cannot read the entry table";
-    uint32_t nentry = 0, nfunction = 0;
-    BartfileSlot *entry = calloc(size / 8 + 1, sizeof *entry);
-    for (char *line = rows; line && line < rows + size; line = memchr(line, '\n', rows + size - line) + 1) {
-        unsigned key, function, label;
-        if (sscanf(line, "E(%x, %u, %u)", &key, &function, &label) == 3)
-            entry[nentry++] = (BartfileSlot){ key, (uint16_t)function, (uint16_t)label };
-        else if (sscanf(line, "F(%u,", &function) == 1) nfunction = function + 1;
-    }
-    free(rows);
-    if (!dry && (!nentry || !nfunction)) return "the Translation IR holds no code";
+    CodeTable rows = { 0 };
+    const char *why = dry ? NULL : code_table(&rows);
+    if (why) return why;
+    uint32_t nfunction = rows.nfunction;
 
+    static char table[1 << 20];
     char *t = table;
     t += sprintf(t, "#include \"aot_gen.h\"\nAotFn *const frinc_fn[] = {");
     for (uint32_t i = 0; i < nfunction; i++) t += sprintf(t, "aot_f%u,", (unsigned)i);
     sprintf(t, "};\n");
-    char *s = stubs;
-    s += sprintf(s, ".section .header,\"a\"\n.long frinc_fn\n.space 124\n.text\n");
-    for (size_t i = 0; i < sizeof abi / sizeof *abi; i++)
-        s += sprintf(s, ".globl %s\n%s:\n lui t0,0x4a000\n lw t0,%u(t0)\n jr t0\n", abi[i], abi[i],
-                     (unsigned)(BARTFILE_ABI + 4 * i));
-    if (!text("frinc_tab.c", table) || !text("frinc_bind.S", stubs) ||
-        !text("frinc.ld", "SECTIONS {\n . = 0x4a000000;\n .header : { KEEP(*(.header)) }\n .text : { *(.text .text.*) }\n"
-                          " .rodata : { *(.rodata .rodata.* .srodata .srodata.*) }\n"
-                          " .data : { *(.data .data.* .sdata .sdata.*) }\n .bss : { *(.bss .bss.* .sbss .sbss.* COMMON) }\n"
-                          " ASSERT(SIZEOF(.bss) == 0 && SIZEOF(.data) == 0, \"writable data\")\n}\n"))
-        return "cannot write into the working folder";
+    if (!text("frinc_tab.c", table)) return "cannot write into the working folder";
 
-    char *link[UNITS + 16];
-    int n = 0;
-    link[n++] = "riscv32-esp-elf-gcc";
-    link[n++] = (char *)machine[0];
-    link[n++] = (char *)machine[1];
-    link[n++] = "-nostdlib";
-    link[n++] = "-Wl,-T,frinc.ld,--gc-sections";
-    link[n++] = "-o";
-    link[n++] = "frinc.elf";
-    link[n++] = "frinc_bind.S";
+    char object[UNITS + 2][24];
+    const char *objects[UNITS + 2];
     for (int i = 0; i < UNITS + 2; i++) {
-        if (i < UNITS) snprintf(source[i], sizeof source[i], "aot_gen%d.c", i);
-        else snprintf(source[i], sizeof source[i], "%s", i == UNITS ? "frinc_tab.c" : FRINC_RUNTIME "/aot_rt.c");
+        char source[24];
+        snprintf(source, sizeof source, "aot_gen%d.c", i);
         snprintf(object[i], sizeof object[i], "frinc%d.o", i);
-        char *compile[] = { "riscv32-esp-elf-gcc", (char *)machine[0], (char *)machine[1], "-O2", "-fno-strict-aliasing",
-                            "-g0", "-std=gnu17", "-w", "-ffunction-sections", "-fdata-sections", "-DAOT_PAGED", "-I", ".",
-                            "-I", FRINC_RUNTIME, "-c", source[i], "-o", object[i], NULL };
-        run(compile);
-        link[n++] = object[i];
+        objects[i] = object[i];
+        compile(i < UNITS ? source : i == UNITS ? "frinc_tab.c" : FRINC_RUNTIME "/aot_rt.c", object[i], true);
     }
-    if (finish()) return "the compiler failed";
-    link[n++] = "-lgcc";
-    link[n] = NULL;
-    run(link);
-    if (finish()) return "the linker failed";
-    char *copy[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "frinc.elf", "frinc.bin", NULL };
-    run(copy);
-    if (finish()) return "objcopy failed";
-    if (dry) return NULL;
-
-    snprintf(path, sizeof path, "%s/frinc.bin", work);
     size_t bank;
-    uint8_t *code = read_file(path, &bank);
-    if (!code || bank < 128 || bank > 0x7fffffff) return "cannot read the linked code";
+    uint8_t *code;
+    if ((why = link_code("frinc_fn", 128, objects, UNITS + 2, &code, &bank)) || dry) return why;
+    if (bank > 0x7fffffff) return "cannot read the linked code";
     uint32_t functions = cle_u32(code) - BARTFILE_ADDRESS;
     if (functions > bank || nfunction > (bank - functions) / 4) return "the linked code has no function table";
 
@@ -222,7 +286,7 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
         bytes = cle_u32(c->segment + 4 * i);
         uint32_t from = ncover, begin = at;
         for (; at < nfunction && ir_segment(ir, ir->block[first[at]].key) == i + 1; at++) {
-            const char *why = add_covers(ir, first[at], first[at + 1], bytes, cover, &ncover, &function[at]);
+            why = add_covers(ir, first[at], first[at + 1], bytes, cover, &ncover, &function[at]);
             if (why) return why;
             function[at].address = cle_u32(code + functions + 4 * at);
             checksums(c->image + base, cover + function[at].cover, function[at].ncover, &function[at].crc, &function[at].probe);
@@ -234,16 +298,9 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
     free(owner);
     free(start);
 
-    uint32_t nslot = 4;
-    while (nslot < 2 * nentry) nslot *= 2;
-    unsigned shift = 32;
-    for (uint32_t v = nslot; v > 1; v /= 2) shift--;
-    BartfileSlot *slot = calloc(nslot, sizeof *slot);
-    for (uint32_t i = 0; i < nentry; i++) {
-        uint32_t h = (entry[i].key * BARTFILE_SLOT) >> shift;
-        while (slot[h].key) h = (h + 1) & (nslot - 1);
-        slot[h] = entry[i];
-    }
+    uint32_t nslot;
+    unsigned shift;
+    BartfileSlot *slot = code_slots(&rows, &nslot, &shift);
 
     BartfileHeader head = { BARTFILE_MAGIC, BARTFILE_FORMAT, 0, 0, c->program_crc, FRINC_FIRMWARE,
                             c->nsegment, ncover, nslot, nfunction, BARTFILE_ADDRESS, c->flat32, (uint32_t)bank };
@@ -266,7 +323,7 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
     free(segment);
     free(function);
     free(code);
-    free(entry);
+    code_table_free(&rows);
     return ok ? NULL : "cannot write the Bartfile";
 }
 
@@ -294,9 +351,9 @@ int frinc(int argc, char **argv)
     Ir *ir = ir_read(input[1], error, sizeof error);
     if (!ir) return cli_fail(&cli, input[1], error);
     if (!ir->has_cle || ir->cle_crc != c.crc) return cli_fail(&cli, input[1], "the Translation IR was not made from this CLE file");
-    if (!c.nsegment || ir->segments != c.nsegment || ir->flat32 != c.flat32)
-        return cli_fail(&cli, input[0], "a program without segments is not built yet");
-    why = build(&c, ir, output);
+    if (ir->segments != c.nsegment || ir->flat32 != c.flat32)
+        return cli_fail(&cli, input[1], "the Translation IR does not fit the CLE file");
+    why = c.nsegment ? build(&c, ir, output) : kernel(&c, ir, input[1], dry, output);
     ir_free(ir);
     free(data);
     if (why) return cli_fail(&cli, input[1], why);

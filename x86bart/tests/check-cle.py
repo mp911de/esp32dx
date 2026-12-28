@@ -12,10 +12,6 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
-TOOLS = HERE.parent / "tools"
-sys.path.insert(0, str(TOOLS))
-
-import dosdriver
 
 Fat = runpy.run_path(str(HERE.parent / "emulator/arm64/fat_disk_image.py"))["Fat"]
 MODES = ((False, False), (True, False), (False, True), (True, True))
@@ -58,13 +54,6 @@ def c_driver(frinc, path):
     return tuple(int(x, 16) for x in done.stdout.split()) if not done.returncode else done.stderr.strip().split(": ", 2)[2]
 
 
-def python_driver(data):
-    try:
-        return tuple(dosdriver.entry_points(data))
-    except ValueError as error:
-        return str(error)
-
-
 class Check:
     def __init__(self, frinc, reference, work):
         self.frinc, self.reference, self.work = frinc, reference, work
@@ -100,7 +89,7 @@ class Check:
                     loaded = self.work / "loaded"
                     loaded.write_bytes(expected[0])
                     self.count[f"{label} driver headers in loaded images"] += 1
-                    if not python_driver(expected[0]) == c_driver(self.reference, loaded) == c_driver(self.frinc, loaded):
+                    if not c_driver(self.reference, loaded) == c_driver(self.frinc, loaded):
                         self.fail(name, f"{mode}: driver entries of the loaded image differ")
         self.count[f"{label} inputs"] += 1
         if chains:
@@ -125,7 +114,7 @@ class Check:
 
     def compare_drivers_and_members(self, name, path, data):
         self.count["driver comparisons"] += 1
-        if not python_driver(data) == c_driver(self.reference, path) == c_driver(self.frinc, path):
+        if not c_driver(self.reference, path) == c_driver(self.frinc, path):
             self.fail(name, "driver entries differ")
         expected, actual = (
             [tuple(map(int, line.split())) for line in subprocess.run(

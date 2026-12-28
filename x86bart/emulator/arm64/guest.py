@@ -14,21 +14,14 @@ import fat_disk_image
 
 BART = Path(__file__).resolve().parents[2]
 BUILD = BART.parent / "firmware/build/emulator"
-sys.path.insert(0, str(BART / "tools"))
-import dos622
-import dosblocks
-import rvmodule
 
 DISK = 67092480
 TOOLCHAIN = max((Path.home() / ".espressif/tools/riscv32-esp-elf").glob("*/*/bin"))
-FLAGS = ["-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f"]
 JOBS = os.cpu_count()
-TRANSLATORS = [*sorted((BART / "tools").glob("*.py")), *sorted((BART / "runtime").glob("*.[ch]")),
-               *(BART / "modules" / name for name in ("pack.py", "abi.h")),
-               BART.parent / "firmware/version.txt"]
+TRANSLATORS = [*sorted((BART / "runtime").glob("*.[ch]")), BART / "modules/abi.h", BART.parent / "firmware/version.txt"]
 SUITE = BART.parent / "firmware/build/bart-verify/mac"
-CLETS, QGEN, LISA, FRINC, EMIT = (SUITE / name for name in (
-    "frinc/cle/clets", "_deps/qemu-src/build/qgen", "lisa/lisa", "frinc/frinc", "_deps/qemu-src/build/qgen-emit"))
+CLETS, QGEN, LISA, FRINC = (SUITE / name for name in (
+    "frinc/cle/clets", "_deps/qemu-src/build/qgen", "lisa/lisa", "frinc/frinc"))
 
 
 def say(message):
@@ -106,7 +99,7 @@ class Product:
                 raise SystemExit(f"{self.name} left no {rest[0]}\n{done.stdout[-2000:]}")
 
     def modules(self):
-        return modules(self.build, self.layer(), digest(str(TOOLCHAIN), *TRANSLATORS, *(tool for tool in (CLETS, QGEN, LISA, FRINC, EMIT) if tool.exists())))
+        return modules(self.build, self.layer(), digest(str(TOOLCHAIN), *TRANSLATORS, *(tool for tool in (CLETS, QGEN, LISA, FRINC) if tool.exists())))
 
     def play(self, mode, *options, name=None):
         given = "--report" in options
@@ -144,7 +137,7 @@ def jobs(disk):
         if name.endswith(".386") or name == "WINDOWS/SYSTEM/WIN386.EXE":
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC, "le"]))
         elif name == "MSDOS.SYS":
-            found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, EMIT, "--tier", "loops"]))
+            found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, FRINC, "kernel"]))
         elif windows(data):
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC]))
     return found
@@ -164,7 +157,7 @@ def bartfile(folder, data, tools, label):
     program.write_bytes(data)
     (folder / "work").mkdir()
     row = "translated"
-    for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, cle, "-o", ir], [lisa, "--tier", "none", ir, "-o", tier],
+    for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, cle, "-o", ir], [lisa, "--tier", "loops" if kind == ["kernel"] else "none", ir, "-o", tier],
                  [frinc, "-j", "2", "-w", folder / "work", cle, tier, "-o", folder / "b.bin"]):
         done = subprocess.run(step, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode and kind:
@@ -178,53 +171,6 @@ def bartfile(folder, data, tools, label):
     (folder / "row").write_text(row)
 
 
-def kernel(folder, data, tools):
-    clets, qgen, lisa, emit, *tier = tools
-    work = folder / "work"
-    (work / "code").mkdir(parents=True)
-    program, cle, ir, lowered = (work / name for name in ("in", "p.cle", "p.ir", "t.ir"))
-    program.write_bytes(data)
-    for step in ([clets, "--format", "kernel", program, "-o", cle], [qgen, cle, "-o", ir], [lisa, *tier, ir, "-o", lowered],
-                 [emit, lowered, work / "code"]):
-        subprocess.run(step, check=True, stdout=subprocess.DEVNULL)
-    _, origin, copied = dos622.layout(data)
-    segment = dosblocks.SEGMENT
-    base = segment * 16 + origin
-    entries, bounds = dosblocks.tables(work / "code", base, len(data), 0)
-    count = len(bounds)
-    code = "\n".join((work / f"code/aot_gen{part}.c").read_text() for part in range(16))
-    code += f"\nu32 aot_f{count}(AotState *s, u32 entry) {{ return AOT_INTERP; }}\n"
-    config = (work / "code/aot_cfg.h").read_text().replace(
-        f"#define AOT_FUNCS {count}\n", f"#define AOT_FUNCS {count + 1}\nu32 aot_f{count}(AotState *, u32);\n")
-    dosblocks.write_unit(work, BART / "runtime", (data, base, (segment, 0), ()), code, entries, [*bounds, (copied, copied + 32)],
-                         count, config + "#define AOT_MODE 1\n", segment)
-    (work / "flags").write_text("\n".join(FLAGS))
-    rvmodule.publish(work, work / "flags", 1, folder / "b.bin", optimize=True, quiet=True)
-    shutil.rmtree(work)
-    (folder / "row").write_text(f"translated {len(entries)} entries {count} functions")
-
-
-def translate(folder, data, command, label):
-    if EMIT in command:
-        return kernel(folder, data, command)
-    if command[0] == CLETS:
-        return bartfile(folder, data, command, label)
-    names = {"IN": folder / "in", "OUT": folder / "b.bin", "FLAGS": folder / "flags"}
-    folder.mkdir()
-    names["IN"].write_bytes(data)
-    names["FLAGS"].write_text("\n".join(FLAGS))
-    done = subprocess.run([sys.executable, "-B", BART / command[0], *[str(names.get(c, c)) for c in command[1:]]],
-                          check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    last = "".join(done.stdout.strip().splitlines()[-1:]).replace(str(folder), "")
-    if done.returncode not in (0, 3):
-        raise SystemExit(f"{' '.join(map(str, command))} failed\n{done.stdout[-2000:]}")
-    if done.returncode:
-        names["OUT"].unlink(missing_ok=True)
-    names["IN"].unlink()
-    names["FLAGS"].unlink()
-    (folder / "row").write_text(f"{'refused' if done.returncode else 'translated'} {last}")
-
-
 def modules(build, disk, tools):
     def make(folder):
         os.environ["PATH"] = f"{TOOLCHAIN}{os.pathsep}{os.environ['PATH']}"
@@ -232,8 +178,8 @@ def modules(build, disk, tools):
 
         def one(job):
             label, name, data, command = job
-            made = kept(build / "translations", digest(tools, data, *command, *FLAGS),
-                        lambda place: translate(place, data, command, label))
+            made = kept(build / "translations", digest(tools, data, *command),
+                        lambda place: bartfile(place, data, command, label))
             if (made / "b.bin").exists():
                 (folder / name).symlink_to(made / "b.bin")
             return f"{name} {label} {(made / 'row').read_text()}"

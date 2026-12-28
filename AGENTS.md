@@ -46,6 +46,7 @@ A rule that nothing enforces and that gets broken again moves up: architecture f
 | A check you repeat while working rebuilds only what its changed inputs affect. A full rebuild runs once, before the work is called done. | Review |
 | All build and verification scripts finish within 3 seconds on an incremental build. | Review |
 | No diaries. A document says what exists. Dated runs, what was tried and old plans stay out of the repo. | Review |
+| No new or changed Python in `x86bart/tools` or `x86bart/modules`. `clets`, `qgen`, `lisa` and `frinc` do that work. Deleting is fine. | `tools/hook-pre-commit` rejects the commit. Install it once with `cp tools/hook-pre-commit "$(git rev-parse --git-common-dir)/hooks/pre-commit"` |
 
 ## Agent skills
 

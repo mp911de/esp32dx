@@ -16,4 +16,4 @@ groma:
 description: Analyses the Translation IR and changes it through Passes.
 ---
 
-LISA owns every change of the Translation IR (ADR 0010, ADR 0011). x86bart/lisa/tier.c registers Tier 0 with no Pass today, and the Python producers hand the Translation IR to qgen-emit without it.
+LISA owns every change of the Translation IR (ADR 0010, ADR 0011). x86bart/lisa/tier.c registers Tier 0 with no Pass today. `clets`, `qgen`, `lisa` and `frinc` run in this order. The Mac emulator applies the Tier `loops` to the DOS kernel and no Pass to other programs.

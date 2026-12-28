@@ -16,12 +16,16 @@ groma:
     - scanner: c
       file: x86bart/frinc/load.c
     - scanner: c
+      file: x86bart/frinc/kernel.c
+    - scanner: c
+      file: x86bart/frinc/build.h
+    - scanner: c
       file: x86bart/frinc/main.c
       symbol: main
 description: Takes a Guest program and delivers its Bartfile, using CLE, QGen and LISA on the way.
 ---
 
-ADR 0010 makes FRINC the driver that runs the other parts, cuts the native code into Banks and writes the Bartfile. x86bart/frinc/main.c offers unlz, load, driver and members today. It reads programs through the CLE library, and the Python producers call it. The driver role is not built.
+ADR 0010 makes FRINC the driver that runs the other parts, cuts the native code into Banks and writes the Bartfile. x86bart/frinc/main.c offers unlz, load, driver and members today. It reads programs through the CLE library, and `x86bart/tools/frinc.py` calls it. The driver role is not built.
 
 ## Relationships
 
