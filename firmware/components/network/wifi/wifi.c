@@ -1,12 +1,11 @@
 #include "wifi.h"
 
-#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "bluetooth.h"
+#include "announce.h"
 #include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_hosted_event.h"
@@ -19,8 +18,10 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "network-time.h"
+#include "nvs-store.h"
 #include "priority.h"
 #include "radio.h"
+#include "setup-dns.h"
 
 enum {
 	PASSWORD_MIN = 8,
@@ -34,29 +35,24 @@ enum {
 	DO_RECONNECT = 1U << 3,
 	DO_JOINED = 1U << 4,
 	DO_RETRY = 1U << 5,
-	DO_BLUETOOTH = 1U << 6,
+	DO_ASSOCIATED = 1U << 6,
 	RETRY_MS = 5000,
 	LINK_MS = 5000,
 	RETRY_MAX_MS = 60000,
 	SETUP_GRACE_MS = 60000,
 	SETUP_CLOSE_MS = 15000,
-	NAMES_PORT = 53,
-	NAMES_STACK = 3072,
-	NAMES_PACKET = 512,
-	NAMES_HEADER = 12,
-	NAMES_ANSWER = 16,
-	NAMES_TTL_S = 60,
-	TYPE_A = 1,
 };
 
 static const char* const TAG = "wifi";
 static const char* const SETUP_NETWORK = "esp386dx-setup";
 static const char* const SILENT = "Radio timeout";
 static const char* const LOST = "Radio offline";
+static const char* const STORE = "wifi";
+static const char* const STATION = "station";
 
 static _Atomic WifiState state = WIFI_ABSENT;
 static atomic_uchar disconnect_reason;
-static atomic_bool asked;
+static atomic_bool start_requested;
 static atomic_bool broken;
 static StaticSemaphore_t lock_memory;
 static SemaphoreHandle_t lock;
@@ -71,7 +67,6 @@ static WifiNetwork networks_seen[SCAN];
 static size_t networks_count;
 static char portal[32];
 static _Atomic uint32_t portal_address;
-static uint32_t setup_mask;
 static atomic_bool setup_open;
 static bool setup_pending;
 static TickType_t setup_due;
@@ -79,8 +74,7 @@ static bool retry_pending;
 static TickType_t retry_due;
 static uint32_t retry_ms = RETRY_MS;
 static bool scan_pending;
-static bool bluetooth_pending = true;
-static atomic_bool logged_in;
+static atomic_bool associated;
 static atomic_bool leaving;
 static atomic_int setup_clients;
 static WifiStatus link_seen;
@@ -98,10 +92,15 @@ static const char* refused_because(uint8_t reason) {
 	return "Connection failed";
 }
 
-static void ask(uint32_t work) {
+static void notify(uint32_t work) {
 	if (worker != NULL) {
 		(void)xTaskNotify(worker, work, eSetBits);
 	}
+}
+
+static void silenced(void) {
+	atomic_store(&disconnect_reason, 0);
+	atomic_store(&state, WIFI_FAILED);
 }
 
 static void changed(void* context, esp_event_base_t base, int32_t id,
@@ -117,23 +116,22 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 		}
 		if (now == WIFI_JOINED) {
 			atomic_store(&state, WIFI_JOINING);
-			ask(DO_RECONNECT);
+			notify(DO_RECONNECT);
 		} else if (now == WIFI_JOINING) {
 			atomic_store(&disconnect_reason, lost->reason);
 			atomic_store(&state, WIFI_FAILED);
-			ask(DO_RETRY);
+			notify(DO_RETRY);
 		}
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
 		atomic_store(&leaving, false);
-		atomic_store(&logged_in, true);
-		ask(DO_BLUETOOTH);
+		atomic_store(&associated, true);
+		notify(DO_ASSOCIATED);
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_STOP) {
 		const WifiState now = atomic_load(&state);
 		if (now == WIFI_JOINED || now == WIFI_JOINING) {
 			ESP_LOGW(TAG, "The Radio module stopped the station");
-			atomic_store(&disconnect_reason, 0);
-			atomic_store(&state, WIFI_FAILED);
-			ask(DO_RETRY);
+			silenced();
+			notify(DO_RETRY);
 		}
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
 		atomic_fetch_add(&setup_clients, 1);
@@ -148,14 +146,13 @@ static void changed(void* context, esp_event_base_t base, int32_t id,
 					   IP2STR(&got->ip_info.ip));
 		xSemaphoreGive(lock);
 		atomic_store(&state, WIFI_JOINED);
-		ask(DO_JOINED);
+		notify(DO_JOINED);
 		network_time_connected();
 	} else if (base == ESP_HOSTED_EVENT &&
 			   (id == ESP_HOSTED_EVENT_TRANSPORT_FAILURE ||
 				id == ESP_HOSTED_EVENT_TRANSPORT_DOWN)) {
 		const bool first = !atomic_exchange(&broken, true);
-		atomic_store(&disconnect_reason, 0);
-		atomic_store(&state, WIFI_FAILED);
+		silenced();
 		xSemaphoreTake(lock, portMAX_DELAY);
 		networks_count = 0;
 		xSemaphoreGive(lock);
@@ -175,6 +172,9 @@ static esp_err_t start(void) {
 		result = esp_wifi_init(&init);
 	}
 	if (result == ESP_OK) {
+		result = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+	}
+	if (result == ESP_OK) {
 		result = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
 											changed, NULL);
 	}
@@ -190,11 +190,6 @@ static esp_err_t start(void) {
 		result = esp_wifi_set_mode(WIFI_MODE_STA);
 	}
 	return result == ESP_OK ? esp_wifi_start() : result;
-}
-
-static void silenced(void) {
-	atomic_store(&disconnect_reason, 0);
-	atomic_store(&state, WIFI_FAILED);
 }
 
 static void setup_again(void) {
@@ -287,18 +282,46 @@ static TickType_t until_due(void) {
 				  link_due);
 }
 
-static void reconnect(void) {
-	retry_pending = false;
-	wifi_config_t joined = {0};
-	if (esp_wifi_get_config(WIFI_IF_STA, &joined) != ESP_OK) {
-		silenced();
-		retry_later();
-		return;
+typedef struct {
+	uint8_t ssid[sizeof(((wifi_sta_config_t*)0)->ssid)];
+	uint8_t password[sizeof(((wifi_sta_config_t*)0)->password)];
+} Station;
+
+static void station_load(wifi_config_t* config) {
+	Station station;
+	size_t length = sizeof(station);
+	if (nvs_store_get(STORE, STATION, &station, &length) == ESP_OK &&
+		length == sizeof(station)) {
+		memcpy(config->sta.ssid, station.ssid, sizeof(station.ssid));
+		memcpy(config->sta.password, station.password,
+			   sizeof(station.password));
 	}
-	const bool remembered = joined.sta.ssid[0] != '\0';
+	memset(&station, 0, sizeof(station));
+}
+
+static void station_save(const wifi_config_t* config) {
+	Station station;
+	memcpy(station.ssid, config->sta.ssid, sizeof(station.ssid));
+	memcpy(station.password, config->sta.password, sizeof(station.password));
+	const esp_err_t result =
+		nvs_store_set(STORE, STATION, &station, sizeof(station));
+	memset(&station, 0, sizeof(station));
+	if (result != ESP_OK) {
+		ESP_LOGW(TAG, "The network is not remembered: %s",
+				 esp_err_to_name(result));
+	}
+}
+
+static void station_erase(void) { (void)nvs_store_erase(STORE, STATION); }
+
+static void connect_remembered(void) {
+	retry_pending = false;
+	wifi_config_t config = {0};
+	station_load(&config);
+	const bool remembered = config.sta.ssid[0] != '\0';
 	xSemaphoreTake(lock, portMAX_DELAY);
 	(void)snprintf(network, sizeof(network), "%s",
-				   remembered ? (const char*)joined.sta.ssid : "");
+				   remembered ? (const char*)config.sta.ssid : "");
 	xSemaphoreGive(lock);
 	if (!remembered) {
 		atomic_store(&state, WIFI_SETUP);
@@ -307,7 +330,8 @@ static void reconnect(void) {
 	}
 	atomic_store(&state, WIFI_JOINING);
 	open_setup_later();
-	if (esp_wifi_connect() != ESP_OK) {
+	if (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK ||
+		esp_wifi_connect() != ESP_OK) {
 		silenced();
 		retry_later();
 	}
@@ -385,20 +409,21 @@ static void describe_link(void) {
 static void join(void) {
 	retry_ms = RETRY_MS;
 	retry_pending = false;
-	wifi_config_t joined = {0};
+	wifi_config_t config = {0};
 	xSemaphoreTake(lock, portMAX_DELAY);
-	memcpy(joined.sta.ssid, requested,
-		   strnlen(requested, sizeof(joined.sta.ssid)));
-	memcpy(joined.sta.password, passphrase,
-		   strnlen(passphrase, sizeof(joined.sta.password)));
+	memcpy(config.sta.ssid, requested,
+		   strnlen(requested, sizeof(config.sta.ssid)));
+	memcpy(config.sta.password, passphrase,
+		   strnlen(passphrase, sizeof(config.sta.password)));
 	memset(passphrase, 0, sizeof(passphrase));
 	xSemaphoreGive(lock);
 	leave();
-	if (esp_wifi_set_config(WIFI_IF_STA, &joined) != ESP_OK) {
+	if (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK) {
 		silenced();
 		retry_later();
 		return;
 	}
+	station_save(&config);
 	xSemaphoreTake(lock, portMAX_DELAY);
 	(void)snprintf(network, sizeof(network), "%s", requested);
 	xSemaphoreGive(lock);
@@ -413,6 +438,7 @@ static void join(void) {
 static void forget(void) {
 	retry_pending = false;
 	leave();
+	station_erase();
 	wifi_config_t none = {0};
 	if (esp_wifi_set_config(WIFI_IF_STA, &none) != ESP_OK) {
 		silenced();
@@ -423,72 +449,6 @@ static void forget(void) {
 	open_setup();
 }
 
-static size_t question_end(const uint8_t* packet, int length) {
-	if (length < NAMES_HEADER || (packet[2] & 0xf8U) != 0 || packet[4] != 0 ||
-		packet[5] != 1) {
-		return 0;
-	}
-	size_t at = NAMES_HEADER;
-	while (at < (size_t)length && packet[at] != 0) {
-		if ((packet[at] & 0xc0U) != 0) {
-			return 0;
-		}
-		at += (size_t)packet[at] + 1U;
-	}
-	return at + 5U <= (size_t)length ? at + 5U : 0;
-}
-
-static size_t answer(uint8_t* packet, size_t end, uint32_t target) {
-	const bool asks_address =
-		packet[end - 4U] == 0 && packet[end - 3U] == TYPE_A;
-	packet[2] = (uint8_t)(0x84U | (packet[2] & 0x01U));
-	packet[3] = 0x80;
-	packet[6] = 0;
-	packet[7] = asks_address ? 1 : 0;
-	memset(&packet[8], 0, 4);
-	if (!asks_address) {
-		return end;
-	}
-	const uint8_t record[NAMES_ANSWER - 4] = {
-		0xc0, NAMES_HEADER, 0, TYPE_A, 0, 1, 0, 0, 0, NAMES_TTL_S, 0, 4};
-	memcpy(&packet[end], record, sizeof(record));
-	memcpy(&packet[end + sizeof(record)], &target, sizeof(target));
-	return end + NAMES_ANSWER;
-}
-
-static void answer_names(void* unused) {
-	(void)unused;
-	const uint32_t own = atomic_load(&portal_address);
-	struct sockaddr_in bound = {.sin_family = AF_INET,
-								.sin_port = htons(NAMES_PORT),
-								.sin_addr.s_addr = htonl(INADDR_ANY)};
-	const int names = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (names < 0 ||
-		bind(names, (struct sockaddr*)&bound, sizeof(bound)) != 0) {
-		ESP_LOGW(TAG, "The setup network answers no names: %d", errno);
-		if (names >= 0) {
-			(void)close(names);
-		}
-		vTaskDelete(NULL);
-		return;
-	}
-	static uint8_t packet[NAMES_PACKET];
-	for (;;) {
-		struct sockaddr_in from = {0};
-		socklen_t from_length = sizeof(from);
-		const int length =
-			recvfrom(names, packet, sizeof(packet) - NAMES_ANSWER, 0,
-					 (struct sockaddr*)&from, &from_length);
-		const bool setup_client =
-			(from.sin_addr.s_addr & setup_mask) == (own & setup_mask);
-		const size_t end = setup_client ? question_end(packet, length) : 0;
-		if (end != 0) {
-			(void)sendto(names, packet, answer(packet, end, own), 0,
-						 (struct sockaddr*)&from, from_length);
-		}
-	}
-}
-
 static void open_portal(void) {
 	esp_netif_ip_info_t setup = {0};
 	if (esp_netif_get_ip_info(setup_netif, &setup) != ESP_OK) {
@@ -497,12 +457,8 @@ static void open_portal(void) {
 	}
 	(void)snprintf(portal, sizeof(portal), "http://" IPSTR "/",
 				   IP2STR(&setup.ip));
-	setup_mask = setup.netmask.addr;
 	atomic_store(&portal_address, setup.ip.addr);
-	if (xTaskCreatePinnedToCore(answer_names, "setup names", NAMES_STACK, NULL,
-								PRIORITY_WIFI, NULL, CORE_DEVICES) != pdPASS) {
-		ESP_LOGW(TAG, "The setup network answers no names: no task");
-	}
+	setup_dns_start(setup.ip.addr, setup.netmask.addr);
 }
 
 static void work(void* unused) {
@@ -513,50 +469,49 @@ static void work(void* unused) {
 				 esp_err_to_name(result));
 		silenced();
 		worker = NULL;
-		bluetooth_run();
+		radio_wifi_settled();
 		vTaskDelete(NULL);
 		return;
 	}
+	network_announce_text("radio", radio_chip());
 	open_portal();
 	describe_link();
-	reconnect();
+	connect_remembered();
 	scan_pending = true;
 	for (;;) {
-		if (bluetooth_pending &&
-			(atomic_load(&state) != WIFI_JOINING || atomic_load(&logged_in))) {
-			bluetooth_pending = false;
-			bluetooth_run();
+		if (atomic_load(&state) != WIFI_JOINING || atomic_load(&associated)) {
+			radio_wifi_settled();
 		}
 		if (scan_pending &&
 			(atomic_load(&state) != WIFI_JOINING || atomic_load(&setup_open))) {
 			scan_pending = false;
 			scan();
 		}
-		uint32_t asked_for = 0;
-		(void)xTaskNotifyWait(0, UINT32_MAX, &asked_for, until_due());
-		if ((asked_for & DO_JOINED) != 0) {
+		uint32_t work_mask = 0;
+		(void)xTaskNotifyWait(0, UINT32_MAX, &work_mask, until_due());
+		if ((work_mask & DO_JOINED) != 0) {
 			joined();
 			link_due = xTaskGetTickCount();
 		}
-		if ((asked_for & DO_FORGET) != 0) {
+		if ((work_mask & DO_FORGET) != 0) {
 			forget();
 		}
-		if ((asked_for & DO_JOIN) != 0) {
+		if ((work_mask & DO_JOIN) != 0) {
 			join();
 		}
-		if ((asked_for & DO_RECONNECT) != 0) {
-			reconnect();
+		if ((work_mask & DO_RECONNECT) != 0) {
+			connect_remembered();
 		}
-		if ((asked_for & DO_SCAN) != 0) {
+		if ((work_mask & DO_SCAN) != 0) {
 			scan_pending = true;
 		}
-		if ((asked_for & DO_RETRY) != 0 && atomic_load(&state) == WIFI_FAILED) {
+		if ((work_mask & DO_RETRY) != 0 && atomic_load(&state) == WIFI_FAILED) {
 			retry_later();
 		}
 		if (due(retry_pending, retry_due)) {
 			retry_pending = false;
 			if (!atomic_load(&broken) && atomic_load(&state) == WIFI_FAILED) {
-				reconnect();
+				connect_remembered();
 			}
 		}
 		if (due(atomic_load(&state) == WIFI_JOINED && !atomic_load(&broken),
@@ -573,12 +528,12 @@ static void work(void* unused) {
 	}
 }
 
-static bool started(void) {
+static bool running(void) {
 	return atomic_load(&state) != WIFI_ABSENT && worker != NULL;
 }
 
 void wifi_start(void) {
-	if (!atomic_exchange(&asked, true)) {
+	if (!atomic_exchange(&start_requested, true)) {
 		lock = xSemaphoreCreateMutexStatic(&lock_memory);
 		if (xTaskCreatePinnedToCore(work, "wifi", TASK_STACK, NULL,
 									PRIORITY_WIFI, &worker,
@@ -643,20 +598,20 @@ void wifi_status(WifiStatus* status) {
 }
 
 size_t wifi_scan(WifiNetwork* networks, size_t capacity) {
-	if (!started()) {
+	if (!running()) {
 		return 0;
 	}
 	xSemaphoreTake(lock, portMAX_DELAY);
 	const size_t count = networks_count < capacity ? networks_count : capacity;
 	memcpy(networks, networks_seen, count * sizeof(WifiNetwork));
 	xSemaphoreGive(lock);
-	ask(DO_SCAN);
+	notify(DO_SCAN);
 	return count;
 }
 
 bool wifi_join(const char* ssid, const char* password) {
 	const size_t length = strlen(password);
-	if (!started() || atomic_load(&broken) ||
+	if (!running() || atomic_load(&broken) ||
 		(length > 0 && length < PASSWORD_MIN) || length >= sizeof(passphrase)) {
 		return false;
 	}
@@ -664,13 +619,13 @@ bool wifi_join(const char* ssid, const char* password) {
 	(void)snprintf(requested, sizeof(requested), "%s", ssid);
 	(void)snprintf(passphrase, sizeof(passphrase), "%s", password);
 	xSemaphoreGive(lock);
-	ask(DO_JOIN);
+	notify(DO_JOIN);
 	return true;
 }
 
 void wifi_forget(void) {
-	if (!started()) {
+	if (!running()) {
 		return;
 	}
-	ask(DO_FORGET);
+	notify(DO_FORGET);
 }

@@ -125,7 +125,7 @@ static esp_err_t asset(httpd_req_t* request) {
 		(void)fclose(file);
 		return result;
 	}
-	return httpd_resp_send_404(request);
+	return httpd_req_handle_err(request, HTTPD_404_NOT_FOUND);
 }
 
 esp_err_t service_assets_register(void) {

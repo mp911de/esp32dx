@@ -22,6 +22,7 @@
 #include "levels.h"
 #include "machine.h"
 #include "memory-budget.h"
+#include "nvs-store.h"
 #include "openrazer.h"
 #include "optical.h"
 #include "port-display.h"
@@ -151,15 +152,16 @@ void esp386_app_main(void) {
 	optical_on_eject(display_show_eject);
 	const ConsoleConfig console = {
 		.storage_root = "/sdcard",
-		.status = device_console_status,
-		.display = device_display_status,
-		.usb = device_usb_status,
+		.status = device_console_status_print,
+		.display = device_display_status_print,
+		.usb = device_usb_status_print,
 		.reboot = reboot,
 		.eject = optical_eject,
 #if CONFIG_ESP386_AUDIO_RECORDING
 		.record = sound_capture,
 #endif
 	};
+	report("NVS", nvs_store_start());
 	report("Settings", console_init(&console));
 	(void)console_bind(NULL);
 	const esp_err_t console_result = console_usb_start();
@@ -179,7 +181,7 @@ void esp386_app_main(void) {
 	const InputSink sink = {.key = key, .mouse = mouse, .media = media};
 	input_usb_start(sink, usb_started);
 	const bool display_on = display_port_start(framebuffer);
-	device_display_status(NULL);
+	device_display_status_print(NULL);
 	if (display_on && start_guest) {
 		app_splash_start();
 	}
@@ -255,12 +257,16 @@ void esp386_app_main(void) {
 												   .point = guest_point}));
 	}
 	static ServiceConfig service = {.port = PORT,
-									.device_status = device_status,
-									.usb_table = device_usb_table,
+									.device_status = device_status_json,
+									.usb_table = device_usb_table_json,
 									.eject_optical = optical_eject};
 	service.storage_root = storage_root();
 	service.crash_dump = failure_crash_dump(&service.crash_dump_size);
-	report("Service interface", service_start(&service, system));
+	const esp_err_t service_result = service_start(&service, system);
+	report("Service interface", service_result);
+	if (service_result == ESP_OK) {
+		device_announce(PORT);
+	}
 	app_splash_init_done();
 	if (console_result != ESP_OK) {
 		for (;;) {

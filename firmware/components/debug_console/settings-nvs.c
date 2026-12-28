@@ -1,27 +1,17 @@
 #include <stdio.h>
 
+#include "nvs-store.h"
 #include "nvs.h"
-#include "nvs_flash.h"
 #include "settings.h"
+
+static const char* const STORE = "guest";
+static const char* const SETTINGS = "settings";
 
 esp_err_t console_settings_load(const char* path, ConsoleSettings* settings) {
 	(void)path;
-	esp_err_t result = nvs_flash_init();
-	if (result != ESP_OK) {
-		return result;
-	}
-	nvs_handle_t handle = 0;
-	result = nvs_open("guest", NVS_READONLY, &handle);
-	if (result == ESP_ERR_NVS_NOT_FOUND) {
-		return ESP_OK;
-	}
-	if (result != ESP_OK) {
-		return result;
-	}
 	uint8_t values[5] = {0, 0, 0, 1, CONSOLE_COUNTDOWN_S};
 	size_t length = sizeof(values);
-	result = nvs_get_blob(handle, "settings", values, &length);
-	nvs_close(handle);
+	esp_err_t result = nvs_store_get(STORE, SETTINGS, values, &length);
 	if (result == ESP_ERR_NVS_NOT_FOUND) {
 		return ESP_OK;
 	}
@@ -43,33 +33,13 @@ esp_err_t console_settings_load(const char* path, ConsoleSettings* settings) {
 esp_err_t console_settings_save(const char* path,
 								const ConsoleSettings* settings) {
 	(void)path;
-	uint8_t values[5] = {0, settings->fpu, settings->safe,
-						 !settings->skip_preboot,
-						 (uint8_t)settings->countdown_s};
-	nvs_handle_t handle = 0;
-	esp_err_t result = nvs_open("guest", NVS_READWRITE, &handle);
-	if (result != ESP_OK) {
-		return result;
-	}
-	result = nvs_set_blob(handle, "settings", values, sizeof(values));
-	if (result == ESP_OK) {
-		result = nvs_commit(handle);
-	}
-	nvs_close(handle);
-	return result;
+	const uint8_t values[5] = {0, settings->fpu, settings->safe,
+							   !settings->skip_preboot,
+							   (uint8_t)settings->countdown_s};
+	return nvs_store_set(STORE, SETTINGS, values, sizeof(values));
 }
 
 esp_err_t console_settings_forget(const char* path) {
 	(void)path;
-	nvs_handle_t handle = 0;
-	esp_err_t result = nvs_open("guest", NVS_READWRITE, &handle);
-	if (result != ESP_OK) {
-		return result;
-	}
-	result = nvs_erase_all(handle);
-	if (result == ESP_OK) {
-		result = nvs_commit(handle);
-	}
-	nvs_close(handle);
-	return result;
+	return nvs_store_erase(STORE, SETTINGS);
 }

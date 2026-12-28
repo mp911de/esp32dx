@@ -124,6 +124,15 @@ All sources feed the PS/2 bridge.
 * Without an Ethernet link the Device answers the DHCP request of the Guest with a ten minute lease of 192.0.2.15, so the Guest starts without waiting. With a link it refuses that lease, and the Guest gets an address from the network.
 * Wi-Fi carries the Service interface only.
 
+== Stored settings
+
+* The settings, the Wi-Fi network with its password and the Bluetooth pairings are stored encrypted in the `nvs` partition of the Device.
+* The key is derived from a random seed and the base MAC address. The Device creates the seed once and keeps it in the `seed` partition. No eFuse is written.
+* The encryption keeps this data from showing as plain bytes in a copy of the `nvs` partition. It does not protect against someone who can read the whole flash, for example over USB: the seed is stored unencrypted, and the Device announces its base MAC address on the network.
+* The Radio module keeps its own unencrypted copy of the Wi-Fi network and password.
+* When the Device finds no seed, it erases the `nvs` partition and creates one. The settings, the Wi-Fi network and the pairings are then gone and have to be entered again. This happens at the first start of a firmware with encryption.
+* A change is written 10 seconds after the last change, or before the Device restarts itself. A power loss or a reset before that loses the change.
+
 == Service interface
 
 The Service interface is what the Lead and the agents test against.

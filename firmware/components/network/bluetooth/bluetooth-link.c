@@ -19,7 +19,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "input.h"
-#include "nvs.h"
+#include "nvs-store.h"
 #include "radio.h"
 
 enum {
@@ -532,25 +532,13 @@ bool link_bonded(const uint8_t address[PAIRING_ADDRESS]) {
 }
 
 void link_load(char* text, size_t capacity) {
-	nvs_handle_t handle = 0;
 	size_t length = capacity;
-	text[0] = '\0';
-	if (nvs_open(STORE, NVS_READONLY, &handle) != ESP_OK) {
-		return;
-	}
-	if (nvs_get_str(handle, PAIRED, text, &length) != ESP_OK) {
+	if (nvs_store_get(STORE, PAIRED, text, &length) != ESP_OK || length == 0 ||
+		text[length - 1] != '\0') {
 		text[0] = '\0';
 	}
-	nvs_close(handle);
 }
 
 void link_save(const char* text) {
-	nvs_handle_t handle = 0;
-	if (nvs_open(STORE, NVS_READWRITE, &handle) != ESP_OK) {
-		return;
-	}
-	if (nvs_set_str(handle, PAIRED, text) == ESP_OK) {
-		(void)nvs_commit(handle);
-	}
-	nvs_close(handle);
+	(void)nvs_store_set(STORE, PAIRED, text, strlen(text) + 1);
 }

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from . import media
+from . import scan as boards
 from .media import Remote
 from .service import Client, Error, Target
 
@@ -43,6 +44,7 @@ def parser():
 
     top = group(root)
     top("status", "Show the Guest and storage state.", "edx status --json", run=lambda client, args: media.status(client))
+    top("scan", "List the boards on USB and the Devices that announce themselves.", "edx scan", run=scan)
     top("reset", "Reset the Guest, like the reset button.", "edx reset", run=lambda client, args: client.reset())
     top("ls", "List an attached drive folder.", "edx ls C:/DOS", "PATH", run=list_drive)
     cp = top("cp", "Read C:/ or D:/, or write D:/ by ejecting and remounting its folder. Use - for stdout.",
@@ -119,6 +121,10 @@ def confirm(prompt, args):
         raise Error(f"{prompt} Supply an explicit choice in non-interactive mode.")
     print(prompt, file=sys.stderr, end=" ", flush=True)
     return input().strip()
+
+
+def scan(client, args):
+    return boards.scan()
 
 
 def list_drive(client, args):
@@ -205,7 +211,24 @@ def display_floppy(state):
     print(f"floppy       {desc}")
 
 
+def display_devices(devices):
+    if not devices:
+        print("No board on USB, no Device announced.")
+        return
+    header = {"ip": "IP", "display": "Display", "radio": "Radio", "chip": "Chip", "serial": "Serial", "port": "Port"}
+    lines = (("ip", "display", "radio"), ("chip", "serial", "port"))
+    widths = [max(len(row[line[column]]) for row in [header] + devices for line in lines) for column in range(3)]
+    for row in [header] + devices:
+        for line in lines:
+            if any(row[key] for key in line):
+                print("  ".join(row[key].ljust(width) for key, width in zip(line, widths)).rstrip())
+        print("  ".join("-" * width for width in widths) if row is header else "")
+
+
 def display(result):
+    if "devices" in result:
+        display_devices(result["devices"])
+        return
     if "floppy" in result:
         display_floppy(result["floppy"])
         return
@@ -262,8 +285,9 @@ def main(argv=None):
             if formatted:
                 raise Error("Cannot combine --json and binary stdout.")
             args.dest = sys.stdout.buffer
-        client = Client(Target.parse(target), progress if sys.stderr.isatty() and not formatted else None,
-                        None if formatted else lambda text: print(text, file=sys.stderr))
+        client = args.run is not scan and Client(
+            Target.parse(target), progress if sys.stderr.isatty() and not formatted else None,
+            None if formatted else lambda text: print(text, file=sys.stderr))
         result = args.run(client, args)
         if formatted:
             print(json.dumps({"target": target, "result": result}))

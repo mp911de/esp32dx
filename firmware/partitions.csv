@@ -3,5 +3,6 @@ nvs,        data, nvs,      0x9000,   0x6000,
 seabios,    data, 0x40,     0x10000,  192K,     readonly
 vgabios,    data, 0x41,     0x40000,  64K,      readonly
 resources,  data, fat,      0x50000,  256K,     readonly
-factory,    app,  factory,  0x90000,  0xef0000,
+factory,    app,  factory,  0x90000,  0xeed000,
+seed,       data, nvs,      0xf7d000, 0x3000,
 coredump,   data, coredump, 0xf80000, 512K,

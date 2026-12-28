@@ -4,6 +4,8 @@ import http.server
 import json
 import os
 import re
+import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -15,7 +17,7 @@ from unittest.mock import ANY, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from edxlib import cli, media, player
+from edxlib import cli, media, player, scan
 from edxlib.service import Client, Error, Target
 
 
@@ -586,6 +588,137 @@ class Wire(unittest.TestCase):
             self.client.upload(self.remote, local, True)
             self.assertEqual(self.server.files[self.PATH], data)
             self.server.parts.clear()
+
+
+class Scan(unittest.TestCase):
+    JOINED = ("> status\nVersion: 0.1.0 (p4pc+radio-s3)\n\x1b[0;32mI (1) wifi: noise\x1b[0m\n"
+              "ESP32-P4 rev v1.3, 2 HP cores @ 360 MHz, 1 LP core @ 16.6 MHz\nEthernet: Ready (Link down)\n"
+              "Display: Touch Display 2 5 inch 720x1280, 3600 KB\n> radio\nSSID:    home\n"
+              "Address: 192.168.2.163\nBluetooth: No radio\n")
+
+    def table(self, ports, texts, heard=()):
+        stream = io.StringIO()
+        with patch.object(scan, "usb_ports", return_value=ports), patch.object(scan, "browse", return_value=dict(heard)), \
+                patch.object(scan, "console", side_effect=lambda port: texts[port]), patch("sys.stdout", stream), \
+                patch.dict(os.environ, clear=True):
+            self.assertEqual(cli.main(["scan"]), 0)
+        return [re.split(" {2,}", line) for line in stream.getvalue().splitlines() if line.strip("- ")]
+
+    def test_one_entry_per_board_in_two_lines(self):
+        ports = {"E8:F6:0A:E2:E6:0A": "/dev/cu.usbmodem2101", "E8:F6:0A:E2:E6:0F": "/dev/cu.usbmodem1101"}
+        texts = {"/dev/cu.usbmodem1101": self.JOINED, "/dev/cu.usbmodem2101": ""}
+        self.assertEqual(self.table(ports, texts), [
+            ["IP", "Display", "Radio"],
+            ["Chip", "Serial", "Port"],
+            ["192.168.2.163", "Touch Display 2 5 inch 720x1280, 3600 KB", "S3"],
+            ["ESP32-P4 v1.3", "E8:F6:0A:E2:E6:0F", "/dev/cu.usbmodem1101"],
+            ["", "E8:F6:0A:E2:E6:0A", "/dev/cu.usbmodem2101"]])
+        self.assertNotIn("home", str(self.table(ports, texts)))
+
+    def test_console_and_announcement_merge_by_serial(self):
+        ports = {"E8:F6:0A:E2:E6:0F": "/dev/cu.usbmodem1101"}
+        other = {**HEARD, "serial": "AA:BB:CC:DD:EE:FF", "ip": "192.168.2.9", "radio": "POE-ISO"}
+        heard = {HEARD["serial"]: HEARD, other["serial"]: other}
+        self.assertEqual(self.table(ports, {"/dev/cu.usbmodem1101": ""}, heard)[2:], [
+            ["192.168.2.163", "Touch Display 2 5 inch 720x1280, 3600 KB", "S3"],
+            ["ESP32-P4 v1.3", "E8:F6:0A:E2:E6:0F", "/dev/cu.usbmodem1101"],
+            ["192.168.2.9", "Touch Display 2 5 inch 720x1280, 3600 KB", "POE-ISO"],
+            ["ESP32-P4 v1.3", "AA:BB:CC:DD:EE:FF"]])
+
+    def test_what_the_console_does_not_say_stays_empty(self):
+        empty = {"ip": "", "display": "", "radio": "", "chip": ""}
+        for text in ("", "\x00\xff garbage\nrst:0x17\n", "esp386dx> "):
+            self.assertEqual(scan.describe(text), empty)
+        setup = scan.describe("Version: 0.1.0 (p4pc+radio)\nEthernet: Ready (Link up), 10.0.0.7\nWi-Fi: Setup\n")
+        self.assertEqual(setup, {**empty, "ip": "10.0.0.7", "radio": "POE-ISO"})
+        self.assertEqual(scan.describe("Version: 0.1.0 (p4pc)\n")["radio"], "No")
+        self.assertEqual(scan.describe("Version: 0.1.0 (p4pc+radio)\nWi-Fi: No radio\n")["radio"], "No")
+
+    def test_a_port_that_does_not_open_or_is_held_gives_no_text(self):
+        self.assertEqual(scan.console("/dev/cu.no-such-board"), "")
+        with tempfile.NamedTemporaryFile() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(scan.console(held.name), "")
+
+
+def name(text):
+    return b"".join(bytes([len(label)]) + label.encode() for label in text.split(".")) + b"\0"
+
+
+def reply(serial="E8:F6:0A:E2:E6:0F", address="192.168.2.163", radio="ESP32-S3", query_id=0):
+    service = name("_esp386dx._tcp.local")
+    packet = struct.pack(">6H", query_id, 0x8400, 1, 1, 0, 3) + service + struct.pack(">HH", 12, 1)
+    instance = b"\x0fesp386dx-e2e60f\xc0\x0c"
+    packet += b"\xc0\x0c" + struct.pack(">HHIH", 12, 1, 10, len(instance))
+    at = len(packet)
+    packet += instance
+    host = b"\x0fesp386dx-e2e60f\xc0\x1b"
+    packet += struct.pack(">H", 0xC000 | at) + struct.pack(">HHIH", 33, 0x8001, 10, 6 + len(host)) + b"\0\0\0\0\0\x50"
+    target = len(packet)
+    packet += host
+    text = b"".join(bytes([len(item)]) + item for item in (
+        b"txtvers=1", b"serial=" + serial.encode(), b"chip=ESP32-P4", b"rev=v1.3", b"radio=" + radio.encode(),
+        b"display=Display: Touch Display 2 5 inch 720x1280, 3600 KB"))
+    packet += struct.pack(">H", 0xC000 | at) + struct.pack(">HHIH", 16, 0x8001, 10, len(text)) + text
+    packet += struct.pack(">H", 0xC000 | target) + struct.pack(">HHIH", 1, 0x8001, 10, 4) + socket.inet_aton(address)
+    return packet
+
+
+HEARD = {"ip": "192.168.2.163", "display": "Touch Display 2 5 inch 720x1280, 3600 KB", "radio": "S3",
+         "chip": "ESP32-P4 v1.3", "serial": "E8:F6:0A:E2:E6:0F", "port": ""}
+
+
+class Announced(unittest.TestCase):
+    def responder(self, multicast):
+        heard = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(heard.close)
+        heard.bind(("" if multicast else "127.0.0.1", 0))
+        if multicast:
+            try:
+                heard.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                 socket.inet_aton("224.0.0.251") + socket.inet_aton("0.0.0.0"))
+            except OSError as exc:
+                self.skipTest(f"No multicast interface. {exc}")
+        heard.settimeout(2)
+        seen = []
+
+        def answer():
+            try:
+                query, source = heard.recvfrom(9000)
+            except OSError:
+                return
+            seen.append(query)
+            heard.sendto(b"\xff\x00 garbage", source)
+            heard.sendto(reply(query_id=struct.unpack_from(">H", query)[0]), source)
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        return heard.getsockname()[1], seen
+
+    def browse(self, group):
+        with patch.object(scan, "BROWSE_SECONDS", 0.5):
+            return scan.browse(group, 0)
+
+    def test_wire_format(self):
+        self.assertEqual(list(scan.announced(reply(), "10.0.0.1")), [HEARD])
+        self.assertEqual(scan.name_at(reply(), 12), ("_esp386dx._tcp.local", 34))
+        self.assertEqual(next(scan.announced(reply(radio="X\x1b[2J\x07"), "10.0.0.1"))["radio"], "X[2J")
+        self.assertEqual(list(scan.announced(struct.pack(">6H", 0, 0, 1, 0, 0, 0), "10.0.0.1")), [])
+        with self.assertRaises(ValueError):
+            scan.name_at(b"\0" * 12 + b"\xc0\x0c", 12)
+
+    def test_query_is_a_one_shot_question_for_the_service(self):
+        port, seen = self.responder(False)
+        self.assertEqual(self.browse(("127.0.0.1", port)), {HEARD["serial"]: HEARD})
+        self.assertEqual(seen, [struct.pack(">6H", 0, 0, 1, 0, 0, 0) + name("_esp386dx._tcp.local") + b"\0\x0c\0\x01"])
+
+    def test_reply_to_a_multicast_question(self):
+        port, seen = self.responder(True)
+        self.assertEqual(self.browse(("224.0.0.251", port)), {HEARD["serial"]: HEARD})
+
+    def test_nobody_answers(self):
+        self.assertEqual(self.browse(("127.0.0.1", 9)), {})
 
 
 class Transfer(unittest.TestCase):
