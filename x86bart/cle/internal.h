@@ -111,6 +111,10 @@ enum cle_unpack_result cle_unpack_upx(const uint8_t *body, size_t size, size_t e
 enum cle_unpack_result cle_unpack_apack(const uint8_t *data, size_t size, bool com, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_wwpack(const uint8_t *body, size_t size, unsigned cs, unsigned ip, struct cle_image *out,
                char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_ainexe(const uint8_t *body, size_t size, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_ainexe_image(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_ucexe(const uint8_t *body, size_t size, unsigned cs, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_ucexe_image(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 bool cle_pmw1_unpack(const uint8_t *in, size_t size, uint8_t *out, size_t room);
 const char *cle_lzma(const uint8_t *data, size_t size, unsigned lc, unsigned lp, unsigned pb, uint8_t *out,

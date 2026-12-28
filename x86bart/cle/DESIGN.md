@@ -9,7 +9,8 @@ Its steps spell SPUCLR:
 
 1. Scan the file and detect the format.
 2. Parse headers and fixups.
-3. Unpack: LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, EXEPACK and SLR.
+3. Unpack: LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE, EXEPACK and
+   SLR.
 4. Check which bytes depend on the load address.
 5. Load the program as the Guest would.
 6. Reject parts that cannot be parsed or processed, each with its reason.
@@ -114,7 +115,7 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_read(data, size, flags, program, error)` | image, header CS and IP, fixups, packers in the order removed | `load_image` before relocation |
 | `cle_place(program, segment, start, error)` | the load rules: entry and image limits, sorted non-overlapping fixups, relocated image | rest of `load_image` |
 | `cle_lzexe(data, size, image, stack, error)` | LZEXE 0.91 image, relocations, entry, stack | `frinc unlz` |
-| `cle_driver(data, size, roots, error)` | strategy and interrupt offsets | none |
+| `cle_read_driver_entries(data, size, roots, error)` | strategy and interrupt offsets | none |
 | `cle_kernel(data, size, origin, entry, error)` | origin and entry of a DOS kernel file | none |
 | `cle_next_member(data, size, from, member)` | embedded MZ images | `mz_members.members` |
 | `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
@@ -133,12 +134,12 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
   whose stored original header disagrees with the image. A COM file packed by
   PKLITE has no MZ header and is read as a flat program. The format reference
   was `pklite.c` of the Deark project. No code was copied from it.
-- Packers stack. First the header packer, LZEXE, PKLITE, DIET, UPX, aPACK or
-  WWPack. Then, only if no fixups remain, EXEPACK or SLR.
+- Packers stack. First the header packer, LZEXE, PKLITE, DIET, UPX, aPACK,
+  WWPack, AINEXE or UCEXE. Then, only if no fixups remain, EXEPACK or SLR.
 - An unpacked image that is itself packed is unpacked again, up to 4 packers.
-  Its own DOS header is gone, so LZEXE, PKLITE and WWPack are known by their code
-  there. PKLITE inside another packer is rejected, because its reader needs that
-  header.
+  Its own DOS header is gone, so LZEXE, PKLITE, WWPack, AINEXE and UCEXE are known
+  by their image there. PKLITE inside another packer is rejected, because its
+  reader needs that header.
 - DIET 1.00 to 1.45f is read, for EXE and COM programs. DIET keeps the original
   DOS header behind the image, and the entry and the fixups come from there. A
   COM program that DIET wrote as an MZ file is read as the original COM file. A
@@ -159,7 +160,7 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
 - With `CLE_DOS_PRIMARY` the result is the DOS program in front of an NE, LE or
   W3 header. Without it such a file is rejected.
 - A file without `MZ` is only accepted as COM. A device driver is read with
-  `cle_driver`, a DOS kernel with `cle_kernel`.
+  `cle_read_driver_entries`, a DOS kernel with `cle_kernel`.
 - `tools/frinc.py` adds a SHA-256 per member for the inventory. No producer
   input depends on it, so the library does not compute it.
 - The end of the resident part of the DOS kernel is not a container format.
@@ -189,14 +190,14 @@ gives for the same program.
 
 `x86bart/tests/check-cle.py` compares a new `frinc` with one built before
 the change, on every distinct file it is given, in all four flag combinations,
-and on damaged copies of the packed ones. No second reader checks `cle_driver`:
+and on damaged copies of the packed ones. No second reader checks `cle_read_driver_entries`:
 a mistake that both builds make is not found.
 
 `x86bart/tests/cle-fuzz.c` damages good CLE files and fails if
 `cle_file_read` accepts one. Give it CLE files.
 
 `x86bart/tests/check-clets.c` runs `clets` and `cle-fuzz` on small files that it
-writes itself. `ctest` in the build folder of `cle` runs its 22 cases.
+writes itself. `ctest` in the build folder of `cle` runs its 24 cases.
 
 | Cases | Program | Checks |
 |---|---|---|
@@ -204,6 +205,8 @@ writes itself. `ctest` in the build folder of `cle` runs its 22 cases.
 | `check-clets-upx.*` | The same program packed with UPX, and with LZEXE inside UPX. PKLITE inside UPX | The same. For PKLITE the reason, the exit status and that no CLE file is left. |
 | `check-clets-apack.unpacks` | The same program packed with aPACK | The same. |
 | `check-clets-wwpack.unpacks` | The same program packed with WWPack | The same. |
+| `check-clets-ainexe.unpacks` | The same program packed with AINEXE | The same. |
+| `check-clets-ucexe.unpacks` | The same program packed with UCEXE | The same. |
 | `check-clets-kernel.*` | One good DOS kernel and six damaged ones | The CLE file of the good one. For the others the reason, the exit status and that no CLE file is left. |
 | `check-clets-ne.*` | One good Windows NE program, one with a data segment only, one cut off | The same. |
 | `check-clets-le.*` | One good LE driver, one with a data object only, one cut off | The same. |
@@ -218,8 +221,8 @@ both as the Gate `segments`.
 
 ## Order
 
-1. Flat and MZ with LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, EXEPACK and SLR.
-   Built.
+1. Flat and MZ with LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE,
+   EXEPACK and SLR. Built.
 2. Producers read through `frinc`, and `exepack.py`, `slr.py`, `pklite.py`,
    `mz_members.py` and `load_image` are deleted. Built.
 3. NE. Built.

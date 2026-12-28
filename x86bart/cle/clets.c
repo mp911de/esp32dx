@@ -21,9 +21,9 @@ static const Cli cli = {
     .tool = "clets",
     .usage = "clets [options] FILE",
     .help = "Read a Guest program and write its CLE file.\n"
-            "Unpacks LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, EXEPACK and\n"
-            "SLR. Reads the code segments of a Windows NE program and the\n"
-            "32-bit code objects of LE and W3.\n"
+            "Unpacks LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE,\n"
+            "EXEPACK and SLR. Reads the code segments of a Windows NE program\n"
+            "and the 32-bit code objects of LE and W3.\n"
             "\n"
             "  -o FILE          write the CLE file to FILE\n"
             "  --format KIND    take FILE as com, exe, kernel or le, whatever its name.\n"
@@ -120,7 +120,7 @@ static int convert(int argc, char **argv)
     unsigned base = !format && dot && !strcasecmp(dot, ".com") ? CLE_COM : 0;
     uint16_t roots[2];
 
-    if (!cle_driver(data, size, roots, error)) {
+    if (!cle_read_driver_entries(data, size, roots, error)) {
         add_entry(roots[0]);
         add_entry(roots[1]);
         return save(0, data, size, NULL, 0);
@@ -139,7 +139,7 @@ static int convert(int argc, char **argv)
                 if (m->fixup[k] < from || m->fixup[k] + 2ull > m->size)
                     return cli_fail(&cli, input, "fixups overlap or lie outside the image");
             add_entry((uint32_t)m->cs << 16 | m->ip);
-            if (program.mz && !cle_driver(m->data, m->size, roots, error)) {
+            if (program.mz && !cle_read_driver_entries(m->data, m->size, roots, error)) {
                 add_entry(roots[0]);
                 add_entry(roots[1]);
             }

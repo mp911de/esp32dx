@@ -67,7 +67,7 @@ int print_driver_entries(const char *input)
     if (!data) return fail(input, strerror(errno));
     uint16_t roots[2];
     char error[CLE_ERROR];
-    int status = cle_driver(data, size, roots, error) ? fail(input, error) : 0;
+    int status = cle_read_driver_entries(data, size, roots, error) ? fail(input, error) : 0;
     if (!status) printf("%x %x\n", roots[0], roots[1]);
     free(data);
     return status;

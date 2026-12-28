@@ -112,6 +112,21 @@ Each switch costs time because the runtime copies registers, flags and segment i
 
 Today QEMU optimizes the TCG operations and GCC optimizes the generated C.
 
+==== Supported packers
+
+`clets` unpacks programs packed with these packers.
+
+* LZEXE 0.91
+* PKLITE 1.00 to 2.01
+* DIET 1.00 to 1.45f
+* UPX, its `dos/exe` format
+* aPACK 1.00
+* WWPack 3.00 to 3.05 beta 5, commands `P` and `PR`
+* AINEXE
+* UCEXE
+* EXEPACK
+* SLR
+
 ==== Generated files and runtime interface
 
 For the DOS kernel `frinc` writes these files into its working folder.

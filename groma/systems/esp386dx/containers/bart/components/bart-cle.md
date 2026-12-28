@@ -30,6 +30,10 @@ groma:
       file: x86bart/cle/clets.c
     - scanner: c
       file: x86bart/cle/pklite.c
+    - scanner: c
+      file: x86bart/cle/ainexe.c
+    - scanner: c
+      file: x86bart/cle/ucexe.c
 description: Makes a Guest program ready for Translation and writes its CLE file.
 ---
 

@@ -53,6 +53,8 @@ static int remove_packer(struct cle_program *program, enum layer *layer, char er
     if (nested && cle_is_pklite_image(in)) return cle_fail(error, "PKLITE program inside another packer is unsupported");
     if (nested && (result = cle_unpack_lzexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_LZEXE;
     else if (nested && (result = cle_unpack_wwpack(in->data, in->size, in->cs, in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_WWPACK;
+    else if (nested && (result = cle_unpack_ainexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_AINEXE;
+    else if (nested && (result = cle_unpack_ucexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_UCEXE;
     else if ((result = cle_unpack_diet(in->data, in->size, &mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_DIET;
     else if (mz && (result = cle_unpack_upx(in->data, in->size, in->cs * 16u + in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_UPX;
     else if ((result = cle_unpack_apack(in->data, in->size, !mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_APACK;
@@ -128,6 +130,12 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     } else if (!nr && size >= 32 && !memcmp(data + 28, "WWP ", 4)) {
         if (cle_unpack_wwpack(data + header, (size_t)(end - header), cs, ip, image, error) != CLE_UNPACKED) return -1;
         out->packer[out->npacker++] = CLE_WWPACK;
+    } else if (size >= 36 && !memcmp(data + 32, "AIN2", 4)) {
+        if (cle_unpack_ainexe(data + header, (size_t)(end - header), image, error) != CLE_UNPACKED) return -1;
+        out->packer[out->npacker++] = CLE_AINEXE;
+    } else if (size >= 32 && !memcmp(data + 28, "UC2X", 4)) {
+        if (cle_unpack_ucexe(data + header, (size_t)(end - header), cs, image, error) != CLE_UNPACKED) return -1;
+        out->packer[out->npacker++] = CLE_UCEXE;
     } else {
         copy_image(image, data + header, (size_t)(end - header));
         image->cs = (uint16_t)cs;
@@ -188,7 +196,7 @@ int cle_place(struct cle_program *program, uint16_t segment, struct cle_start *o
     return 0;
 }
 
-int cle_driver(const uint8_t *data, size_t size, uint16_t roots[2], char error[CLE_ERROR])
+int cle_read_driver_entries(const uint8_t *data, size_t size, uint16_t roots[2], char error[CLE_ERROR])
 {
     if (size < 18 || size > 65536 || memcmp(data, "\xff\xff\xff\xff", 4))
         return cle_fail(error, "expected a single flat DOS device header");
