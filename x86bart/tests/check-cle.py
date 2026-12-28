@@ -17,7 +17,7 @@ Fat = runpy.run_path(str(HERE.parent / "emulator/arm64/fat_disk_image.py"))["Fat
 MODES = ((False, False), (True, False), (False, True), (True, True))
 
 
-def c_load(frinc, path, work, short, primary):
+def frinc_load(frinc, path, work, short, primary):
     image, layout = work / "image", work / "layout"
     options = ["--short-final-page"] * short + ["--dos-primary"] * primary
     done = subprocess.run([frinc, "load", path, image, layout, *options], capture_output=True, text=True)
@@ -47,7 +47,7 @@ def detect_packer(data, loaded):
     return None
 
 
-def c_driver(frinc, path):
+def frinc_driver(frinc, path):
     done = subprocess.run([frinc, "driver", path], capture_output=True, text=True)
     if done.returncode not in (0, 1):
         raise SystemExit(f"{path}: frinc driver died with {done.returncode}\n{done.stderr}")
@@ -63,13 +63,13 @@ class Check:
     def fail(self, name, what):
         self.failures.append(f"{name}: {what}")
 
-    def compare(self, name, suffix, data, label):
+    def compare_loads(self, name, suffix, data, label):
         path = self.work / f"input{suffix}"
         path.write_bytes(data)
         chains = []
         for short, primary in MODES:
-            expected, message = c_load(self.reference, path, self.work, short, primary)
-            actual, error = c_load(self.frinc, path, self.work, short, primary)
+            expected, message = frinc_load(self.reference, path, self.work, short, primary)
+            actual, error = frinc_load(self.frinc, path, self.work, short, primary)
             self.count[f"{label} load comparisons"] += 1
             mode = f"short={short} primary={primary}"
             if (expected is None) != (actual is None):
@@ -89,16 +89,16 @@ class Check:
                     loaded = self.work / "loaded"
                     loaded.write_bytes(expected[0])
                     self.count[f"{label} driver headers in loaded images"] += 1
-                    if not c_driver(self.reference, loaded) == c_driver(self.frinc, loaded):
+                    if not frinc_driver(self.reference, loaded) == frinc_driver(self.frinc, loaded):
                         self.fail(name, f"{mode}: driver entries of the loaded image differ")
         self.count[f"{label} inputs"] += 1
         if chains:
             self.count[f"{label} packed inputs: {chains[0]}"] += 1
         if data[28:32] == b"LZ91":
-            self.unlz(name, path, label)
+            self.compare_unlz(name, path, label)
         return path, bool(chains) or data[28:32] == b"LZ91"
 
-    def unlz(self, name, path, label):
+    def compare_unlz(self, name, path, label):
         results = []
         for program, stem in ((self.reference, "before"), (self.frinc, "after")):
             image, relocations = self.work / f"{stem}.bin", self.work / f"{stem}.rel"
@@ -114,7 +114,7 @@ class Check:
 
     def compare_drivers_and_members(self, name, path, data):
         self.count["driver comparisons"] += 1
-        if not c_driver(self.reference, path) == c_driver(self.frinc, path):
+        if not frinc_driver(self.reference, path) == frinc_driver(self.frinc, path):
             self.fail(name, "driver entries differ")
         expected, actual = (
             [tuple(map(int, line.split())) for line in subprocess.run(
@@ -202,19 +202,19 @@ def main():
         packed, members = [], {}
         for name, suffix, data in gather(args.inputs):
             check.count[f"distinct files: {format_of(suffix, data)}"] += 1
-            path, is_packed = check.compare(name, suffix, data, "file")
+            path, is_packed = check.compare_loads(name, suffix, data, "file")
             for offset, size, *_ in check.compare_drivers_and_members(name, path, data):
                 members.setdefault(data[offset : offset + size], f"{name}@{offset}")
             if is_packed:
                 packed.append((name, suffix, data))
         for data, name in members.items():
-            _, is_packed = check.compare(name, ".exe", data, "member")
+            _, is_packed = check.compare_loads(name, ".exe", data, "member")
             if is_packed:
                 packed.append((name, ".exe", data))
         rng = random.Random(0)
         for name, suffix, data in packed:
             for i in range(args.mutants):
-                check.compare(f"{name} mutant {i}", suffix, mutate(data, rng), "mutant")
+                check.compare_loads(f"{name} mutant {i}", suffix, mutate(data, rng), "mutant")
     for key, value in sorted(check.count.items()):
         print(f"{value:7} {key}")
     for failure in check.failures[:60]:

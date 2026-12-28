@@ -20,7 +20,7 @@ static u32 module[0x300000 / 4], size, st[42], irq;
 static u8 *const img = (u8 *)module;
 static u8 stk[65536], ram[RAMN], expect[RAMN], seen[RAMN];
 static u32 addrs[RAMN], used, input[1 << 21], sites[1 << 20];
-static const u32 args[] = {2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 6, 10, 5};
+static const u32 arg_count[] = {2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 6, 10, 5};
 static u32 *requests[200000], nreq, current;
 static struct {
   u32 request, addr;
@@ -84,7 +84,7 @@ static void service(u32 id, u32 *x) {
   if (current >= nreq || requests[current][0] != 0x20000000 + id)
     reject("service", id);
   u32 *e = requests[current++];
-  for (u32 i = 0; i < args[id] && i < 8; i++) {
+  for (u32 i = 0; i < arg_count[id] && i < 8; i++) {
     u32 a = i == 7 ? stack_word(x[2]) : x[11 + i];
     if (a != e[3 + i])
       reject("service argument", i);
@@ -143,12 +143,12 @@ static void replay(u32 *h) {
       last = v;
     } else if (v >> 28 == 2) {
       u32 id = v - 0x20000000;
-      if (id >= 15 || !args[id] || h[3] - i < 2 + args[id] || nreq >= 200000)
+      if (id >= 15 || !arg_count[id] || h[3] - i < 2 + arg_count[id] || nreq >= 200000)
         reject("service event", v);
       requests[nreq++] = input + i - 1;
       if (id < 2 && input[i])
         veto++;
-      i += 2 + args[id];
+      i += 2 + arg_count[id];
     } else {
       if (i == h[3])
         reject("short memory event", v);
@@ -218,7 +218,7 @@ int main(int argc, char **argv) {
     module[16 + i] = SVC + 4 * i;
   for (u32 i = 0; i < 65536; i++)
     if (i % 4 != 3)
-      cv[i] = expand(i);
+      expanded[i] = expand(i);
   for (int i = 2; i < argc; i++) {
     f = open_input(argv[i]);
     u32 h[84];

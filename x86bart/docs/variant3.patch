@@ -4,7 +4,7 @@
 +from pathlib import Path
 +
 +
-+def code_map(ir, lo, length, patches=()):
++def code_bits_source(ir, lo, length, patches=()):
 +    bits = bytearray((length + 3 + 7) // 8 + 1)
 +
 +    def mark(start, end):
@@ -41,7 +41,7 @@
 +++ b/tools/merge.py
 @@ -1,4 +1,5 @@
  import re,os,glob,subprocess
-+from codemap import code_map
++from codemap import code_bits_source
  from concurrent.futures import ThreadPoolExecutor
  X=os.environ['WORK']+'/';G=X+os.environ.get('G','g')+'/';O=X+os.environ.get('O','out')+'/'
  PF=os.environ.get('PF')
@@ -50,7 +50,7 @@
    f.write('const u32 aot_reloc[] = {'+w([hex(r) for r in rel]+['0x7fffffff'],12)+'};\n')
    f.write('const u8 aot_image[] = {'+w(img,32)+'};\n')
 +  if not PF:
-+    f.write(code_map(G+'gen/aot.ir',LO,len(img),((0x1ee30+ip,0x1ee30+ip+2) for ip in SMCJ)))
++    f.write(code_bits_source(G+'gen/aot.ir',LO,len(img),((0x1ee30+ip,0x1ee30+ip+2) for ip in SMCJ)))
  cfg=open(G+'gen/aot_cfg.h').read()+'\n#define AOT_SHARED_MEMORY 1\n'
 +if not PF:cfg+='#define AOT_TRANSLATED_BYTES 1\n'
  T=[(int(a,16),int(c,16),int(n)) for a,c,k,n in (l.split() for l in open(TRACE))]
@@ -62,7 +62,7 @@
 -import os,re,struct
 +import os,re,struct,runpy
 +from pathlib import Path
-+code_map=runpy.run_path(str(Path(__file__).resolve().parents[1]/'codemap.py'))['code_map']
++code_bits_source=runpy.run_path(str(Path(__file__).resolve().parents[1]/'codemap.py'))['code_bits_source']
  X=os.environ['WORK']+'/'
  tok=re.compile(r'0x[0-9a-f]+u?|[A-Za-z_]\w*|\S|\s+')
  tot={};bad=[]
@@ -71,7 +71,7 @@
    f.write('const u32 aot_reloc[] = {'+w([hex(r) for r in rel]+['0x7fffffff'],12)+'};\n')
    f.write('const u8 aot_image[] = {'+w(a,32)+'};\n')
 -open(X+'out/aot_cfg.h','a').write(f'#define AOT_SHARED_MEMORY 1\n#define AOT_HASH_SHIFT {32-N.bit_length()+1}\n#define AOT_HASH_N {N}\n')
-+  f.write(code_map(X+'gen/aot.ir',0x21e90,len(a)))
++  f.write(code_bits_source(X+'gen/aot.ir',0x21e90,len(a)))
 +open(X+'out/aot_cfg.h','a').write(f'#define AOT_SHARED_MEMORY 1\n#define AOT_TRANSLATED_BYTES 1\n#define AOT_HASH_SHIFT {32-N.bit_length()+1}\n#define AOT_HASH_N {N}\n')
  sig=[v[0] for v in F if v[1]<=0x2ac6c<v[2]]
  open(X+'out/aot_cfg.h','a').write(f'#define AOT_SIGNATURE {sig[0]}\n');print('signature',[F[i] for i in sig])
@@ -100,8 +100,8 @@
      slots = 1 << (max(4, 2 * len(entries)) - 1).bit_length()
 +    bitmap = ""
 +    if "#define AOT_TRANSLATED_BYTES 1\n" in config:
-+        code_map = runpy.run_path(str(Path(__file__).with_name("codemap.py")))["code_map"]
-+        bitmap = code_map(work / "code/program.ir", lo, len(image))
++        code_bits_source = runpy.run_path(str(Path(__file__).with_name("codemap.py")))["code_bits_source"]
++        bitmap = code_bits_source(work / "code/program.ir", lo, len(image))
      if slots > 1 << 18:
          raise ValueError("dispatch table exceeds module format")
      shift = 32 - (slots.bit_length() - 1)
@@ -143,16 +143,16 @@
 +#undef AOT_SHARED_MEMORY
 +#endif
 +#ifdef AOT_SHARED_MEMORY
-+int aot_mapped_store(AotState *, u32, u32);
++int aot_store_hits_code(AotState *, u32, u32);
 +#else
 +int aot_mapped_store_in_range(AotState *, u32, u32);
-+static inline __attribute__((always_inline)) int aot_mapped_store(AotState *s, u32 addr, u32 size)
++static inline __attribute__((always_inline)) int aot_store_hits_code(AotState *s, u32 addr, u32 size)
 +{
 +	u32 bit = addr - s->code_lo + 3;
 +	return bit < s->code_n + 3u && aot_mapped_store_in_range(s, bit, size);
 +}
 +#endif
-+#define AOT_MAPPED_STORE(s, a, n) aot_mapped_store(s, a, n)
++#define AOT_MAPPED_STORE(s, a, n) aot_store_hits_code(s, a, n)
 +#endif
  extern const AotEntry aot_hash[];
  extern AotFn *const aot_fn[];
@@ -171,28 +171,28 @@
 @@ -1,4 +1,30 @@
  #include "aot_gen.h"
 +#ifdef AOT_MAPPED_STORE
-+static inline __attribute__((always_inline)) int mapped_bits(AotState *s, u32 addr, u32 size, u32 bit)
++static inline __attribute__((always_inline)) int store_hits_marked_bits(AotState *s, u32 addr, u32 size, u32 bit)
 +{
 +	const u8 *p = aot_code_bits + (bit >> 3);
 +	u32 window = p[0] | (u32)p[1] << 8;
 +	return (window & (((1u << size) - 1) << (bit & 7))) && aot_code_store(s, addr, size);
 +}
 +#ifdef AOT_SHARED_MEMORY
-+static inline __attribute__((always_inline)) int mapped_store(AotState *s, u32 addr, u32 size)
++static inline __attribute__((always_inline)) int store_hits_code(AotState *s, u32 addr, u32 size)
 +{
 +	u32 bit = addr - s->code_lo + 3;
-+	return bit < AOT_HI - AOT_LO + 3u && mapped_bits(s, addr, size, bit);
++	return bit < AOT_HI - AOT_LO + 3u && store_hits_marked_bits(s, addr, size, bit);
 +}
-+int aot_mapped_store(AotState *s, u32 addr, u32 size)
++int aot_store_hits_code(AotState *s, u32 addr, u32 size)
 +{
-+	return mapped_store(s, addr, size);
++	return store_hits_code(s, addr, size);
 +}
 +#undef AOT_MAPPED_STORE
-+#define AOT_MAPPED_STORE(s, a, n) mapped_store(s, a, n)
++#define AOT_MAPPED_STORE(s, a, n) store_hits_code(s, a, n)
 +#else
 +int aot_mapped_store_in_range(AotState *s, u32 bit, u32 size)
 +{
-+	return mapped_bits(s, s->code_lo + bit - 3, size, bit);
++	return store_hits_marked_bits(s, s->code_lo + bit - 3, size, bit);
 +}
 +#endif
 +#endif
@@ -307,7 +307,7 @@
 +decl = ""
 +defs = ""
 +for b in (8, 16, 32):
-+    bound = "AOT_RAM" if b == 8 else "(AOT_RAM - 3)"
++    bound = "AOT_DIRECT_END" if b == 8 else "(AOT_DIRECT_END - 3)"
 +    cell = "mem[a_]" if b == 8 else f"AOT_M{b}(mem + a_)"
 +    for mode in ("ld", "ldw"):
 +        fn = mode + str(b)
@@ -319,7 +319,7 @@
 +        )
 +    decl += f"u32 slow_st{b}(AotState *,u32,u32);\n"
 +    defs += (
-+        f"u32 slow_st{b}(AotState *s,u32 a,u32 v) {{ if(a>={bound}) {{aot_st{b}(s,a,v);return s->fault ? AOT_FAULT : 0;}} if(aot_mapped_store(s,a,{b // 8})) return AOT_INTERP; "
++        f"u32 slow_st{b}(AotState *s,u32 a,u32 v) {{ if(a>={bound}) {{aot_st{b}(s,a,v);return s->fault ? AOT_FAULT : 0;}} if(aot_store_hits_code(s,a,{b // 8})) return AOT_INTERP; "
 +        + cell.replace("mem", "s->mem").replace("a_", "a")
 +        + f"=(u{b})v; return 0;}}\n"
 +    )
@@ -337,7 +337,7 @@
 +    variant = base.replace(
 +        "u8 *const mem = s->mem;", "u8 *const mem = s->mem; " + local
 +    )
-+    for bound in ["(AOT_RAM - 3)", "AOT_RAM"]:
++    for bound in ["(AOT_DIRECT_END - 3)", "AOT_DIRECT_END"]:
 +        old = f"a_ < {bound} && a_-s->code_lo+3u >= s->code_n+3u"
 +        assert old in variant
 +        variant = variant.replace(old, check.replace("BOUND", bound))
@@ -347,7 +347,7 @@
 +
 +status |= trial(
 +    "span",
-+    "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_RAM-3 && end_>=s->code_lo ? AOT_RAM-3-end_:0;",
++    "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_DIRECT_END-3 && end_>=s->code_lo ? AOT_DIRECT_END-3-end_:0;",
 +    "a_-end_ < span_",
 +)
 +status |= trial(

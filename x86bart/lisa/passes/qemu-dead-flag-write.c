@@ -1,7 +1,7 @@
 #include "../pass.h"
 
 static bool writes_flag_operand(const IrOp* op) {
-	const IrArg* dest = op_plain(op) ? op_dest(op) : NULL;
+	const IrArg* dest = op_has_no_side_effects(op) ? op_dest(op) : NULL;
 	return dest && is_flag_reg(dest);
 }
 

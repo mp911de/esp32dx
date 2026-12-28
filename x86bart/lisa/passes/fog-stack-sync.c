@@ -1,8 +1,10 @@
 #include "../pass.h"
 
+typedef enum { STACK_IN_SYNC, STACK_SYNC_PENDING } StackState;
+
 static unsigned match(const IrBlock* block) {
 	unsigned count = 0;
-	bool pending = false;
+	StackState stack = STACK_IN_SYNC;
 	for (int j = next_insn_start(block, -1), end = 0; j < block->nop; j = end) {
 		end = next_insn_start(block, j);
 		bool read = false, write = false, memory = false;
@@ -14,9 +16,9 @@ static unsigned match(const IrBlock* block) {
 			memory |= op_accesses_memory(op);
 		}
 		if (write && memory) {
-			pending = true;
-		} else if (pending && (read || write)) {
-			pending = false;
+			stack = STACK_SYNC_PENDING;
+		} else if (stack == STACK_SYNC_PENDING && (read || write)) {
+			stack = STACK_IN_SYNC;
 			count++;
 		}
 	}

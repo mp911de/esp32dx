@@ -1,8 +1,8 @@
-static bool bart_driver_ready(CPUI386 *cpu)
+static bool bart_cpu_allows_driver(CPUI386 *cpu)
 {
     if ((cpu->cr0 & (CR0_PG | 1)) || (cpu->flags & (VM | TF | 0x10000)) ||
         cpu->cpl || !cpu->code16 || cpu->sp_mask != 0xffff ||
-        cpu->phys_mem_size < AOT_RAM || rom_hole(cpu, 0, AOT_RAM) ||
+        cpu->phys_mem_size < AOT_DIRECT_END || rom_hole(cpu, 0, AOT_DIRECT_END) ||
         (cpu->intr && (cpu->flags & IF)))
         return false;
     for (unsigned i = SEG_ES; i <= SEG_DS; i++) {

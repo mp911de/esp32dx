@@ -11,7 +11,7 @@ u64 fn(AotState *s, u32 a) { \
 }
 #define ACCESS(bits, bound, cell) \
 READ(aot_read##bits, aot_ld##bits, bound, cell, u##bits) \
-READ(aot_readw##bits, aot_ldw##bits, bound, cell, u##bits) \
+READ(aot_read_for_update##bits, aot_load_for_update##bits, bound, cell, u##bits) \
 u32 aot_write##bits(AotState *s, u32 a, u32 v) { \
 	if (a < (bound)) { \
 		AOT_SMC(a, bits / 8); \
@@ -22,9 +22,9 @@ u32 aot_write##bits(AotState *s, u32 a, u32 v) { \
 	return s->fault ? AOT_FAULT : 0; \
 	smc: return AOT_INTERP; \
 }
-ACCESS(8, AOT_RAM, s->mem[a])
-ACCESS(16, AOT_RAM - 3, AOT_M16(s->mem + a))
-ACCESS(32, AOT_RAM - 3, AOT_M32(s->mem + a))
+ACCESS(8, AOT_DIRECT_END, s->mem[a])
+ACCESS(16, AOT_DIRECT_END - 3, AOT_M16(s->mem + a))
+ACCESS(32, AOT_DIRECT_END - 3, AOT_M32(s->mem + a))
 #undef ACCESS
 #undef READ
 #endif

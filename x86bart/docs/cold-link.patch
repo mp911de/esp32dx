@@ -28,7 +28,7 @@
      with ThreadPoolExecutor(12) as pool:
 --- a/tests/ratio/stages.py
 +++ b/tests/ratio/stages.py
-@@ -1,105 +1,447 @@
+@@ -1,105 +1,449 @@
 -import sys, subprocess, re
  from pathlib import Path
 -
@@ -48,6 +48,7 @@
 +abi = "zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6".split()
 +equ = "\n".join(f".set rv_{reg},{i * 4}" for i, reg in enumerate(abi))
 +state = "s steps eax ecx edx ebx esp ebp esi edi cc_dst cc_src cc_src2 cc_op es_base cs_base ss_base ds_base fs_base gs_base".split()
++COLD_STORE_BIT = 1
 +
 +
 +def emit(bits, kind):
@@ -55,21 +56,21 @@
 +    suffix = {8: "b", 16: "h", 32: "w"}[bits]
 +    writing = kind == "ST"
 +    op = ("s" if writing else "l") + suffix + ("u" if bits < 32 and not writing else "")
-+    mode = {"LD": 0, "LDW": 1, "ST": 2}[kind] * 4 + {8: 0, 16: 1, 32: 2}[bits]
++    mode = {"LD": 0, "LD_FOR_UPDATE": 1, "ST": 2}[kind] * 4 + {8: 0, 16: 1, 32: 2}[bits]
 +    name = kind + str(bits)
 +    args = "addr,val" if writing else "addr"
 +    params = [("address", "caddr"), ("mem", "mem")]
 +    if writing:
 +        params += [("value", "cval"), ("test", "caddr-cend"), ("limit", "cspan")]
 +    else:
-+        params += [("limit", "AOT_RAM" if bits == 8 else "AOT_RAM-3u")]
++        params += [("limit", "AOT_DIRECT_END" if bits == 8 else "AOT_DIRECT_END-3u")]
 +    params += [("st" + str(i), item) for i, item in enumerate(state)]
 +    ops = ", ".join(f'[{key}] "r"({value})' for key, value in params)
 +    regs = ",".join(f"rv_%[st{i}]" for i in range(len(state)))
 +    val = "%[value]" if writing else "%[tmp]"
 +    address = "%[test]" if writing else "%[address]"
 +    template = (
-+        f'bltu {address},%[limit],1f\\n call cold_entry\\n1: add %[tmp],%[address],%[mem]\\n {op} {val},0(%[tmp])\\n2:\\n.pushsection .coldmap,\\"a\\",@progbits\\n.balign 4\\n.word 1b,2b+{int(writing)},%l[cold_fail]\\n.short '
++        f'bltu {address},%[limit],1f\\n call cold_entry\\n1: add %[tmp],%[address],%[mem]\\n {op} {val},0(%[tmp])\\n2:\\n.pushsection .coldmap,\\"a\\",@progbits\\n.balign 4\\n.word 1b,2b+{COLD_STORE_BIT if writing else 0},%l[cold_fail]\\n.short '
 +        + '" STR(CIP) "'
 +        + '\\n.byte " STR(CCC) ",(" STR(CREST) "&255)'
 +        + f'\\n.byte {mode}," STR(C16) "+((" STR(CREST) ">>8)*2),rv_%[address],rv_{val},{regs}\\n.popsection'
@@ -79,11 +80,11 @@
 +    return f'#undef {name}\n#define {name}({args}) ({{ u32 caddr=(addr),ctmp; {extra} asm goto volatile("{template}" : [tmp]"=&r"(ctmp) : {ops} : "ra","memory" : cold_fail); {result} }})\n'
 +
 +
-+def config():
++def install_cold_runtime():
 +    h = hdr.read_text()
 +    h = h.replace(
 +        "u8 *const mem = s->mem;",
-+        "u8 *const mem = s->mem; const u32 cend=s->code_lo+s->code_n,cspan=cend<AOT_RAM-3 && cend>=s->code_lo ? AOT_RAM-3-cend : 0;",
++        "u8 *const mem = s->mem; const u32 cend=s->code_lo+s->code_n,cspan=cend<AOT_DIRECT_END-3 && cend>=s->code_lo ? AOT_DIRECT_END-3-cend : 0;",
 +    )
 +    h = h.replace(
 +        "if (0) { fault:",
@@ -98,7 +99,7 @@
 +        + equ.replace("\n", "\\n")
 +        + '");\n'
 +    )
-+    for k in ("LD", "LDW", "ST"):
++    for k in ("LD", "LD_FOR_UPDATE", "ST"):
 +        for b in (8, 16, 32):
 +            h += emit(b, k)
 +    hdr.write_text(h)
@@ -106,9 +107,9 @@
 +    regs = [i for i in range(5, 32)]
 +    asm = '.section .text.cold_entry,"ax",@progbits\n.globl cold_entry\ncold_entry:\naddi sp,sp,-128\nsw ra,4(sp)\n'
 +    asm += "".join(f"sw x{i},{i * 4}(sp)\n" for i in regs)
-+    asm += "mv a0,sp\ncall recover\nmv ra,a0\n"
++    asm += "mv a0,sp\ncall finish_cold_access\nmv ra,a0\n"
 +    saved = [8, 9, *range(18, 28)]
-+    asm += "andi a0,ra,1\nbnez a0,1f\n"
++    asm += f"andi a0,ra,{COLD_STORE_BIT}\nbnez a0,1f\n"
 +    asm += "".join(f"lw x{i},{i * 4}(sp)\n" for i in saved)
 +    asm += "1:\n"
 +    asm += "".join(f"lw x{i},{i * 4}(sp)\n" for i in regs if i not in saved)
@@ -157,13 +158,14 @@
 + u8 cc,rest,op,r16,addr,val,reg[20];
 +} Recovery;
 +_Static_assert(sizeof(Recovery)==40,"map");
++enum { COLD_NO_TARGET = 0 };
 +extern const Recovery cold_start[],cold_end[];
-+__attribute__((used)) u32 recover(u32 *x){
++__attribute__((used)) u32 finish_cold_access(u32 *x){
 + extern const u16 cold_index[];
 + u32 key=x[1],idx=cold_index[(key-0x4a000000u)>>6];
 + const Recovery *r=cold_start+idx;
 + while(r->key<key)r++;
-+ if(r->key!=key)return 0;
++ if(r->key!=key)return COLD_NO_TARGET;
 + const u8 *g=r->reg;
 + AotState *s=(AotState *)REG(g[0]);
 + u32 a=REG(r->addr),v=0;
@@ -171,20 +173,20 @@
 + if(r->op==0){
 +   v=aot_ld8(s,a);
 +   if(!s->fault){REG(r->val)=v;return r->next;}
-+ } else if(r->op==8 && a>=AOT_RAM){
++ } else if(r->op==8 && a>=AOT_DIRECT_END){
 +   aot_st8(s,a,REG(r->val));
 + } else if(r->op<8){
 +   switch(r->op){
 +    case 1:v=aot_ld16(s,a);break; case 2:v=aot_ld32(s,a);break;
-+    case 4:v=aot_ldw8(s,a);break; case 5:v=aot_ldw16(s,a);break; case 6:v=aot_ldw32(s,a);break;
-+    default:return 0;
++    case 4:v=aot_load_for_update8(s,a);break; case 5:v=aot_load_for_update16(s,a);break; case 6:v=aot_load_for_update32(s,a);break;
++    default:return COLD_NO_TARGET;
 +   }
 +   if(!s->fault)REG(r->val)=v;
 + } else {
 +   u32 w=1u<<(r->op-8);
 +   v=REG(r->val);
-+   if(a<(w==1?AOT_RAM:AOT_RAM-3)){
-+     veto=aot_mapped_store(s,a,w);
++   if(a<(w==1?AOT_DIRECT_END:AOT_DIRECT_END-3)){
++     veto=aot_store_hits_code(s,a,w);
 +     if(!veto){ if(w==1)s->mem[a]=v;else if(w==2) AOT_M16(s->mem+a)=v;else AOT_M32(s->mem+a)=v; }
 +   } else if(w==1)aot_st8(s,a,v);else if(w==2)aot_st16(s,a,v);else aot_st32(s,a,v);
 + }
@@ -201,7 +203,7 @@
 +}"""
 +
 +
-+def proof(work, addr, entry, rows):
++def check_planted_fc(work, addr, entry, rows):
 +    orig = Path(os.environ["TOPBENCH_CARRIER"]).resolve().parents[6] / "x86bart"
 +    print("original", orig, flush=True)
 +    src = orig / "tests/ratio"
@@ -229,7 +231,7 @@
 +static u32 nref;
 +static void deny(AotState *s){s->fault=1;nref++;}
 +int aot_code_store(AotState *s,u32 a,u32 n){if(a!=0x20010||n!=2)abort();nref++;return 1;}
-+int aot_code_range(AotState*s,u32 a,u32 n){abort();}
++int aot_invalidate_if_range_hits_code(AotState*s,u32 a,u32 n){abort();}
 +u32 aot_ld8(AotState *s,u32 a){if(a!=0xc0b66)abort();if(again)nref++;else deny(s);return 0;}
 +void aot_st16(AotState *s,u32 a,u32 v){
 + if(again&&mode==1){nref++;memcpy(gold+a,&v,2);return;}
@@ -238,7 +240,7 @@
 + if(mode<3)abort();nref++;memcpy(gold+a,&v,2);
 +}
 +#define BADLOAD(f) u32 f(AotState*s,u32 a){abort();}
-+BADLOAD(aot_ld16) BADLOAD(aot_ld32) BADLOAD(aot_ldw8) BADLOAD(aot_ldw16) BADLOAD(aot_ldw32)
++BADLOAD(aot_ld16) BADLOAD(aot_ld32) BADLOAD(aot_load_for_update8) BADLOAD(aot_load_for_update16) BADLOAD(aot_load_for_update32)
 +void aot_st8(AotState*s,u32 a,u32 v){abort();}
 +void aot_st32(AotState*s,u32 a,u32 v){abort();}
 +u32 aot_lods(AotState*s,u32 a,u32 b,u32 c,u32 d){abort();}
@@ -331,7 +333,7 @@
 +    print("wrong restart IP rejected", flush=True)
 +
 +
-+def link():
++def patch_packer():
 +    pack = root / "modules/pack.py"
 +    s = pack.read_text().replace(
 +        " .rodata :",
@@ -412,8 +414,8 @@
 +    here = root / "tests/ratio"
 +    inputs, mac = map(Path, sys.argv[1:3])
 +    work = inputs.with_name("ratio-gate")
-+    config()
-+    link()
++    install_cold_runtime()
++    patch_packer()
 +    for name in names:
 +        for path in (work / "modules" / name / "src").glob("aot_*[0-9].c"):
 +            rewrite(path)
@@ -494,7 +496,7 @@
 -decl = ""
 -defs = ""
 -for b in (8, 16, 32):
--    bound = "AOT_RAM" if b == 8 else "(AOT_RAM - 3)"
+-    bound = "AOT_DIRECT_END" if b == 8 else "(AOT_DIRECT_END - 3)"
 -    cell = "mem[a_]" if b == 8 else f"AOT_M{b}(mem + a_)"
 -    for mode in ("ld", "ldw"):
 -        fn = mode + str(b)
@@ -529,7 +531,7 @@
          )
 -    decl += f"u32 slow_st{b}(AotState *,u32,u32);\n"
 -    defs += (
--        f"u32 slow_st{b}(AotState *s,u32 a,u32 v) {{ if(a>={bound}) {{aot_st{b}(s,a,v);return s->fault ? AOT_FAULT : 0;}} if(aot_mapped_store(s,a,{b // 8})) return AOT_INTERP; "
+-        f"u32 slow_st{b}(AotState *s,u32 a,u32 v) {{ if(a>={bound}) {{aot_st{b}(s,a,v);return s->fault ? AOT_FAULT : 0;}} if(aot_store_hits_code(s,a,{b // 8})) return AOT_INTERP; "
 -        + cell.replace("mem", "s->mem").replace("a_", "a")
 -        + f"=(u{b})v; return 0;}}\n"
 -    )
@@ -547,7 +549,7 @@
 -    variant = base.replace(
 -        "u8 *const mem = s->mem;", "u8 *const mem = s->mem; " + local
 -    )
--    for bound in ["(AOT_RAM - 3)", "AOT_RAM"]:
+-    for bound in ["(AOT_DIRECT_END - 3)", "AOT_DIRECT_END"]:
 -        old = f"a_ < {bound} && a_-s->code_lo+3u >= s->code_n+3u"
 -        assert old in variant
 -        variant = variant.replace(old, check.replace("BOUND", bound))
@@ -557,7 +559,7 @@
 -
 -status |= trial(
 -    "span",
--    "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_RAM-3 && end_>=s->code_lo ? AOT_RAM-3-end_:0;",
+-    "const u32 end_ = s->code_lo+s->code_n, span_=end_ < AOT_DIRECT_END-3 && end_>=s->code_lo ? AOT_DIRECT_END-3-end_:0;",
 -    "a_-end_ < span_",
 -)
 -status |= trial(
@@ -570,7 +572,7 @@
 -sys.exit(status)
 +        if name == "FC":
 +            fc = (work, addr, dest, n // 40)
-+    proof(*fc)
++    check_planted_fc(*fc)
 +    sys.exit(result.returncode)
 +
 +

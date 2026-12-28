@@ -5,8 +5,8 @@
 #include <string.h>
 
 static unsigned facts(const IrOp* op) { return ir_forms[op->code].flags; }
-bool op_is(const IrOp* op, IrCode code) { return op->code == code; }
-bool op_real(const IrOp* op) { return !(facts(op) & IR_MARK); }
+bool op_is(const IrOp* op, IrOpcode code) { return op->code == code; }
+bool op_real(const IrOp* op) { return !(facts(op) & IR_ANNOTATION); }
 
 int op_width(const IrOp* op) {
 	return (facts(op) & IR_SIZED) && op->n > 0 ? (int)op_width_arg(op)->value
@@ -96,7 +96,7 @@ const IrArg* op_cc_op(const IrOp* op) { return &op->args[4]; }
 
 bool op_pure(const IrOp* op) { return facts(op) & IR_PURE; }
 
-bool rule_takes(int rule, bool ended, const IrOp* op) {
+bool fusion_rule_accepts(int rule, bool ended, const IrOp* op) {
 	if (ended) {
 		return false;
 	}
@@ -165,7 +165,7 @@ bool equals(const IrArg* value, uint64_t want) {
 	return is_const(value, &v) && v == want;
 }
 
-bool op_writes(const IrOp* op, const IrArg* value) {
+bool op_dest_is(const IrOp* op, const IrArg* value) {
 	return same_arg(op_dest(op), value);
 }
 
@@ -192,7 +192,7 @@ unsigned op_hidden_writes(const IrOp* op) {
 	}
 }
 
-int count_reads(const IrBlock* block, const IrArg* value, int from, int to) {
+int count_readers(const IrBlock* block, const IrArg* value, int from, int to) {
 	int count = 0;
 	for (int i = from; i < to && i < block->nop; i++) {
 		count += op_reads(&block->op[i], value);
@@ -227,7 +227,7 @@ bool straight_between(const IrBlock* block, int from, int to) {
 	return true;
 }
 
-bool is_single_use(const IrBlock* block, int def, int use) {
+bool is_only_use_on_straight_path(const IrBlock* block, int def, int use) {
 	const IrArg* value = op_dest(&block->op[def]);
 	if (def >= use || !value || !is_temp(value) ||
 		!op_reads(&block->op[use], value)) {
@@ -245,14 +245,15 @@ bool is_single_use(const IrBlock* block, int def, int use) {
 	return straight_between(block, def, use);
 }
 
-bool op_plain(const IrOp* op) {
+bool op_has_no_side_effects(const IrOp* op) {
 	return op_is(op, IR_OP_INSN) || (facts(op) & (IR_PURE | IR_FLAGS_CALC));
 }
 
 bool unwritten_through_plain(const IrBlock* block, int from, int to,
 							 const IrArg* value) {
 	for (int i = from + 1; i < to; i++) {
-		if (!op_plain(&block->op[i]) || op_writes(&block->op[i], value)) {
+		if (!op_has_no_side_effects(&block->op[i]) ||
+			op_dest_is(&block->op[i], value)) {
 			return false;
 		}
 	}
@@ -260,7 +261,7 @@ bool unwritten_through_plain(const IrBlock* block, int from, int to,
 }
 
 bool op_names_its_writes(const IrOp* op) {
-	return facts(op) & (IR_MARK | IR_PURE | IR_NAMED_WRITES);
+	return facts(op) & (IR_ANNOTATION | IR_PURE | IR_NAMED_WRITES);
 }
 
 bool unwritten_between(const IrBlock* block, int from, int to,
@@ -272,7 +273,7 @@ bool unwritten_between(const IrBlock* block, int from, int to,
 		return true;
 	}
 	for (int i = from + 1; i < to; i++) {
-		if (op_writes(&block->op[i], value) ||
+		if (op_dest_is(&block->op[i], value) ||
 			(is_reg(value) && !op_names_its_writes(&block->op[i]))) {
 			return false;
 		}
@@ -316,7 +317,7 @@ bool stays_in_insn(const IrBlock* block, int at, int to) {
 int find_only_reader(const IrBlock* block, int def) {
 	const IrArg* value = op_dest(&block->op[def]);
 	int use = value && is_temp(value) ? next_reader(block, def, value) : -1;
-	return use >= 0 && is_single_use(block, def, use) ? use : -1;
+	return use >= 0 && is_only_use_on_straight_path(block, def, use) ? use : -1;
 }
 
 int next_reader(const IrBlock* block, int at, const IrArg* value) {
@@ -330,7 +331,7 @@ int next_reader(const IrBlock* block, int at, const IrArg* value) {
 
 int find_last_writer(const IrBlock* block, int before, const IrArg* value) {
 	while (--before >= 0) {
-		if (op_writes(&block->op[before], value)) {
+		if (op_dest_is(&block->op[before], value)) {
 			return before;
 		}
 	}
@@ -344,9 +345,9 @@ int find_writer_through_plain(const IrBlock* block, int at,
 																	  : -1;
 }
 
-int find_def_in_segment(const IrBlock* block, int at, const IrArg* value) {
+int find_writer_since_label(const IrBlock* block, int at, const IrArg* value) {
 	for (at--; at >= 0 && !op_is(&block->op[at], IR_OP_LABEL); at--) {
-		if (op_writes(&block->op[at], value)) {
+		if (op_dest_is(&block->op[at], value)) {
 			return at;
 		}
 	}
@@ -355,7 +356,7 @@ int find_def_in_segment(const IrBlock* block, int at, const IrArg* value) {
 
 int find_writer_in_insn(const IrBlock* block, int at, const IrArg* value) {
 	for (at--; at >= 0 && !op_is(&block->op[at], IR_OP_INSN); at--) {
-		if (op_writes(&block->op[at], value)) {
+		if (op_dest_is(&block->op[at], value)) {
 			return at;
 		}
 	}
@@ -383,10 +384,10 @@ int find_fusion_partner(const IrBlock* block, int from) {
 	if (to == block->nop) {
 		return -1;
 	}
-	if (is_single_use(block, from, to)) {
+	if (is_only_use_on_straight_path(block, from, to)) {
 		return to;
 	}
-	return is_reg(dest) && op_writes(&block->op[to], dest) ? to : -1;
+	return is_reg(dest) && op_dest_is(&block->op[to], dest) ? to : -1;
 }
 
 int first_free_temp(const IrBlock* block, int count) {
@@ -415,7 +416,7 @@ int first_free_label(const IrBlock* block, int count) {
 
 bool op_accesses_memory(const IrOp* op) { return facts(op) & IR_ACCESS; }
 
-Address address(const IrBlock* block, int at) {
+Address split_base_and_offset(const IrBlock* block, int at) {
 	const IrArg* a = op_addr(&block->op[at]);
 	Address whole = {a, 0, at};
 	uint64_t constant = 0;
@@ -427,7 +428,7 @@ Address address(const IrBlock* block, int at) {
 		if (!op_is(op, IR_OP_INSN) && !op_pure(op) && !op_accesses_memory(op)) {
 			return whole;
 		}
-		if (!op_writes(op, a)) {
+		if (!op_dest_is(op, a)) {
 			continue;
 		}
 		if (!op_is(op, IR_OP_ADD) || op_width(op) != 32 ||
@@ -438,7 +439,7 @@ Address address(const IrBlock* block, int at) {
 			return whole;
 		}
 		for (int k = i + 1; k < at; k++) {
-			if (op_writes(&block->op[k], op_src(op))) {
+			if (op_dest_is(&block->op[k], op_src(op))) {
 				return whole;
 			}
 		}
@@ -466,10 +467,10 @@ bool change_ops(Ir* ir, unsigned* matches, char* error, size_t size,
 		}
 		for (int at = 0; at < block->nop; at++) {
 			int done = change(ir, block, at);
-			if (done < 0) {
+			if (done == CHANGE_FAILED) {
 				return reject(error, size, block, at);
 			}
-			if (!done) {
+			if (done == CHANGE_NONE) {
 				continue;
 			}
 			++*matches;
@@ -483,8 +484,8 @@ bool change_ops(Ir* ir, unsigned* matches, char* error, size_t size,
 	return true;
 }
 
-bool count_ops(const Ir* ir, unsigned* matches,
-			   unsigned (*match)(const IrBlock* block, int at)) {
+bool sum_op_matches(const Ir* ir, unsigned* matches,
+					unsigned (*match)(const IrBlock* block, int at)) {
 	for (int i = 0; i < ir->nblock; i++) {
 		const IrBlock* block = &ir->block[i];
 		if (block->kind != IR_CODE) {
@@ -504,17 +505,17 @@ bool change_blocks(Ir* ir, unsigned* matches, char* error, size_t size,
 		if (block->kind != IR_CODE) {
 			continue;
 		}
-		int done = change(ir, block);
-		if (done < 0) {
+		int count = change(ir, block);
+		if (count == CHANGE_FAILED) {
 			return reject(error, size, block, -1);
 		}
-		*matches += (unsigned)done;
+		*matches += (unsigned)count;
 	}
 	return true;
 }
 
-bool count_blocks(const Ir* ir, unsigned* matches,
-				  unsigned (*match)(const IrBlock* block)) {
+bool sum_block_matches(const Ir* ir, unsigned* matches,
+					   unsigned (*match)(const IrBlock* block)) {
 	for (int i = 0; i < ir->nblock; i++) {
 		if (ir->block[i].kind == IR_CODE) {
 			*matches += match(&ir->block[i]);
@@ -539,25 +540,28 @@ static bool shares_operand_with_earlier(const IrBlock* block, int from,
 	return false;
 }
 
-unsigned greedy_fusion(const IrBlock* block, int max_length, bool count_runs,
-					   bool independent) {
+enum { RUN_NONE, RUN_OPEN, RUN_CLOSED };
+
+unsigned count_greedy_fusions(const IrBlock* block, int max_length,
+							  bool count_runs, bool independent) {
 	unsigned count = 0;
 	int length = 0, from = 0;
 	unsigned alive = 0;
-	bool ended = false;
+	int run = RUN_NONE;
 	for (int j = 0; j < block->nop; j++) {
 		const IrOp* op = &block->op[j];
 		if (op_is(op, IR_OP_LABEL)) {
-			length = 0;
+			run = RUN_NONE;
 		}
 		if (!op_real(op)) {
 			continue;
 		}
 		unsigned left = 0;
-		if (length && (!max_length || length < max_length) &&
+		if (run != RUN_NONE && (!max_length || length < max_length) &&
 			(!independent || !shares_operand_with_earlier(block, from, j))) {
 			for (int rule = 0; rule < 4; rule++) {
-				if (alive >> rule & 1 && rule_takes(rule, ended, op)) {
+				if (alive >> rule & 1 &&
+					fusion_rule_accepts(rule, run == RUN_CLOSED, op)) {
 					left |= 1u << rule;
 				}
 			}
@@ -572,12 +576,12 @@ unsigned greedy_fusion(const IrBlock* block, int max_length, bool count_runs,
 			length = 1;
 			from = j;
 			for (int rule = 0; rule < 4; rule++) {
-				if (rule_takes(rule, false, op)) {
+				if (fusion_rule_accepts(rule, false, op)) {
 					alive |= 1u << rule;
 				}
 			}
 		}
-		ended = !op_pure(op);
+		run = op_pure(op) ? RUN_OPEN : RUN_CLOSED;
 	}
 	return count;
 }
@@ -586,10 +590,10 @@ static bool is_overwritten(const IrBlock* block, int at) {
 	const IrArg* value = op_dest(&block->op[at]);
 	for (int i = at + 1; i < block->nop; i++) {
 		const IrOp* op = &block->op[i];
-		if (!op_plain(op) || op_reads(op, value)) {
+		if (!op_has_no_side_effects(op) || op_reads(op, value)) {
 			return false;
 		}
-		if (op_writes(op, value)) {
+		if (op_dest_is(op, value)) {
 			return true;
 		}
 	}
@@ -675,7 +679,7 @@ bool op_append(Ir* ir, IrBlock* block, IrOp op) {
 	return op_insert(ir, block, block->nop, op);
 }
 
-unsigned ir_ops(const Ir* ir) {
+unsigned count_real_ops(const Ir* ir) {
 	unsigned count = 0;
 	for (int i = 0; i < ir->nblock; i++) {
 		for (int j = 0; j < ir->block[i].nop; j++) {
@@ -724,7 +728,7 @@ bool can_fuse_ops(const IrBlock* block, int first, int second) {
 		return false;
 	}
 	return same_arg(op_dest(&block->op[first]), op_dest(&block->op[second])) ||
-		   is_single_use(block, first, second);
+		   is_only_use_on_straight_path(block, first, second);
 }
 
 bool block_jumps_to_itself(const IrBlock* block) {
@@ -737,7 +741,7 @@ bool block_jumps_to_itself(const IrBlock* block) {
 	return false;
 }
 
-bool block_has_op(const IrBlock* block, IrCode code) {
+bool block_has_op(const IrBlock* block, IrOpcode code) {
 	for (int k = 0; k < block->nop; k++) {
 		if (op_is(&block->op[k], code)) {
 			return true;
@@ -765,11 +769,11 @@ bool step_reaches_reg(const IrBlock* block, int at, const IrArg* reg) {
 	for (int k = at + 1; k < block->nop && !op_is(&block->op[k], IR_OP_LABEL);
 		 k++) {
 		const IrOp* op = &block->op[k];
-		if (op_writes(op, reg)) {
+		if (op_dest_is(op, reg)) {
 			return (op_is(op, IR_OP_MOV) || op_is(op, IR_OP_DEPOSIT)) &&
 				   op_reads(op, dest);
 		}
-		if (op_writes(op, dest)) {
+		if (op_dest_is(op, dest)) {
 			return false;
 		}
 	}
@@ -785,7 +789,7 @@ bool is_reg_step(const IrBlock* block, int at, uint64_t* by) {
 
 bool reg_stepped_later(const IrBlock* block, int at, const IrArg* reg) {
 	uint64_t by = 0;
-	if (op_writes(&block->op[at], reg)) {
+	if (op_dest_is(&block->op[at], reg)) {
 		return false;
 	}
 	for (int k = at + 1;
@@ -796,19 +800,19 @@ bool reg_stepped_later(const IrBlock* block, int at, const IrArg* reg) {
 			same_arg(op_src(&block->op[k]), reg)) {
 			return true;
 		}
-		if (op_writes(&block->op[k], reg)) {
+		if (op_dest_is(&block->op[k], reg)) {
 			return false;
 		}
 	}
 	return false;
 }
 
-bool is_fusible_pair(const IrOp* a, const IrOp* b) {
-	static const IrCode pairs[][2] = {{IR_OP_SHL, IR_OP_ADD},
-									  {IR_OP_SHL, IR_OP_SHR},
-									  {IR_OP_ADD, IR_OP_LOAD},
-									  {IR_OP_ADD, IR_OP_STORE},
-									  {IR_OP_SETCOND, IR_OP_BRCOND}};
+bool has_fusible_opcodes(const IrOp* a, const IrOp* b) {
+	static const IrOpcode pairs[][2] = {{IR_OP_SHL, IR_OP_ADD},
+										{IR_OP_SHL, IR_OP_SHR},
+										{IR_OP_ADD, IR_OP_LOAD},
+										{IR_OP_ADD, IR_OP_STORE},
+										{IR_OP_SETCOND, IR_OP_BRCOND}};
 	if (op_is(b, IR_OP_STORE) && !same_arg(op_dest(a), op_addr(b))) {
 		return false;
 	}
@@ -826,33 +830,35 @@ int next_insn_start(const IrBlock* block, int at) {
 	return at;
 }
 
-int find_branch_in_next_insn(const IrBlock* block, int at) {
+int find_flag_branch_in_next_insn(const IrBlock* block, int at) {
 	const IrArg *result = op_dest(&block->op[at]), *copy = result;
-	bool flags = arg_is(result, ARG_REG(IR_CC_DST)),
-		 value_is_flag_result = false;
-	int starts = 0;
+	bool flags_stored = arg_is(result, ARG_REG(IR_CC_DST)), flags_used = false;
+	enum { SAME_INSN, NEXT_INSN } insn = SAME_INSN;
 	for (int i = at + 1; i < block->nop; i++) {
 		const IrOp* op = &block->op[i];
-		if (op_is(op, IR_OP_INSN) && ++starts > 1) {
-			return -1;
+		if (op_is(op, IR_OP_INSN)) {
+			if (insn == NEXT_INSN) {
+				return -1;
+			}
+			insn = NEXT_INSN;
 		}
 		const IrArg* dest = op_dest(op);
-		if (!starts && dest && arg_is(dest, ARG_REG(IR_CC_SRC2))) {
+		if (insn == SAME_INSN && dest && arg_is(dest, ARG_REG(IR_CC_SRC2))) {
 			return -1;
 		}
-		if (!starts && op_is(op, IR_OP_MOV) &&
+		if (insn == SAME_INSN && op_is(op, IR_OP_MOV) &&
 			(same_arg(op_src(op), result) || same_arg(op_src(op), copy))) {
-			flags |= arg_is(op_dest(op), ARG_REG(IR_CC_DST));
+			flags_stored |= arg_is(op_dest(op), ARG_REG(IR_CC_DST));
 			if (is_reg(op_dest(op))) {
 				copy = op_dest(op);
 			}
 		}
-		value_is_flag_result |=
-			starts && (op_reads(op, result) || op_reads(op, copy) ||
-					   op_reads(op, &ir_regs[IR_CC_DST]) ||
-					   op_reads(op, &ir_regs[IR_CC_SRC]));
+		flags_used |=
+			insn == NEXT_INSN && (op_reads(op, result) || op_reads(op, copy) ||
+								  op_reads(op, &ir_regs[IR_CC_DST]) ||
+								  op_reads(op, &ir_regs[IR_CC_SRC]));
 		if (op_is(op, IR_OP_BRCOND)) {
-			return starts && flags && value_is_flag_result &&
+			return insn == NEXT_INSN && flags_stored && flags_used &&
 						   straight_between(block, at, i)
 					   ? i
 					   : -1;
@@ -861,15 +867,15 @@ int find_branch_in_next_insn(const IrBlock* block, int at) {
 	return -1;
 }
 
-bool flags_evaluated(const IrBlock* block, int at) {
-	int def = find_def_in_segment(block, at, op_src(&block->op[at]));
+bool source_is_flags_all(const IrBlock* block, int at) {
+	int def = find_writer_since_label(block, at, op_src(&block->op[at]));
 	return def >= 0 && op_is(&block->op[def], IR_OP_FLAGS_ALL);
 }
 
-int flags_result_size(const IrBlock* block, int at, int* flags) {
+int find_flags_result_log2_size(const IrBlock* block, int at, int* flags) {
 	uint64_t cc_op = 0;
 	const IrOp* op = &block->op[at];
-	*flags = find_def_in_segment(block, at, op_src(op));
+	*flags = find_writer_since_label(block, at, op_src(op));
 	if (*flags < 0 || !op_is(&block->op[*flags], IR_OP_FLAGS_ALL)) {
 		return -1;
 	}
@@ -890,7 +896,7 @@ int trace_to_base(const IrBlock* block, int at, const IrArg** value,
 				  uint32_t* by) {
 	uint64_t constant = 0;
 	while (is_temp(*value)) {
-		int def = find_def_in_segment(block, at, *value);
+		int def = find_writer_since_label(block, at, *value);
 		if (def < 0) {
 			return at;
 		}
@@ -908,8 +914,8 @@ int trace_to_base(const IrBlock* block, int at, const IrArg** value,
 	return at;
 }
 
-bool addresses_differ_by(const IrBlock* block, int i, const IrArg* x, int j,
-						 const IrArg* y, uint32_t* by) {
+bool add_known_address_difference(const IrBlock* block, int i, const IrArg* x,
+								  int j, const IrArg* y, uint32_t* by) {
 	uint32_t left = 0, right = 0;
 	i = trace_to_base(block, i, &x, &left);
 	j = trace_to_base(block, j, &y, &right);
@@ -919,14 +925,14 @@ bool addresses_differ_by(const IrBlock* block, int i, const IrArg* x, int j,
 			return false;
 		}
 		for (int k = i; k < j; k++) {
-			if (op_writes(&block->op[k], x)) {
+			if (op_dest_is(&block->op[k], x)) {
 				return false;
 			}
 		}
 		return true;
 	}
-	int p = find_def_in_segment(block, i, x),
-		q = find_def_in_segment(block, j, y);
+	int p = find_writer_since_label(block, i, x),
+		q = find_writer_since_label(block, j, y);
 	if (p < 0 || q < 0) {
 		return false;
 	}
@@ -943,8 +949,8 @@ bool addresses_differ_by(const IrBlock* block, int i, const IrArg* x, int j,
 			continue;
 		}
 		bool value = is_temp_or_reg(&first->args[k]);
-		if (value ? !addresses_differ_by(block, p, &first->args[k], q,
-										 &second->args[k], by)
+		if (value ? !add_known_address_difference(block, p, &first->args[k], q,
+												  &second->args[k], by)
 				  : !same_arg(&first->args[k], &second->args[k])) {
 			return false;
 		}
@@ -952,10 +958,11 @@ bool addresses_differ_by(const IrBlock* block, int i, const IrArg* x, int j,
 	return true;
 }
 
-bool same_base(const IrBlock* block, int first, int second, int64_t* low,
-			   int64_t* high) {
+bool get_offsets_from_shared_base(const IrBlock* block, int first, int second,
+								  int64_t* low, int64_t* high) {
 	const IrOp *one = &block->op[first], *two = &block->op[second];
-	Address x = address(block, first), y = address(block, second);
+	Address x = split_base_and_offset(block, first),
+			y = split_base_and_offset(block, second);
 	if (!same_arg(x.base, y.base) || (!is_temp_or_reg(x.base))) {
 		return false;
 	}
@@ -997,13 +1004,13 @@ int find_next_same_op(const IrBlock* block, int at, bool independent) {
 	return -1;
 }
 
-bool is_word_load(const IrOp* op, bool rmw) {
+bool is_load32(const IrOp* op, bool rmw) {
 	return op_is(op, IR_OP_LOAD) && (rmw || op->n == 4) && op_width(op) == 32 &&
 		   (arg_is(op_size_arg(op), ARG_LOAD(IR_32U)) ||
 			arg_is(op_size_arg(op), ARG_LOAD(IR_32S)));
 }
 
-bool is_word_access(const IrOp* op) {
+bool is_access32(const IrOp* op) {
 	if (op_is(op, IR_OP_STORE)) {
 		return arg_is(op_size_arg(op), ARG_NUM(32));
 	}
@@ -1017,13 +1024,13 @@ bool is_flags_word(const IrBlock* block, int at, const IrArg* value) {
 		   (def >= 0 && op_is(&block->op[def], IR_OP_FLAGS_ALL));
 }
 
-bool is_word_pair(const IrOp* first, const IrOp* second) {
-	return is_word_access(first) && is_word_access(second) &&
+bool is_access32_pair(const IrOp* first, const IrOp* second) {
+	return is_access32(first) && is_access32(second) &&
 		   same_arg(op_size_arg(first), op_size_arg(second)) &&
 		   same_arg(op_width_arg(first), op_width_arg(second));
 }
 
-bool mask_of(const IrOp* op, uint64_t* mask) {
+bool get_and_mask(const IrOp* op, uint64_t* mask) {
 	if (op_is(op, IR_OP_ZEXT8)) {
 		*mask = 0xff;
 		return true;
@@ -1052,37 +1059,36 @@ bool is_max_select(const IrOp* op, const IrArg* t, const IrArg* a) {
 			  : same_arg(yes, right) && same_arg(no, left);
 }
 
-enum { DST = 1, SRC = 2, SRC2 = 4 };
-
 int live_flag_operands(uint64_t cc_op) {
 	if (cc_op == CC_OP_EFLAGS) {
-		return SRC;
+		return FLAG_OPERAND_SRC;
 	}
 	if (cc_op == CC_OP_CLR) {
 		return 0;
 	}
 	if (cc_op == CC_OP_ADCX) {
-		return DST | SRC;
+		return FLAG_OPERAND_DST | FLAG_OPERAND_SRC;
 	}
 	if (cc_op < CC_OP_MULB || cc_op > CC_OP_SARQ ||
 		((cc_op - CC_OP_MULB) & 3) == 3) {
-		return DST | SRC | SRC2;
+		return FLAG_OPERAND_DST | FLAG_OPERAND_SRC | FLAG_OPERAND_SRC2;
 	}
 	if (cc_op >= CC_OP_LOGICB && cc_op <= CC_OP_LOGICL) {
-		return DST;
+		return FLAG_OPERAND_DST;
 	}
 	if ((cc_op >= CC_OP_ADCB && cc_op <= CC_OP_ADCL) ||
 		(cc_op >= CC_OP_SBBB && cc_op <= CC_OP_SBBL)) {
-		return DST | SRC | SRC2;
+		return FLAG_OPERAND_DST | FLAG_OPERAND_SRC | FLAG_OPERAND_SRC2;
 	}
-	return DST | SRC;
+	return FLAG_OPERAND_DST | FLAG_OPERAND_SRC;
 }
 
-bool unwritten_between_except(const IrBlock* block, int from, int to, int gone,
-							  int also, const IrArg* value) {
+bool unwritten_through_plain_except(const IrBlock* block, int from, int to,
+									int gone, int also, const IrArg* value) {
 	for (int i = from + 1; i < to; i++) {
 		if (i != gone && i != also &&
-			(!op_plain(&block->op[i]) || op_writes(&block->op[i], value))) {
+			(!op_has_no_side_effects(&block->op[i]) ||
+			 op_dest_is(&block->op[i], value))) {
 			return false;
 		}
 	}
@@ -1144,7 +1150,7 @@ int slot_of(const IrArg* arg) {
 	return is_temp(arg) ? SLOT_TEMPS + (int)arg->value : (int)arg->value;
 }
 
-bool op_calculates(const IrOp* op) {
+bool op_only_computes_dest(const IrOp* op) {
 	return (facts(op) & (IR_PURE | IR_FLAGS_CALC)) || op_is(op, IR_OP_GETENV);
 }
 
@@ -1157,7 +1163,7 @@ bool op_ends_flow(const IrOp* op) {
 		   op_is(op, IR_OP_LEAVE);
 }
 
-bool value_read_once(const IrBlock* block, int def, int use) {
+bool has_no_other_reader(const IrBlock* block, int def, int use) {
 	const IrArg* value = op_dest(&block->op[def]);
 	bool open = true;
 	if (!is_temp(value)) {
@@ -1169,7 +1175,7 @@ bool value_read_once(const IrBlock* block, int def, int use) {
 			branches_backward(block, def, i)) {
 			return false;
 		}
-		if (open && op_writes(op, value)) {
+		if (open && op_dest_is(op, value)) {
 			return true;
 		}
 		if (op_is(op, IR_OP_LABEL) || op_is(op, IR_OP_BR) ||
@@ -1180,7 +1186,7 @@ bool value_read_once(const IrBlock* block, int def, int use) {
 	return true;
 }
 
-bool is_partial_write(const IrOp* op, int* pos, int* len) {
+bool get_written_bits(const IrOp* op, int* pos, int* len) {
 	*pos = 0;
 	*len = 32;
 	if (op_width(op) != 32 || !is_reg(op_dest(op))) {
@@ -1198,18 +1204,19 @@ bool is_partial_write(const IrOp* op, int* pos, int* len) {
 	return true;
 }
 
-bool reg_fully_overwritten(const IrBlock* block, int at, int reader) {
+bool written_bits_are_dead(const IrBlock* block, int at, int reader) {
 	const IrArg* reg = op_dest(&block->op[at]);
 	int pos = 0, len = 0, p = 0, n = 0;
-	if (!is_partial_write(&block->op[at], &pos, &len)) {
+	if (!get_written_bits(&block->op[at], &pos, &len)) {
 		return false;
 	}
-	for (int i = at + 1; i < block->nop && op_plain(&block->op[i]); i++) {
+	for (int i = at + 1;
+		 i < block->nop && op_has_no_side_effects(&block->op[i]); i++) {
 		const IrOp* op = &block->op[i];
 		bool reads = i != reader && op_reads(op, reg);
-		if (op_writes(op, reg) &&
+		if (op_dest_is(op, reg) &&
 			(!reads ||
-			 (op_is(op, IR_OP_DEPOSIT) && is_partial_write(op, &p, &n) &&
+			 (op_is(op, IR_OP_DEPOSIT) && get_written_bits(op, &p, &n) &&
 			  p <= pos && p + n >= pos + len))) {
 			return true;
 		}
@@ -1242,7 +1249,7 @@ bool readers_use_low_bits(const IrBlock* block, int at, int len) {
 				return false;
 			}
 		}
-		if (open && op_writes(op, value)) {
+		if (open && op_dest_is(op, value)) {
 			return true;
 		}
 		if (op_is(op, IR_OP_LABEL) || op_is(op, IR_OP_BR) ||
@@ -1269,11 +1276,12 @@ const IrArg* flag_source(const IrBlock* block, int at, const IrArg* value) {
 
 int find_reader_through_plain(const IrBlock* block, int at,
 							  const IrArg* value) {
-	for (int i = at + 1; i < block->nop && op_plain(&block->op[i]); i++) {
+	for (int i = at + 1;
+		 i < block->nop && op_has_no_side_effects(&block->op[i]); i++) {
 		if (op_reads(&block->op[i], value)) {
 			return i;
 		}
-		if (op_writes(&block->op[i], value)) {
+		if (op_dest_is(&block->op[i], value)) {
 			return -1;
 		}
 	}
@@ -1282,7 +1290,8 @@ int find_reader_through_plain(const IrBlock* block, int at,
 
 int find_zero_extend_of(const IrBlock* block, int at, const IrArg* reg,
 						int pos) {
-	for (int i = at + 1; i < block->nop && op_plain(&block->op[i]); i++) {
+	for (int i = at + 1;
+		 i < block->nop && op_has_no_side_effects(&block->op[i]); i++) {
 		const IrOp* op = &block->op[i];
 		if (op_reads(op, reg) && op_width(op) == 32) {
 			if (!pos && op_is(op, IR_OP_ZEXT8)) {
@@ -1294,7 +1303,7 @@ int find_zero_extend_of(const IrBlock* block, int at, const IrArg* reg,
 				return i;
 			}
 		}
-		if (op_writes(op, reg)) {
+		if (op_dest_is(op, reg)) {
 			return -1;
 		}
 	}

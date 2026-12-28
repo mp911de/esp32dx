@@ -10,13 +10,13 @@ def words(*values):
     return struct.pack(f"<{len(values)}I", *values)
 
 
-def signed(data):
+def with_crc(data):
     return data + words(zlib.crc32(data))
 
 
-def record(origin=0, image=b"1234", fixups=(0, 2), entries=(0, 3)):
+def cle_file(origin=0, image=b"1234", fixups=(0, 2), entries=(0, 3)):
     header = words(origin, len(image), len(fixups), len(entries))
-    return signed(header + image + words(*fixups, *entries, 0))
+    return with_crc(header + image + words(*fixups, *entries, 0))
 
 
 def flip(data, bit):
@@ -26,16 +26,16 @@ def flip(data, bit):
 
 
 def cases():
-    small = record()
-    large = record(image=bytes(1 << 20))
+    small = cle_file()
+    large = cle_file(image=bytes(1 << 20))
     legal = {
         "adjacent words": small,
-        "minimum": record(image=b"x", fixups=(), entries=(0,)),
-        "20-bit wrap": record(entries=(0xFFFF0010,)),
-        "relative segment": record(0x100, entries=(0x100, 0x100003)),
+        "minimum": cle_file(image=b"x", fixups=(), entries=(0,)),
+        "20-bit wrap": cle_file(entries=(0xFFFF0010,)),
+        "relative segment": cle_file(0x100, entries=(0x100, 0x100003)),
         "maximum": large,
-        "last origin": record(0xFFFF, entries=(0xFFFF,)),
-        "odd word": record(image=b"abc", fixups=(1,), entries=(2,)),
+        "last origin": cle_file(0xFFFF, entries=(0xFFFF,)),
+        "odd word": cle_file(image=b"abc", fixups=(1,), entries=(2,)),
     }
     for name, data in legal.items():
         origin, size, fixes, entries = struct.unpack_from("<4I", data)
@@ -44,17 +44,17 @@ def cases():
 
     malformed = {
         "short": b"",
-        "trailing byte": signed(small[:-4] + b"!"),
-        "truncated entry": signed(small[:-5]),
-        "no entries": record(entries=()),
-        "origin overflow": record(0x10000, entries=(0x10000000,)),
-        "oversize": record(image=bytes((1 << 20) + 1)),
-        "overlap": record(fixups=(0, 1)),
-        "reversed": record(fixups=(2, 0)),
-        "last-byte fixup": record(fixups=(3,)),
-        "fixup overflow": record(fixups=(0xFFFFFFFF,)),
-        "before image": record(1, entries=(0,)),
-        "after image": record(entries=(0, 4)),
+        "trailing byte": with_crc(small[:-4] + b"!"),
+        "truncated entry": with_crc(small[:-5]),
+        "no entries": cle_file(entries=()),
+        "origin overflow": cle_file(0x10000, entries=(0x10000000,)),
+        "oversize": cle_file(image=bytes((1 << 20) + 1)),
+        "overlap": cle_file(fixups=(0, 1)),
+        "reversed": cle_file(fixups=(2, 0)),
+        "last-byte fixup": cle_file(fixups=(3,)),
+        "fixup overflow": cle_file(fixups=(0xFFFFFFFF,)),
+        "before image": cle_file(1, entries=(0,)),
+        "after image": cle_file(entries=(0, 4)),
         "large entry damage": flip(large, (len(large) - 9) * 8),
         "large image damage": flip(large, 66000 * 8),
     }

@@ -59,7 +59,7 @@ static int rewrite(Ir* ir, IrBlock* block) {
 	(void)ir;
 	int count = 0;
 	for (int j = 0; j < block->nop; j++) {
-		int k = find_pair_head(block, j);
+		int k = find_separated_pair_head(block, j);
 		bool slice[256] = {false};
 		if (k < 0 || j - k > 255 || !mark_address_slice(block, k, j, slice) ||
 			!slice_can_move_up(block, k, j, slice)) {

@@ -264,7 +264,7 @@ static bool print_runner(const IrBlock* block, uint32_t kind, const char* side,
 	return true;
 }
 
-static void measure(const Ir* ir, int* temps, int* accesses, int* steps) {
+static void raise_limits(const Ir* ir, int* temps, int* accesses, int* steps) {
 	for (int index = 0; index < ir->nblock; index++) {
 		const IrBlock* block = &ir->block[index];
 		int count = 0, parts = 1;
@@ -325,17 +325,24 @@ int main(int argc, char** argv) {
 		(void)fprintf(stderr, "input: %s changes nothing\n", argv[1]);
 		return 1;
 	}
-	bool spoiled = argc == 3;
-	for (int index = 0; !spoiled && index < after->nblock; index++) {
-		spoiled = spoil(&before->block[index], &after->block[index]);
+	enum {
+		ERROR_NOT_WANTED,
+		ERROR_WANTED,
+		ERROR_PLANTED
+	} planting = argc == 3 ? ERROR_NOT_WANTED : ERROR_WANTED;
+	for (int index = 0; planting == ERROR_WANTED && index < after->nblock;
+		 index++) {
+		if (spoil(&before->block[index], &after->block[index])) {
+			planting = ERROR_PLANTED;
+		}
 	}
-	if (!spoiled) {
+	if (planting == ERROR_WANTED) {
 		(void)fprintf(stderr, "input: no op to spoil\n");
 		return 1;
 	}
 	int temps = 1, accesses = 1, steps = 1;
-	measure(before, &temps, &accesses, &steps);
-	measure(after, &temps, &accesses, &steps);
+	raise_limits(before, &temps, &accesses, &steps);
+	raise_limits(after, &temps, &accesses, &steps);
 	(void)printf(
 		"#define INPUT_BLOCKS %d\n#define INPUT_STEPS %d\n"
 		"#define INPUT_JOINED %d\n"
@@ -357,8 +364,9 @@ int main(int argc, char** argv) {
 	(void)printf(
 		"}\n\nstatic void run_next(EvalState* state) {\n"
 		"    uint32_t key = (uint32_t)state->exit.value;\n"
-		"    assert(state->exited && state->exit.kind == %u);\n"
-		"    state->exited = false;\n",
+		"    assert(state->progress == EVAL_EXITED && state->exit.kind == "
+		"%u);\n"
+		"    state->progress = EVAL_RUNNING;\n",
 		key_kind(before));
 	for (int index = 0; index < before->nblock; index++) {
 		(void)printf(

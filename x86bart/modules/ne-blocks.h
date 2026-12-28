@@ -69,7 +69,7 @@ static u32 ne_key(const NeFile *f, u32 segment, u32 offset) { return (segment + 
 static bool ne_load(const char *name) {
     FILE *in = fopen(name, "rb");
     BartfileHeader h;
-    static const char built[BARTFILE_FIRMWARE] = BART_FIRMWARE;
+    static const char built[BARTFILE_FIRMWARE_SIZE] = BART_FIRMWARE;
     if (!in) return false;
     bool ok = fread(&h, sizeof h, 1, in) == 1 && h.magic == BARTFILE_MAGIC && h.format == BARTFILE_FORMAT &&
               !memcmp(h.firmware, built, sizeof built) && h.address == BARTFILE_ADDRESS && h.nsegment && h.flat32 <= 1 && h.nsegment < (h.flat32 ? 0x1000 : 0x10000) &&
@@ -80,7 +80,7 @@ static bool ne_load(const char *name) {
     NeFile *f = ok ? calloc(1, sizeof *f) : NULL;
     u8 *data = f ? malloc(h.size) : NULL;
     ok = data && !fseek(in, 0, SEEK_SET) && fread(data, 1, h.size, in) == h.size && fgetc(in) == EOF &&
-         bart_crc32(0, data + BARTFILE_CHECKED, h.size - BARTFILE_CHECKED) == h.crc;
+         bart_crc32(0, data + BARTFILE_CRC_START, h.size - BARTFILE_CRC_START) == h.crc;
     fclose(in);
     if (ok) {
         f->data = data;
@@ -126,7 +126,7 @@ static bool ne_load(const char *name) {
     }
     for (u32 i = 0; i < BARTFILE_ABI_SLOTS; i++) {
         const u32 to = NE_CALLS + 4 * i;
-        memcpy(f->bank + BARTFILE_ABI + 4 * i, &to, 4);
+        memcpy(f->bank + BARTFILE_ABI_OFFSET + 4 * i, &to, 4);
     }
     snprintf(f->name, sizeof f->name, "%s", name);
     ne_flat |= h.flat32;
@@ -176,9 +176,9 @@ static void ne_forget(void) {
 
 static bool ne_written(CPUI386 *cpu) {
     u32 n = bart_code_writes - ne_writes;
-    bool changed = n > 64;
-    for (u32 i = 0; i < n && i < 64; i++) {
-        u32 page = bart_code_written[(ne_writes + i) & 63], slot = ne_slot[page];
+    bool changed = n > BART_CODE_QUEUE;
+    for (u32 i = 0; i < n && i < BART_CODE_QUEUE; i++) {
+        u32 page = bart_code_written[(ne_writes + i) & (BART_CODE_QUEUE - 1)], slot = ne_slot[page];
         bart_code_dirty[page >> 3] &= ~(1u << (page & 7));
         if (!slot || ne_page_sum(cpu, slot - 1) != ne_sum[slot - 1]) changed = true;
     }
@@ -216,7 +216,7 @@ static bool ne_same(CPUI386 *cpu, const BartfileCover *cover, u32 ncover, u32 wa
 }
 
 static bool ne_sample(CPUI386 *cpu, const BartfileCover *c, u32 ncover, u32 want, u32 base) {
-    u32 crc = 0, left = BARTFILE_PROBE;
+    u32 crc = 0, left = BARTFILE_PROBE_BYTES;
     for (u32 k = 0; k < ncover && left; k++)
         for (u32 at = c[k].offset; at <= c[k].last && left;) {
             u32 n = 4096 - ((base + at) & 4095);
@@ -309,7 +309,7 @@ static bool ne_flat_proven(CPUI386 *cpu, NeBinding *b, u32 function) {
 }
 
 static const BartfileSlot *ne_entry(const NeFile *f, u32 key) {
-    for (u32 h = (key * BARTFILE_SLOT) >> f->shift;; h = (h + 1) & (f->head.nslot - 1)) {
+    for (u32 h = (key * BARTFILE_HASH_MULTIPLIER) >> f->shift;; h = (h + 1) & (f->head.nslot - 1)) {
         if (f->slot[h].key == key) return &f->slot[h];
         if (!f->slot[h].key) return NULL;
     }
@@ -396,7 +396,6 @@ static inline NeBinding *ne_owner(CPUI386 *cpu) {
 
 static inline bool ne_owns(CPUI386 *cpu) { return ne_owner(cpu) != NULL; }
 
-static bool ne_reload(CPUI386 *cpu) { return ne_owns(cpu); }
 
 static bool ne_accessed(CPUI386 *cpu, u32 page) {
     if (ftlb[page & (FTLB_N - 1)].rtag == page) return true;
@@ -462,9 +461,9 @@ static bool ne_abi(BartRv *m, u32 pc) {
     case 2: r = aot_ld8(s, a[0]); break;
     case 3: r = aot_ld16(s, a[0]); break;
     case 4: r = aot_ld32(s, a[0]); break;
-    case 5: r = aot_ldw8(s, a[0]); break;
-    case 6: r = aot_ldw16(s, a[0]); break;
-    case 7: r = aot_ldw32(s, a[0]); break;
+    case 5: r = aot_load_for_update8(s, a[0]); break;
+    case 6: r = aot_load_for_update16(s, a[0]); break;
+    case 7: r = aot_load_for_update32(s, a[0]); break;
     case 8: aot_st8(s, a[0], a[1]); break;
     case 9: aot_st16(s, a[0], a[1]); break;
     case 10: aot_st32(s, a[0], a[1]); break;
@@ -481,7 +480,7 @@ static u32 ne_call(const NeBinding *b, AotState *s, u32 function, u32 label) {
     BartRv m = {
         .payload = f->bank, .size = f->head.bank, .ops = f->ops, .areas = 1,
         .area = {{RV_RAM, sizeof ne_state, (u8 *)ne_state, true}},
-        .context = s, .call = ne_abi, .loose = true,
+        .context = s, .call = ne_abi, .allow_misaligned = true,
     };
     memcpy(ne_state, s, 124);
     if (f->head.flat32) ne_state[offsetof(AotState, rs) / 4] = b->base;
@@ -548,7 +547,7 @@ static bool ne_verify(CPUI386 *cpu, const NeBinding *b, const AotState *s, u32 r
         const u8 *code = ne_at(cpu, cpu->seg[SEG_CS].base + cpu->next_ip, 1);
         const u32 cl = cpu->gprx[1].r32, at = cpu->next_ip;
         cpu->ifetch.paddr = 0;
-        ok = aot_fast(cpu, 1);
+        ok = aot_interpret(cpu, 1);
         if (code) undefined = ne_undefined(code, cl, code[cpu->next_ip - at - 1 & 15], undefined);
     }
     ne_stepping = false;
@@ -632,7 +631,7 @@ step:
         ne_steps++;
         ne_stepping = true;
         cpu->ifetch.paddr = 0;
-        bool ok = aot_fast(cpu, 1);
+        bool ok = aot_interpret(cpu, 1);
         cpu->ifetch.paddr = 0;
         ne_stepping = false;
         if (!ok) return 0;

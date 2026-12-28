@@ -51,7 +51,7 @@ MARKERS = re.compile(
 )
 
 
-def size(folder, built, executed):
+def measure_coverage(folder, built, executed):
     base, image = guest(folder)
     sites = {}
     for line in (folder / "decoded").read_text().splitlines():
@@ -94,6 +94,9 @@ def shortest(ops):
     return left[0]
 
 
+NOTHING_OPEN = None
+
+
 def operations(folder, ir, ran):
     lo, hi = DATA.get(folder.name, (0, 0))
     code, data = set(), set()
@@ -101,21 +104,21 @@ def operations(folder, ir, ran):
         pc, length, _ = line.split("\t", 2)
         pc = int(pc, 16)
         (data if pc < hi and pc + int(length) > lo else code).add(pc)
-    run, module, ops, kind = {}, 0, None, None
+    run, module, ops, kind = {}, 0, NOTHING_OPEN, None
     for line in [*ir.read_text().splitlines(), "end"]:
         op = line.split()
-        if op[:1] in (["end"], ["insn"]) and ops is not None:
+        if op[:1] in (["end"], ["insn"]) and ops is not NOTHING_OPEN:
             if pc in code:
                 run[pc] = min(run.get(pc, len(ops)), shortest(ops))
                 module += sum(o[0] != "label" for o in ops)
             elif pc not in data and kind != "interp":
                 raise ValueError(f"{folder.name}: IR instruction at {pc:x} outside the decoded map")
-            ops = None
+            ops = NOTHING_OPEN
         if op[:1] == ["block"]:
             key = int(op[1], 16)
             base, pc = (key >> 16) * 16, (key >> 16) * 16 + (key & 65535)
             kind = op[2]
-            ops = None if kind == "code" else []
+            ops = NOTHING_OPEN if kind == "code" else []
         elif op[:1] == ["insn"]:
             pc, ops = base + int(op[1], 16), []
         elif line.startswith("  "):

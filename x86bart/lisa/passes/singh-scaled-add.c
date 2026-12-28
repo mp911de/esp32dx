@@ -8,7 +8,8 @@ static unsigned match(const IrBlock* block, int j) {
 				   constant >= 1 && constant <= 3)) {
 		return false;
 	}
-	return op_is(&block->op[k], IR_OP_ADD) && is_single_use(block, j, k);
+	return op_is(&block->op[k], IR_OP_ADD) &&
+		   is_only_use_on_straight_path(block, j, k);
 }
 
 PASS_COUNT_OPS(singh_scaled_add, "singh-scaled-add", "SINGH-18", match);

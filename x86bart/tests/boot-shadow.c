@@ -4,10 +4,10 @@
 #include "fast/fast.c"
 
 static int irq(void* pic) { return 8; }
-static void init(CPUI386* c, unsigned ip, unsigned mask, int wait,
+static void init(CPUI386* c, unsigned ip, unsigned mask,
 				 bool pending) {
 	cpui386_reset(c);
-	u32 cs = bart->hint.segs[1];
+	u32 cs = bart->hint.segs[HINT_ORIGIN];
 	for (int i = 0; i < 6; i++) {
 		assert(set_seg(c, i, i == SEG_CS ? cs : i == SEG_SS ? 0x9f45 : 0));
 	}
@@ -29,7 +29,7 @@ static void init(CPUI386* c, unsigned ip, unsigned mask, int wait,
 	c->cycle = 123;
 	aot_s.rs = cs - bart->hint.segs[0];
 }
-static void same(CPUI386* a, CPUI386* b) {
+static void assert_same_cpu(CPUI386* a, CPUI386* b) {
 	refresh_flags(a);
 	refresh_flags(b);
 	bool ok = !memcmp(a->gprx, b->gprx, sizeof a->gprx) &&
@@ -73,38 +73,41 @@ int main(int argc, char** argv) {
 		unsigned mask = (test & 1) ? 0x91 : 0x93,
 				 budget = (test & 2) ? 65536 : 1;
 		bool pending = test & 4;
-		init(ref, ip, mask, (test >> 1) & 1, pending);
-		init(got, ip, mask, (test >> 1) & 1, pending);
+		init(ref, ip, mask, pending);
+		init(got, ip, mask, pending);
 		bart_active = &candidate;
-		boot_wait = boot_interrupt = boot_hw.active = false;
-		boot_steps = boot_original = 0;
+		boot_return = BOOT_NO_RETURN;
+		boot_interrupt = false;
+		boot_steps = boot_interpreted = 0;
 		bool refok = cpu_exec1(ref, 1, ref->cycle + budget);
 		bool ok = boot_exec(got, budget);
 		assert(refok == ok);
-		same(ref, got);
+		assert_same_cpu(ref, got);
 		assert(boot_steps == 0 && got->intr == pending);
 		if (test & 1) {
-			assert(!ok && boot_original == 1 && got->excno == EX_SS &&
+			assert(!ok && boot_interpreted == 1 && got->excno == EX_SS &&
 				   !got->excerr && got->ip == ip + 1 &&
 				   got->gprx[4].r16 == 0x105 && (got->flags & IF) &&
-				   !boot_wait);
+				   boot_return == BOOT_NO_RETURN);
 		} else {
-			assert(ok && boot_original == 2 && !(got->flags & IF) &&
-				   got->next_ip == 0x80 && boot_wait);
+			assert(ok && boot_interpreted == 2 && !(got->flags & IF) &&
+				   got->next_ip == 0x80 &&
+				   boot_return == BOOT_SOFTWARE_RETURN);
 			u32 frame = got->seg[SEG_SS].base + got->gprx[4].r16;
 			assert(pload16(got, frame) == ip + 3 &&
-				   pload16(got, frame + 2) == bart->hint.segs[1] &&
+				   pload16(got, frame + 2) == bart->hint.segs[HINT_ORIGIN] &&
 				   pload16(got, frame + 4) == 0x246);
 			assert(cpu_exec1(ref, 1, ref->cycle + 1) && boot_exec(got, 1));
-			same(ref, got);
-			assert(!boot_wait && (got->flags & IF) && got->intr == pending &&
+			assert_same_cpu(ref, got);
+			assert(boot_return == BOOT_NO_RETURN &&
+				   (got->flags & IF) && got->intr == pending &&
 				   got->next_ip == ip + 3);
 			if (pending) {
 				ref->intr = false;
 				ref->ip = ref->next_ip;
 				assert(deliver(ref, 8, true));
 				cpui386_step(got, 1);
-				same(ref, got);
+				assert_same_cpu(ref, got);
 				assert(!got->intr && got->seg[SEG_CS].sel == 0x6000 &&
 					   got->next_ip == 0x90 && pload16(got, frame) == ip + 3);
 			}
@@ -113,22 +116,22 @@ int main(int argc, char** argv) {
 			"SS %02x, budget %u, IRQ %u: %s, %u native and %u original.\n",
 			mask, budget, pending,
 			ok ? (pending ? "INT, IRET, IRQ0" : "INT, IRET") : "#SS(0) at INT",
-			boot_steps, boot_original);
+			boot_steps, boot_interpreted);
 	}
-	init(ref, ip, 0x93, 0, true);
-	init(got, ip, 0x93, 0, true);
+	init(ref, ip, 0x93, true);
+	init(got, ip, 0x93, true);
 	ref->flags |= IF;
 	got->flags |= IF;
-	boot_wait = boot_hw.active = false;
-	boot_steps = boot_original = 0;
+	boot_return = BOOT_NO_RETURN;
+	boot_steps = boot_interpreted = 0;
 	assert(boot_exec(got, 1));
-	same(ref, got);
+	assert_same_cpu(ref, got);
 	ref->intr = false;
 	ref->ip = ref->next_ip;
 	assert(deliver(ref, 8, true));
 	cpui386_step(got, 1);
-	same(ref, got);
-	assert(boot_steps == 0 && boot_original == 0 &&
+	assert_same_cpu(ref, got);
+	assert(boot_steps == 0 && boot_interpreted == 0 &&
 		   pload16(got, got->seg[SEG_SS].base + got->gprx[4].r16) == ip);
 	puts("IRQ0 before STI when IF was already set, 0 retired.");
 }

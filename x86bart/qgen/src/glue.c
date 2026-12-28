@@ -51,7 +51,7 @@ static const char *read_starts(const char *path, uint16_t base, GArray *start, G
     return NULL;
 }
 
-static Ir *segments(const struct cle_file *c, const char **why)
+static Ir *translate_segments(const struct cle_file *c, const char **why)
 {
     static char error[256];
     const uint32_t lo = QGEN_SEGMENT * 16;
@@ -89,11 +89,11 @@ static Ir *segments(const struct cle_file *c, const char **why)
             .memory = memory, .size = MEMORY, .lo = lo, .hi = lo + size, .base = QGEN_SEGMENT,
             .fixup = (const uint32_t *)fixup->data, .nfixup = fixup->len,
             .start = (const uint32_t *)start->data, .proc = (const uint8_t *)proc->data, .nstart = start->len,
-            .loop = true, .protected = true, .flat32 = c->flat32,
+            .from_all_blocks = true, .mode = c->flat32 ? QGEN_FLAT32 : QGEN_SEGMENTS16,
         };
         Ir *one = aot_program(first_cpu, &program, why);
         if (!one) return NULL;
-        if (!c->flat32 && !ir_fill(one, i + 1, error, sizeof error)) {
+        if (!c->flat32 && !ir_bind_base(one, i + 1, error, sizeof error)) {
             *why = error;
             return NULL;
         }
@@ -119,12 +119,12 @@ static int translate(int argc, char **argv)
                                  { "-v", NULL, &verbose }, { NULL, NULL, NULL } };
     const Cli cli = { "qgen", "qgen [options] FILE.cle", help, option, &input, 1 };
     int parsed = cli_parse(&cli, argc, argv);
-    if (parsed >= 0) return parsed;
+    if (parsed != CLI_CONTINUE) return parsed;
     double since = cli_clock();
     char name[PATH_MAX];
     if (!output) {
         if (!strcmp(input, "-")) return cli_fail(&cli, input, "standard input needs -o");
-        if (!cli_name(name, sizeof name, input, true, ".ir")) return cli_fail(&cli, input, "cannot name the output");
+        if (!cli_output_name(name, sizeof name, input, true, ".ir")) return cli_fail(&cli, input, "cannot name the output");
         output = name;
     }
     if (list && !strcmp(list, "-") && !strcmp(input, "-")) return cli_fail(&cli, input, "is both the input and the start list");
@@ -164,7 +164,7 @@ static int translate(int argc, char **argv)
         .memory = memory, .size = MEMORY, .lo = lo, .hi = lo + c.size,
         .base = base, .fixup = fixup, .nfixup = c.nfixup,
         .start = (const uint32_t *)start->data, .proc = (const uint8_t *)proc->data, .nstart = start->len,
-        .loop = !list,
+        .from_all_blocks = !list, .mode = QGEN_REAL_MODE,
     };
 
     const char *qemu[] = { argv[0], "-accel", "tcg", "-M", "isapc", "-cpu", "486", "-L", QGEN_BIOS,
@@ -172,7 +172,7 @@ static int translate(int argc, char **argv)
     qemu_init(G_N_ELEMENTS(qemu) - 1, (char **)qemu);
     char error[512] = "cannot write";
     const char *file = input;
-    Ir *ir = c.nsegment ? segments(&c, &why) : aot_program(first_cpu, &program, &why);
+    Ir *ir = c.nsegment ? translate_segments(&c, &why) : aot_program(first_cpu, &program, &why);
     if (ir) {
         ir->has_cle = true;
         ir->cle_crc = c.crc;
@@ -182,7 +182,7 @@ static int translate(int argc, char **argv)
         why = error;
     }
     if (!why) {
-        cli_step(&cli, verbose, output, since);
+        cli_report_elapsed(&cli, verbose, output, since);
         return 0;
     }
     return cli_fail(&cli, file, why);

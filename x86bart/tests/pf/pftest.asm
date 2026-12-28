@@ -9,6 +9,12 @@ LIN_B equ 0xD0000
 LIN_C equ 0xD1000
 LIN_S equ 0xD2000
 LIN_X equ 0x90000
+%define SVC_LOCK 0x60
+%define SVC_STOP 0x61
+%define SVC_REMAP_X 0x62
+%define SVC_RESTORE_X 0x63
+%define SVC_REMAP_CODE 0x64
+%define SVC_RESTORE_CODE 0x65
 
 start:
 	cli
@@ -172,12 +178,12 @@ stub%1:
 STUB i
 %assign i i+1
 %endrep
-STUB 0x60
-STUB 0x61
-STUB 0x62
-STUB 0x63
-STUB 0x64
-STUB 0x65
+STUB SVC_LOCK
+STUB SVC_STOP
+STUB SVC_REMAP_X
+STUB SVC_RESTORE_X
+STUB SVC_REMAP_CODE
+STUB SVC_RESTORE_CODE
 
 isr_common:
 	pushad
@@ -187,7 +193,7 @@ isr_common:
 	mov es, ax
 	mov ebp, esp
 	mov eax, [ebp + 32]
-	cmp eax, 0x60
+	cmp eax, SVC_LOCK
 	jae svc
 	mov ebx, [nlog]
 	cmp ebx, 16
@@ -225,27 +231,27 @@ isr_common:
 svc:
 	mov ebx, [bufbase]
 	add ebx, 0x1000
-	cmp eax, 0x61
+	cmp eax, SVC_STOP
 	je halt
-	cmp eax, 0x60
+	cmp eax, SVC_LOCK
 	jne .s2
 	and dword [es:ebx + (LIN_B >> 12) * 4], ~1
 	and dword [es:ebx + (LIN_C >> 12) * 4], ~2
 	and dword [es:ebx + (LIN_S >> 12) * 4], ~4
 	jmp .rel
-.s2:	cmp eax, 0x62
+.s2:	cmp eax, SVC_REMAP_X
 	jne .s3
 	mov eax, [bufbase]
 	add eax, 0x2000 + 0x67
 	mov [es:ebx + (LIN_X >> 12) * 4], eax
 	jmp .rel
-.s3:	cmp eax, 0x63
+.s3:	cmp eax, SVC_RESTORE_X
 	jne .s4
 	mov dword [es:ebx + (LIN_X >> 12) * 4], LIN_X + 0x67
 	jmp .rel
 .s4:	mov ecx, [rlin]
 	shr ecx, 12
-	cmp eax, 0x64
+	cmp eax, SVC_REMAP_CODE
 	jne .s5
 	mov eax, [bufbase]
 	add eax, 0x6000 + 0x67
@@ -282,17 +288,17 @@ v86_main:
 	mov es, ax
 	mov ax, [es:0x10]
 	mov [si], ax
-	int 0x60
+	int SVC_LOCK
 	mov cx, 0x1111
 	add [es:0x20], cx
 	mov ax, [es:0x20]
 	mov [si + 2], ax
-	int 0x60
+	int SVC_LOCK
 	mov dx, 0x2222
 	mov [es:0x30], dx
 	mov ax, [es:0x30]
 	mov [si + 4], ax
-	int 0x60
+	int SVC_LOCK
 	push ds
 	mov ax, LIN_A >> 4
 	mov es, ax
@@ -304,7 +310,7 @@ v86_main:
 	pop ds
 	mov [results + 6], cx
 	mov [results + 8], di
-	int 0x60
+	int SVC_LOCK
 	push ds
 	mov ax, LIN_A >> 4
 	mov ds, ax
@@ -314,19 +320,19 @@ v86_main:
 	pop ds
 	mov [results + 10], ax
 	mov [results + 12], si
-	int 0x60
+	int SVC_LOCK
 	mov ax, LIN_C >> 4
 	mov es, ax
 	mov bx, 0x3333
 	mov [es:0], bx
 	mov ax, [es:0]
 	mov [results + 14], ax
-	int 0x60
+	int SVC_LOCK
 	mov ax, LIN_S >> 4
 	mov es, ax
 	mov ax, [es:4]
 	mov [results + 16], ax
-	int 0x60
+	int SVC_LOCK
 	mov bx, ss
 	mov dx, sp
 	mov ax, LIN_B >> 4
@@ -341,19 +347,19 @@ v86_main:
 	mov es, ax
 	mov ax, [es:0]
 	mov [results + 20], ax
-	int 0x62
+	int SVC_REMAP_X
 	mov ax, [es:0]
 	mov [results + 22], ax
 	mov word [es:8], 0x4444
-	int 0x63
+	int SVC_RESTORE_X
 	mov ax, [es:0]
 	mov [results + 24], ax
 	call rfunc
 	mov [results + 26], ax
-	int 0x64
+	int SVC_REMAP_CODE
 	call rfunc
 	mov [results + 28], ax
-	int 0x65
+	int SVC_RESTORE_CODE
 	call rfunc
 	mov [results + 30], ax
 	mov byte [cs:r_imm + 1], 0x55
@@ -405,7 +411,7 @@ v86_main:
 	mov ah, 0x07
 	stosw
 	jmp .d
-.dd:	int 0x61
+.dd:	int SVC_STOP
 
 hex:
 	push cx
@@ -451,17 +457,17 @@ gates:
 	db 0x8e
 %assign i i+1
 %endrep
-	dw 0x60, stub0x60
+	dw SVC_LOCK, stub %+ SVC_LOCK
 	db 0xee
-	dw 0x61, stub0x61
+	dw SVC_STOP, stub %+ SVC_STOP
 	db 0xee
-	dw 0x62, stub0x62
+	dw SVC_REMAP_X, stub %+ SVC_REMAP_X
 	db 0xee
-	dw 0x63, stub0x63
+	dw SVC_RESTORE_X, stub %+ SVC_RESTORE_X
 	db 0xee
-	dw 0x64, stub0x64
+	dw SVC_REMAP_CODE, stub %+ SVC_REMAP_CODE
 	db 0xee
-	dw 0x65, stub0x65
+	dw SVC_RESTORE_CODE, stub %+ SVC_RESTORE_CODE
 	db 0xee
 	dw 0xffff
 pspseg: dw 0

@@ -1,60 +1,61 @@
 #include "internal.h"
 
-static int fail(struct cle_image *out, char error[CLE_ERROR], const char *what)
+static enum cle_unpack_result reject(struct cle_image *out, char error[CLE_ERROR], const char *what)
 {
     cle_image_free(out);
-    return cle_fail(error, what);
+    cle_fail(error, what);
+    return CLE_UNPACK_REJECTED;
 }
 
-int cle_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR])
+enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR])
 {
     size_t stub = in->cs * 16u;
-    if (stub > in->size || in->size - stub < 20) return 0;
+    if (stub > in->size || in->size - stub < 20) return CLE_NOT_PACKED;
     const uint8_t *header = in->data + stub;
     size_t length = in->size - stub, table_load;
     if (in->ip == 16 && !memcmp(header + 14, "RB\x8b\xe8\x8c\xc0", 6)) table_load = 0xa1;
     else if (in->ip == 18 && !memcmp(header + 14, "\x01\x00RB\x8c\xc0", 6)) table_load = 0x9e;
-    else return 0;
+    else return CLE_NOT_PACKED;
     unsigned entry_ip = cle_u16(header), entry_cs = cle_u16(header + 2);
     size_t stub_size = cle_u16(header + 6), size = cle_u16(header + 12) * 16u;
     if (length != stub_size || length < table_load + 5 || header[table_load] != 0xbe
         || memcmp(header + table_load + 3, "\x0e\x1f", 2))
-        return cle_fail(error, "unsupported EXEPACK decompressor");
-    if (!stub || stub > size) return cle_fail(error, "invalid EXEPACK segment bounds");
+        return reject(out, error, "unsupported EXEPACK decompressor");
+    if (!stub || stub > size) return reject(out, error, "invalid EXEPACK segment bounds");
     const uint8_t *image = in->data;
     out->data = cle_alloc(size);
     out->size = size;
     size_t source = stub, dest = size;
     while (source && image[source - 1] == 0xff && stub - source < 16) source--;
     for (;;) {
-        if (source < 3) return fail(out, error, "missing final EXEPACK run");
+        if (source < 3) return reject(out, error, "missing final EXEPACK run");
         size_t count = cle_u16(image + source - 3);
         unsigned op = image[source - 1];
         source -= 3;
-        if (count > dest || op < 0xb0 || op > 0xb3) return fail(out, error, "invalid EXEPACK run");
+        if (count > dest || op < 0xb0 || op > 0xb3) return reject(out, error, "invalid EXEPACK run");
         dest -= count;
         size_t take = op & 2 ? count : 1;
-        if (take > source) return fail(out, error, "truncated EXEPACK run");
+        if (take > source) return reject(out, error, "truncated EXEPACK run");
         source -= take;
-        if (dest < source) return fail(out, error, "EXEPACK run overwrites unread input");
+        if (dest < source) return reject(out, error, "EXEPACK run overwrites unread input");
         if (op & 2) memcpy(out->data + dest, image + source, count);
         else memset(out->data + dest, image[source], count);
         if (op & 1) break;
     }
-    if (source != dest) return fail(out, error, "unsupported EXEPACK prefix");
+    if (source != dest) return reject(out, error, "unsupported EXEPACK prefix");
     memcpy(out->data, image, source);
     size_t at = cle_u16(header + table_load + 1);
-    if (at < table_load + 5) return fail(out, error, "invalid EXEPACK relocation table");
+    if (at < table_load + 5) return reject(out, error, "invalid EXEPACK relocation table");
     for (uint32_t group = 0; group < 16; group++) {
-        if (at + 2 > stub_size) return fail(out, error, "truncated EXEPACK relocation count");
+        if (at + 2 > stub_size) return reject(out, error, "truncated EXEPACK relocation count");
         size_t count = cle_u16(header + at);
         at += 2;
         size_t end = at + count * 2;
-        if (end > stub_size) return fail(out, error, "truncated EXEPACK relocations");
+        if (end > stub_size) return reject(out, error, "truncated EXEPACK relocations");
         for (; at < end; at += 2) cle_push(out, group * 65536u + cle_u16(header + at));
     }
-    if (at != stub_size) return fail(out, error, "unexpected EXEPACK relocation trailer");
+    if (at != stub_size) return reject(out, error, "unexpected EXEPACK relocation trailer");
     out->cs = (uint16_t)entry_cs;
     out->ip = (uint16_t)entry_ip;
-    return 1;
+    return CLE_UNPACKED;
 }

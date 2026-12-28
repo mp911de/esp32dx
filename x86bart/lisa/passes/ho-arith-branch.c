@@ -24,7 +24,7 @@ static unsigned match(const IrBlock* block) {
 static bool run(Ir* ir, unsigned* matches, char* error, size_t size) {
 	(void)error;
 	(void)size;
-	return count_blocks(ir, matches, match);
+	return sum_block_matches(ir, matches, match);
 }
 
 const PassInfo pass_ho_arith_branch = {"ho-arith-branch", "HO-04", PASS_REPORT,

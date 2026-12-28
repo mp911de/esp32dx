@@ -40,13 +40,16 @@ static int expand(struct cle_program *program, char error[CLE_ERROR])
 {
     struct cle_image out = {0};
     enum cle_packer packer = CLE_EXEPACK;
-    int found = cle_exepack(&program->image, &out, error);
-    if (!found) {
+    enum cle_unpack_result result = cle_unpack_exepack(&program->image, &out, error);
+    if (result == CLE_NOT_PACKED) {
         packer = CLE_SLR;
-        found = cle_slr(&program->image, &out, error);
+        result = cle_unpack_slr(&program->image, &out, error);
     }
-    if (found < 0) cle_image_free(&out);
-    if (found <= 0) return found;
+    if (result == CLE_UNPACK_REJECTED) {
+        cle_image_free(&out);
+        return -1;
+    }
+    if (result == CLE_NOT_PACKED) return 0;
     cle_image_free(&program->image);
     program->image = out;
     program->packer[program->npacker++] = packer;

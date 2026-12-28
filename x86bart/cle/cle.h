@@ -77,7 +77,7 @@ void cle_free(struct cle_program *program);
 int cle_lzexe(const uint8_t *data, size_t size, struct cle_image *out, uint16_t stack[2], char error[CLE_ERROR]);
 void cle_image_free(struct cle_image *image);
 
-int cle_ne(const uint8_t *data, size_t size, struct cle_segments *out, char error[CLE_ERROR]);
+int cle_read_ne(const uint8_t *data, size_t size, struct cle_segments *out, char error[CLE_ERROR]);
 int cle_le(const uint8_t *data, size_t size, struct cle_segments *out, char error[CLE_ERROR]);
 void cle_segments_free(struct cle_segments *n);
 int cle_driver(const uint8_t *data, size_t size, uint16_t roots[2], char error[CLE_ERROR]);

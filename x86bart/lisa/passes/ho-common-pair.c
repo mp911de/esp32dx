@@ -4,7 +4,7 @@ static bool run(Ir* ir, unsigned* matches, char* error, size_t size) {
 	(void)error;
 	(void)size;
 	static struct {
-		IrCode first, second;
+		IrOpcode first, second;
 		unsigned count;
 	} pair[4096];
 	int n = 0;
@@ -14,7 +14,7 @@ static bool run(Ir* ir, unsigned* matches, char* error, size_t size) {
 		if (block->kind != IR_CODE) {
 			continue;
 		}
-		IrCode last = IR_OPS;
+		IrOpcode last = IR_OPS;
 		for (int j = 0; j < block->nop; j++) {
 			const IrOp* op = &block->op[j];
 			if (op_is(op, IR_OP_LABEL)) {

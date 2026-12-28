@@ -5,11 +5,11 @@ import zlib
 from pathlib import Path
 
 CHECKED, FLAT, HEADER = 12, 72, 80
-CHAINED, RETURN = 0x4505, 0x8082
+LOAD_RESULT_ONE, RETURN = 0x4505, 0x8082
 
 
 def next_ip_store(data, at):
-    if int.from_bytes(data[at : at + 2], "little") != CHAINED:
+    if int.from_bytes(data[at : at + 2], "little") != LOAD_RESULT_ONE:
         return None
     at += 2
     found = []
@@ -27,7 +27,7 @@ def next_ip_store(data, at):
     return found[0] if len(found) == 1 else None
 
 
-def bank(data):
+def bank_offset(data):
     return len(data) - struct.unpack_from("<I", data, HEADER - 4)[0]
 
 
@@ -41,7 +41,7 @@ def main():
             if module not in read:
                 read[module] = module.read_bytes()
             data = read[module]
-            store = next_ip_store(data, bank(data) + int(offset, 16)) if data[FLAT] else None
+            store = next_ip_store(data, bank_offset(data) + int(offset, 16)) if data[FLAT] else None
             if store:
                 places.append((module, *store))
     if not places:
@@ -57,7 +57,7 @@ def main():
     struct.pack_into("<I", broken, at, wrong)
     struct.pack_into("<I", broken, 8, zlib.crc32(broken[CHECKED:]))
     (fault / module.name).write_bytes(broken)
-    print(f"{module.name}+{at - bank(clean):x} {word:08x} to {wrong:08x}")
+    print(f"{module.name}+{at - bank_offset(clean):x} {word:08x} to {wrong:08x}")
 
 
 main()

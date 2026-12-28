@@ -1,34 +1,40 @@
 #ifdef __riscv
 
 enum { RAM, VETO, READ_FAULT, WRITE_FAULT };
+enum { NO_CALL = RAM, WRONG_CALL = 99 };
+
+static u32 mode_of(const AotState *s)
+{
+    return (u32)s->cpu;
+}
 
 static int veto(AotState *s, u32 address, u32 size)
 {
-    s->extra = address == 0x240 && size == 2 && !s->extra ? VETO : 99;
+    s->extra = address == 0x240 && size == 2 && s->extra == NO_CALL ? VETO : WRONG_CALL;
     return 1;
 }
 
-static u32 ordinary(AotState *s, u32 address)
+static u32 unexpected_read(AotState *s, u32 address)
 {
-    s->extra = 99;
+    s->extra = WRONG_CALL;
     return 0xffff;
 }
 
 static u32 read_for_write(AotState *s, u32 address)
 {
-    s->extra = address == 0xc0240 && !s->extra ? READ_FAULT : 99;
-    s->fault = s->cpu == (void *)READ_FAULT;
+    s->extra = address == 0xc0240 && s->extra == NO_CALL ? READ_FAULT : WRONG_CALL;
+    s->fault = mode_of(s) == READ_FAULT;
     return 0xffff;
 }
 
 static void denied_store(AotState *s, u32 address, u32 value)
 {
-    s->extra = address == 0xc0240 && !(u16)value && s->extra == READ_FAULT ? WRITE_FAULT : 99;
+    s->extra = address == 0xc0240 && !(u16)value && s->extra == READ_FAULT ? WRITE_FAULT : WRONG_CALL;
     s->fault = 1;
 }
 
 __attribute__((retain)) const void *const endpoints[16] = {
-    [0] = veto, [3] = ordinary, [6] = read_for_write, [9] = denied_store
+    [0] = veto, [3] = unexpected_read, [6] = read_for_write, [9] = denied_store
 };
 
 #define CHECK(test) do { if (!(test)) return #test; } while (0)

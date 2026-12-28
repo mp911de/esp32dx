@@ -51,7 +51,7 @@ list(TRANSFORM component_folders PREPEND "${COMPONENTS}/")
 
 add_library(emulator-core OBJECT ${core_files})
 target_compile_definitions(emulator-core PRIVATE ${core_features} ${host_definitions} ${TINY386_CORE_DEFINITIONS}
-        fopen=replay_open time=replay_time usleep=replay_usleep printf=core_say fprintf=core_write putchar=bios_say)
+        fopen=open_discarding_writes time=guest_time usleep=skip_usleep printf=core_say fprintf=core_write putchar=bios_say)
 add_executable(emulator $<TARGET_OBJECTS:emulator-core> ${machine_files}
         "${COMPONENTS}/framebuffer/framebuffer.c" "${BART}/emulator/main.c")
 target_compile_definitions(emulator PRIVATE ${TINY386_FEATURES} ${host_definitions})

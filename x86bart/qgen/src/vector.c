@@ -123,7 +123,7 @@ static void open_entry(Entry *e)
     e->reached = true;
 }
 
-static int *place, *known_as, places, place_room;
+static int *place, *cached_block, places, place_room;
 
 static unsigned hash_key(uint32_t key) { return (key ^ key >> 15) * 2654435761u >> 7; }
 
@@ -237,10 +237,10 @@ void qgen_index(const Ir *ir)
     if (size > place_room) {
         place_room = size;
         free(place);
-        free(known_as);
+        free(cached_block);
         place = malloc((size_t)size * sizeof *place);
-        known_as = malloc((size_t)size * sizeof *known_as);
-        if (!place || !known_as) abort();
+        cached_block = malloc((size_t)size * sizeof *cached_block);
+        if (!place || !cached_block) abort();
     }
     places = size;
     memset(place, 0, (size_t)places * sizeof *place);
@@ -248,15 +248,15 @@ void qgen_index(const Ir *ir)
         unsigned at = hash_key(ir->block[i].key);
         while (place[at & (unsigned)(places - 1)]) at++;
         place[at & (unsigned)(places - 1)] = i + 1;
-        known_as[i] = ir->block[i].nop ? cache_block(&ir->block[i]) : -1;
+        cached_block[i] = ir->block[i].nop ? cache_block(&ir->block[i]) : -1;
     }
 }
 
 const QgenJump *qgen_jumps(const Ir *ir, int block, int *count)
 {
     bool any = ir->block[block].nop;
-    *count = any ? blocks[known_as[block]].jumps : 0;
-    return any ? blocks[known_as[block]].jump : NULL;
+    *count = any ? blocks[cached_block[block]].jumps : 0;
+    return any ? blocks[cached_block[block]].jump : NULL;
 }
 
 void qgen_forget(void)
@@ -338,7 +338,7 @@ static void visit(Flow *f, int block)
     const IrBlock *b = &f->ir->block[block];
     f->seen[block] = ++f->visit;
     if (!b->nop) return;
-    Block *k = &blocks[known_as[block]];
+    Block *k = &blocks[cached_block[block]];
     const Packed *at = f->entry[block].at;
     if (!k->done || memcmp(k->at, at, sizeof k->at)) {
         memcpy(k->at, at, sizeof k->at);
@@ -374,7 +374,7 @@ bool qgen_returns(const Ir *ir, const uint8_t *calls, int block)
     return calls[block] == CALLS || b->kind == IR_INTERP || (calls[block] != ENDS && b->nop && b->op[0].code == IR_OP_NATIVE_INT);
 }
 
-void qgen_open(const Ir *ir, const uint8_t *calls, uint8_t *open)
+void qgen_mark_open(const Ir *ir, const uint8_t *calls, uint8_t *open)
 {
     uint8_t *joined = calloc((size_t)ir->nblock + 1, 1);
     if (!joined) abort();
@@ -440,7 +440,7 @@ static Flow analyze(const Ir *ir, const uint8_t *calls, uint8_t *open)
     Flow f = { .ir = ir, .calls = calls, .open = open, .entry = calloc(n, sizeof(Entry)), .queued = calloc(n, 1),
                .queue = calloc(n, sizeof(int)), .seen = calloc(n, sizeof(int)) };
     if (!f.entry || !f.queued || !f.queue || !f.seen) abort();
-    qgen_open(ir, calls, open);
+    qgen_mark_open(ir, calls, open);
     solve(&f);
     return f;
 }

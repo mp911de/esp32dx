@@ -4,7 +4,7 @@ static u32 le_word(const u8* p) {
 	memcpy(&n, p, 4);
 	return n;
 }
-static u32 le_sign(u32 v, unsigned bits) {
+static u32 sign_extend(u32 v, unsigned bits) {
 	u32 s = 1u << (bits - 1);
 	return (v ^ s) - s;
 }
@@ -36,14 +36,14 @@ typedef struct BartRv {
 	unsigned areas;
 	u32 x[32];
 	void* context;
-	bool loose;
+	bool allow_misaligned;
 	bool (*call)(struct BartRv*, u32 pc);
 	u32 pc;
 } BartRv;
 unsigned long long bart_rv_retired;
 
 static RvOp rv_wide(u32 v) {
-	RvOp o = {0, v >> 7 & 31, v >> 15 & 31, v >> 20 & 31, 4, 1, le_sign(v >> 20, 12)};
+	RvOp o = {0, v >> 7 & 31, v >> 15 & 31, v >> 20 & 31, 4, 1, sign_extend(v >> 20, 12)};
 	const u32 fn = v >> 12 & 7, hi = v >> 25;
 	switch (v & 127) {
 		case 0x37:
@@ -53,7 +53,7 @@ static RvOp rv_wide(u32 v) {
 			break;
 		case 0x6f:
 			o.op = RV_JAL;
-			o.imm = le_sign(((v >> 31) << 20) | (v & 0xff000u) |
+			o.imm = sign_extend(((v >> 31) << 20) | (v & 0xff000u) |
 								((v >> 20 & 1) << 11) | ((v >> 21 & 1023) << 1), 21);
 			break;
 		case 0x67:
@@ -62,7 +62,7 @@ static RvOp rv_wide(u32 v) {
 		case 0x63: {
 			static const u8 ops[] = {RV_BEQ, RV_BNE, 0, 0, RV_BLT, RV_BGE, RV_BLTU, RV_BGEU};
 			o.op = ops[fn];
-			o.imm = le_sign(((v >> 31) << 12) | ((v >> 7 & 1) << 11) |
+			o.imm = sign_extend(((v >> 31) << 12) | ((v >> 7 & 1) << 11) |
 								((v >> 25 & 63) << 5) | ((v >> 8 & 15) << 1), 13);
 			break;
 		}
@@ -73,7 +73,7 @@ static RvOp rv_wide(u32 v) {
 		}
 		case 0x23:
 			o.op = fn > 2 ? RV_BAD : RV_SB + fn;
-			o.imm = le_sign(v >> 25 << 5 | (v >> 7 & 31), 12);
+			o.imm = sign_extend(v >> 25 << 5 | (v >> 7 & 31), 12);
 			break;
 		case 0x13: {
 			static const u8 ops[] = {RV_ADDI, RV_SLLI, RV_SLTI, RV_SLTIU, RV_XORI, RV_SRLI, RV_ORI, RV_ANDI};
@@ -98,9 +98,9 @@ static RvOp rv_wide(u32 v) {
 static RvOp rv_narrow(u32 v) {
 	const u32 fn = v >> 13 & 7, rd = v >> 7 & 31, r2 = v >> 2 & 31;
 	const u8 p1 = 8 + (v >> 7 & 7), p2 = 8 + (v >> 2 & 7);
-	const u32 imm = le_sign((v >> 7 & 32) | r2, 6);
+	const u32 imm = sign_extend((v >> 7 & 32) | r2, 6);
 	const u32 word = (v >> 7 & 0x38) | (v >> 4 & 4) | (v << 1 & 0x40);
-	const u32 jump = le_sign((v >> 1 & 0x800) | (v << 2 & 0x400) | (v >> 1 & 0x300) |
+	const u32 jump = sign_extend((v >> 1 & 0x800) | (v << 2 & 0x400) | (v >> 1 & 0x300) |
 								 (v << 1 & 0x80) | (v >> 1 & 0x40) | (v << 3 & 0x20) |
 								 (v >> 7 & 0x10) | (v >> 2 & 0xe), 12);
 	RvOp o = {0, rd, rd, r2, 2, 1, imm};
@@ -131,7 +131,7 @@ static RvOp rv_narrow(u32 v) {
 		case 11:
 			if (rd == 2) {
 				o.op = RV_ADDI;
-				o.imm = le_sign((v >> 3 & 0x200) | (v >> 2 & 0x10) | (v << 1 & 0x40) |
+				o.imm = sign_extend((v >> 3 & 0x200) | (v >> 2 & 0x10) | (v << 1 & 0x40) |
 									(v << 4 & 0x180) | (v << 3 & 0x20), 10);
 			} else {
 				o.op = RV_LUI;
@@ -153,7 +153,7 @@ static RvOp rv_narrow(u32 v) {
 		case 14:
 		case 15:
 			o = (RvOp){fn == 6 ? RV_BEQ : RV_BNE, 0, p1, 0, 2, 1,
-					   le_sign((v >> 4 & 0x100) | (v << 1 & 0xc0) | (v << 3 & 0x20) |
+					   sign_extend((v >> 4 & 0x100) | (v << 1 & 0xc0) | (v << 3 & 0x20) |
 								   (v >> 7 & 0x18) | (v >> 2 & 6), 9)};
 			break;
 		case 16:
@@ -180,7 +180,7 @@ static RvOp rv_narrow(u32 v) {
 	return o;
 }
 static u8* rv_at(BartRv* m, u32 address, u32 width, bool write) {
-	if (!m->loose && (address & (width - 1))) {
+	if (!m->allow_misaligned && (address & (width - 1))) {
 		return NULL;
 	}
 	for (unsigned i = 0; i < m->areas; i++) {
@@ -243,7 +243,7 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 			case RV_LBU: {
 				const u8* p = rv_at(m, a + imm, 1, false);
 				if (!p) goto out;
-				to = o->op == RV_LB ? le_sign(*p, 8) : *p;
+				to = o->op == RV_LB ? sign_extend(*p, 8) : *p;
 				break;
 			}
 			case RV_LH:
@@ -251,7 +251,7 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 				const u8* p = rv_at(m, a + imm, 2, false);
 				if (!p) goto out;
 				memcpy(&to, p, 2);
-				if (o->op == RV_LH) to = le_sign(to, 16);
+				if (o->op == RV_LH) to = sign_extend(to, 16);
 				break;
 			}
 			case RV_LW: {

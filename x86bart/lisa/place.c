@@ -7,12 +7,12 @@ static bool ends_trace(const IrOp* op) {
 		   !op_names_its_writes(op);
 }
 
-static void add_term(Place* p, const IrArg* name, int def) {
-	if (p->n < 4) {
-		p->term[p->n].name = name;
+static void add_term(Place* p, const IrArg* value, int def) {
+	if (p->n < PLACE_TERMS) {
+		p->term[p->n].value = value;
 		p->term[p->n].def = def;
 	}
-	if (p->n <= 4) {
+	if (p->n < PLACE_OVERFLOW) {
 		p->n++;
 	}
 }
@@ -20,8 +20,8 @@ static void add_term(Place* p, const IrArg* name, int def) {
 static void add_place(Place* first, const Place* second) {
 	first->off += second->off;
 	for (int i = 0; i < second->n; i++) {
-		add_term(first, i < 4 ? second->term[i].name : NULL,
-				 i < 4 ? second->term[i].def : -1);
+		add_term(first, i < PLACE_TERMS ? second->term[i].value : NULL,
+				 i < PLACE_TERMS ? second->term[i].def : -1);
 	}
 }
 
@@ -68,12 +68,12 @@ Place place(const IrBlock* block, int at) {
 }
 
 bool places_share_base(const Place* first, const Place* second) {
-	if (first->n != second->n || first->n > 4) {
+	if (first->n != second->n || first->n >= PLACE_OVERFLOW) {
 		return false;
 	}
 	for (int i = 0; i < first->n; i++) {
 		if (first->term[i].def != second->term[i].def ||
-			!same_arg(first->term[i].name, second->term[i].name)) {
+			!same_arg(first->term[i].value, second->term[i].value)) {
 			return false;
 		}
 	}
@@ -91,7 +91,7 @@ int place_span(const Place* first, const Place* second) {
 	return hi - lo;
 }
 
-bool ops_share_line(const IrBlock* block, int i, int j) {
+bool same_ops_within_64_bytes(const IrBlock* block, int i, int j) {
 	if (block->op[i].code != block->op[j].code) {
 		return false;
 	}
@@ -105,12 +105,13 @@ static bool is_segment_base(const IrArg* value) {
 		   value->value <= IR_GS_BASE;
 }
 
-Origin origin(const IrBlock* block, int at, const IrArg* value) {
+Origin trace_segment_base_offset(const IrBlock* block, int at,
+								 const IrArg* value) {
 	static const IrArg none = {0}, zero = {.kind = IR_ARG_CONST};
 	Origin p = {value, &none, 0, at};
 	uint64_t constant = 0;
 	while (is_temp(p.base)) {
-		int k = find_def_in_segment(block, p.at, p.base);
+		int k = find_writer_since_label(block, p.at, p.base);
 		if (k < 0) {
 			break;
 		}
@@ -150,7 +151,7 @@ bool places_overlap(const Place* first, const Place* second) {
 	return d < first->bytes && -d < second->bytes;
 }
 
-int find_next_same_access(const IrBlock* block, int i, int* step) {
+int find_adjacent_next_access(const IrBlock* block, int i, int* step) {
 	const IrOp* access = &block->op[i];
 	if (!op_accesses_memory(access)) {
 		return -1;
@@ -164,8 +165,9 @@ int find_next_same_access(const IrBlock* block, int i, int* step) {
 		op_bytes(&block->op[next]) != op_bytes(access)) {
 		return -1;
 	}
-	Origin p = origin(block, i, op_addr(access)),
-		   q = origin(block, next, op_addr(&block->op[next]));
+	Origin p = trace_segment_base_offset(block, i, op_addr(access)),
+		   q = trace_segment_base_offset(block, next,
+										 op_addr(&block->op[next]));
 	int32_t gap = (int32_t)(q.offset - p.offset);
 	int from = p.at < q.at ? p.at : q.at, to = p.at < q.at ? q.at : p.at;
 	if (!same_arg(p.base, q.base) || !same_arg(p.segment, q.segment) ||
@@ -206,7 +208,7 @@ bool already_paired(const IrBlock* block, int i) {
 		}
 		if (prev < 0 || !op_accesses_memory(&block->op[prev]) ||
 			!straight_between(block, prev, i) ||
-			!ops_share_line(block, prev, i)) {
+			!same_ops_within_64_bytes(block, prev, i)) {
 			return odd;
 		}
 		odd = !odd;
@@ -234,13 +236,13 @@ bool can_restart_before(const IrBlock* block, int i) {
 	return false;
 }
 
-int find_pair_head(const IrBlock* block, int j) {
+int find_separated_pair_head(const IrBlock* block, int j) {
 	if (!op_accesses_memory(&block->op[j]) || block->op[j].n != 4) {
 		return -1;
 	}
 	int i = find_prev_impure(block, j);
 	if (i < 0 || !op_accesses_memory(&block->op[i]) ||
-		next_real(block, i) == j || !ops_share_line(block, i, j)) {
+		next_real(block, i) == j || !same_ops_within_64_bytes(block, i, j)) {
 		return -1;
 	}
 	return can_restart_before(block, i) && !already_paired(block, i) ? i : -1;

@@ -1,7 +1,7 @@
 static int bart_moves(CPUI386 *cpu, int left) {
     if (!cpu->code16 || cpu->seg[SEG_ES].base != 0xa0000 ||
         cpu->seg[SEG_DS].base > 0x90000 || cpu->seg[SEG_CS].base > 0x90000 ||
-        !cpu->cb.iomem_write8 || left <= 0 || !aot_real(cpu))
+        !cpu->cb.iomem_write8 || left <= 0 || !aot_mode_allows_native(cpu))
         return 0;
     u32 ip = cpu->next_ip;
     const u8 *p = cpu->phys_mem + cpu->seg[SEG_CS].base;

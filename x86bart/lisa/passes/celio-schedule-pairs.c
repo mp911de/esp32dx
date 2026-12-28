@@ -5,8 +5,8 @@
 static bool is_single_use_fusible_pair(const IrBlock* block, int i, int j) {
 	const IrArg* dest = op_dest(&block->op[i]);
 	return dest && is_temp(dest) && op_reads(&block->op[j], dest) &&
-		   is_fusible_pair(&block->op[i], &block->op[j]) &&
-		   is_single_use(block, i, j);
+		   has_fusible_opcodes(&block->op[i], &block->op[j]) &&
+		   is_only_use_on_straight_path(block, i, j);
 }
 
 static bool can_move_down(const IrBlock* block, int i, int j) {

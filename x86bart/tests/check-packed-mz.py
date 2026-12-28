@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 load = runpy.run_path(str(HERE.parent / "tools/frinc.py"))["load"]
 
 
-def check(path, data, folder):
+def compare_if_packed(path, data, folder):
     if data[:2] != b"MZ" or len(data) < 28:
         return False
     last, pages, nr, paragraphs = struct.unpack_from("<4H", data, 2)
@@ -83,7 +83,7 @@ def main():
             check=True,
         )
         passed = sum(
-            check(name, fat.read(name), folder) for name in sorted(fat.files())
+            compare_if_packed(name, fat.read(name), folder) for name in sorted(fat.files())
         )
         if not passed:
             raise SystemExit("no supported packed executables found")

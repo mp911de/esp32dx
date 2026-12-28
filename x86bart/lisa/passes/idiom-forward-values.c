@@ -5,6 +5,8 @@
 
 enum { VN_BITS = IR_OPS, VN_IMMEDIATE, VN_UNKNOWN };
 
+enum { NO_BOUNDED_WORD = 0 };
+
 enum {
 	VN_PARTS = 6,
 	SLOT_FIELDS = SLOTS,
@@ -16,11 +18,15 @@ typedef struct {
 	uint64_t part[VN_PARTS];
 } Value;
 
+typedef enum { DEF_NOT_WANTED, DEF_WANTED } DefState;
+
 typedef struct {
 	int value[VALUE_SLOTS], since[VALUE_SLOTS], *def, defs;
-	int word;
+	int bounded_word;
 	int64_t low, high;
 } State;
+
+#define UNREACHABLE ((State*)NULL)
 
 typedef struct {
 	uint64_t label;
@@ -35,7 +41,8 @@ typedef struct {
 	Arrival* arrival;
 	int arrivals;
 	State* now;
-	int *wanted, clock;
+	DefState* def_state;
+	int clock;
 	unsigned matches;
 } Walk;
 
@@ -154,7 +161,7 @@ static int vn_sum(Walk* walk, int left, int right) {
 	return offset ? vn_intern_add(walk, left, vn_const(walk, offset)) : left;
 }
 
-static int vn_low_bits(Walk* walk, int id, int len) {
+static int vn_simplify_for_low_bits(Walk* walk, int id, int len) {
 	for (;;) {
 		Value value = walk->value[id];
 		int inner = (int)value.part[0];
@@ -171,8 +178,8 @@ static int vn_low_bits(Walk* walk, int id, int len) {
 				   (int)value.part[2] >= len) {
 			id = inner;
 		} else if (vn_is_sum(walk, id)) {
-			int left = vn_low_bits(walk, inner, len),
-				right = vn_low_bits(walk, (int)value.part[1], len);
+			int left = vn_simplify_for_low_bits(walk, inner, len),
+				right = vn_simplify_for_low_bits(walk, (int)value.part[1], len);
 			return left == inner && right == (int)value.part[1]
 					   ? id
 					   : vn_sum(walk, left, right);
@@ -184,7 +191,8 @@ static int vn_low_bits(Walk* walk, int id, int len) {
 
 static bool vn_stays_in_word(const Walk* walk, int base, uint32_t offset) {
 	const State* now = walk->now;
-	return now->word && (int)walk->value[now->word].part[0] == base &&
+	return now->bounded_word != NO_BOUNDED_WORD &&
+		   (int)walk->value[now->bounded_word].part[0] == base &&
 		   now->low + (int32_t)offset >= 0 &&
 		   now->high + (int32_t)offset <= 0xffff;
 }
@@ -201,7 +209,7 @@ static int vn_bits(Walk* walk, int id, int pos, int len) {
 			return vn_const(walk, 0);
 		}
 		if (!pos) {
-			int low = vn_low_bits(walk, id, len);
+			int low = vn_simplify_for_low_bits(walk, id, len);
 			if (low != id) {
 				id = low;
 				continue;
@@ -212,7 +220,8 @@ static int vn_bits(Walk* walk, int id, int pos, int len) {
 			if (len == 16 &&
 				vn_stays_in_word(walk, vn_split_offset(walk, id, &offset),
 								 offset)) {
-				return vn_sum(walk, walk->now->word, vn_const(walk, offset));
+				return vn_sum(walk, walk->now->bounded_word,
+							  vn_const(walk, offset));
 			}
 		}
 		if (value.kind == IR_OP_DEPOSIT && value.width == 32) {
@@ -242,7 +251,8 @@ static int vn_bits(Walk* walk, int id, int pos, int len) {
 static int vn_deposit(Walk* walk, int base, int from, int pos, int len) {
 	uint64_t a = 0, b = 0;
 	uint32_t old = 0, new = 0;
-	int word = vn_low_bits(walk, from, len), part = vn_bits(walk, from, 0, len);
+	int word = vn_simplify_for_low_bits(walk, from, len),
+		part = vn_bits(walk, from, 0, len);
 	if (!pos && len == 16 &&
 		vn_split_offset(walk, base, &old) ==
 			vn_split_offset(walk, word, &new) &&
@@ -376,7 +386,7 @@ static void vn_set_slot(Walk* walk, int slot, int id) {
 	walk->now->since[slot] = ++walk->clock;
 }
 
-static void vn_forget_registers(Walk* walk, unsigned registers) {
+static void vn_forget_registers_and_fields(Walk* walk, unsigned registers) {
 	for (int slot = 0; slot < IR_REGS; slot++) {
 		if (registers >> slot & 1) {
 			vn_set_slot(walk, slot, vn_unknown(walk, 32));
@@ -414,9 +424,9 @@ static void merge_states(Walk* walk, State* state, const State* other) {
 			state->since[slot] = other->since[slot];
 		}
 	}
-	if (state->word != other->word || state->low != other->low ||
-		state->high != other->high) {
-		state->word = 0;
+	if (state->bounded_word != other->bounded_word ||
+		state->low != other->low || state->high != other->high) {
+		state->bounded_word = NO_BOUNDED_WORD;
 	}
 	if (state->defs > other->defs) {
 		state->defs = other->defs;
@@ -429,7 +439,7 @@ static void merge_states(Walk* walk, State* state, const State* other) {
 }
 
 static void save_state_for_label(Walk* walk, const IrArg* label) {
-	if (walk->now) {
+	if (walk->now != UNREACHABLE) {
 		walk->arrival[walk->arrivals++] =
 			(Arrival){label->value, copy_state(walk->now)};
 	}
@@ -441,7 +451,7 @@ static void merge_states_at_label(Walk* walk, const IrArg* label) {
 		if (!arrival->state || arrival->label != label->value) {
 			continue;
 		}
-		if (walk->now) {
+		if (walk->now != UNREACHABLE) {
 			merge_states(walk, walk->now, arrival->state);
 			drop_state(arrival->state);
 		} else {
@@ -453,7 +463,7 @@ static void merge_states_at_label(Walk* walk, const IrArg* label) {
 
 static void drop_current_state(Walk* walk) {
 	drop_state(walk->now);
-	walk->now = NULL;
+	walk->now = UNREACHABLE;
 }
 
 static int vn_find_def(const Walk* walk, int id) {
@@ -502,8 +512,8 @@ static void forward_operands(Walk* walk, int at) {
 		op.args[k] = slot_arg(vn_holder(walk, id));
 		if (def >= 0 && is_temp(&op.args[k]) &&
 			is_temp(op_dest(&walk->block->op[def])) &&
-			!op_writes(&walk->block->op[def], &op.args[k])) {
-			walk->wanted[def]++;
+			!op_dest_is(&walk->block->op[def], &op.args[k])) {
+			walk->def_state[def] = DEF_WANTED;
 		}
 	}
 	replace_if_different(walk, at, op);
@@ -543,7 +553,7 @@ static bool rewrite_as_add_to_neighbour(Walk* walk, int at, int id) {
 	for (int near = 0; near < walk->now->defs && near < walk->values; near++) {
 		if (vn_find_def(walk, near) >= 0 && vn_find_def(walk, near) < at &&
 			vn_split_offset(walk, near, &offset) == base) {
-			walk->wanted[vn_find_def(walk, near)]++;
+			walk->def_state[vn_find_def(walk, near)] = DEF_WANTED;
 			return false;
 		}
 	}
@@ -576,7 +586,7 @@ static bool forward_result(Walk* walk, int at) {
 				walk, at, OP(IR_OP_MOV, ARG_NUM(32), dest, slot_arg(from)));
 		} else {
 			if (def >= 0) {
-				walk->wanted[def]++;
+				walk->def_state[def] = DEF_WANTED;
 			} else {
 				vn_note_def(walk, id, at);
 			}
@@ -593,7 +603,7 @@ static bool forward_result(Walk* walk, int at) {
 static void vn_note_word_bound(Walk* walk, const IrOp* op) {
 	uint64_t most = 0;
 	uint32_t offset = 0;
-	if (is_wide(op) || walk->now->word ||
+	if (is_wide(op) || walk->now->bounded_word != NO_BOUNDED_WORD ||
 		!arg_is(op_cond(op), ARG_COND(IR_GTU)) ||
 		!is_const(op_src2(op), &most) || most > 0xffff ||
 		!is_temp_or_reg(op_src(op))) {
@@ -606,7 +616,7 @@ static void vn_note_word_bound(Walk* walk, const IrOp* op) {
 		by < -0xffff || by > 0xffff) {
 		return;
 	}
-	walk->now->word = base;
+	walk->now->bounded_word = base;
 	walk->now->low = by < 0 ? -by : 0;
 	walk->now->high = (int64_t)most - by;
 }
@@ -618,10 +628,10 @@ static bool forward_op(Walk* walk, int at) {
 		merge_states_at_label(walk, op_label(op));
 		return false;
 	}
-	if (!walk->now) {
+	if (walk->now == UNREACHABLE) {
 		return false;
 	}
-	if (op_calculates(op)) {
+	if (op_only_computes_dest(op)) {
 		return forward_result(walk, at);
 	}
 	switch (op->code) {
@@ -670,7 +680,7 @@ static bool forward_op(Walk* walk, int at) {
 			}
 			break;
 		default:
-			vn_forget_registers(walk, op_hidden_writes(op));
+			vn_forget_registers_and_fields(walk, op_hidden_writes(op));
 			if (op_dest(op)) {
 				vn_set_slot(walk, slot_of(op_dest(op)), vn_unknown(walk, 64));
 			}
@@ -683,7 +693,7 @@ static bool keep_wanted(Walk* walk) {
 	bool kept = false;
 	for (int at = walk->block->nop - 1; at >= 0; at--) {
 		IrOp op = walk->block->op[at];
-		if (!walk->wanted[at]) {
+		if (walk->def_state[at] == DEF_NOT_WANTED) {
 			continue;
 		}
 		int temp = first_free_temp(walk->block, 1);
@@ -702,17 +712,18 @@ static bool keep_wanted(Walk* walk) {
 }
 
 static bool forward_once(Ir* ir, IrBlock* block, int* matches) {
-	Walk walk = {.ir = ir,
-				 .block = block,
-				 .value = alloc_zeroed(1024, sizeof(Value)),
-				 .bucket = alloc_zeroed(4096, sizeof(int)),
-				 .room = 1024,
-				 .buckets = 4096,
-				 .arrival = alloc_zeroed((size_t)block->nop, sizeof(Arrival)),
-				 .now = alloc_zeroed(1, sizeof(State)),
-				 .wanted = alloc_zeroed((size_t)block->nop, sizeof(int))};
+	Walk walk = {
+		.ir = ir,
+		.block = block,
+		.value = alloc_zeroed(1024, sizeof(Value)),
+		.bucket = alloc_zeroed(4096, sizeof(int)),
+		.room = 1024,
+		.buckets = 4096,
+		.arrival = alloc_zeroed((size_t)block->nop, sizeof(Arrival)),
+		.now = alloc_zeroed(1, sizeof(State)),
+		.def_state = alloc_zeroed((size_t)block->nop, sizeof(DefState))};
 	walk.now->def = alloc_zeroed(1, sizeof(int));
-	vn_forget_registers(&walk, (1U << IR_REGS) - 1);
+	vn_forget_registers_and_fields(&walk, (1U << IR_REGS) - 1);
 	for (int slot = SLOT_TEMPS; slot < SLOTS; slot++) {
 		vn_set_slot(&walk, slot, vn_unknown(&walk, 64));
 	}
@@ -729,7 +740,7 @@ static bool forward_once(Ir* ir, IrBlock* block, int* matches) {
 	free(walk.value);
 	free(walk.bucket);
 	free(walk.arrival);
-	free(walk.wanted);
+	free(walk.def_state);
 	*matches += (int)walk.matches;
 	return again;
 }

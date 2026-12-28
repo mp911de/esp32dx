@@ -112,7 +112,7 @@ static Snapshot snapshot(const Ir* ir) {
 	return copy;
 }
 
-static bool unchanged(const Ir* ir, Snapshot copy) {
+static bool snapshot_matches_and_free(const Ir* ir, Snapshot copy) {
 	bool same = copy.nblock == ir->nblock;
 	const IrOp* op = copy.op;
 	for (int i = 0; same && i < ir->nblock; i++) {
@@ -137,21 +137,22 @@ static bool needs_real_mode(const PassInfo* pass) {
 	return false;
 }
 
-bool pass_run(const PassInfo* pass, Ir* ir, unsigned* matches, char* error,
-			  size_t size) {
+bool pass_run_if_supported(const PassInfo* pass, Ir* ir, unsigned* matches,
+						   char* error, size_t size) {
 	return (ir->segments && needs_real_mode(pass)) ||
 		   pass->run(ir, matches, error, size);
 }
 
-bool pass_apply(const PassInfo* pass, Ir* ir, FILE* report, char* error,
-				size_t size) {
+bool pass_run_checked(const PassInfo* pass, Ir* ir, FILE* report, char* error,
+					  size_t size) {
 	char detail[400] = "failed";
-	unsigned matches = 0, before = ir_ops(ir);
+	unsigned matches = 0, before = count_real_ops(ir);
 	bool reports = pass->kind == PASS_REPORT;
 	Snapshot copy = reports ? snapshot(ir) : (Snapshot){0};
-	bool ran = pass_run(pass, ir, &matches, detail, sizeof detail);
-	bool kept = !reports || unchanged(ir, copy);
-	if (!ran || !ir_validate(ir, detail, sizeof detail)) {
+	bool succeeded =
+		pass_run_if_supported(pass, ir, &matches, detail, sizeof detail);
+	bool kept = !reports || snapshot_matches_and_free(ir, copy);
+	if (!succeeded || !ir_validate(ir, detail, sizeof detail)) {
 		(void)snprintf(error, size, "pass %s: %s", pass->name, detail);
 		return false;
 	}
@@ -162,7 +163,7 @@ bool pass_apply(const PassInfo* pass, Ir* ir, FILE* report, char* error,
 	}
 	if (report) {
 		(void)fprintf(report, "pass %s matches %u ops %u %u\n", pass->name,
-					  matches, before, ir_ops(ir));
+					  matches, before, count_real_ops(ir));
 	}
 	return true;
 }

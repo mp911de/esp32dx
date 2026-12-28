@@ -13,8 +13,9 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 media = root / "software/.bart-corpus-v1"
+PF, CAT, TOP, WOLF_PLAIN, WOLF_EMM = CASES = "pf", "cat", "top", "wolf-plain", "wolf-emm"
 parser = argparse.ArgumentParser()
-parser.add_argument("case", choices=["pf", "cat", "top", "wolf-plain", "wolf-emm"])
+parser.add_argument("case", choices=CASES)
 parser.add_argument("--runner", type=Path, default=root / "firmware/build/native/esp386dx-native")
 parser.add_argument("--output", type=Path, default=root / "firmware/build/bart-corpus")
 args = parser.parse_args()
@@ -33,7 +34,7 @@ cmd = [
     "--fpu",
     "off",
 ]
-if case == "top":
+if case == TOP:
     shutil.copyfile(media / "perf.img", disk)
     cmd += [
         "--floppy",
@@ -57,10 +58,10 @@ if case == "top":
         cmd += ["--at-ms", str(50000 + 2000 * i), "--capture", f"score{i}.ppm"]
     cmd += ["--at-ms", "64000", "--key-events", "1,-1", "--run-for", "70"]
 else:
-    shutil.copyfile(media / ("emm.img" if case == "wolf-emm" else "plain.img"), disk)
+    shutil.copyfile(media / ("emm.img" if case == WOLF_EMM else "plain.img"), disk)
     cmd += ["--disk", str(disk), "--boot", "disk", "--keyboard", "de"]
     prompt = ["--after-line", "C:\\>"]
-    if case == "pf":
+    if case == PF:
         cmd += prompt + [
             "--type",
             "pftest\r",
@@ -71,13 +72,13 @@ else:
             "--dump-memory",
             "ram.bin",
         ]
-    elif case == "cat":
+    elif case == CAT:
         floppy = out / "game.img"
-        fat = runpy.run_path(str(root / "firmware/native/net-fat.py"))["Fat"](
+        floppy_volume = runpy.run_path(str(root / "firmware/native/net-fat.py"))["Fat"](
             (media / "wolf-fd.img").read_bytes()
         )
-        fat.add("CAT.EXE", (root / "software/alleycat/cat.exe").read_bytes())
-        floppy.write_bytes(fat.data)
+        floppy_volume.add("CAT.EXE", (root / "software/alleycat/cat.exe").read_bytes())
+        floppy.write_bytes(floppy_volume.data)
         cmd += (
             [
                 "--floppy",
@@ -215,7 +216,7 @@ elapsed = time.perf_counter() - started
 print(
     f"{case}: {elapsed:.3f}s host wall time, runner exit {run.returncode}", flush=True
 )
-if case.startswith("wolf-"):
+if case in (WOLF_PLAIN, WOLF_EMM):
     from PIL import Image
 
     modes = {
@@ -230,7 +231,7 @@ if case.startswith("wolf-"):
         sys.exit(run.returncode)
     positions = []
     for frame in ("still", "first", "turn", "released", "idle"):
-        if modes.get(frame) != ("1" if case == "wolf-emm" else "0"):
+        if modes.get(frame) != ("1" if case == WOLF_EMM else "0"):
             raise ValueError(
                 f"{case}: unexpected guest mode for {frame}: {modes.get(frame)}"
             )
@@ -256,7 +257,7 @@ if case.startswith("wolf-"):
         )
 if run.returncode:
     sys.exit(run.returncode)
-if case == "cat":
+if case == CAT:
     subprocess.run(
         [
             sys.executable,
@@ -268,7 +269,7 @@ if case == "cat":
         ],
         check=True,
     )
-elif case == "top":
+elif case == TOP:
     scores = []
     for i in range(7):
         snapshot = (out / f"score{i}.ppm.txt").read_text()
@@ -283,7 +284,7 @@ elif case == "top":
     if "Benchmark your machine realtime" not in (out / "end.ppm.txt").read_text():
         raise ValueError("ESC did not return to the menu")
     print("Scores", scores, "median", statistics.median(scores))
-elif case == "pf":
+elif case == PF:
     fat = runpy.run_path(str(root / "firmware/native/net-fat.py"))["Fat"](
         disk.read_bytes()
     )

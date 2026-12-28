@@ -8,7 +8,8 @@ static unsigned match(const IrBlock* block, int j) {
 				   !is_const(op_src2(op), &constant))) {
 		return false;
 	}
-	return op_is(&block->op[k], IR_OP_LOAD) && is_single_use(block, j, k);
+	return op_is(&block->op[k], IR_OP_LOAD) &&
+		   is_only_use_on_straight_path(block, j, k);
 }
 
 PASS_COUNT_OPS(singh_indexed_load, "singh-indexed-load", "SINGH-16", match);

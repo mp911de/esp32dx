@@ -1,3 +1,11 @@
+enum {
+  COV_OWNER_NONE,
+  COV_OWNER_SERVICE_1,
+  COV_OWNER_SERVICE_2,
+  COV_OWNER_WINDOWS
+};
+enum { COV_NO_ID = 0 };
+
 static unsigned cov_service, cov_return, cov_cs, cov_sequence, cov_win_count;
 static unsigned cov_last[2], cov_win_last;
 static unsigned cov_hma_start;
@@ -28,7 +36,7 @@ static void cov_init(void) {
           cov_windows ? "windows" : "dos", COV_WINDOWS_SEGMENT, COV_WINDOWS_LIMIT);
 }
 
-static const u8 *cov_address(CPUI386 *cpu, u32 lin) {
+static const u8 *cov_host_pointer(CPUI386 *cpu, u32 lin) {
   u32 physical = lin;
   if (cpu->cr0 & CR0_PG) {
     u32 root = cpu->cr3 & ~4095u;
@@ -49,7 +57,7 @@ static const u8 *cov_address(CPUI386 *cpu, u32 lin) {
 
 static bool cov_equal(CPUI386 *cpu, u32 lin, const u8 *b, unsigned n) {
   for (unsigned i = 0; i < n; i++) {
-    const u8 *p = cov_address(cpu, lin + i);
+    const u8 *p = cov_host_pointer(cpu, lin + i);
     if (!p || *p != b[i])
       return false;
   }
@@ -58,13 +66,13 @@ static bool cov_equal(CPUI386 *cpu, u32 lin, const u8 *b, unsigned n) {
 
 static int cov_owner(CPUI386 *cpu, u32 ip) {
   const struct I386Segment *cs = &cpu->seg[SEG_CS];
-  if (cov_service) {
-    const u8 *p = cov_address(cpu, cs->base + ip);
+  if (cov_service != COV_OWNER_NONE) {
+    const u8 *p = cov_host_pointer(cpu, cs->base + ip);
     if (!p || p < cpu->phys_mem + cov_hma_start ||
         p >= cpu->phys_mem + cov_hma_start + cov_kernel_size ||
         memcmp(cpu->phys_mem + cov_hma_start + cov_kernel_key_ip - cov_origin,
                cov_kernel_key, sizeof(cov_kernel_key)))
-      return 0;
+      return COV_OWNER_NONE;
     return cov_service;
   }
   if (cov_windows && cov_win_count < COV_WINDOWS_LIMIT && cpu->cpl == 3 &&
@@ -73,25 +81,25 @@ static int cov_owner(CPUI386 *cpu, u32 ip) {
       ip < cov_user_size && ip <= cs->limit) {
     for (unsigned i = 0; i < 3; i++)
       if (!cov_equal(cpu, cs->base + cov_user_offset[i], cov_user_key[i], 16))
-        return 0;
-    return 3;
+        return COV_OWNER_NONE;
+    return COV_OWNER_WINDOWS;
   }
-  return 0;
+  return COV_OWNER_NONE;
 }
 
-static void cov_marker(CPUI386 *cpu, u32 ip, u8 op) {
+static void cov_track_service(CPUI386 *cpu, u32 ip, u8 op) {
   u32 base = cpu->seg[SEG_CS].base, cs = cpu->seg[SEG_CS].sel;
-  if (cov_service && cs == cov_cs && ip == cov_return) {
+  if (cov_service != COV_OWNER_NONE && cs == cov_cs && ip == cov_return) {
     fprintf(cov_file, "ENDSERVICE %u %04x:%04x %04x %d\n", cov_service, cs, ip,
             cpu->gprx[0].r16, !!get_CF(cpu));
-    cov_service = 0;
+    cov_service = COV_OWNER_NONE;
   }
-  if (!cov_service && op == 0xcd) {
+  if (cov_service == COV_OWNER_NONE && op == 0xcd) {
     for (unsigned i = 0; i < 2; i++) {
       if (ip != cov_client_ip[i] || cpu->gprx[0].r16 >> 8 != cov_client_ah[i] ||
           !cov_equal(cpu, base, cov_client[i], ip + 2))
         continue;
-      cov_service = i + 1;
+      cov_service = COV_OWNER_SERVICE_1 + i;
       cov_return = ip + 2;
       cov_cs = cs;
       if (cpu->phys_mem_size < 0x10fff0)
@@ -113,15 +121,15 @@ static void cov_marker(CPUI386 *cpu, u32 ip, u8 op) {
   }
 }
 
-static int cov_event(CPUI386 *cpu, u32 ip, u8 fetched, char engine, int slot) {
+static int cov_record_instruction(CPUI386 *cpu, u32 ip, u8 fetched, char engine, int slot) {
   if (!cov_file)
     cov_init();
-  cov_marker(cpu, ip, fetched);
+  cov_track_service(cpu, ip, fetched);
   int owner = cov_owner(cpu, ip);
-  if (!owner)
-    return 0;
+  if (owner == COV_OWNER_NONE)
+    return COV_OWNER_NONE;
   u32 lin = cpu->seg[SEG_CS].base + ip;
-  const u8 *op = cov_address(cpu, lin);
+  const u8 *op = cov_host_pointer(cpu, lin);
   if (!op || *op != fetched)
     abort();
   unsigned id = ++cov_sequence;
@@ -131,7 +139,7 @@ static int cov_event(CPUI386 *cpu, u32 ip, u8 fetched, char engine, int slot) {
     cov_fast_cs = cpu->seg[SEG_CS].sel;
     cov_fast_ip = ip;
   }
-  if (owner == 3) {
+  if (owner == COV_OWNER_WINDOWS) {
     cov_win_count++;
     cov_win_last = id;
   }
@@ -141,7 +149,7 @@ static int cov_event(CPUI386 *cpu, u32 ip, u8 fetched, char engine, int slot) {
   for (unsigned i = 0; i < 15; i++) {
     if (ip + i > cpu->seg[SEG_CS].limit)
       break;
-    const u8 *p = cov_address(cpu, lin + i);
+    const u8 *p = cov_host_pointer(cpu, lin + i);
     if (!p)
       break;
     fprintf(cov_file, "%02x", *p);
@@ -152,26 +160,28 @@ static int cov_event(CPUI386 *cpu, u32 ip, u8 fetched, char engine, int slot) {
 
 static void cov_cancel(int slot, char reason) {
   unsigned id = cov_last[slot];
-  if (id) {
+  if (id != COV_NO_ID) {
     fprintf(cov_file, "X %u %c\n", id, reason);
     if (cov_win_last == id) {
       cov_win_count--;
-      cov_win_last = 0;
+      cov_win_last = COV_NO_ID;
     }
-    cov_last[slot] = 0;
+    cov_last[slot] = COV_NO_ID;
   }
 }
 
-static void cov_native(unsigned kind, CPUI386 *cpu, u32 ip) {
-  if (kind == 2) {
-    if (cov_last[0]) {
-      if (cov_fast_cs != cpu->seg[SEG_CS].sel || cov_fast_ip != ip)
-        abort();
-      fprintf(cov_file, "N %u\n", cov_last[0]);
-    }
-  } else if (kind == 1 && cov_service) {
-    const u8 *p = cov_address(cpu, cpu->seg[SEG_CS].base + ip);
+static void cov_mark_last_native(CPUI386 *cpu, u32 ip) {
+  if (cov_last[0] != COV_NO_ID) {
+    if (cov_fast_cs != cpu->seg[SEG_CS].sel || cov_fast_ip != ip)
+      abort();
+    fprintf(cov_file, "N %u\n", cov_last[0]);
+  }
+}
+
+static void cov_record_native(CPUI386 *cpu, u32 ip) {
+  if (cov_service != COV_OWNER_NONE) {
+    const u8 *p = cov_host_pointer(cpu, cpu->seg[SEG_CS].base + ip);
     if (p)
-      cov_event(cpu, ip, *p, 'N', -1);
+      cov_record_instruction(cpu, ip, *p, 'N', -1);
   }
 }

@@ -5,7 +5,7 @@
 #include "../place.h"
 
 static bool stack_accessed(const IrBlock* block, int at) {
-	Origin p = origin(block, at, op_addr(&block->op[at]));
+	Origin p = trace_segment_base_offset(block, at, op_addr(&block->op[at]));
 	return arg_is(p.segment, ARG_REG(IR_SS_BASE)) ||
 		   arg_is(p.base, ARG_REG(IR_SS_BASE));
 }

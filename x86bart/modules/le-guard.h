@@ -37,14 +37,14 @@ static bool le_match(CPUI386 *cpu, const Candidate *c, u32 base) {
   if (base > 0xffffffffu - (c->hi - c->lo))
     return false;
   for (unsigned i = 0; i < 3; i++) {
-    unsigned off = bart_ne_word(h + 24 + 18 * i);
+    unsigned off = bart_u16(h + 24 + 18 * i);
     if (!le_bytes(cpu, base + off, h + 26 + 18 * i, 16))
       return false;
   }
   return true;
 }
 static bool bart_le_kind(const Candidate *c) {
-  return c && c->hint.segs[52] == 8;
+  return c && c->hint.segs[HINT_MODE] == BART_LE32;
 }
 typedef struct {
   const Candidate *owner;
@@ -73,7 +73,7 @@ static bool le_locate(CPUI386 *cpu, const Candidate *c, unsigned index, u32 ip,
       miss->physical == frame && (s32)(miss->until - (u32)cpu->cycle) > 0)
     return false;
   const u8 *hint = (const u8 *)&c->hint;
-  unsigned anchor = bart_ne_word(hint + 24);
+  unsigned anchor = bart_u16(hint + 24);
   uint64_t first = (ip >= size - 1 ? ip - (size - 1) : 0u) + (uint64_t)anchor;
   uint64_t last = (uint64_t)ip + anchor;
   if (last > UINT32_MAX - 15)
@@ -110,7 +110,7 @@ static bool le_current_page(CPUI386 *cpu, const u32 *h, const u8 *payload,
     last = h[4];
   if (first < 4096) {
     for (unsigned i = 0; i < 3; i++) {
-      unsigned off = bart_ne_word(payload + 152 + 18 * i);
+      unsigned off = bart_u16(payload + 152 + 18 * i);
       if (off >= first && off + 16 <= last)
         return true;
     }
@@ -118,7 +118,7 @@ static bool le_current_page(CPUI386 *cpu, const u32 *h, const u8 *payload,
   const u8 *table = payload + (h[8] - 0x4a000000u),
            *image = payload + (h[14] - 0x4a000000u);
   for (unsigned i = first >> 12; i <= (last - 1) >> 12; i++) {
-    unsigned anchor = bart_ne_word(table + 2 * i), off = i * 4096 + anchor;
+    unsigned anchor = bart_u16(table + 2 * i), off = i * 4096 + anchor;
     if (anchor <= 4080 && off >= first && off + 16 <= last &&
         le_bytes(cpu, base + off, image + off, 16))
       return true;
@@ -182,23 +182,23 @@ static bool le_target(CPUI386 *cpu, const u32 *h, const u8 *payload, u32 base,
   return true;
 }
 
-static int bart_le_memory(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *read) {
+static int bart_le_execute(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *read) {
   bool carry = *fetched == 0xf5 || *fetched == 0xf8 || *fetched == 0xf9;
   bool branch = *fetched == 0x74 || *fetched == 0x75;
   bool move = *fetched == 0x8b;
   unsigned width = move ? 2 + ((fetched[1] >> 6) == 1) : carry ? 1 : branch ? 2 : 5;
   if (!le_mode(cpu) || fetched != le_page(cpu, ip, width))
-    return 0;
+    return BART_NOT_HANDLED;
   u32 base;
   Candidate *c = le_owner(cpu, ip, fetched, &base);
   if (!c)
-    return 0;
+    return BART_NOT_HANDLED;
   u32 limit = c->hi - c->lo;
   if (c != bart_active) {
-    if (bart_tried_handoff && bart_handoff_cycle == (u32)cpu->cycle)
-      return 0;
+    if (bart_handoff_tried_now(cpu))
+      return BART_NOT_HANDLED;
     handoff = c;
-    return 2;
+    return BART_HANDOFF;
   }
 #ifdef BUILD_ESP32
   const u8 *payload = (const u8 *)bart;
@@ -208,9 +208,9 @@ static int bart_le_memory(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *rea
   const u32 *h = (const u32 *)payload;
   u32 off = ip - base;
   if ((move && h[1] != 0x10004) || h[4] != limit || limit < width || off > limit - width)
-    return 0;
+    return BART_NOT_HANDLED;
   if (!le_current_page(cpu, h, payload, base, ip))
-    return 0;
+    return BART_NOT_HANDLED;
   u32 imm, regs[10], next = ip;
   regs[9] = (u32)(uintptr_t)read;
   if (carry)
@@ -235,11 +235,11 @@ static int bart_le_memory(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *rea
 #else
   u32 req[12] = {base, ip, fetched[0], imm}, out[10];
   memcpy(req + 4, regs, 8 * sizeof(u32));
-  if (!le_rv_execute_load(payload, req, out, target, bound, read))
+  if (!le_rv_execute_with_read(payload, req, out, target, bound, read))
     abort();
   unsigned result = out[0];
   if (!result)
-    return 0;
+    return BART_NOT_HANDLED;
   if (carry && result != (*fetched == 0xf9   ? 3
                           : *fetched == 0xf8 ? 2
                                              : 3 - imm))
@@ -257,7 +257,7 @@ static int bart_le_memory(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *rea
 #endif
   if (!result || next != ip + width + (branch && result == 5 ? (s8)fetched[1] : 0) ||
       (carry ? result != 2 && result != 3 : branch ? result != 4 && result != 5 : result != 1))
-    return 0;
+    return BART_NOT_HANDLED;
   for (unsigned j = 0; j < 8; j++)
     cpu->gprx[j].r32 = regs[j];
   if (carry) {
@@ -269,8 +269,8 @@ static int bart_le_memory(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *rea
   le_carry_commits += carry;
   le_cross_commits += bound;
   le_retired++;
-  return branch && result == 5 ? 3 : 1;
+  return branch && result == 5 ? BART_DONE_BRANCH : BART_DONE;
 }
 static int bart_le_dispatch(CPUI386 *cpu, u32 ip, const u8 *fetched) {
-  return bart_le_memory(cpu, ip, fetched, NULL);
+  return bart_le_execute(cpu, ip, fetched, NULL);
 }

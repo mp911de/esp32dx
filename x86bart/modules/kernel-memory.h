@@ -3,9 +3,20 @@ typedef struct {
   u8 val[1024];
   unsigned count;
   bool refused;
-} KernelMemory;
-static KernelMemory *kernel_memory;
-static bool kernel_shadow;
+} KernelWriteLog;
+static KernelWriteLog *kernel_memory;
+static bool kernel_interrupt_shadow;
+enum { KERNEL_LABEL_SHADOW = 0x800 };
+enum {
+  KERNEL_STEP_COMMITTED = AOT_LEAVE,
+  KERNEL_STEP_REFUSED = AOT_INTERP,
+  KERNEL_STEP_INTERRUPT = AOT_KERNEL_INT
+};
+
+static inline bool kernel_active(void) { return kernel_memory != NULL; }
+static inline bool kernel_step_is_interrupt(u32 ret) {
+  return (ret & ~255u) == KERNEL_STEP_INTERRUPT;
+}
 
 static bool kernel_canonical(CPUI386 *cpu, unsigned i) {
   const struct I386Segment *seg = &cpu->seg[i];
@@ -13,7 +24,7 @@ static bool kernel_canonical(CPUI386 *cpu, unsigned i) {
          (seg->flags == 0x93 || seg->flags == 0xf3);
 }
 
-static bool kernel_registers(const u8 *p, unsigned n) {
+static bool kernel_is_register_only(const u8 *p, unsigned n) {
   unsigned op = p[0];
   if (n == 1)
     return (op >= 0x40 && op <= 0x4f) || (op >= 0x90 && op <= 0x99);
@@ -29,10 +40,10 @@ static bool kernel_registers(const u8 *p, unsigned n) {
   return n == 3 && ((op >= 0xb8 && op <= 0xbf) || op == 0xe9);
 }
 
-static bool kernel_hidden(CPUI386 *cpu, const u8 *p, unsigned n) {
+static bool kernel_ignores_descriptors(CPUI386 *cpu, const u8 *p, unsigned n) {
   if (!kernel_canonical(cpu, SEG_CS))
     return false;
-  if (kernel_registers(p, n))
+  if (kernel_is_register_only(p, n))
     return true;
   return n == 3 && p[0] == 0xa1 && kernel_canonical(cpu, SEG_DS) &&
          (p[1] != 0xff || p[2] != 0xff);
@@ -46,7 +57,7 @@ static bool kernel_acquire(void) {
 }
 static void kernel_release(void) {
   kernel_memory = NULL;
-  kernel_shadow = false;
+  kernel_interrupt_shadow = false;
 }
 #else
 static bool kernel_acquire(void) {
@@ -56,7 +67,7 @@ static bool kernel_acquire(void) {
 static void kernel_release(void) {
   free(kernel_memory);
   kernel_memory = NULL;
-  kernel_shadow = false;
+  kernel_interrupt_shadow = false;
 }
 #endif
 static bool kernel_map(CPUI386 *cpu, u32 lin, int n, int write, u32 *out) {
@@ -114,7 +125,7 @@ static u32 kernel_read(AotState *s, u32 lin, int n, int write) {
   }
   return v;
 }
-static void kernel_write(AotState *s, u32 lin, int n, u32 value) {
+static void kernel_queue_write(AotState *s, u32 lin, int n, u32 value) {
   u32 pos;
   if (!kernel_map(s->cpu, lin, n, 1, &pos) || kernel_memory->count + n > 1024) {
     kernel_memory->refused = true;
@@ -133,17 +144,17 @@ static u32 kernel_step(AotState *s, AotFn *fn, u32 label) {
   kernel_memory->refused = false;
   u32 ret = fn(s, label);
   CPUI386 *cpu = s->cpu;
-  if ((ret & ~255u) == AOT_KERNEL_INT && before.vm && label >> 12 == 2 &&
+  if (kernel_step_is_interrupt(ret) && before.vm && label >> 12 == 2 &&
       !kernel_memory->refused && !kernel_memory->count && !s->fault &&
       s->steps == before.steps - 1 && s->eip == before.eip + 2) {
     u32 pc = cpu->seg[SEG_CS].base + before.eip;
     if (cpu->phys_mem[pc] == 0xcd && cpu->phys_mem[pc + 1] == (ret & 255))
       return ret;
   }
-  if (ret != AOT_LEAVE || s->fault || s->steps != before.steps - 1 ||
+  if (ret != KERNEL_STEP_COMMITTED || s->fault || s->steps != before.steps - 1 ||
       kernel_memory->refused) {
     *s = before;
-    return AOT_INTERP;
+    return KERNEL_STEP_REFUSED;
   }
   for (unsigned i = 0; i < kernel_memory->count; i++)
     pstore8(cpu, kernel_memory->pos[i], kernel_memory->val[i]);

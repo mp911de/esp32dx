@@ -4,7 +4,7 @@ static const IrArg* partial_write_source(const IrBlock* block, int at) {
 	const IrOp* read = &block->op[at];
 	int width = op_extend_width(read),
 		def = width && op_width(read) == 32
-				  ? find_def_in_segment(block, at, op_src(read))
+				  ? find_writer_since_label(block, at, op_src(read))
 				  : -1;
 	if (def < 0) {
 		return NULL;
@@ -33,7 +33,7 @@ static int rewrite(Ir* ir, IrBlock* block) {
 			const IrOp* op = &block->op[j];
 			if (!op_replace(ir, block, j,
 							OP(op->code, ARG_NUM(32), *op_dest(op), *value))) {
-				return -1;
+				return CHANGE_FAILED;
 			}
 			count++;
 		}

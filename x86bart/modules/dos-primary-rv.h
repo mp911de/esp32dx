@@ -19,13 +19,13 @@ static bool primary_call(BartRv *m, u32 pc) {
     s->fault = primary_state[37];
     switch (pc - PRIMARY_CALLS < 4 * BARTFILE_ABI_SLOTS ? (pc - PRIMARY_CALLS) / 4 : BARTFILE_ABI_SLOTS) {
     case 0: r = aot_code_store(s, a[0], a[1]); break;
-    case 1: r = aot_code_range(s, a[0], a[1]); break;
+    case 1: r = aot_invalidate_if_range_hits_code(s, a[0], a[1]); break;
     case 2: r = aot_ld8(s, a[0]); break;
     case 3: r = aot_ld16(s, a[0]); break;
     case 4: r = aot_ld32(s, a[0]); break;
-    case 5: r = aot_ldw8(s, a[0]); break;
-    case 6: r = aot_ldw16(s, a[0]); break;
-    case 7: r = aot_ldw32(s, a[0]); break;
+    case 5: r = aot_load_for_update8(s, a[0]); break;
+    case 6: r = aot_load_for_update16(s, a[0]); break;
+    case 7: r = aot_load_for_update32(s, a[0]); break;
     case 8: aot_st8(s, a[0], a[1]); break;
     case 9: aot_st16(s, a[0], a[1]); break;
     case 10: aot_st32(s, a[0], a[1]); break;
@@ -47,7 +47,7 @@ static bool primary_call(BartRv *m, u32 pc) {
     return true;
 }
 
-static u32 primary_step(AotState *s, u32 label) {
+static u32 primary_run_entry(AotState *s, u32 label) {
     CPUI386 *cpu = s->cpu;
     const AotEntry *e = aot_search((s->sel[1] - s->rs) << 16 | s->eip);
     BartRv m = {
@@ -56,7 +56,7 @@ static u32 primary_step(AotState *s, u32 label) {
         .area = {{RV_RAM, sizeof(primary_state), (u8 *)primary_state, true},
                  {PRIMARY_GUEST, PRIMARY_BYTES, s->mem, true},
                  {PRIMARY_IRQ, 1, (u8 *)&cpu->intr, false}},
-        .context = s, .call = primary_call, .loose = true,
+        .context = s, .call = primary_call, .allow_misaligned = true,
     };
     memcpy(primary_state, s, 124);
     primary_state[124 / 4] = PRIMARY_IRQ;
@@ -92,7 +92,7 @@ static u32 primary_step(AotState *s, u32 label) {
     return m.x[10];
 }
 
-static void primary_sites(void) {
+static void primary_append_sites(void) {
     const char *path = getenv("BART_RV_SITES");
     FILE *f = path && primary_ops ? fopen(path, "a") : NULL;
     for (u32 i = 0; f && i < primary_size / 2; i++)
@@ -103,12 +103,12 @@ static void primary_sites(void) {
 }
 
 static void primary_summary(void) {
-    primary_sites();
+    primary_append_sites();
     fprintf(stderr, "MODULE RV32 completed=%u fallback=%u\n",
             primary_completed, primary_refused);
 }
 
-static bool primary_tables(Bart *module) {
+static bool primary_bind_tables(Bart *module) {
     const u32 slot = 0x4a000000;
     u8 *payload = primary_packet + 80;
     const u32 *h = (const u32 *)payload;
@@ -127,7 +127,7 @@ static bool primary_tables(Bart *module) {
     const u32 *functions = (const u32 *)(payload + (h[10] - slot));
     memcpy(module, h, 36);
     memcpy(&module->hint, payload + 128, sizeof module->hint);
-    if (module->hint.segs[52] > 1 || !module->hint.count || module->hint.count > 51)
+    if (module->hint.segs[HINT_MODE] > BART_HMA || !module->hint.count || module->hint.count > 51)
         return false;
     module->hash = (const AotEntry *)(payload + (h[9] - slot));
     module->fn = primary_functions;
@@ -142,7 +142,7 @@ static bool primary_tables(Bart *module) {
             module->range[i].hi > module->hi ||
             module->range[i].lo >= module->range[i].hi)
             return false;
-        primary_functions[i] = primary_step;
+        primary_functions[i] = primary_run_entry;
     }
     for (unsigned i = 0; i < module->slots; i++)
         if (module->hash[i].key && module->hash[i].fn >= module->functions)
@@ -166,7 +166,7 @@ static void *bart_load(const char *path, size_t *bytes) {
         atexit(primary_summary);
         registered = true;
     }
-    primary_sites();
+    primary_append_sites();
     free(primary_packet);
     free(primary_ops);
     primary_packet = NULL;
@@ -190,12 +190,12 @@ static void *bart_load(const char *path, size_t *bytes) {
         fclose(signed_data);
     primary_size = (u32)size - 80;
     snprintf(primary_path, sizeof(primary_path), "%s", path);
-    if (!ok || !primary_tables(&module))
+    if (!ok || !primary_bind_tables(&module))
         return NULL;
     primary_ops = calloc(primary_size / 2 + 1, sizeof(*primary_ops));
     for (u32 i = 0; i < BARTFILE_ABI_SLOTS; i++) {
         const u32 to = PRIMARY_CALLS + 4 * i;
-        memcpy(primary_packet + 80 + BARTFILE_ABI + 4 * i, &to, 4);
+        memcpy(primary_packet + 80 + BARTFILE_ABI_OFFSET + 4 * i, &to, 4);
     }
     *bytes = primary_size;
     return &module;

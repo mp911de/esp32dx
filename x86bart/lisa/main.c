@@ -22,7 +22,7 @@ static const char help[] =
 	"written\n"
 	"  --help           print this help\n";
 
-static bool standard(const char* path) { return !strcmp(path, "-"); }
+static bool is_standard_stream(const char* path) { return !strcmp(path, "-"); }
 
 static bool same_file(const char* a, const char* b) {
 	struct stat x, y;
@@ -47,47 +47,58 @@ static int run(const Cli* cli, const Tier* tier, Ir* ir, const char* input,
 	if (!publish_open(&p, report)) {
 		return cli_fail(cli, report, strerror(errno));
 	}
-	const char* file = input;
+	enum { APPLY_PASSES, BIND_BASE, FLUSH_REPORT, WRITE_OUTPUT };
+	const char* const file[] = {[APPLY_PASSES] = input,
+								[BIND_BASE] = input,
+								[FLUSH_REPORT] = report,
+								[WRITE_OUTPUT] = output};
+	int step = APPLY_PASSES;
 	bool done = true;
 	for (const PassInfo* const* at = tier->pass; done && *at; at++) {
 		double since = cli_clock();
-		done = pass_apply(*at, ir, p.file, error, sizeof error);
+		done = pass_run_checked(*at, ir, p.file, error, sizeof error);
 		if (done) {
 			char what[128];
 			(void)snprintf(what, sizeof what, "pass %s", (*at)->name);
-			cli_step(cli, verbose, what, since);
+			cli_report_elapsed(cli, verbose, what, since);
 		}
 	}
-	done =
-		done && (base < 0 || ir_fill(ir, (unsigned)base, error, sizeof error));
-	if (done && fflush(p.file)) {
-		(void)snprintf(error, sizeof error, "%s", strerror(errno));
-		file = report;
-		done = false;
+	if (done) {
+		step = BIND_BASE;
+		done =
+			base < 0 || ir_bind_base(ir, (unsigned)base, error, sizeof error);
+	}
+	if (done) {
+		step = FLUSH_REPORT;
+		done = !fflush(p.file);
+		if (!done) {
+			(void)snprintf(error, sizeof error, "%s", strerror(errno));
+		}
 	}
 	if (done) {
 		double since = cli_clock();
-		file = output;
+		step = WRITE_OUTPUT;
 		(void)snprintf(error, sizeof error, "cannot write");
-		done = standard(output) ? ir_print(ir, stdout)
-								: ir_write(ir, output, error, sizeof error);
+		done = is_standard_stream(output)
+				   ? ir_print(ir, stdout)
+				   : ir_write(ir, output, error, sizeof error);
 		if (done) {
-			cli_step(cli, verbose, output, since);
+			cli_report_elapsed(cli, verbose, output, since);
 		}
 	}
 	double since = cli_clock();
 	bool closed = publish_close(&p, done);
 	if (!done) {
-		return cli_fail(cli, file, error);
+		return cli_fail(cli, file[step], error);
 	}
 	if (!closed) {
 		return cli_fail(cli, report, "cannot write");
 	}
-	cli_step(cli, verbose, report, since);
+	cli_report_elapsed(cli, verbose, report, since);
 	return 0;
 }
 
-static int improve(int argc, char** argv) {
+static int run_command(int argc, char** argv) {
 	const char *input = NULL, *output = NULL, *name = NULL, *passes = NULL;
 	const char *report = NULL, *segment = NULL;
 	bool verbose = false;
@@ -100,7 +111,7 @@ static int improve(int argc, char** argv) {
 	const Cli cli = {"lisa", "lisa [options] FILE.ir", help, options, &input,
 					 1};
 	int status = cli_parse(&cli, argc, argv);
-	if (status >= 0) {
+	if (status != CLI_CONTINUE) {
 		return status;
 	}
 	char error[512];
@@ -117,13 +128,13 @@ static int improve(int argc, char** argv) {
 	if (name && passes) {
 		return cli_fail(&cli, input, "--tier and --passes exclude each other");
 	}
-	if (!output && (!name || standard(input))) {
+	if (!output && (!name || is_standard_stream(input))) {
 		return cli_fail(&cli, input, "-o is required");
 	}
-	if (!report && output && standard(output)) {
+	if (!report && output && is_standard_stream(output)) {
 		return cli_fail(&cli, input, "standard output needs --report");
 	}
-	if (report && standard(report)) {
+	if (report && is_standard_stream(report)) {
 		return cli_fail(&cli, input, "the report cannot go to standard output");
 	}
 	if (name && !strcmp(name, "0")) {
@@ -140,7 +151,7 @@ static int improve(int argc, char** argv) {
 	if (!output) {
 		(void)snprintf(suffix, sizeof suffix, ".%s.ir", name);
 		output = named;
-		if (!cli_name(named, sizeof named, input, true, suffix)) {
+		if (!cli_output_name(named, sizeof named, input, true, suffix)) {
 			reason = "cannot name the output";
 		}
 	}
@@ -155,7 +166,7 @@ static int improve(int argc, char** argv) {
 	}
 	Ir* ir = NULL;
 	if (!reason) {
-		ir = ir_read(standard(input) ? "/dev/stdin" : input, error,
+		ir = ir_read(is_standard_stream(input) ? "/dev/stdin" : input, error,
 					 sizeof error);
 		reason = ir ? NULL : error;
 	}
@@ -167,6 +178,7 @@ static int improve(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
-	return argc == 2 && !strcmp(argv[1], "each") ? cli_batch(argv[0], improve)
-												 : improve(argc, argv);
+	return argc == 2 && !strcmp(argv[1], "each")
+			   ? cli_batch(argv[0], run_command)
+			   : run_command(argc, argv);
 }

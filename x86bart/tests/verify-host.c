@@ -3,7 +3,7 @@
 #include <string.h>
 #include "aot_gen.h"
 
-static u8 memory[AOT_RAM + 0x10000 + 16];
+static u8 memory[AOT_DIRECT_END + 0x10000 + 16];
 static unsigned faults, guards, address, value;
 
 void aot_st8(AotState *s, u32 addr, u32 v)
@@ -27,7 +27,7 @@ int aot_code_store(AotState *s, u32 addr, u32 bytes)
     return addr >= s->code_lo && addr - s->code_lo < s->code_n && bytes == 1;
 }
 
-static unsigned add_flags(u8 a, u8 b)
+static unsigned flags_of_add(u8 a, u8 b)
 {
     u8 sum = a + b;
     int n = (s8)a + (s8)b;
@@ -41,7 +41,7 @@ enum inputs { ORIGINAL, CARRY, DIRTY_EFLAGS };
 static bool check(u8 a, u8 b, unsigned exit, enum inputs inputs)
 {
     bool fault = exit == AOT_FAULT, guard = exit == AOT_INTERP;
-    unsigned ds = fault ? AOT_RAM : guard ? 0x20000 : 0x30000;
+    unsigned ds = fault ? AOT_DIRECT_END : guard ? 0x20000 : 0x30000;
     unsigned pair = a * 256 + b;
     unsigned dx = inputs == ORIGINAL ? 0xabcd : 0xabcd ^ pair;
     unsigned di = inputs == ORIGINAL ? 0x100 : guard ? 0x100 + ((a ^ b) & 1) : (u16)(17 * pair + 0x101);
@@ -53,7 +53,7 @@ static bool check(u8 a, u8 b, unsigned exit, enum inputs inputs)
         .mem = memory, .code_lo = 0x20100, .code_n = 6,
     };
     u8 sum = a + b;
-    unsigned flags = add_flags(a, b), ip = guard || fault ? 0x102 : dx;
+    unsigned flags = flags_of_add(a, b), ip = guard || fault ? 0x102 : dx;
     AotState expected = s;
     expected.r[0] = 0x1234ab00 | sum;
     unsigned slot = ds + di;

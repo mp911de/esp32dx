@@ -17,7 +17,7 @@ static unsigned match(const IrBlock* block) {
 			 k >= 0 && seen < 139 && !op_is(&block->op[k], IR_OP_LABEL); k--) {
 			seen += op_real(&block->op[k]);
 			if (used[k] || !op_accesses_memory(&block->op[k]) ||
-				!ops_share_line(block, k, j)) {
+				!same_ops_within_64_bytes(block, k, j)) {
 				continue;
 			}
 			used[k] = used[j] = true;

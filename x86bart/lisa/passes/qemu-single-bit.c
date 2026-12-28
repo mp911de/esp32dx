@@ -6,22 +6,22 @@ static int rewrite(Ir* ir, IrBlock* block, int at) {
 	uint64_t mask = 0;
 	if (!op_is(op, IR_OP_AND) || op_width(op) != 32 || use < 0 ||
 		!is_const(op_src2(op), &mask)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	if (!mask || mask & (mask - 1) || mask >> 32) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	const IrOp* test = &block->op[use];
 	if (!op_is(test, IR_OP_SETCOND) || op_width(test) != 32 ||
 		!arg_is(op_cond(test), ARG_COND(IR_NE))) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	if (!same_arg(op_src(test), op_dest(op)) || !equals(op_src2(test), 0) ||
-		!is_single_use(block, at, use)) {
-		return 0;
+		!is_only_use_on_straight_path(block, at, use)) {
+		return CHANGE_NONE;
 	}
 	if (!stays_in_insn(block, use, at)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	while (!(mask >> pos & 1)) {
 		pos++;
@@ -29,10 +29,10 @@ static int rewrite(Ir* ir, IrBlock* block, int at) {
 	if (!op_replace(ir, block, at,
 					OP(IR_OP_EXTRACT, ARG_NUM(32), *op_dest(test), *op_src(op),
 					   ARG_NUM(pos), ARG_NUM(1)))) {
-		return -1;
+		return CHANGE_FAILED;
 	}
 	op_remove(block, use);
-	return 1;
+	return CHANGE_DONE;
 }
 
 PASS_CHANGE_OPS(qemu_single_bit, "qemu-single-bit", "QEMU-38", rewrite,

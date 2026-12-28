@@ -41,29 +41,31 @@ static u32 run_next(AotState* s, u32 label) {
 	return AOT_LEAVE;
 }
 
-static u8 native;
-static bool kernel;
+enum { POPF = 0x9d, INT = 0xcd, IRET = 0xcf, STI = 0xfb };
+enum { MODULE_MACROS, KERNEL_MACROS };
+static u8 native_opcode;
+static bool macros;
 static u32 run_kernel(AotState* s, u32 label);
 
 static u32 run_native(AotState* s, u32 label) {
-	if (kernel) {
+	if (macros == KERNEL_MACROS) {
 		return run_kernel(s, label);
 	}
 	LOAD();
 	calls++;
-	switch (native) {
-		case 0x9d:
+	switch (native_opcode) {
+		case POPF:
 			NATIVE_POPF(eip + 1);
 			JUMP_OUT(eip + 1);
-		case 0xcd:
+		case INT:
 			NATIVE_INT(memory[cs_base + eip + 1], eip, eip + 2);
-		case 0xcf:
+		case IRET:
 			NATIVE_IRET(eip);
 		default:
 			NATIVE_STI(eip);
 			JUMP_OUT(eip + 1);
 	}
-	STORE();
+	WRITE_BACK_AND_RETURN();
 }
 
 #include "kernel-gen.h"
@@ -71,17 +73,17 @@ static u32 run_native(AotState* s, u32 label) {
 static u32 run_kernel(AotState* s, u32 label) {
 	LOAD();
 	calls++;
-	switch (native) {
-		case 0x9d:
+	switch (native_opcode) {
+		case POPF:
 			NATIVE_POPF(eip + 1);
 			JUMP_OUT(eip + 1);
-		case 0xcf:
+		case IRET:
 			NATIVE_IRET(eip);
 		default:
 			NATIVE_STI(eip);
 			JUMP_OUT(eip + 1);
 	}
-	STORE();
+	WRITE_BACK_AND_RETURN();
 }
 
 static AotFn* const functions[] = {run_long, run_native, run_next};
@@ -106,8 +108,8 @@ static int differs(const char* what, int got, int wanted) {
 }
 
 static bool enters(u32 at) {
-	aot_epoch++;
-	return aot_enter(cpu, CS, at - BASE) != NULL;
+	aot_code_check_epoch++;
+	return aot_validated_entry(cpu, CS, at - BASE) != NULL;
 }
 
 static void add_entry(u32 at, u16 function) {
@@ -119,19 +121,19 @@ static void add_entry(u32 at, u16 function) {
 }
 
 static int chains(void) {
-	aot_epoch++;
+	aot_code_check_epoch++;
 	chained = 0;
 	cpu->next_ip = LONG - BASE;
-	aot_exec_(cpu, 5);
+	aot_exec_module(cpu, 5);
 	return chained;
 }
 
 static int flags_differ(u8 code, u32 flags, u16 popped) {
 	enum { STACK = 0x10100, HANDLER = 0x300, VECTOR = 0x40 };
-	native = image[SHORT - LONG] = memory[SHORT] = code;
-	image[SHORT + 1 - LONG] = memory[SHORT + 1] = code == 0xcd ? VECTOR : 0x90;
+	native_opcode = image[SHORT - LONG] = memory[SHORT] = code;
+	image[SHORT + 1 - LONG] = memory[SHORT + 1] = code == INT ? VECTOR : 0x90;
 	image[SHORT + 2 - LONG] = memory[SHORT + 2] = 0x90;
-	AOT_M16(memory + STACK) = code == 0x9d ? popped : 0;
+	AOT_M16(memory + STACK) = code == POPF ? popped : 0;
 	AOT_M16(memory + STACK + 2) = HANDLER;
 	AOT_M16(memory + STACK + 4) = popped;
 	AOT_M32(memory + VECTOR * 4) = HANDLER << 16;
@@ -146,15 +148,15 @@ static int flags_differ(u8 code, u32 flags, u16 popped) {
 	wanted = *cpu;
 	u16 pushed = AOT_M16(memory + STACK - 2);
 	*cpu = before;
-	aot_epoch++;
+	aot_code_check_epoch++;
 	calls = 0;
-	aot_exec_(cpu, 1);
+	aot_exec_module(cpu, 1);
 	refresh_flags(cpu);
 	bool same = calls == 1 && cpu->flags == wanted.flags &&
 				REGi(4) == wanted.gprx[4].r32 &&
-				(code == 0xfb || cpu->next_ip == wanted.next_ip) &&
+				(code == STI || cpu->next_ip == wanted.next_ip) &&
 				cpu->seg[SEG_CS].sel == wanted.seg[SEG_CS].sel &&
-				(code != 0xcd || AOT_M16(memory + STACK - 2) == pushed);
+				(code != INT || AOT_M16(memory + STACK - 2) == pushed);
 	if (!same) {
 		printf(
 			"%02x from flags %x with %x on the stack: %d calls, flags %x, "
@@ -165,7 +167,7 @@ static int flags_differ(u8 code, u32 flags, u16 popped) {
 	return !same;
 }
 
-static int all_flags(const u8* codes, u32 count, u32 mode) {
+static int count_flag_mismatches(const u8* codes, u32 count, u32 mode) {
 	int bad = 0;
 	for (u32 k = 0; k < count; k++) {
 		for (u32 bits = 0; bits < 64; bits++) {
@@ -187,7 +189,7 @@ static void map(u32 page, u32 entry) {
 
 static int without_stack(u8 code) {
 	enum { SS_VALUE = 0xd000, PAGE = SS_VALUE >> 8, SP = 0x100 };
-	native = image[SHORT - LONG] = memory[SHORT] = code;
+	native_opcode = image[SHORT - LONG] = memory[SHORT] = code;
 	map(PAGE, 0);
 	set_seg(cpu, SEG_SS, SS_VALUE);
 	REGi(4) = SP;
@@ -199,9 +201,9 @@ static int without_stack(u8 code) {
 	int no[2];
 	for (int k = 0; k < 2; k++) {
 		*cpu = before;
-		aot_epoch++;
+		aot_code_check_epoch++;
 		calls = 0;
-		bool ran = k ? aot_exec_(cpu, 1) : fast_exec(cpu, 1);
+		bool ran = k ? aot_exec_module(cpu, 1) : fast_exec(cpu, 1);
 		same += !ran && calls == k;
 		ip[k] = cpu->ip, cr2[k] = cpu->cr2, no[k] = cpu->excno, sp[k] = REGi(4);
 	}
@@ -219,7 +221,7 @@ static int without_stack(u8 code) {
 	return 1;
 }
 
-static void start(void) {
+static void setup(void) {
 	for (u32 k = 0; k < sizeof image; k++) {
 		image[k] = k * 7 + 1;
 	}
@@ -230,7 +232,7 @@ static void start(void) {
 	add_entry(LONG, 0);
 	add_entry(SHORT, 1);
 	add_entry(CHAINED, 2);
-	aot_on = true;
+	aot_module_found = true;
 	static Candidate active;
 	bart = &module;
 	bart_active = &active;
@@ -246,7 +248,7 @@ static void start(void) {
 }
 
 static int without_paging(void) {
-	int bad = differs("real mode", aot_real(cpu), 1) +
+	int bad = differs("real mode", aot_mode_allows_native(cpu), 1) +
 			  differs("a long function", enters(LONG), 1);
 	bad += differs("a short function", enters(SHORT), 1) +
 		   differs("a jump to the next function", chains(), 1);
@@ -261,8 +263,8 @@ static int without_paging(void) {
 	bad += differs("a single step", enters(LONG), 0);
 	cpu->flags &= ~TF;
 	bad += differs("a long function again", enters(LONG), 1);
-	static const u8 codes[] = {0x9d, 0xcd, 0xcf, 0xfb};
-	bad += all_flags(codes, 4, 0) + all_flags(codes, 4, 0x7000);
+	static const u8 codes[] = {POPF, INT, IRET, STI};
+	bad += count_flag_mismatches(codes, 4, 0) + count_flag_mismatches(codes, 4, 0x7000);
 	cpu->flags = 2;
 	return bad;
 }
@@ -276,35 +278,35 @@ static int with_paging(void) {
 	cpu->cr0 = CR0_PG | 1;
 	cpu->cpl = 3;
 	cpu->flags = VM | 0x3002;
-	int bad = differs("V86", aot_real(cpu), 1) +
+	int bad = differs("V86", aot_mode_allows_native(cpu), 1) +
 			  differs("a long function in V86", enters(LONG), 1);
 	for (u32 level = 0; level < 3; level++) {
 		cpu->flags = VM | 2 | level << 12;
-		bad += differs("an IOPL below 3", aot_real(cpu), 0);
+		bad += differs("an IOPL below 3", aot_mode_allows_native(cpu), 0);
 	}
 	cpu->flags = 0x3002;
-	bad += differs("protected mode", aot_real(cpu), 0);
+	bad += differs("protected mode", aot_mode_allows_native(cpu), 0);
 	cpu->flags = VM | 0x3002;
 	map(0x50, 0x60000 | MAPPED);
-	bad += differs("a remapped low page", aot_real(cpu), 0);
+	bad += differs("a remapped low page", aot_mode_allows_native(cpu), 0);
 	map(0x50, 0x50000 | (MAPPED & ~2));
-	bad += differs("a low page without writes", aot_real(cpu), 0);
+	bad += differs("a low page without writes", aot_mode_allows_native(cpu), 0);
 	map(0x50, 0x50000 | (MAPPED & ~0x40));
-	bad += differs("a low page not written yet", aot_real(cpu), 0);
+	bad += differs("a low page not written yet", aot_mode_allows_native(cpu), 0);
 	AOT_M32(memory + TABLE + 0x50 * 4) |= 0x40;
 	vm_exits++;
-	bad += differs("the page written, after an exit", aot_real(cpu), 1);
-	static const u8 codes[] = {0x9d, 0xcf, 0xfb};
-	for (int k = 0; k < 2; k++) {
-		kernel = k;
+	bad += differs("the page written, after an exit", aot_mode_allows_native(cpu), 1);
+	static const u8 codes[] = {POPF, IRET, STI};
+	for (int k = MODULE_MACROS; k <= KERNEL_MACROS; k++) {
+		macros = k;
 		bad +=
-			all_flags(codes, 3, VM | 0x3000) + all_flags(codes, 3, VM | 0x7000);
+			count_flag_mismatches(codes, 3, VM | 0x3000) + count_flag_mismatches(codes, 3, VM | 0x7000);
 	}
-	kernel = false;
+	macros = MODULE_MACROS;
 	cpu->flags = VM | 0x3002;
 	cpu->next_ip = SHORT - BASE;
 	aot_import(cpu);
-	native = 0xcd;
+	native_opcode = INT;
 	aot_s.idt0 = true;
 	aot_s.steps = 5;
 	bad += differs("INT in V86 leaves to the interpreter",
@@ -313,15 +315,15 @@ static int with_paging(void) {
 				   1);
 	unsigned long long checks = aot_map_checks;
 	for (int k = 0; k < 1000; k++) {
-		vm_exits++, aot_real(cpu);
+		vm_exits++, aot_mode_allows_native(cpu);
 	}
 	bad += differs("checks of an accepted map in 1000 exits",
 				   (int)(aot_map_checks - checks), 0);
-	bad += without_stack(0x9d) + without_stack(0xcf);
+	bad += without_stack(POPF) + without_stack(IRET);
 	for (u32 page = 0x100; page < 0x110; page++) {
 		map(page, (page - 0x100) << 12 | MAPPED);
 	}
-	bad += differs("low memory with A20 off", aot_real(cpu), 1) +
+	bad += differs("low memory with A20 off", aot_mode_allows_native(cpu), 1) +
 		   differs("a long function with A20 off", enters(LONG), 0);
 	bad += differs("a short function with A20 off", enters(SHORT), 0);
 	for (u32 page = 0x100; page < 0x110; page++) {
@@ -340,7 +342,7 @@ static int with_paging(void) {
 
 int main(void) {
 	cpu = cpui386_new(3, (char*)memory, RAM, NULL);
-	start();
+	setup();
 	int bad = without_paging() + with_paging();
 	printf("entries: %d wrong\n", bad);
 	return bad != 0;

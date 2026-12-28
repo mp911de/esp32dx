@@ -24,7 +24,7 @@ int main(void)
         .block = &block, .nblock = 1,
     };
     char error[128];
-    bool accepted = ir_fill(&ir, target, error, sizeof error);
+    bool accepted = ir_bind_base(&ir, target, error, sizeof error);
     assert(accepted == (target + relative <= UINT16_MAX));
     if (accepted) {
         assert(ir.lo == (target + relative) * 16 + ip && ir.hi == ir.lo + 1);

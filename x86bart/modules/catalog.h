@@ -1,5 +1,5 @@
 #include "dos-bank.h"
-static bool bart_known_mode(u16 mode) { return mode <= 2 || mode == 4 || mode == 5 || mode == 6 || mode == BART_DOS_BANK; }
+static bool bart_known_mode(u16 mode) { return mode <= BART_WIN16 || mode == BART_DRIVER || mode == BART_BOOT || mode == BART_KERNEL || mode == BART_DOS_BANK; }
 #include "full-format.h"
 #include "le-format.h"
 #ifdef BUILD_ESP32
@@ -7,12 +7,12 @@ _Static_assert(sizeof(Bart) == 256, "ABI");
 static bool bart_contains(const void *p, size_t n, size_t bytes) {
     return n <= bytes && (uintptr_t)p - 0x4a000000u <= bytes - n;
 }
-int bart_le_bind(void *payload,size_t bytes);
-int bart_le_bind(void *payload,size_t bytes) {
-    return bytes>=256 && bart_le_valid(payload,(u8 *)payload+128,bytes) && bart_le_records(payload,payload) ? 0 : -1;
+int bart_le_check(void *payload,size_t bytes);
+int bart_le_check(void *payload,size_t bytes) {
+    return bytes>=256 && bart_le_valid(payload,(u8 *)payload+128,bytes) && bart_le_records_valid(payload,payload) ? 0 : -1;
 }
-int bart_full_bind(void *payload,size_t bytes);
-int bart_full_bind(void *payload,size_t bytes) {
+int bart_full_check(void *payload,size_t bytes);
+int bart_full_check(void *payload,size_t bytes) {
     return bytes>=256 && bart_full_valid(payload,(u8 *)payload+128,bytes) ? 0 : -1;
 }
 int bart_bind(void *payload, size_t bytes) {
@@ -21,9 +21,9 @@ int bart_bind(void *payload, size_t bytes) {
 #include "abi.h"
     };
     if (bytes < sizeof(*m) || bytes > 0x300000 || m->magic != 0x54524142 ||
-        m->abi != 1 || !bart_known_mode(m->hint.segs[52]) || bytes != m->bytes || m->functions > MAX_FUNCTIONS ||
+        m->abi != 1 || !bart_known_mode(m->hint.segs[HINT_MODE]) || bytes != m->bytes || m->functions > MAX_FUNCTIONS ||
         m->signature >= m->functions || m->lo >= m->hi || m->hi > 0xa0000 ||
-        (m->hint.segs[52] == BART_DOS_BANK && (m->signature || !bank_valid(&m->hint))) ||
+        (m->hint.segs[HINT_MODE] == BART_DOS_BANK && (m->signature || !bank_valid(&m->hint))) ||
         m->shift < 14 || m->shift > 30 || (1u << (32 - m->shift)) != m->slots ||
         !bart_contains(m->hash, m->slots * sizeof(AotEntry), bytes) ||
         !bart_contains(m->fn, m->functions * sizeof(AotFn *), bytes) ||
@@ -74,7 +74,7 @@ static void *bart_load(const char *path, size_t *bytes) {
     size_t n = fread(&m, 1, 36, f);
     if (fseek(f, 80 + 128, SEEK_SET) || fread(&m.hint, 1, 128, f) != 128) n = 0;
     fclose(f);
-    if (n != 36 || m.magic != 0x54524142 || m.abi != 1 || !bart_known_mode(m.hint.segs[52]))
+    if (n != 36 || m.magic != 0x54524142 || m.abi != 1 || !bart_known_mode(m.hint.segs[HINT_MODE]))
         return NULL;
     char p[160];
     snprintf(p, sizeof p, "%s.dylib", path);
@@ -101,12 +101,13 @@ typedef struct {
     char path[64];
     bool disabled;
     union {unsigned retries; u32 boot_generation;};
-    u32 lo, hi, image;
+    u32 lo, hi, image_offset;
 } Candidate;
 static Candidate *candidates;
 static unsigned ncandidates;
 static Candidate *bart_active, *bart_challenger;
 static Candidate *handoff;
+enum { BART_STALE_LIMIT = 3, BART_IDLE_CHECK_CYCLES = 8192, BART_LOADED_CHECK_CYCLES = 65536, BART_STALE_CYCLES = 262144 };
 typedef struct {
     u32 ip, base, cr0;
     u16 cs;
@@ -139,7 +140,7 @@ static void bart_record_site(unsigned kind, BartSite site) {
     r->last = site;
     r->count++;
 }
-static void bart_commit_site(unsigned kind, CPUI386 *cpu, u32 ip) {
+static void bart_record_cpu_site(unsigned kind, CPUI386 *cpu, u32 ip) {
     bart_record_site(kind,bart_site(cpu,ip));
 }
 static void bart_print_site(const char *mode, const char *which, const BartSite *s) {
@@ -167,10 +168,13 @@ static void bart_print_commits(void) {
 }
 static u32 bart_handoff_cycle;
 static bool bart_tried_handoff;
+static bool bart_handoff_tried_now(CPUI386 *cpu) {
+    return bart_tried_handoff && bart_handoff_cycle == (u32)cpu->cycle;
+}
 #include "ne-guard.h"
 #include "ne-index.h"
-static bool bart_ne_candidate(const Candidate *c) {
-    return c && c->hint.segs[52] == BART_WIN16;
+static bool bart_is_ne(const Candidate *c) {
+    return c && c->hint.segs[HINT_MODE] == BART_WIN16;
 }
 #ifndef BUILD_ESP32
 static void *bart_full_host_lib;
@@ -178,38 +182,38 @@ static void *bart_full_host_lib;
 #include "le-guard.h"
 #include "full-step.h"
 static int bart_ne_dispatch(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 n) {
-    if (bart_ne_candidate(bart_active) && bart_ne_step(cpu, ip, fetched, n)) {
+    if (bart_is_ne(bart_active) && bart_ne_step(cpu, ip, fetched, n)) {
         insns_native++;
         bart_calls++;
-        bart_commit_site(BART_WIN16, cpu, ip);
-        return 1;
+        bart_record_cpu_site(BART_WIN16, cpu, ip);
+        return BART_DONE;
     }
-    if (bart_tried_handoff && bart_handoff_cycle == (u32)cpu->cycle)
-        return 0;
-    if (bart_ne_candidate(bart_active) && bart_ne_probe(cpu, &bart->hint, ip, fetched, n)) return 0;
-    if (ne_find(cpu, ip, fetched, n)) return 2;
+    if (bart_handoff_tried_now(cpu))
+        return BART_NOT_HANDLED;
+    if (bart_is_ne(bart_active) && bart_ne_probe(cpu, &bart->hint, ip, fetched, n)) return BART_NOT_HANDLED;
+    if (ne_request_handoff(cpu, ip, fetched, n)) return BART_HANDOFF;
     for (unsigned i = 0; i < ncandidates; i++) {
         Candidate *c = &candidates[i];
-        if (c != bart_active && !c->disabled && bart_ne_candidate(c) &&
+        if (c != bart_active && !c->disabled && bart_is_ne(c) &&
             bart_ne_probe(cpu, &c->hint, ip, fetched, n)) {
             handoff = c;
-            return 2;
+            return BART_HANDOFF;
         }
     }
-    return 0;
+    return BART_NOT_HANDLED;
 }
-static bool bart_boot(const Candidate *);
-static bool bart_bank(const Candidate *c) {
-    return c && c->hint.segs[52] == BART_DOS_BANK;
+static bool bart_is_boot(const Candidate *);
+static bool bart_is_bank(const Candidate *c) {
+    return c && c->hint.segs[HINT_MODE] == BART_DOS_BANK;
 }
-static bool bart_same_program(const Candidate *a, const Candidate *b) {
-    return bart_bank(a) && bart_bank(b) && !memcmp(a->hint.segs + 25, b->hint.segs + 25, 32);
+static bool bart_same_bank_program(const Candidate *a, const Candidate *b) {
+    return bart_is_bank(a) && bart_is_bank(b) && !memcmp(a->hint.segs + HINT_BANK_PROGRAM, b->hint.segs + HINT_BANK_PROGRAM, 32);
 }
-static bool bart_at_dos_entry(CPUI386 *cpu, u32 ip) {
+static bool bart_request_dos_handoff(CPUI386 *cpu, u32 ip) {
     u32 cs = cpu->seg[SEG_CS].sel, base = cs << 4;
-    if (!ncandidates || (bart_tried_handoff && bart_handoff_cycle == (u32)cpu->cycle) ||
+    if (!ncandidates || bart_handoff_tried_now(cpu) ||
         !cpu->code16 || cpu->seg[SEG_CS].base != base || cpu->phys_mem_size < 0xa0000 ||
-        base > 0xa0000 - 2 || !aot_real(cpu))
+        base > 0xa0000 - 2 || !aot_mode_allows_native(cpu))
         return false;
     bool com = ip == 0x100 && cpu->phys_mem[base] == 0xcd && cpu->phys_mem[base+1] == 0x20;
     if (!com) {
@@ -221,11 +225,11 @@ static bool bart_at_dos_entry(CPUI386 *cpu, u32 ip) {
     }
     for (unsigned i = 0; i < ncandidates; i++) {
         Candidate *c = &candidates[i];
-        if (c->disabled || bart_boot(c) || bart_protected(c) || c->hint.segs[52] == 6) continue;
+        if (c->disabled || bart_is_boot(c) || bart_protected(c) || c->hint.segs[HINT_MODE] == BART_KERNEL) continue;
         for (unsigned j = 0; j < c->hint.count; j++) {
             u32 rs = cs - c->hint.segs[j];
-            if (bart_bank(c) && ((bart_same_program(c, bart_active) && aot_s.rs == rs) ||
-                ip != c->hint.segs[24] || !bank_range(&c->hint, ((cs - rs) << 16) | ip))) continue;
+            if (bart_is_bank(c) && ((bart_same_bank_program(c, bart_active) && aot_s.rs == rs) ||
+                ip != c->hint.segs[HINT_BANK_ENTRY] || !bank_in_range(&c->hint, ((cs - rs) << 16) | ip))) continue;
             if (bart_active == c && aot_s.rs == rs) continue;
             u32 pos = c->hint.pos + (rs << 4);
             if (base + ip - (rs << 4) - c->lo >= c->hi - c->lo) continue;
@@ -239,7 +243,7 @@ static bool bart_at_dos_entry(CPUI386 *cpu, u32 ip) {
 }
 static void bart_drop(void);
 #ifdef AOT_VERIFY
-static void aot_summary(void);
+static void aot_print_and_reset_verify_counts(void);
 #endif
 #ifdef BUILD_ESP32
 extern void *bart_kernel_load(const char *,size_t *);
@@ -253,9 +257,13 @@ static void *bart_kernel_load(const char *path, size_t *bytes) {
 }
 #endif
 #include "boot-guard.h"
+static void bart_unload(void) {
+    size_t bytes = 0;
+    bart_load(NULL, &bytes);
+}
 static void bart_drop(void) {
 #ifdef AOT_VERIFY
-    if (bart && bart->abi == 1) aot_summary();
+    if (bart && bart->abi == 1) aot_print_and_reset_verify_counts();
 #endif
     kernel_release();
     if (bart && bart_is_full(bart_active)) {
@@ -270,22 +278,21 @@ static void bart_drop(void) {
     if (bart) {
         printf("BART unload generation=%u calls=%u\n",
                (unsigned)bart->generation, (unsigned)bart_calls);
-        size_t bytes = 0;
         bart = NULL;
-        bart_load(NULL, &bytes);
+        bart_unload();
     }
     bart_active = bart_challenger = NULL;
     bart_watch_lo = bart_watch_hi = 0;
-    aot_on = false;
-    detect_init = skip_init = false;
+    aot_module_found = false;
+    detect_ready = skip_list_ready = false;
     aot_nskip = 0;
     memset(&aot_s, 0, sizeof aot_s);
     memset(aot_recent, 0, sizeof aot_recent);
     memset(aot_seen, 0, sizeof aot_seen);
-    aot_epoch++;
+    aot_code_check_epoch++;
     aot_map_gen = ~0u;
 }
-static void bart_scan(void) {
+static void bart_rebuild_catalog(void) {
 #ifndef BUILD_ESP32
     static bool registered;
     if (!registered) {
@@ -336,21 +343,21 @@ static void bart_scan(void) {
                   !fseek(file, 80 + 128, SEEK_SET) &&
                   fread(&c->hint, 1, 128, file) == 128 && c->hint.count <= 51 &&
                   c->hint.count > 0 && c->hint.pos < 0xa0000 &&
-                  ((h[1]==1 && bart_known_mode(c->hint.segs[52]) && (bart_boot(c) ? outer[0]==0x54524142 && outer[1]==0x50002 && outer[3]==0x4a000000 && outer[2]==h[15] && (boot_match(&c->hint) || boot_body(&c->hint)) : c->hint.segs[52]==6 ? outer[0]==0x54524142 && outer[1]==0x60002 && outer[3]==0x4a000000 && outer[2]==h[15] : outer[1]!=0x50002 && outer[1]!=0x60002)) ||
+                  ((h[1]==1 && bart_known_mode(c->hint.segs[HINT_MODE]) && (bart_is_boot(c) ? outer[0]==0x54524142 && outer[1]==0x50002 && outer[3]==0x4a000000 && outer[2]==h[15] && (boot_is_jump_hint(&c->hint) || boot_body(&c->hint)) : c->hint.segs[HINT_MODE]==BART_KERNEL ? outer[0]==0x54524142 && outer[1]==0x60002 && outer[3]==0x4a000000 && outer[2]==h[15] : outer[1]!=0x50002 && outer[1]!=0x60002)) ||
                    (outer[0]==0x54524142 && outer[1]==0x30002 && outer[3]==0x4a000000 &&
                     bart_full_valid(h,(const u8 *)&c->hint,outer[2])) ||
                    (outer[0]==0x54524142 && outer[1]==0x40002 && outer[3]==0x4a000000 &&
                     bart_le_valid(h,(const u8 *)&c->hint,outer[2])));
-        if (ok && bart_bank(c))
+        if (ok && bart_is_bank(c))
             ok = outer[0] == 0x54524142 && outer[1] == 0x10002 && outer[2] == h[15] &&
                  outer[3] == 0x4a000000 && !h[8] && bank_valid(&c->hint);
         fclose(file);
         if (ok) {
             c->lo = h[3];
             c->hi = h[4];
-            c->image = 80 + h[14] - 0x4a000000u;
+            c->image_offset = 80 + h[14] - 0x4a000000u;
             c->disabled = false;
-            if (bart_boot(c)) c->boot_generation=h[2]; else c->retries=0;
+            if (bart_is_boot(c)) c->boot_generation=h[2]; else c->retries=0;
             if (ncandidates == capacity) {
                 unsigned next = capacity ? capacity * 2 : 8;
                 Candidate *items = next <= BART_CATALOG_LIMIT ? bart_resize(candidates, next * sizeof(*items)) : NULL;
@@ -361,8 +368,8 @@ static void bart_scan(void) {
                 candidates = items;
                 capacity = next;
             }
-            bart_has_ne |= bart_ne_candidate(c);
-            bart_has_boot |= bart_boot(c);
+            bart_has_ne |= bart_is_ne(c);
+            bart_has_boot |= bart_is_boot(c);
             bart_has_full |= bart_is_full(c);
             bart_has_le |= bart_le_kind(c);
             candidates[ncandidates++] = entry;
@@ -371,7 +378,7 @@ static void bart_scan(void) {
     closedir(dir);
     printf("BART installed=%u\n", ncandidates);
 }
-static bool bart_fix_guard(FILE *f, const Candidate *c, u32 start, u32 count, u8 *bytes, u32 rs) {
+static bool bart_relocate_guard(FILE *f, const Candidate *c, u32 start, u32 count, u8 *bytes, u32 rs) {
     u32 h[16];
     if (fseek(f, 80, SEEK_SET) || fread(h, 1, sizeof h, f) != sizeof h ||
         h[1] != 1 || h[3] != c->lo || h[4] != c->hi || h[15] < 256 || h[15] > 0x300000)
@@ -402,15 +409,15 @@ static bool bart_at_pc(const Candidate *c, CPUI386 *cpu, u32 rs) {
     u32 length = c->hi - c->lo;
     if (off >= length) return false;
     u32 n = length - off < 8 ? length - off : 8;
-    if (pc > 0xa0000 - n && !((c->hint.segs[52] == 1 || c->hint.segs[52] == 6) && bart_hma_bytes(cpu, pc, n))) return false;
+    if (pc > 0xa0000 - n && !((c->hint.segs[HINT_MODE] == BART_HMA || c->hint.segs[HINT_MODE] == BART_KERNEL) && bart_hma_span_ok(cpu, pc, n))) return false;
     FILE *f = fopen(c->path, "rb");
     if (!f) return false;
     u32 prefix = off > 0, start = off - prefix;
     u32 count = prefix + n + (off + n < length);
     u8 guard[10];
-    bool ok = !fseek(f, c->image + start, SEEK_SET) && fread(guard, 1, count, f) == count;
+    bool ok = !fseek(f, c->image_offset + start, SEEK_SET) && fread(guard, 1, count, f) == count;
     if (ok && memcmp(cpu->phys_mem + pc, guard + prefix, n)) {
-        ok = rs && bart_fix_guard(f, c, start, count, guard, rs) &&
+        ok = rs && bart_relocate_guard(f, c, start, count, guard, rs) &&
              !memcmp(cpu->phys_mem + pc, guard + prefix, n);
     }
     fclose(f);
@@ -421,23 +428,23 @@ static bool bart_bank_unique(const Candidate *c, CPUI386 *cpu, u32 rs) {
     if (!bank_has_key(c->path, ((cs - rs) << 16) | ip)) return false;
     for (unsigned i = 0; i < ncandidates; i++) {
         const Candidate *other = candidates + i;
-        if (other == c || other->disabled || !bart_bank(other)) continue;
+        if (other == c || other->disabled || !bart_is_bank(other)) continue;
         u32 shift = cs - other->hint.segs[0], pos = other->hint.pos + (shift << 4);
         u32 key = ((cs - shift) << 16) | ip;
-        if (bank_range(&other->hint, key) && pos <= 0xa0000 - 16 &&
+        if (bank_in_range(&other->hint, key) && pos <= 0xa0000 - 16 &&
             !memcmp(cpu->phys_mem + pos, other->hint.key, 16) &&
             bart_at_pc(other, cpu, shift) && bank_has_key(other->path, key)) return false;
     }
     return true;
 }
-static void bart_check(CPUI386 *cpu) {
+static void bart_update_active_module(CPUI386 *cpu) {
 #ifdef BART_LE_REFERENCE_BASE
     le_observe_deployment(le_retired);
 #endif
     static u32 until, last_hit;
     if (atomic_load_explicit(&bart_pending, memory_order_relaxed) &&
         atomic_exchange(&bart_pending, false)) {
-        bart_scan();
+        bart_rebuild_catalog();
         until = cpu->cycle;
     }
     Candidate *at = handoff;
@@ -446,12 +453,12 @@ static void bart_check(CPUI386 *cpu) {
         bart_tried_handoff = true;
         bart_handoff_cycle = (u32)cpu->cycle;
     }
-    if (bart_boot(at)) {
-        boot_select(cpu,at);
+    if (bart_is_boot(at)) {
+        boot_activate(cpu,at);
         return;
     }
-    if (bart_boot(bart_active)) return;
-    if (bart_ne_candidate(at) || bart_le_kind(at)) {
+    if (bart_is_boot(bart_active)) return;
+    if (bart_is_ne(at) || bart_le_kind(at)) {
         bart_drop();
         size_t bytes = 0;
         bart = bart_le_kind(at) ? bart_le_load(at->path,&bytes) : bart_load(at->path,&bytes);
@@ -459,22 +466,20 @@ static void bart_check(CPUI386 *cpu) {
             bart->functions == 1 && (bart_le_kind(at) || bart->signature == 0)) {
             bart_active = at;
             ne_load_cycle = (u32)cpu->cycle;
-            ne_recent = true;
+            ne_loaded_once = true;
             bart_detects++;
             printf("BART active %s generation=%u mode=%s\n", at->path, (unsigned)bart->generation, bart_le_kind(at) ? "LE32" : "WIN16");
         } else {
             bart_drop();
             at->disabled = true;
-            if (at == &ne_matches[0] || at == &ne_matches[1]) {
-                ne_index[ne_selected].id[0] = ne_index[ne_selected].id[1] = 0;
-            }
+            if (ne_is_match(at)) ne_reject_selected();
             printf("BART rejected %s\n", at->path);
         }
         return;
     }
     if (!ncandidates || (!at && (s32)((u32)cpu->cycle - until) < 0))
         return;
-    until = (u32)cpu->cycle + (bart ? 65536 : 8192);
+    until = (u32)cpu->cycle + (bart ? BART_LOADED_CHECK_CYCLES : BART_IDLE_CHECK_CYCLES);
     if (bart) {
         if (!at && bart_calls != last_hit) {
             bart_challenger = NULL;
@@ -486,28 +491,29 @@ static void bart_check(CPUI386 *cpu) {
         else if (!at && ncandidates == 1)
             return;
     }
-    if (!aot_real(cpu) || cpu->phys_mem_size < 0xa0000)
+    if (!aot_mode_allows_native(cpu) || cpu->phys_mem_size < 0xa0000)
         return;
     for (unsigned i = 0; i < ncandidates; i++) {
         Candidate *c = &candidates[i];
-        if (c->disabled || bart_boot(c) || bart_protected(c) || (at ? c != at : c == bart_active))
+        if (c->disabled || bart_is_boot(c) || bart_protected(c) || (at ? c != at : c == bart_active))
             continue;
         for (unsigned j = 0; j < c->hint.count; j++) {
             u32 rs = cpu->seg[1].sel - c->hint.segs[j];
-            if (bart_bank(c) && ((bart_same_program(c, bart_active) && aot_s.rs == rs) ||
-                !bank_range(&c->hint, (((u32)cpu->seg[1].sel - rs) << 16) | cpu->next_ip))) continue;
+            if (bart_is_bank(c) && ((bart_same_bank_program(c, bart_active) && aot_s.rs == rs) ||
+                !bank_in_range(&c->hint, (((u32)cpu->seg[1].sel - rs) << 16) | cpu->next_ip))) continue;
             u32 pos = c->hint.pos + (rs << 4);
-            if ((c->hint.segs[52] == 6 && pos < 0x100000) ||
-                (pos > 0xa0000 - 16 && !((c->hint.segs[52] == 1 || c->hint.segs[52] == 6) && bart_hma_bytes(cpu, pos, 16))) ||
+            if ((c->hint.segs[HINT_MODE] == BART_KERNEL && pos < 0x100000) ||
+                (pos > 0xa0000 - 16 && !((c->hint.segs[HINT_MODE] == BART_HMA || c->hint.segs[HINT_MODE] == BART_KERNEL) && bart_hma_span_ok(cpu, pos, 16))) ||
                 memcmp(cpu->phys_mem + pos, c->hint.key, 16))
                 continue;
-            if (bart && !at && c != bart_challenger) {
+            bool seen_once = c == bart_challenger;
+            if (bart && !at && !seen_once) {
                 bart_challenger = c;
                 return;
             }
             if (!bart_at_pc(c, cpu, rs))
                 continue;
-            if (bart_bank(c)) {
+            if (bart_is_bank(c)) {
                 if (!bart_bank_unique(c, cpu, rs)) continue;
 #ifndef BUILD_ESP32
                 FILE *file = fopen(c->path, "rb");
@@ -519,17 +525,17 @@ static void bart_check(CPUI386 *cpu) {
             if (bart)
                 bart_drop();
             size_t bytes = 0;
-            bart = c->hint.segs[52] == 6 ? bart_kernel_load(c->path, &bytes) : bart_load(c->path, &bytes);
-            if (!bart && bart_bank(c)) c->disabled = true;
+            bart = c->hint.segs[HINT_MODE] == BART_KERNEL ? bart_kernel_load(c->path, &bytes) : bart_load(c->path, &bytes);
+            if (!bart && bart_is_bank(c)) c->disabled = true;
             if (bart && (memcmp(&c->hint,&bart->hint,sizeof(c->hint)) ||
-                         (bart->hint.segs[52] == 6 && !kernel_acquire()))) {
+                         (bart->hint.segs[HINT_MODE] == BART_KERNEL && !kernel_acquire()))) {
                 bart_drop();
                 c->disabled = true;
             }
             if (bart) {
                 bart_detects++;
                 aot_detect(cpu);
-                if (aot_on && aot_s.rs == rs) {
+                if (aot_module_found && aot_s.rs == rs) {
                     bart_active = c;
                     bart_watch_lo = AOT_LO + (aot_s.rs << 4);
                     bart_watch_hi = AOT_HI + (aot_s.rs << 4);
@@ -541,8 +547,8 @@ static void bart_check(CPUI386 *cpu) {
                     return;
                 }
                 bart_drop();
-                c->disabled = ++c->retries >= 3;
-                until = (u32)cpu->cycle + 262144;
+                c->disabled = ++c->retries >= BART_STALE_LIMIT;
+                until = (u32)cpu->cycle + BART_STALE_CYCLES;
                 printf("BART stale %s attempt=%u\n", c->path, c->retries);
                 return;
             }
@@ -554,7 +560,7 @@ static void bart_check(CPUI386 *cpu) {
     bart_challenger = NULL;
 }
 static atomic_bool bart_enabled = true;
-void bart_optimize(int enabled) { atomic_store(&bart_enabled, enabled != 0); }
+void bart_set_optimizations_enabled(int enabled) { atomic_store(&bart_enabled, enabled != 0); }
 static void bart_report(void) {
     static int64_t start;
     static u32 flips, calls, native, interp, single, miss, outside, changed,

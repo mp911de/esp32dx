@@ -37,6 +37,6 @@ FOG-35,change,fog-zero-then-part,Fog pp86 6.8 example 6.13,zero the register and
 FOG-36,report,fog-part-write,Fog pp204 19.8 and p215 20.11,"a write to a part depends on the rest of the register, MOVZX would change the upper part of a Guest register"
 FOG-37,report,fog-partial-flags,Fog pp87 6.8 and p104 7.13,"INC and DEC keep the carry, the IR shows it as an extra op that writes cc_src"
 FOG-38,report,fog-shift-flags,Fog pp104 7.13,"a shift by CL may leave the flags alone, the IR shows it as movcond on cc_op"
-FOG-39,report,fog-memory-mirror,Fog pp237 22.18,"a load from the address just stored, counted only because video and device memory can read back another value"
+FOG-39,report,fog-load-after-store,Fog pp237 22.18,"a load from the address just stored, counted only because video and device memory can read back another value"
 FOG-40,none,-,Fog pp94 7.5,"the loop buffer reuses decoded instructions, a Translation has nothing left to decode"
 FOG-41,none,-,Fog pp88 6.9,"store forwarding stalls, a delay in the hardware store buffer"

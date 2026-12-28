@@ -18,7 +18,7 @@ static bool bart_le_valid(const u32 h[16], const u8 *hint, size_t bytes) {
   }
   return true;
 }
-static bool bart_le_records(const u32 *h, const u8 *payload) {
+static bool bart_le_records_valid(const u32 *h, const u8 *payload) {
   if (!h[9])
     return true;
   const u32 *r = (const u32 *)(payload + (h[10] - 0x4a000000u));

@@ -23,18 +23,11 @@ include::items/celio.csv[]
 include::items/fog.csv[]
 |===
 
-== GCCA
+== GCC
 
 [%header,format=csv,cols="1,1,2,2,5"]
 |===
-include::items/gcca.csv[]
-|===
-
-== GCCB
-
-[%header,format=csv,cols="1,1,2,2,5"]
-|===
-include::items/gccb.csv[]
+include::items/gcc.csv[]
 |===
 
 == HO

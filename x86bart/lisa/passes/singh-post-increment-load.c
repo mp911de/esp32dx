@@ -15,9 +15,9 @@ static unsigned match(const IrBlock* block) {
 			 !hit && k < block->nop &&
 			 (op_pure(&block->op[k]) || op_is(&block->op[k], IR_OP_INSN));
 			 k++) {
-			for (int t = 0; t < p.n && t < 4; t++) {
-				hit |= is_reg(p.term[t].name) &&
-					   is_pointer_step(block, k, p.term[t].name);
+			for (int t = 0; t < p.n && t < PLACE_TERMS; t++) {
+				hit |= is_reg(p.term[t].value) &&
+					   is_pointer_step(block, k, p.term[t].value);
 			}
 		}
 		if (hit) {

@@ -12,7 +12,7 @@ from pathlib import Path
 import causes
 import census
 import modules
-from population import PROGRAMS, copies, guest, instructions, operations, size
+from population import PROGRAMS, copies, guest, instructions, measure_coverage, operations
 
 HERE = Path(__file__).resolve().parent
 METRICS = ("RV/x86", ".text/x86-byte", "veto/entry")
@@ -38,7 +38,7 @@ def measure(folder, work):
     ran = {int(pc, 16): int(count) for pc, count in map(str.split, sites.read_text().splitlines())}
     if sum(ran.values()) != x86:
         raise ValueError(f"{name}: {sum(ran.values())} counted runs for {x86} x86")
-    text, code, data, seen = size(folder, built, ran)
+    text, code, data, seen = measure_coverage(folder, built, ran)
     return rv, x86, text, code, data, seen, calls, ran
 
 
@@ -49,15 +49,15 @@ def violations(rows, limits):
                 yield f"{name} {metric} {pair[0]}/{pair[1]} exceeds {limit}"
 
 
-def replayer(work):
+def build_replayer(work):
     replay = work / "replay"
     if modules.stale(replay, [HERE / name for name in ("replay.c", "rv32.h", "rv32c.h")]):
         subprocess.run(["cc", "-O3", HERE / "replay.c", "-o", replay], check=True)
 
 
-def check(inputs, work):
+def ratios_check(inputs, work):
     print("Claim: all sampled calls replay and each pooled cost stays within its provisional limit.")
-    replayer(work)
+    build_replayer(work)
     with ThreadPoolExecutor(len(PROGRAMS) + 1) as pool:
         counts = pool.submit(census.run, inputs, work / "census")
         results = {name: pool.submit(measure, inputs / name, work) for name in PROGRAMS}
@@ -91,7 +91,7 @@ BASELINE = 8
 TIER = 4
 
 
-def limit(folder, work):
+def measure_against_limit(folder, work):
     name = folder.name
     built = work / "modules" / name
     rv, x86, text, *_, ran = measure(folder, work)
@@ -113,9 +113,9 @@ def limit(folder, work):
 
 def limit_check(inputs, work):
     print(f"Claim: each module needs at most {BASELINE} RISC-V instructions per x86 instruction, run and linked.")
-    replayer(work)
+    build_replayer(work)
     with ProcessPoolExecutor(len(PROGRAMS)) as pool:
-        results = list(pool.map(limit, (inputs / name for name in PROGRAMS), repeat(work)))
+        results = list(pool.map(measure_against_limit, (inputs / name for name in PROGRAMS), repeat(work)))
     for lines, _ in results:
         print(*lines, sep="\n")
     return [error for _, errors in results for error in errors]
@@ -142,7 +142,7 @@ def main():
     return int(bool(errors))
 
 
-GATES = {"ratios": check, "image": image_check, "limit": limit_check}
+GATES = {"ratios": ratios_check, "image": image_check, "limit": limit_check}
 
 if __name__ == "__main__":
     raise SystemExit(main())

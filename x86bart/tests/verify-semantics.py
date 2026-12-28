@@ -10,6 +10,8 @@ tests = Path(__file__).resolve().parent
 runtime = tests.parent / "runtime"
 build = Path(sys.argv[1]).resolve()
 qemu = build / "_deps/qemu-src"
+DRIVER = "driver"
+SUB = "sub"
 checks = runpy.run_path(str(tests / "check-qgen.py"))
 mz = checks["mz_program"]
 far = bytes.fromhex("7405 ea07000000 f4 0000")
@@ -49,7 +51,7 @@ def translate(name, data, starts=None):
     return marked
 
 
-def sites(ir, segment, expected, end):
+def check_instruction_offsets(ir, segment, expected, end):
     found = []
     code = False
     for line in ir.read_text().splitlines():
@@ -73,11 +75,11 @@ def discovery():
             if 0x20000000 + ip not in native:
                 raise SystemExit(f"{name} missing native block 2000:{ip:04x}")
     roots = translate("roots.com", b"\xc3" * 3, "proc 0 100\nentry 0 102\n")
-    sites(roots, 0x2000, [0x100, 0x102], 0x103)
+    check_instruction_offsets(roots, 0x2000, [0x100, 0x102], 0x103)
     marked = translate("far.exe", fixtures["far.exe"])
     low = work / "far-low.ir"
     run(args.lisa, marked, "-o", low, "--tier", "0", "--base", "0x1000")
-    sites(low, 0x1000, [0, 2], 7)
+    check_instruction_offsets(low, 0x1000, [0, 2], 7)
 
 
 def execute(source, data, base="0x2000", starts=None):
@@ -85,7 +87,7 @@ def execute(source, data, base="0x2000", starts=None):
     folder = work / name
     folder.mkdir()
     marked = translate(source, data, starts)
-    if name == "driver":
+    if name == DRIVER:
         roots = subprocess.check_output([args.frinc, "driver", work / source], timeout=30)
         entries = checks["parse_cle"](marked.with_suffix(".cle").read_bytes())[3]
         if [int(v, 16) for v in roots.split()] != [10, 271] or entries != [(0, 10), (0, 271)]:
@@ -94,9 +96,9 @@ def execute(source, data, base="0x2000", starts=None):
     run(args.lisa, marked, "-o", filled, "--tier", "0", "--base", base)
     run(args.emit, filled, folder)
     sources = [folder / "aot_gen0.c", tests / "verify-semantics.c"]
-    if name == "driver":
+    if name == DRIVER:
         sources = [tests / "verify-dispatch.c", *sorted(folder.glob("aot_gen*.c"))]
-    if name == "sub":
+    if name == SUB:
         sources.append(runtime / "aot_rt.c")
     run("cc", "-O2", "-I", runtime, "-I", folder, "-DCASE_" + name.upper(),
         *sources, "-o", folder / "check")
@@ -110,15 +112,15 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
                            qgen=qemu / "build/qgen", emit=qemu / "build/qgen-emit",
                            lisa=build / "lisa/lisa")
     discovery()
-    for control in ("plain_far", "fallback"):
+    for control in ("check_plain_far_target", "check_relocation_exits"):
         _, failures = checks[control](args, work)
         if failures:
             raise SystemExit("\n".join(failures))
     with ThreadPoolExecutor(max_workers=len(fixtures)) as pool:
         list(pool.map(compare, fixtures))
     driver = bytes.fromhex("ffffffff 0000 0a00 0f01 be8100 ffe2") + bytes(256) + bytes.fromhex("be8200 ffe2 eb00 eb00 ebfc")
-    execute("driver.sys", driver, starts="proc 0 a\nentry 0 10f\nproc 0 114\n")
-    execute("sub.com", fixtures["sub.com"])
+    execute(DRIVER + ".sys", driver, starts="proc 0 a\nentry 0 10f\nproc 0 114\n")
+    execute(SUB + ".com", fixtures["sub.com"])
     execute("rep.com", bytes.fromhex("f3a4 ffe2"))
     execute("movsw.com", bytes.fromhex("f3a5 ffe2"))
     execute("movsd.com", bytes.fromhex("f366a5 ffe2"))

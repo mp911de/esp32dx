@@ -25,7 +25,7 @@ def stale(target, dependencies):
     )
 
 
-def utility(fixture, out, qgen):
+def generate_utility(fixture, out, qgen):
     base, image = guest(fixture)
     cle = (fixture / "fresh/input.cle").read_bytes()
     count = struct.unpack_from("<I", cle, 8)[0]
@@ -103,7 +103,7 @@ def generate(fixture, dest, qemu):
             ir = stage / ("g/gen" if name == "WOLF3D" else "gen") / "aot.ir"
         else:
             out.mkdir()
-            utility(fixture, out, qgen)
+            generate_utility(fixture, out, qgen)
             ir = out / "code/program.ir"
         ir.replace(dest / "aot.ir")
         sources = [

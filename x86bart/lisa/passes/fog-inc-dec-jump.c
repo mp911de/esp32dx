@@ -12,7 +12,7 @@ static unsigned match(const IrBlock* block, int j) {
 	const IrOp* op = &block->op[j];
 	return adds_one_or_minus_one(op) &&
 		   !arg_is(op_dest(op), ARG_REG(IR_CC_DST)) &&
-		   find_branch_in_next_insn(block, j) >= 0;
+		   find_flag_branch_in_next_insn(block, j) >= 0;
 }
 
 PASS_COUNT_OPS(fog_inc_dec_jump, "fog-inc-dec-jump", "FOG-04", match);

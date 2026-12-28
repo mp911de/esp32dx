@@ -10,7 +10,7 @@ static uint32_t observed_cc_dst(const uint32_t* reg) {
 					 : reg[IR_CC_DST] & ((1u << (8u << size)) - 1);
 }
 
-static bool same_leave(const EvalLeave* old, const EvalLeave* new) {
+static bool same_leave(const EvalSnapshot* old, const EvalSnapshot* new) {
 	bool same = old->insn == new->insn && old->steps == new->steps &&
 				old->nstore == new->nstore &&
 				observed_cc_dst(old->reg) == observed_cc_dst(new->reg);
@@ -56,8 +56,9 @@ int main(void) {
 			assert(old.env[field] == new.env[field]);
 		}
 		assert(observed_cc_dst(old.reg) == observed_cc_dst(new.reg));
-		assert(!old.exited == !new.exited &&
-			   (!old.exited || eval_same(&old.exit, &new.exit)));
+		assert(
+			old.progress == new.progress &&
+			(old.progress == EVAL_RUNNING || eval_same(&old.exit, &new.exit)));
 		assert(old.steps == new.steps);
 		assert(old.nstore == new.nstore);
 		for (int k = 0; k < EVAL_ACCESSES; k++) {
@@ -70,11 +71,11 @@ int main(void) {
 			assert(same_leave(&old.store[k].leave, &new.store[k].leave));
 		}
 		for (int k = 0; k < EVAL_ACCESSES; k++) {
-			assert(k >= old.nload || !old.load[k].faults ||
+			assert(k >= old.nload || !old.load[k].may_fault ||
 				   loaded(&new, &old.load[k]));
 		}
 		for (int k = 0; k < EVAL_ACCESSES; k++) {
-			assert(k >= new.nload || !new.load[k].faults ||
+			assert(k >= new.nload || !new.load[k].may_fault ||
 				   loaded(&old, &new.load[k]));
 		}
 	}

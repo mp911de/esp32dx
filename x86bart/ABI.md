@@ -5,13 +5,13 @@
 | Slot | Function | Signature | Does |
 |---|---|---|---|
 | 0 | `aot_code_store` | `int aot_code_store(AotState *s, u32 a, u32 n)` | check a store against the translated bytes |
-| 1 | `aot_code_range` | `int aot_code_range(AotState *s, u32 a, u32 n)` | check a store range against the Translation |
+| 1 | `aot_invalidate_if_range_hits_code` | `int aot_invalidate_if_range_hits_code(AotState *s, u32 a, u32 n)` | check a store range against the Translation |
 | 2 | `aot_ld8` | `u32 aot_ld8(AotState *s, u32 a)` | read 8 bits of Guest memory |
 | 3 | `aot_ld16` | `u32 aot_ld16(AotState *s, u32 a)` | read 16 bits of Guest memory |
 | 4 | `aot_ld32` | `u32 aot_ld32(AotState *s, u32 a)` | read 32 bits of Guest memory |
-| 5 | `aot_ldw8` | `u32 aot_ldw8(AotState *s, u32 a)` | read 8 bits before writing them back |
-| 6 | `aot_ldw16` | `u32 aot_ldw16(AotState *s, u32 a)` | read 16 bits before writing them back |
-| 7 | `aot_ldw32` | `u32 aot_ldw32(AotState *s, u32 a)` | read 32 bits before writing them back |
+| 5 | `aot_load_for_update8` | `u32 aot_load_for_update8(AotState *s, u32 a)` | read 8 bits before writing them back |
+| 6 | `aot_load_for_update16` | `u32 aot_load_for_update16(AotState *s, u32 a)` | read 16 bits before writing them back |
+| 7 | `aot_load_for_update32` | `u32 aot_load_for_update32(AotState *s, u32 a)` | read 32 bits before writing them back |
 | 8 | `aot_st8` | `void aot_st8(AotState *s, u32 a, u32 v)` | write 8 bits of Guest memory. With `AOT_PAGED` the host refuses a store into translated bytes: it writes nothing and sets `s->fault` |
 | 9 | `aot_st16` | `void aot_st16(AotState *s, u32 a, u32 v)` | write 16 bits of Guest memory. With `AOT_PAGED` the host refuses a store into translated bytes: it writes nothing and sets `s->fault` |
 | 10 | `aot_st32` | `void aot_st32(AotState *s, u32 a, u32 v)` | write 32 bits of Guest memory. With `AOT_PAGED` the host refuses a store into translated bytes: it writes nothing and sets `s->fault` |
@@ -39,9 +39,9 @@
 | `aot_read8` | `u64 aot_read8(AotState *s, u32 a)` | read 8 bits of Guest memory | call into the runtime, `AOT_SHARED_MEMORY` only |
 | `aot_read16` | `u64 aot_read16(AotState *s, u32 a)` | read 16 bits of Guest memory | call into the runtime, `AOT_SHARED_MEMORY` only |
 | `aot_read32` | `u64 aot_read32(AotState *s, u32 a)` | read 32 bits of Guest memory | call into the runtime, `AOT_SHARED_MEMORY` only |
-| `aot_readw8` | `u64 aot_readw8(AotState *s, u32 a)` | read 8 bits before writing them back | call into the runtime, `AOT_SHARED_MEMORY` only |
-| `aot_readw16` | `u64 aot_readw16(AotState *s, u32 a)` | read 16 bits before writing them back | call into the runtime, `AOT_SHARED_MEMORY` only |
-| `aot_readw32` | `u64 aot_readw32(AotState *s, u32 a)` | read 32 bits before writing them back | call into the runtime, `AOT_SHARED_MEMORY` only |
+| `aot_read_for_update8` | `u64 aot_read_for_update8(AotState *s, u32 a)` | read 8 bits before writing them back | call into the runtime, `AOT_SHARED_MEMORY` only |
+| `aot_read_for_update16` | `u64 aot_read_for_update16(AotState *s, u32 a)` | read 16 bits before writing them back | call into the runtime, `AOT_SHARED_MEMORY` only |
+| `aot_read_for_update32` | `u64 aot_read_for_update32(AotState *s, u32 a)` | read 32 bits before writing them back | call into the runtime, `AOT_SHARED_MEMORY` only |
 | `aot_write8` | `u32 aot_write8(AotState *s, u32 a, u32 v)` | write 8 bits of Guest memory | call into the runtime, `AOT_SHARED_MEMORY` only |
 | `aot_write16` | `u32 aot_write16(AotState *s, u32 a, u32 v)` | write 16 bits of Guest memory | call into the runtime, `AOT_SHARED_MEMORY` only |
 | `aot_write32` | `u32 aot_write32(AotState *s, u32 a, u32 v)` | write 32 bits of Guest memory | call into the runtime, `AOT_SHARED_MEMORY` only |
@@ -70,7 +70,7 @@
 | Macro | Does | Kind | Return codes |
 |---|---|---|---|
 | `LOAD` | read registers from `AotState` | inline code in the header | none |
-| `STORE` | write registers to `AotState` and return | return to the runtime | the code set before |
+| `WRITE_BACK_AND_RETURN` | write registers to `AotState` and return | return to the runtime | the code set before |
 | `COUNT` | count the instructions of a block | inline code in the header | none |
 | `FIP` | mark the current Guest instruction, and count its step with `AOT_PAGED` | inline code in the header | none |
 | `TAIL` | with `AOT_PAGED`, leave before a block near the end of a page or with more instructions than steps left | return to the interpreter | `AOT_INTERP` |

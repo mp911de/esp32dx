@@ -8,14 +8,14 @@ enum { CUT_RECORD, CUT_INSIDE, FLIP_HEADER, FLIP_CRC, FLIP_TABLE, FLIP_IMAGE, AP
 static const char *const name[] = { "cut at a record boundary", "cut inside a record", "one bit in the header",
     "one bit in the checksum", "one bit in a table", "one bit in the image", "bytes appended", "own checksum appended" };
 static unsigned long tried[KINDS], taken[KINDS];
-static uint32_t state = 1;
+static uint32_t random_state = 1;
 
 static uint32_t rnd(void)
 {
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    return state;
+    random_state ^= random_state << 13;
+    random_state ^= random_state >> 17;
+    random_state ^= random_state << 5;
+    return random_state;
 }
 
 static void attempt(int kind, const uint8_t *data, size_t size, const char *path, size_t where)
@@ -28,10 +28,10 @@ static void attempt(int kind, const uint8_t *data, size_t size, const char *path
 
 int main(int argc, char **argv)
 {
-    bool seeds = argc > 1 && !strcmp(argv[1], "--seeds");
-    if (seeds) { argc--; argv++; }
+    enum { FUZZ, PRINT_SEEDS } mode = argc > 1 && !strcmp(argv[1], "--seeds") ? PRINT_SEEDS : FUZZ;
+    if (mode == PRINT_SEEDS) { argc--; argv++; }
     if (argc > 2 && !strcmp(argv[1], "--seed")) {
-        state = strtoul(argv[2], NULL, 10);
+        random_state = strtoul(argv[2], NULL, 10);
         argc -= 2;
         argv += 2;
     }
@@ -43,10 +43,10 @@ int main(int argc, char **argv)
         const char *reason = cle_file_read(d, n, &c);
         if (reason) return printf("%s: %s\n", argv[a], reason), 1;
         size_t table = CLE_HEADER + c.size;
-        if (seeds) {
-            printf("%u\n", state);
-            size_t draws = 200 + (n > 4096 ? 8 * (n - CLE_HEADER - 4) : 0);
-            for (size_t i = 0; i < draws; i++) rnd();
+        if (mode == PRINT_SEEDS) {
+            printf("%u\n", random_state);
+            size_t skipped_draws = 200 + (n > 4096 ? 8 * (n - CLE_HEADER - 4) : 0);
+            for (size_t i = 0; i < skipped_draws; i++) rnd();
             free(d);
             continue;
         }
@@ -76,7 +76,7 @@ int main(int argc, char **argv)
         attempt(APPEND_SIGNED, d, n + 4, argv[a], 4);
         free(d);
     }
-    if (seeds) return argc < 2;
+    if (mode == PRINT_SEEDS) return argc < 2;
     unsigned long all = 0;
     for (int k = 0; k < KINDS; k++) {
         printf("%-26s accepted %lu of %lu\n", name[k], taken[k], tried[k]);

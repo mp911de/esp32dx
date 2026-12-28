@@ -1,6 +1,6 @@
 #include "../pass.h"
 
-static unsigned write_count(const IrOp* op) {
+static unsigned written_reg_mask(const IrOp* op) {
 	if (op_is(op, IR_OP_DIV) || op_is(op, IR_OP_IDIV)) {
 		return 5;
 	}
@@ -23,7 +23,7 @@ static unsigned match(const IrBlock* block, int j) {
 	}
 	for (int k = j + 1; k < block->nop && !op_is(&block->op[k], IR_OP_INSN);
 		 k++) {
-		mask |= write_count(&block->op[k]);
+		mask |= written_reg_mask(&block->op[k]);
 	}
 	return (mask & (mask - 1)) != 0;
 }

@@ -6,19 +6,19 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  static CPUI386 *ftlb_cpu;           /* the CPU and RAM it maps for (one TLB for all CPUs) */
  static const void *ftlb_mem;
 +#ifdef NATIVE_PROGRAMS
-+static bool bart_boot_jump(CPUI386 *,u32,u32,u32);
++static bool boot_request_handoff(CPUI386 *,u32,u32,u32);
 +#endif
 +#ifdef NATIVE_PROGRAMS
 +static uword fast_stop_lo, fast_stop_n;
-+static bool bart_at_dos_entry(CPUI386 *cpu, u32 ip);
++static bool bart_request_dos_handoff(CPUI386 *cpu, u32 ip);
 +static bool bart_has_ne, bart_has_le;
 +static bool ne_on, ne_flat;
-+static bool ne_reload(CPUI386 *cpu);
++static inline bool ne_owns(CPUI386 *cpu);
 +static int bart_le_dispatch(CPUI386 *,u32,const u8 *);
-+static int bart_le_memory(CPUI386 *,u32,const u8 *,const u8 *);
++static int bart_le_execute(CPUI386 *,u32,const u8 *,const u8 *);
 +static int bart_ne_dispatch(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 n);
 +enum { BART_HMA = 1, BART_WIN16 = 2 };
-+static void bart_commit_site(unsigned kind, CPUI386 *cpu, u32 ip);
++static void bart_record_cpu_site(unsigned kind, CPUI386 *cpu, u32 ip);
 +#define FAST_STOP(cpu, eip) ((cpu)->seg[SEG_CS].base + (eip) - fast_stop_lo < fast_stop_n)
 +#else
 +#define FAST_STOP(cpu, eip) false
@@ -38,7 +38,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +            bart_dirty = true;
 +        } else if (unlikely(bart_code_watch) && bart_code_page(paddr)) {
 +            e->wtag = -1;
-+            bart_code_write(paddr);
++            bart_mark_code_page_dirty(paddr);
 +        } else e->wtag = pg;
 +    }
  	return (u8 *) (uintptr_t) (lin + delta);
@@ -51,15 +51,15 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 -#define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; steps--; FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
 +#define DISPATCH do { ins = pc; pfx = PFX0; INS_BEGIN; insns_interp++; steps--; FV_BEGIN; goto *FAST_DTAB[*pc++]; } while (0)
 +#if defined(NATIVE_PROGRAMS)
-+#define BART_NE(n) do { \
++#define BART_TRY_NE(n) do { \
 +    if (opsz16 && unlikely(bart_has_ne) && cpu->cpl == 3 && pc == ins + 1) { \
 +        int action = bart_ne_dispatch(cpu, EIP_OF(ins), ins, n); \
-+        if (unlikely(action == 2)) { insns_interp--; steps = ins_steps; cpu->next_ip = EIP_OF(ins); goto out_ip; } \
-+        if (action == 1) { insns_interp--; pc += (n)-1; NEXT; } \
++        if (unlikely(action == BART_HANDOFF)) { insns_interp--; steps = ins_steps; cpu->next_ip = EIP_OF(ins); goto out_ip; } \
++        if (action == BART_DONE) { insns_interp--; pc += (n)-1; NEXT; } \
 +    } \
 +} while (0)
 +#else
-+#define BART_NE(n) do { } while (0)
++#define BART_TRY_NE(n) do { } while (0)
 +#endif
  #define FAR(label) do { __asm__ volatile("" : : "i"(__COUNTER__)); goto label; } while (0)
  #define NEXT do { \
@@ -68,7 +68,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  #define FPTR(p, sg, off, size, wr) do { \
  		if (FAST_DIRECT && (size) <= 4 && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
-+			if (wr) bart_write_page((sg)->base + (off), (size)); \
++			if (wr) bart_note_write_by_page((sg)->base + (off), (size)); \
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
@@ -76,7 +76,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  #define FPTR_IO(p, sg, off, size, wr, LABEL) do { \
  		if (FAST_DIRECT && likely((uword) (off) < (sg)->direct[wr])) { \
  			p = (sg)->host + (off); \
-+			if (wr) bart_write_page((sg)->base + (off), (size)); \
++			if (wr) bart_note_write_by_page((sg)->base + (off), (size)); \
  			break; \
  		} \
  		if (unlikely(!SEG_OK(sg, off, size, wr))) FAR(slow); \
@@ -85,11 +85,11 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  	ftlb_check(cpu);
  reload:   /* after mode, CS or segments changed outside the handlers; eip: the next instruction */
 +#ifdef NATIVE_PROGRAMS
-+	if (unlikely(eip == 0x100 || cpu->seg[SEG_ES].base == cpu->seg[SEG_DS].base) && bart_at_dos_entry(cpu, eip)) { cpu->next_ip = eip; goto out_ip; }
++	if (unlikely(eip == 0x100 || cpu->seg[SEG_ES].base == cpu->seg[SEG_DS].base) && bart_request_dos_handoff(cpu, eip)) { cpu->next_ip = eip; goto out_ip; }
 +#endif
-+	if (unlikely(bart_has_full) && cpu->cpl==3 && bart_full_reload(cpu,eip)) goto slow_eip;
++	if (unlikely(bart_has_full) && cpu->cpl==3 && bart_full_covers(cpu,eip)) goto slow_eip;
 +	cpu->next_ip = eip;
-+	if (unlikely(FAST_STOP(cpu, eip)) || (unlikely(ne_on) && ne_reload(cpu)))
++	if (unlikely(FAST_STOP(cpu, eip)) || (unlikely(ne_on) && ne_owns(cpu)))
 +		goto out_ip;
  	code16 = cpu->code16;
  	pfx0 = code16 ? 3 : 0;
@@ -99,14 +99,14 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  refill:   /* the next instruction is outside the window */
  	eip = EIP_OF(pc);
 +	cpu->next_ip = eip;
-+	if (unlikely(ne_flat) && !cpu->cpl && ne_reload(cpu)) goto out_ip;
++	if (unlikely(ne_flat) && !cpu->cpl && ne_owns(cpu)) goto out_ip;
  	WINDOW(eip);
  	PD_ENTER;
  	DISPATCH;
  jump_window:
  	eip = EIP_OF(pc);
 +	cpu->next_ip = eip;
-+	if (unlikely(ne_flat) && !cpu->cpl && ne_reload(cpu)) goto out_ip;
++	if (unlikely(ne_flat) && !cpu->cpl && ne_owns(cpu)) goto out_ip;
  	WINDOW(eip);
  	NEXT;
  
@@ -122,16 +122,16 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
  #undef REP_BEGIN
  #undef REP_MARK
  #undef ins_steps
-+#undef BART_NE
++#undef BART_TRY_NE
  #undef REP_DONE
  }
  #pragma pop_macro("THROW0")
  
-+void bart_refresh(void);
++void bart_request_scan(void);
  void cpui386_reset(CPUI386 *cpu)
  {
  	ftlb_cr0 = -1;
-+	bart_refresh();
++	bart_request_scan();
  	tiny386_reset(cpu);
  }
  
@@ -167,27 +167,27 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 1, 0, mmio_mov); fw8(r, fm8(p)); }
  	NEXT; }
 +#if defined(NATIVE_PROGRAMS)
-+#define BART_LOAD(p) do { \
++#define BART_TRY_LE_MOVE(p) do { \
 +    if (unlikely(bart_has_le) && !cpu->cpl && *ins == 0x8b && pc == ins + 2 + (m >> 6 == 1) && \
 +        (m >= 192 || (m < 128 && rm != 4 && !(m < 64 && rm == 5)))) { \
-+        int action = bart_le_memory(cpu, EIP_OF(ins), ins, p); \
-+        if (action == 2) { insns_interp--; steps = ins_steps; cpu->next_ip = EIP_OF(ins); goto out_ip; } \
-+        if (action == 1) { insns_interp--; NEXT; } \
++        int action = bart_le_execute(cpu, EIP_OF(ins), ins, p); \
++        if (action == BART_HANDOFF) { insns_interp--; steps = ins_steps; cpu->next_ip = EIP_OF(ins); goto out_ip; } \
++        if (action == BART_DONE) { insns_interp--; NEXT; } \
 +    } \
 +} while (0)
 +#else
-+#define BART_LOAD(p) do {} while (0)
++#define BART_TRY_LE_MOVE(p) do {} while (0)
 +#endif
  FL(op_8b): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
  	if (m >= 0xc0) {
  		if (opsz16) sreg16(r, lreg16(rm));
 -		else sreg32(r, lreg32(rm));
-+		else { BART_LOAD(NULL); sreg32(r, lreg32(rm)); }
++		else { BART_TRY_LE_MOVE(NULL); sreg32(r, lreg32(rm)); }
  	} else if (opsz16) { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 2, 0, mmio_mov); sreg16(r, fm16(p)); }
 -	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); sreg32(r, fm32(p)); }
-+	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); BART_LOAD(p); sreg32(r, fm32(p)); }
++	else { EA_OFF(off, m) mreg = r; u8 *p; FPTR_IO(p, seg, off, 4, 0, mmio_mov); BART_TRY_LE_MOVE(p); sreg32(r, fm32(p)); }
  	NEXT; }
-+#undef BART_LOAD
++#undef BART_TRY_LE_MOVE
  FL(op_8c): { u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;   // MOV Ew,Sw
  	if (r > 5) FAR(slow);
  	if (m >= 0xc0) {
@@ -200,11 +200,11 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
 +#ifdef NATIVE_PROGRAMS
 +    if (unlikely(bart_has_le) && !opsz16 && !cpu->cpl && pc==ins+1) {
 +        int action=bart_le_dispatch(cpu,EIP_OF(ins),ins);
-+        if (action==2) { insns_interp--; steps=ins_steps; cpu->next_ip=EIP_OF(ins); goto out_ip; }
-+        if (action==1) { insns_interp--; pc+=4; NEXT; }
++        if (action==BART_HANDOFF) { insns_interp--; steps=ins_steps; cpu->next_ip=EIP_OF(ins); goto out_ip; }
++        if (action==BART_DONE) { insns_interp--; pc+=4; NEXT; }
 +    }
 +#endif
-+    BART_NE(3); int r = pc[-1] & 7;
++    BART_TRY_NE(3); int r = pc[-1] & 7;
  	if (opsz16) { sreg16(r, *(u16a *) pc); pc += 2; }
  	else { sreg32(r, *(u32a *) pc); pc += 4; }
  	NEXT; }
@@ -219,8 +219,8 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
 +#define BART_CARRY(op) { \
 +    if (unlikely(bart_has_le) && !opsz16 && !cpu->cpl && pc==ins+1) { \
 +        int action=bart_le_dispatch(cpu,EIP_OF(ins),ins); \
-+        if (action==2) { insns_interp--; steps=ins_steps; cpu->next_ip=EIP_OF(ins); goto out_ip; } \
-+        if (action==1) { insns_interp--; NEXT; }     } \
++        if (action==BART_HANDOFF) { insns_interp--; steps=ins_steps; cpu->next_ip=EIP_OF(ins); goto out_ip; } \
++        if (action==BART_DONE) { insns_interp--; NEXT; }     } \
 +    op() NEXT; }
 +#else
 +#define BART_CARRY(op) { op() NEXT; }
@@ -237,14 +237,14 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  	NEXT; }
  FL(op_nop): NEXT;
 -FL(op_xchg_ax): { int r = pc[-1] & 7;
-+FL(op_xchg_ax): { BART_NE(1); int r = pc[-1] & 7;
++FL(op_xchg_ax): { BART_TRY_NE(1); int r = pc[-1] & 7;
  	if (opsz16) { u16 t = lreg16(r); sreg16(r, lreg16(0)); sreg16(0, t); }
  	else { u32 t = lreg32(r); sreg32(r, lreg32(0)); sreg32(0, t); }
  	NEXT; }
 -FL(op_cbw): { CBW_CWDE() NEXT; }
 -FL(op_cwd): { CWD_CDQ() NEXT; }
-+FL(op_cbw): { BART_NE(1); CBW_CWDE() NEXT; }
-+FL(op_cwd): { BART_NE(1); CWD_CDQ() NEXT; }
++FL(op_cbw): { BART_TRY_NE(1); CBW_CWDE() NEXT; }
++FL(op_cwd): { BART_TRY_NE(1); CWD_CDQ() NEXT; }
  FL(op_xlat): {
  	uword off = adsz16 ? (uword) ((lreg16(3) + fr8(0)) & 0xffff) : lreg32(3) + fr8(0);
  	u8 *p; FPTR(p, DATA_SEG, off, 1, 0);
@@ -257,8 +257,8 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
 +#ifdef NATIVE_PROGRAMS
 +    if (unlikely(bart_has_le) && !opsz16 && !cpu->cpl && pc==ins+1 && (*ins==0x74 || *ins==0x75)) {
 +        int action=bart_le_dispatch(cpu,EIP_OF(ins),ins);
-+        if (action==2) { insns_interp--; steps=ins_steps; cpu->next_ip=EIP_OF(ins); goto out_ip; }
-+        if (action) { s8 disp=*pc++; insns_interp--; if (action==3) JUMP_REL(disp); NEXT; }
++        if (action==BART_HANDOFF) { insns_interp--; steps=ins_steps; cpu->next_ip=EIP_OF(ins); goto out_ip; }
++        if (action!=BART_NOT_HANDLED) { s8 disp=*pc++; insns_interp--; if (action==BART_DONE_BRANCH) JUMP_REL(disp); NEXT; }
 +    }
 +#endif
 +    s8 d = *pc++;
@@ -270,7 +270,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
  	u16 sel = *(u16a *) pc;
  	if (PROTECTED) { pc += 2; PM_FAR(pmcall(cpu, opsz16, off, sel, true)); }
 +#ifdef NATIVE_PROGRAMS
-+    if(opsz16 && bart_boot_jump(cpu,EIP_OF(ins),sel,off)) {
++    if(opsz16 && boot_request_handoff(cpu,EIP_OF(ins),sel,off)) {
 +        LOAD_CS(sel);cpu->next_ip=off;goto out_ip;
 +    }
 +#endif
@@ -286,9 +286,9 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
 +static uword bart_watch_lo, bart_watch_hi;
 +static bool bart_dirty;
-+static u8 bart_code_pages[1 << 17];
-+static u8 bart_code_dirty[1 << 17];
-+static u32 bart_code_written[64];
++static u8 bart_code_pages[1 << 17], bart_code_dirty[1 << 17];
++enum { BART_CODE_QUEUE = 64 };
++static u32 bart_code_written[BART_CODE_QUEUE];
 +static u32 bart_code_writes;
 +static bool bart_code_watch;
 +static inline bool bart_code_page(uword addr)
@@ -296,40 +296,40 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
 +    return bart_code_pages[addr >> 15] >> (addr >> 12 & 7) & 1;
 +}
 +
-+static void bart_code_write(uword addr)
++static void bart_mark_code_page_dirty(uword addr)
 +{
 +    u32 page = addr >> 12;
 +    if (bart_code_dirty[page >> 3] >> (page & 7) & 1)
 +        return;
 +    bart_code_dirty[page >> 3] |= 1u << (page & 7);
-+    bart_code_written[bart_code_writes++ & 63] = page;
++    bart_code_written[bart_code_writes++ & (BART_CODE_QUEUE - 1)] = page;
 +}
 +
-+static inline void bart_write_code(uword addr, unsigned size)
++static inline void bart_note_code_write(uword addr, unsigned size)
 +{
 +    if (unlikely(bart_code_watch)) {
-+        if (bart_code_page(addr)) bart_code_write(addr);
-+        if (bart_code_page(addr + size - 1)) bart_code_write(addr + size - 1);
++        if (bart_code_page(addr)) bart_mark_code_page_dirty(addr);
++        if (bart_code_page(addr + size - 1)) bart_mark_code_page_dirty(addr + size - 1);
 +    }
 +}
 +
-+static inline void bart_write(uword addr, unsigned size)
++static inline void bart_note_write(uword addr, unsigned size)
 +{
 +    if (addr < bart_watch_hi && addr + size > bart_watch_lo)
 +        bart_dirty = true;
-+    bart_write_code(addr, size);
++    bart_note_code_write(addr, size);
 +}
 +
-+static inline void bart_write_page(uword addr, unsigned size)
++static inline void bart_note_write_by_page(uword addr, unsigned size)
 +{
 +    if ((addr & ~(uword)0xfff) < bart_watch_hi && ((addr + size - 1) | 0xfff) >= bart_watch_lo)
 +        bart_dirty = true;
-+    bart_write_code(addr, size);
++    bart_note_code_write(addr, size);
 +}
 +
  static inline void pstore8(CPUI386 *cpu, uword addr, u8 val)
  {
-+	bart_write(addr, 1);
++	bart_note_write(addr, 1);
  	cpu->phys_mem[addr] = val;
  }
  
@@ -337,7 +337,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
-+	bart_write(addr, 2);
++	bart_note_write(addr, 2);
  	struct { u16 v; } __attribute__((packed))
  		*q = (void *) &(cpu->phys_mem[addr]);
  	q->v = val;
@@ -345,7 +345,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
  static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
  {
-+	bart_write(addr, 4);
++	bart_note_write(addr, 4);
  	struct { u32 v; } __attribute__((packed))
  		*q = (void *) &(cpu->phys_mem[addr]);
  	q->v = val;
@@ -353,13 +353,13 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
-+	bart_write(addr, 2);
++	bart_note_write(addr, 2);
  	*(u16 *)&(cpu->phys_mem[addr]) = val;
  }
  
  static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
  {
-+	bart_write(addr, 4);
++	bart_note_write(addr, 4);
  	*(u32 *)&(cpu->phys_mem[addr]) = val;
  }
  #endif
@@ -367,14 +367,14 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
-+	bart_write(addr, 2);
++	bart_note_write(addr, 2);
  	cpu->phys_mem[addr] = val;
  	cpu->phys_mem[addr + 1] = val >> 8;
  }
  
  static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
  {
-+	bart_write(addr, 4);
++	bart_note_write(addr, 4);
  	cpu->phys_mem[addr] = val;
  	cpu->phys_mem[addr + 1] = val >> 8;
  	cpu->phys_mem[addr + 2] = val >> 16;
@@ -459,7 +459,7 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  			if (count > cx - stop_cx) count = cx - stop_cx; \
  			if (ABIT == 16 && offset + count * dir > 65536) count = (65536 - offset + dir - 1) / dir; \
  			done = cpu->cb.io_read_string(cpu->cb.io, lreg16(2), cpu->phys_mem + addr, dir, count); \
-+			if (done > 0) bart_write(addr, done * (BIT / 8)); \
++			if (done > 0) bart_note_write(addr, done * (BIT / 8)); \
  		} \
  		if (done > 0) { \
  			COUNT_STEPS(done * each); \
@@ -469,10 +469,10 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  
 +static bool bart_has_full;
 +static int bart_full_step(CPUI386 *,u8,unsigned long);
-+static bool bart_full_reload(CPUI386 *,u32);
++static bool bart_full_covers(CPUI386 *,u32);
 +uint64_t insns_native, insns_interp;
 +#define AOT_COUNT
-+
++enum { BART_STOP = -1, BART_NOT_HANDLED, BART_DONE, BART_HANDOFF, BART_DONE_BRANCH };
  static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount, unsigned long deadline)
  {
  #ifndef I386_OPT2
@@ -484,8 +484,8 @@ diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
  	COUNT_STEPS(1);
 +    if (unlikely(bart_has_full) && cpu->cpl==3) {
 +        int rc=bart_full_step(cpu,b1,deadline);
-+        if (rc>0) continue;
-+        if (rc<0) return false;
++        if (rc>BART_NOT_HANDLED) continue;
++        if (rc<=BART_STOP) return false;
 +    }
  
  #ifndef I386_OPT1
@@ -542,8 +542,8 @@ diff -ruN -x *.orig -x *.rej t0/vga.c t/vga.c
          printf("vga: write CR%x = 0x%02x\n", s->cr_index, val);
  #endif
 +        if (addr == 0x3d5 && s->cr_index == 0x0c) {
-+            extern void bart_flip(void);
-+            bart_flip();
++            extern void bart_count_flip(void);
++            bart_count_flip();
 +        }
          /* handle CR0-7 protection */
          if ((s->cr[0x11] & 0x80) && s->cr_index <= 7) {

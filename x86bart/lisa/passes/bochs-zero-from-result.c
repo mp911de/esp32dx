@@ -1,8 +1,12 @@
 #include "../pass.h"
 
+enum { RESULT_BYTE, RESULT_WORD, RESULT_DWORD };
+
 static int rewrite(Ir* ir, IrBlock* block) {
 	int count = 0;
-	static const IrCode narrow[] = {IR_OP_ZEXT8, IR_OP_ZEXT16, IR_OP_MOV};
+	static const IrOpcode narrow[] = {[RESULT_BYTE] = IR_OP_ZEXT8,
+									  [RESULT_WORD] = IR_OP_ZEXT16,
+									  [RESULT_DWORD] = IR_OP_MOV};
 	for (int j = 0; j < block->nop; j++) {
 		uint64_t mask = 0, zero = 0;
 		const IrOp* op = &block->op[j];
@@ -11,10 +15,10 @@ static int rewrite(Ir* ir, IrBlock* block) {
 			mask != 0x40) {
 			continue;
 		}
-		int flags = 0, width = flags_result_size(block, j, &flags),
+		int flags = 0, size = find_flags_result_log2_size(block, j, &flags),
 			jump = next_reader(block, j, op_dest(op));
-		if (width < 0 || width > 2 || jump < 0 ||
-			!is_single_use(block, j, jump)) {
+		if (size < RESULT_BYTE || size > RESULT_DWORD || jump < 0 ||
+			!is_only_use_on_straight_path(block, j, jump)) {
 			continue;
 		}
 		const IrOp* br = &block->op[jump];
@@ -32,12 +36,12 @@ static int rewrite(Ir* ir, IrBlock* block) {
 				ir, block, jump,
 				OP(IR_OP_BRCOND, ARG_NUM(32), ARG_COND(set ? IR_EQ : IR_NE),
 				   *op_src(br), ARG_CONST(0x0), *op_target(br)))) {
-			return -1;
+			return CHANGE_FAILED;
 		}
 		if (!op_replace(ir, block, j,
-						OP(narrow[width], ARG_NUM(32), *op_dest(&block->op[j]),
+						OP(narrow[size], ARG_NUM(32), *op_dest(&block->op[j]),
 						   *op_cc_dst(&block->op[flags])))) {
-			return -1;
+			return CHANGE_FAILED;
 		}
 		count++;
 	}

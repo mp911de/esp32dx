@@ -5,7 +5,7 @@ static bool value_comes_from_load(const IrBlock* block, int at,
 	if (!depth || is_immediate(value)) {
 		return false;
 	}
-	int k = find_def_in_segment(block, at, value);
+	int k = find_writer_since_label(block, at, value);
 	if (k < 0) {
 		return false;
 	}

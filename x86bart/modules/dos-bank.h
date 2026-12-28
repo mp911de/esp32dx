@@ -1,19 +1,19 @@
 enum { BART_DOS_BANK = 7 };
 
-static u32 bank_word(const u16 *p) {
+static u32 bank_u32(const u16 *p) {
     return p[0] | ((u32)p[1] << 16);
 }
 
 static bool bank_valid(const BartHint *h) {
     static const u8 empty[32] = {0};
-    return h->count == 1 && h->segs[0] == h->segs[23] &&
-           memcmp(h->segs + 1, empty, sizeof empty) && memcmp(h->segs + 25, empty, sizeof empty) &&
-           h->segs[21] < h->segs[22] &&
-           bank_word(h->segs + 17) <= bank_word(h->segs + 19);
+    return h->count == 1 && h->segs[0] == h->segs[HINT_BANK_SEGMENT] &&
+           memcmp(h->segs + 1, empty, sizeof empty) && memcmp(h->segs + HINT_BANK_PROGRAM, empty, sizeof empty) &&
+           h->segs[HINT_BANK_ORDINAL] < h->segs[HINT_BANK_COUNT] &&
+           bank_u32(h->segs + HINT_BANK_FIRST) <= bank_u32(h->segs + HINT_BANK_LAST);
 }
 
-static bool bank_range(const BartHint *h, u32 key) {
-    return bank_word(h->segs + 17) <= key && key <= bank_word(h->segs + 19);
+static bool bank_in_range(const BartHint *h, u32 key) {
+    return bank_u32(h->segs + HINT_BANK_FIRST) <= key && key <= bank_u32(h->segs + HINT_BANK_LAST);
 }
 
 static bool bank_has_key(const char *path, u32 key) {

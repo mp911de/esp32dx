@@ -27,6 +27,16 @@ typedef struct {
     u8 key[16];
     u16 segs[53];
 } BartHint;
+enum {
+    HINT_ORIGIN = 1, HINT_ENTRY, HINT_JUMP, HINT_LOADER, HINT_LOADER_CODE,
+    HINT_TRANSFER = 5, HINT_TRANSFER_END,
+    HINT_COPIED = 33, HINT_COPY_ENTRY, HINT_COPY_RETURN, HINT_PROGRAM,
+    HINT_BANK_FIRST = 17, HINT_BANK_LAST = 19, HINT_BANK_ORDINAL = 21, HINT_BANK_COUNT,
+    HINT_BANK_SEGMENT, HINT_BANK_ENTRY, HINT_BANK_PROGRAM,
+    HINT_NE_ANCHORS = 23, HINT_NE_KEYS = 26, HINT_NE_LAST = 50,
+    HINT_MODE = 52
+};
+enum { BART_DOS, BART_DRIVER = 4, BART_BOOT, BART_KERNEL, BART_LE32 = 8, BART_WIN16_FULL = 16 };
 typedef struct {
     u32 magic, abi, generation, lo, hi, functions, slots, shift, signature;
     const AotEntry *hash;
@@ -55,12 +65,12 @@ static const Bart *bart;
 #define aot_image (bart->image)
 #endif
 #define MAX_FUNCTIONS 1024
-static bool detect_init, skip_init;
+static bool detect_ready, skip_list_ready;
 static u32 bart_calls, bart_single, bart_miss, bart_outside, bart_changed,
     bart_flips;
-void bart_flip(void) { bart_flips++; }
+void bart_count_flip(void) { bart_flips++; }
 static atomic_bool bart_pending = true;
-void bart_refresh(void) {
+void bart_request_scan(void) {
     atomic_store_explicit(&bart_pending, true, memory_order_release);
 }
 static u32 bart_fused, bart_checks, bart_checked_bytes, bart_reject_ip,

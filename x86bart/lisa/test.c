@@ -10,7 +10,7 @@
 #include "passes.def"
 #undef PASS
 
-static char* text(const char* path) {
+static char* read_file(const char* path) {
 	FILE* file = fopen(path, "rb");
 	cr_expect(file, "cannot open %s", path);
 	if (!file) {
@@ -27,13 +27,13 @@ static char* text(const char* path) {
 	return bytes;
 }
 
-static void fixture(char* path, size_t size, const PassInfo* pass,
-					const char* kind) {
+static void fixture_path(char* path, size_t size, const PassInfo* pass,
+						 const char* kind) {
 	(void)snprintf(path, size, "%s/%s.%s.ir", LISA_FIXTURES, pass->name, kind);
 }
 
-static void same_text(const char* actual, const char* expected) {
-	char *got = text(actual), *want = text(expected);
+static void expect_same_files(const char* actual, const char* expected) {
+	char *got = read_file(actual), *want = read_file(expected);
 	cr_expect(got && want && !strcmp(got, want), "%s differs from %s", actual,
 			  expected);
 	free(got);
@@ -44,9 +44,10 @@ static int apply(const PassInfo* pass, const char* source, const char* target) {
 	char error[512] = "failed";
 	unsigned matches = 0;
 	Ir* ir = ir_read(source, error, sizeof error);
-	bool done = ir && pass_run(pass, ir, &matches, error, sizeof error) &&
-				ir_validate(ir, error, sizeof error) &&
-				ir_write(ir, target, error, sizeof error);
+	bool done =
+		ir && pass_run_if_supported(pass, ir, &matches, error, sizeof error) &&
+		ir_validate(ir, error, sizeof error) &&
+		ir_write(ir, target, error, sizeof error);
 	cr_expect(done, "%s: %s: %s", pass->name, source, error);
 	ir_free(ir);
 	return done ? (int)matches : -1;
@@ -54,20 +55,20 @@ static int apply(const PassInfo* pass, const char* source, const char* target) {
 
 static void output(const PassInfo* pass) {
 	char in[512], expected[512], actual[512];
-	fixture(in, sizeof in, pass, "in");
-	fixture(expected, sizeof expected, pass,
-			pass->kind == PASS_CHANGE ? "out" : "in");
+	fixture_path(in, sizeof in, pass, "in");
+	fixture_path(expected, sizeof expected, pass,
+				 pass->kind == PASS_CHANGE ? "out" : "in");
 	(void)snprintf(actual, sizeof actual, "%s.output.ir", pass->name);
 	int matches = apply(pass, in, actual);
 	cr_expect(gt(int, matches, 0), "%s", pass->name);
 	if (matches >= 0) {
-		same_text(actual, expected);
+		expect_same_files(actual, expected);
 	}
 }
 
 static void idempotent(const PassInfo* pass) {
 	char in[512], first[512], second[512];
-	fixture(in, sizeof in, pass, "in");
+	fixture_path(in, sizeof in, pass, "in");
 	(void)snprintf(first, sizeof first, "%s.first.ir", pass->name);
 	(void)snprintf(second, sizeof second, "%s.second.ir", pass->name);
 	if (apply(pass, in, first) >= 0) {
@@ -77,12 +78,12 @@ static void idempotent(const PassInfo* pass) {
 
 static void unchanged(const PassInfo* pass, const char* kind) {
 	char in[512], actual[512];
-	fixture(in, sizeof in, pass, kind);
+	fixture_path(in, sizeof in, pass, kind);
 	(void)snprintf(actual, sizeof actual, "%s.%s.output.ir", pass->name, kind);
 	int matches = apply(pass, in, actual);
 	cr_expect(eq(int, matches, 0), "%s", pass->name);
 	if (matches >= 0) {
-		same_text(actual, in);
+		expect_same_files(actual, in);
 	}
 }
 
@@ -106,7 +107,7 @@ static Ir* parse(const char* path, const char* source, char* error,
 	return ir_read(path, error, size);
 }
 
-static void round_trip(IrCode code, const char* want) {
+static void round_trip(IrOpcode code, const char* want) {
 	const char* name = ir_forms[code].name;
 	char error[512] = "failed", in[64], out[64];
 	(void)snprintf(in, sizeof in, "%s.in.ir", name);
@@ -116,7 +117,7 @@ static void round_trip(IrCode code, const char* want) {
 	cr_assert(block_has_op(&ir->block[0], code));
 	cr_assert(ir_write(ir, out, error, sizeof error), "%s", error);
 	ir_free(ir);
-	char* got = text(out);
+	char* got = read_file(out);
 	cr_assert(eq(str, got, (char*)want));
 	free(got);
 }
@@ -141,7 +142,7 @@ Test(ir, covers_moves_with_the_program) {
 	Ir* ir = parse("covers.move.ir", COVERS("20000200!", "20000210!"), error,
 				   sizeof error);
 	cr_assert(ir, "%s", error);
-	cr_assert(ir_fill(ir, 0x3000, error, sizeof error), "%s", error);
+	cr_assert(ir_bind_base(ir, 0x3000, error, sizeof error), "%s", error);
 	cr_assert(eq(u64, ir->block[0].op[0].args[0].value, 0x30000200));
 	cr_assert(eq(u64, ir->block[0].op[0].args[1].value, 0x30000210));
 	ir_free(ir);
@@ -210,7 +211,7 @@ Test(ir, cle) {
 		cr_assert(ir->has_cle);
 		cr_assert(eq(u32, ir->cle_crc, 0xbeef));
 		cr_assert(ir_write(ir, "cle.out.ir", error, sizeof error), "%s", error);
-		char* got = text("cle.out.ir");
+		char* got = read_file("cle.out.ir");
 		cr_assert(eq(str, got, (char*)good[i]));
 		free(got);
 		ir_free(ir);

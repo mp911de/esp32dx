@@ -8,7 +8,7 @@ static bool load_is_stored_back(const IrBlock* block, int at) {
 			same_arg(op_addr(&block->op[i]), addr)) {
 			return true;
 		}
-		if (op_writes(&block->op[i], addr)) {
+		if (op_dest_is(&block->op[i], addr)) {
 			return false;
 		}
 	}

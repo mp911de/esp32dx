@@ -52,36 +52,36 @@ static int find_next_esp_use(const IrBlock* block, int at) {
 static int rewrite(Ir* ir, IrBlock* block, int j) {
 	uint32_t first = 0, second = 0;
 	if (!is_esp_step(&block->op[j], &first)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	int write = find_next_esp_use(block, j),
 		width = write < 0 ? 0
 						  : esp_write_width(&block->op[write],
 											op_dest(&block->op[j]));
-	if (!width || !is_single_use(block, j, write)) {
-		return 0;
+	if (!width || !is_only_use_on_straight_path(block, j, write)) {
+		return CHANGE_NONE;
 	}
 	int next = find_next_esp_use(block, write);
 	if (next < 0 || !is_esp_step(&block->op[next], &second)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	int last = find_next_esp_use(block, next);
 	if (last < 0 ||
 		esp_write_width(&block->op[last], op_dest(&block->op[next])) != width ||
-		!is_single_use(block, next, last)) {
-		return 0;
+		!is_only_use_on_straight_path(block, next, last)) {
+		return CHANGE_NONE;
 	}
 	if (!straight_between(block, j, last)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	if (!op_replace(ir, block, next,
 					OP(IR_OP_ADD, ARG_NUM(32), *op_dest(&block->op[next]),
 					   ARG_REG(IR_ESP), ARG_CONST(first + second)))) {
-		return -1;
+		return CHANGE_FAILED;
 	}
 	op_remove(block, write);
 	op_remove(block, j);
-	return 1;
+	return CHANGE_DONE;
 }
 
 PASS_CHANGE_OPS(fog_stack_delta, "fog-stack-delta", "FOG-21", rewrite,

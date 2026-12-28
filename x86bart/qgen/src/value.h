@@ -25,7 +25,7 @@ typedef struct {
     Value value;
     uint64_t condition;
     uint32_t with;
-    bool taken, known;
+    bool taken, direct;
 } Test;
 
 typedef struct {
@@ -40,8 +40,8 @@ typedef struct {
 bool value_is_word(const Value *v, uint16_t *plus);
 int value_origin(const Value *v, int bytes);
 Value value_mixed(void);
-Value value_source(State *s, int bytes);
-Value value_base(State *s);
+Value value_new_source(State *s, int bytes);
+Value value_new_base(State *s);
 Value value_sum(Value a, Value b, bool minus);
 void state_drop_cells(State *s, bool stack);
 Value state_get(const State *s, const IrArg *a);

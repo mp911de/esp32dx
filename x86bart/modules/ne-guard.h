@@ -1,6 +1,11 @@
-static u16 bart_ne_word(const u8 *p)
+static u16 bart_u16(const u8 *p)
 {
     return (u16)(p[0] | (u16)p[1] << 8);
+}
+
+static u16 bart_hint_word(const BartHint *hint, unsigned slot)
+{
+    return bart_u16((const u8 *)&hint->segs[slot]);
 }
 
 static bool bart_ne_ram(CPUI386 *cpu, u32 page)
@@ -32,20 +37,19 @@ static bool bart_ne_probe_width(CPUI386* cpu, const BartHint* hint, u32 ip,
 								const u8* fetched, u32 n, u16 mode,
 								unsigned width) {
 	const struct I386Segment *cs = &cpu->seg[SEG_CS];
-    const u8 *h = (const u8 *)hint;
-    if (bart_ne_word(h + 126) != mode || (cpu->cr0 & 0x80000001u) != 0x80000001u ||
+    if (bart_hint_word(hint, HINT_MODE) != mode || (cpu->cr0 & 0x80000001u) != 0x80000001u ||
         (cpu->flags & 0x30100) || !cpu->code16 || cpu->cpl != 3 || (cs->sel & 7) != 7 ||
         (cs->flags & 0x40fc) != 0xf8 || n == 0 || n > 3 || ip >= 65536 - n ||
         cs->base > 0xffffffffu - cs->limit || ip + n - 1 > cs->limit ||
-        bart_ne_word(h + 122) > cs->limit || ip + n - 1 > bart_ne_word(h + 122) ||
+        bart_hint_word(hint, HINT_NE_LAST) > cs->limit || ip + n - 1 > bart_hint_word(hint, HINT_NE_LAST) ||
         bart_ne_page(cpu, cs->base + ip, n) != fetched) return false;
     for (unsigned i = 0; i < 3; i++) {
-        u32 pos = bart_ne_word(h + 68 + 2*i);
-		if (pos + width - 1 > bart_ne_word(h + 122)) {
+        u32 pos = bart_hint_word(hint, HINT_NE_ANCHORS + i);
+		if (pos + width - 1 > bart_hint_word(hint, HINT_NE_LAST)) {
 			return false;
 		}
 		const u8* bytes = bart_ne_page(cpu, cs->base + pos, width);
-		if (!bytes || memcmp(bytes, h + 74 + 16 * i, width)) {
+		if (!bytes || memcmp(bytes, (const u8 *)(hint->segs + HINT_NE_KEYS) + 16 * i, width)) {
 			return false;
 		}
 	}
@@ -58,7 +62,7 @@ static bool bart_ne_probe_mode(CPUI386* cpu, const BartHint* hint, u32 ip,
 }
 
 static bool bart_ne_probe(CPUI386 *cpu, const BartHint *hint, u32 ip, const u8 *fetched, u32 n) {
-    return bart_ne_probe_mode(cpu,hint,ip,fetched,n,2);
+    return bart_ne_probe_mode(cpu,hint,ip,fetched,n,BART_WIN16);
 }
 
 static bool bart_ne_step(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 n)

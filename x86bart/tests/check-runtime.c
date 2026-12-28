@@ -33,7 +33,15 @@ static u32 insns_interp;
 static unsigned long long aot_map_checks, aot_map_bad, aot_smc_exits;
 void (*aot_wrote)(uword, unsigned);
 static unsigned slow;
-static const char *scenario;
+static enum { SHARED, BOUNDARY, FAULT, FAULT_SELECTOR, FAULT_BASE, SAVED, REWRITE, REWRITE_WRONG, SCENARIOS } scenario;
+static const char *const scenario_names[SCENARIOS] = {
+    "shared", "boundary", "fault", "fault-selector", "fault-base", "saved", "rewrite", "rewrite-wrong",
+};
+
+static bool faulting(void)
+{
+    return scenario == FAULT || scenario == FAULT_SELECTOR || scenario == FAULT_BASE;
+}
 
 static bool translate8r(CPUI386 *cpu, OptAddr *res, int seg, uword addr)
 {
@@ -84,17 +92,17 @@ static u32 native(AotState *s, u32 entry)
 {
     CPUI386 *cpu = &machine;
     (void)entry;
-    if (!strncmp(scenario, "fault", 5)) {
+    if (faulting()) {
         s->steps -= 1;
         cpu->excno = 0;
         cpu->excerr = 0;
         cpu->cr2 = 0;
-        if (!strcmp(scenario, "fault-selector")) s->sel[3] ^= 1;
-        if (!strcmp(scenario, "fault-base")) s->base[0] ^= 0x10;
+        if (scenario == FAULT_SELECTOR) s->sel[3] ^= 1;
+        if (scenario == FAULT_BASE) s->base[0] ^= 0x10;
         return AOT_FAULT;
     }
-    bool rewrite = !strncmp(scenario, "rewrite", 7);
-    u16 flags = strstr(scenario, "-wrong") ? 0x0256 : 0x0246;
+    bool rewrite = scenario == REWRITE || scenario == REWRITE_WRONG;
+    u16 flags = scenario == REWRITE_WRONG ? 0x0256 : 0x0246;
     cpu->phys_mem[SLOT] = flags;
     cpu->phys_mem[SLOT + 1] = flags >> 8;
     s->r[4] -= 2;
@@ -110,12 +118,12 @@ const u16 aot_segs[] = {CODE >> 4};
 #include "aot_verify.h"
 
 u32 aot_ld8(AotState *s, u32 a) { slow++; return 0; }
-u32 aot_ldw8(AotState *s, u32 a) { slow++; return 0; }
+u32 aot_load_for_update8(AotState *s, u32 a) { slow++; return 0; }
 void aot_st8(AotState *s, u32 a, u32 v) { slow++; }
 u32 aot_ld16(AotState *s, u32 a) { slow++; s->fault = slow == 2; return 0x1234; }
 u32 aot_ld32(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
-u32 aot_ldw16(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
-u32 aot_ldw32(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
+u32 aot_load_for_update16(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
+u32 aot_load_for_update32(AotState *s, u32 a) { (void)s, (void)a; slow++; return 0; }
 void aot_st16(AotState *s, u32 a, u32 v) { (void)s, (void)a, (void)v; slow++; }
 void aot_st32(AotState *s, u32 a, u32 v) { (void)s, (void)a, (void)v; slow++; }
 int aot_code_store(AotState *s, u32 addr, u32 bytes) { return addr == 0x4ff && bytes == 2; }
@@ -127,24 +135,24 @@ static u32 accesses(AotState *s, u32 a)
     FIP(0x20, 0);
     ST16(a, 0xbeef);
     FIP(0x22, 0);
-    u32 offset = LD16(AOT_RAM);
-    u32 segment = LD16(AOT_RAM + 2);
+    u32 offset = LD16(AOT_DIRECT_END);
+    u32 segment = LD16(AOT_DIRECT_END + 2);
     edi = offset;
     es_base = segment << 4;
     LEAVE();
-    STORE();
+    WRITE_BACK_AND_RETURN();
 }
 
-static int shared(void)
+static int check_veto_and_read_fault(void)
 {
-    static u8 ram[AOT_RAM];
+    static u8 ram[AOT_DIRECT_END];
     AotState s = {.mem = ram, .code_lo = 0x500, .code_n = 1, .steps = 3};
     if (accesses(&s, 0x4ff) != AOT_INTERP || s.eip != 0x20 || s.steps != 3 ||
         ram[0x4ff] || ram[0x500] || slow) return 1;
     if (accesses(&s, 0x4fd) != AOT_FAULT || s.eip != 0x22 || s.steps != 1 ||
         s.r[7] || s.base[0] || ram[0x4fd] != 0xef || ram[0x4fe] != 0xbe || slow != 2) return 1;
     s.fault = 0;
-    return aot_readw16(&s, AOT_RAM) != 0 || slow != 3;
+    return aot_read_for_update16(&s, AOT_DIRECT_END) != 0 || slow != 3;
 }
 
 #define ACCESS(name, statement) \
@@ -161,25 +169,25 @@ static int shared(void)
     }
 ACCESS(load16, (void)LD16(a))
 ACCESS(load32, (void)LD32(a))
-ACCESS(loadw16, (void)LDW16(a))
-ACCESS(loadw32, (void)LDW32(a))
+ACCESS(loadw16, (void)LD_FOR_UPDATE16(a))
+ACCESS(loadw32, (void)LD_FOR_UPDATE32(a))
 ACCESS(store16, ST16(a, 0))
 ACCESS(store32, ST32(a, 0))
 
 static int boundary(void)
 {
-    static u8 ram[AOT_RAM + 8];
+    static u8 ram[AOT_DIRECT_END + 8];
     static const struct { const char *name; void (*access)(AotState *, u32); u32 size; } cases[] = {
-        {"LD16", load16, 2}, {"LD32", load32, 4}, {"LDW16", loadw16, 2},
-        {"LDW32", loadw32, 4}, {"ST16", store16, 2}, {"ST32", store32, 4},
+        {"LD16", load16, 2}, {"LD32", load32, 4}, {"LD_FOR_UPDATE16", loadw16, 2},
+        {"LD_FOR_UPDATE32", loadw32, 4}, {"ST16", store16, 2}, {"ST32", store32, 4},
     };
     AotState s = {.mem = ram, .code_lo = 0x500, .code_n = 1};
     int bad = 0, tried = 0;
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++)
-        for (u32 a = AOT_RAM - 8; a < AOT_RAM; a++, tried++) {
+        for (u32 a = AOT_DIRECT_END - 8; a < AOT_DIRECT_END; a++, tried++) {
             slow = 0;
             cases[i].access(&s, a);
-            if (a + cases[i].size > AOT_RAM && !slow) {
+            if (a + cases[i].size > AOT_DIRECT_END && !slow) {
                 printf("%s at %x stays on the RAM path\n", cases[i].name, a);
                 bad++;
             }
@@ -191,9 +199,10 @@ static int boundary(void)
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
-    scenario = argv[1];
-    if (!strcmp(scenario, "shared")) return shared();
-    if (!strcmp(scenario, "boundary")) return boundary();
+    while (scenario < SCENARIOS && strcmp(argv[1], scenario_names[scenario])) scenario++;
+    if (scenario == SCENARIOS) return 2;
+    if (scenario == SHARED) return check_veto_and_read_fault();
+    if (scenario == BOUNDARY) return boundary();
     CPUI386 *cpu = &machine;
     static u8 ram[RAM];
     cpu->phys_mem = ram;
@@ -207,11 +216,11 @@ int main(int argc, char **argv)
     cpu->gprx[4].r32 = SLOT + 2 - 0x11000;
     static const u8 divide[] = {0xf7, 0xf3};
     static const u8 flags[] = {0x31, 0xc0, 0x9c, 0xc7, 0x06, 0xfe, 0x1f, 0x46, 0x02};
-    if (!strncmp(scenario, "fault", 5)) memcpy(ram + CODE, divide, sizeof divide);
+    if (faulting()) memcpy(ram + CODE, divide, sizeof divide);
     else memcpy(ram + CODE, flags, sizeof flags);
     aot_s.cpu = cpu;
     aot_s.steps = 100;
-    aot_verified(cpu, 0, 0);
-    printf("%s accepted\n", scenario);
+    aot_run_verified(cpu, 0, 0);
+    printf("%s accepted\n", scenario_names[scenario]);
     return 0;
 }

@@ -19,13 +19,13 @@ int aot_code_store(AotState *s, u32 addr, u32 size) { return 1; }
 
 #if defined(CASE_REP) || defined(CASE_MOVSW) || defined(CASE_MOVSD)
 static unsigned completed, fault_after;
-static bool expect_copy;
+static enum { GUARD_ONLY, COPY_INTERRUPTED, COPY_RESUMED } phase;
 
-int aot_code_range(AotState *s, u32 addr, u32 size) { return 1; }
+int aot_invalidate_if_range_hits_code(AotState *s, u32 addr, u32 size) { return 1; }
 
 u32 aot_movs(AotState *s, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 size)
 {
-    if (!expect_copy) {
+    if (phase == GUARD_ONLY) {
         fprintf(stderr, "REP attempted copy across protected byte %x DI=%x count=%u size=%u\n",
                 s->code_lo, di, n, size);
         exit(1);
@@ -37,7 +37,7 @@ u32 aot_movs(AotState *s, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 size)
                 completed, sb + si, eb + di, n, size);
         exit(1);
     }
-    if (fault_after < 4) {
+    if (phase == COPY_INTERRUPTED) {
         s->fault = 1;
         s->done = completed = fault_after;
         return completed;
@@ -122,7 +122,6 @@ int main(void)
         return 1;
     }
 #if defined(CASE_REP)
-    expect_copy = true;
     s.code_lo = 0x30004;
     s.r[1] = 0x12340004;
     s.r[6] = 0x4321fffc;
@@ -135,7 +134,8 @@ int main(void)
             AotState t = s;
             t.df = df;
             completed = 0;
-            for (int resume = 0; resume <= 1; resume++) {
+            for (phase = COPY_INTERRUPTED; phase <= COPY_RESUMED; phase++) {
+                bool resume = phase == COPY_RESUMED;
                 fault_after = resume ? 4 : partial;
                 t.fault = 0;
                 unsigned exit = aot_f0(&t, 0);

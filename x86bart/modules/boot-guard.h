@@ -1,14 +1,17 @@
-static bool bart_boot(const Candidate* c) { return c && c->hint.segs[52] == 5; }
-static bool boot_wait, boot_interrupt;
+static bool bart_is_boot(const Candidate* c) { return c && c->hint.segs[HINT_MODE] == BART_BOOT; }
+static bool boot_interrupt;
 static struct {
 	u16 cs, ip, ss, sp;
 	u32 cycle;
-	bool active;
 } boot_hw;
+static enum { BOOT_NO_RETURN, BOOT_SOFTWARE_RETURN, BOOT_HARDWARE_RETURN } boot_return;
 static u16 boot_ip, boot_sp, boot_ss;
-static unsigned boot_steps, boot_original;
+static unsigned boot_steps, boot_interpreted;
 static const AotRange* boot_original_range;
 static u32 boot_original_left;
+static bool boot_interprets_block(void) { return boot_original_range != NULL; }
+static bool boot_block_used_up(void) { return !boot_original_left; }
+static void boot_resume_translated(void) { boot_original_range = NULL; }
 
 static u32 boot_wait_cycle;
 static bool boot_mode(CPUI386* cpu) {
@@ -26,37 +29,37 @@ static bool boot_mode(CPUI386* cpu) {
 	return true;
 }
 static bool bart_has_boot;
-static bool boot_match(const BartHint* h) {
+static bool boot_is_jump_hint(const BartHint* h) {
 	const u16* p = h->segs;
-	u32 start = (u32)p[1] * 16;
+	u32 start = (u32)p[HINT_ORIGIN] * 16;
 	return h->count == 1 && start >= 0x500 && start < 0x7c00 &&
-		   (!p[33] ? !(p[34] || p[35]) : p[34] < p[33]) && p[4] >= 0x7c00 &&
-		   p[4] <= 0x7e00 - 56 && p[3] == p[4] + 51 &&
-		   ((const u8*)&p[5])[51] == 0xea;
+		   (!p[HINT_COPIED] ? !(p[HINT_COPY_ENTRY] || p[HINT_COPY_RETURN]) : p[HINT_COPY_ENTRY] < p[HINT_COPIED]) && p[HINT_LOADER] >= 0x7c00 &&
+		   p[HINT_LOADER] <= 0x7e00 - 56 && p[HINT_JUMP] == p[HINT_LOADER] + 51 &&
+		   ((const u8*)&p[HINT_LOADER_CODE])[51] == 0xea;
 }
 static bool boot_body(const BartHint* h) {
 	const u16* p = h->segs;
 	static const u8 zero[32];
-	return h->count == 1 && p[1] * 16u >= 0x500 && p[1] * 16u < 0x7c00 &&
-		   !(p[3] | p[4]) && p[5] + 5u <= p[6] &&
-		   p[6] <= 0x7c00u - p[1] * 16u && !(p[33] | p[34] | p[35]) &&
-		   memcmp(p + 36, zero, 32);
+	return h->count == 1 && p[HINT_ORIGIN] * 16u >= 0x500 && p[HINT_ORIGIN] * 16u < 0x7c00 &&
+		   !(p[HINT_JUMP] | p[HINT_LOADER]) && p[HINT_TRANSFER] + 5u <= p[HINT_TRANSFER_END] &&
+		   p[HINT_TRANSFER_END] <= 0x7c00u - p[HINT_ORIGIN] * 16u && !(p[HINT_COPIED] | p[HINT_COPY_ENTRY] | p[HINT_COPY_RETURN]) &&
+		   memcmp(p + HINT_PROGRAM, zero, 32);
 }
-static bool boot_witness(CPUI386* cpu, const BartHint* h) {
-	return boot_body(h) || (boot_match(h) && !memcmp(cpu->phys_mem + h->segs[4],
-													 h->segs + 5, 56));
+static bool boot_hint_applies(CPUI386* cpu, const BartHint* h) {
+	return boot_body(h) || (boot_is_jump_hint(h) && !memcmp(cpu->phys_mem + h->segs[HINT_LOADER],
+													 h->segs + HINT_LOADER_CODE, 56));
 }
-static bool bart_boot_jump(CPUI386* cpu, u32 ip, u32 cs, u32 off) {
+static bool boot_request_handoff(CPUI386* cpu, u32 ip, u32 cs, u32 off) {
 	if (!bart_has_boot || !boot_mode(cpu)) {
 		return false;
 	}
 	for (unsigned i = 0; i < ncandidates; i++) {
 		Candidate* c = &candidates[i];
 		const u16* p = c->hint.segs;
-		if (!bart_boot(c) || c->disabled || !boot_match(&c->hint) ||
-			p[1] != cs || p[2] != off || p[3] != cpu->seg[SEG_CS].base + ip ||
+		if (!bart_is_boot(c) || c->disabled || !boot_is_jump_hint(&c->hint) ||
+			p[HINT_ORIGIN] != cs || p[HINT_ENTRY] != off || p[HINT_JUMP] != cpu->seg[SEG_CS].base + ip ||
 			c->hi - c->lo > 0x7c00 - cs * 16 ||
-			memcmp(cpu->phys_mem + p[4], p + 5, 56)) {
+			memcmp(cpu->phys_mem + p[HINT_LOADER], p + HINT_LOADER_CODE, 56)) {
 			continue;
 		}
 		handoff = c;
@@ -79,14 +82,14 @@ static void* bart_boot_load(const char* path, size_t* bytes) {
 #endif
 static bool boot_owns(CPUI386* cpu, const Candidate* c) {
 	const u16* p = c->hint.segs;
-	u32 start = (u32)p[1] * 16;
-	return bart && bart->abi == 1 && bart->hint.segs[52] == 5 &&
+	u32 start = (u32)p[HINT_ORIGIN] * 16;
+	return bart && bart->abi == 1 && bart->hint.segs[HINT_MODE] == BART_BOOT &&
 		   bart->lo == c->lo && bart->hi == c->hi &&
 		   bart->hi - bart->lo <=
 			   (boot_body(&c->hint) ? 0xa0000u : 0x7c00u) - start &&
 		   !memcmp(&bart->hint, &c->hint, sizeof(c->hint)) &&
-		   boot_witness(cpu, &bart->hint) && boot_mode(cpu) &&
-		   cpu->next_ip == p[2] && cpu->seg[SEG_CS].sel == p[1] &&
+		   boot_hint_applies(cpu, &bart->hint) && boot_mode(cpu) &&
+		   cpu->next_ip == p[HINT_ENTRY] && cpu->seg[SEG_CS].sel == p[HINT_ORIGIN] &&
 		   !memcmp(cpu->phys_mem + start, bart->image, bart->hi - bart->lo);
 }
 static bool boot_precedes(const Candidate* a, const Candidate* b) {
@@ -94,8 +97,8 @@ static bool boot_precedes(const Candidate* a, const Candidate* b) {
 			   ? a->boot_generation > b->boot_generation
 			   : strcmp(a->path, b->path) < 0;
 }
-static void boot_select(CPUI386* cpu, const Candidate* via) {
-	u32 jump = via->hint.segs[3];
+static void boot_activate(CPUI386* cpu, const Candidate* via) {
+	u32 jump = via->hint.segs[HINT_JUMP];
 	Candidate* previous = NULL;
 	bart_drop();
 	for (;;) {
@@ -103,12 +106,12 @@ static void boot_select(CPUI386* cpu, const Candidate* via) {
 		for (unsigned i = 0; i < ncandidates; i++) {
 			Candidate* c = &candidates[i];
 			const u16* p = c->hint.segs;
-			if (!bart_boot(c) || c->disabled || !boot_witness(cpu, &c->hint) ||
+			if (!bart_is_boot(c) || c->disabled || !boot_hint_applies(cpu, &c->hint) ||
 				(!jump &&
-				 (p[5] != via->hint.segs[5] || p[6] != via->hint.segs[6] ||
-				  memcmp(p + 36, via->hint.segs + 36, 32))) ||
-				p[3] != jump || p[1] != cpu->seg[SEG_CS].sel ||
-				p[2] != cpu->next_ip ||
+				 (p[HINT_TRANSFER] != via->hint.segs[HINT_TRANSFER] || p[HINT_TRANSFER_END] != via->hint.segs[HINT_TRANSFER_END] ||
+				  memcmp(p + HINT_PROGRAM, via->hint.segs + HINT_PROGRAM, 32))) ||
+				p[HINT_JUMP] != jump || p[HINT_ORIGIN] != cpu->seg[SEG_CS].sel ||
+				p[HINT_ENTRY] != cpu->next_ip ||
 				(previous && !boot_precedes(previous, c))) {
 				continue;
 			}
@@ -123,9 +126,10 @@ static void boot_select(CPUI386* cpu, const Candidate* via) {
 		bart = bart_boot_load(next->path, &bytes);
 		if (boot_owns(cpu, next) && bart->generation == next->boot_generation) {
 			bart_active = next;
-			boot_hw.active = boot_wait = boot_interrupt = false;
-			boot_steps = boot_original = 0;
-			boot_original_range = NULL;
+			boot_return = BOOT_NO_RETURN;
+			boot_interrupt = false;
+			boot_steps = boot_interpreted = 0;
+			boot_resume_translated();
 			aot_s.rs = cpu->seg[SEG_CS].sel - bart->hint.segs[0];
 			printf("BART active %s generation=%u mode=DOSBOOT\n", next->path,
 				   (unsigned)bart->generation);
@@ -136,7 +140,7 @@ static void boot_select(CPUI386* cpu, const Candidate* via) {
 		previous = next;
 	}
 }
-static int boot_one(CPUI386* cpu, int budget) {
+static int boot_interpret_one(CPUI386* cpu, int budget) {
 	cpu->ifetch.paddr = 0;
 	u32 before = insns_interp;
 	boot_single_step = true;
@@ -149,35 +153,35 @@ static int boot_one(CPUI386* cpu, int budget) {
 		decoded--;
 	if (ok && cpu->repeating)
 		insns_interp--;
-	boot_original += decoded;
+	boot_interpreted += decoded;
 	return ok;
 }
 static int boot_release(CPUI386* cpu) {
 	printf("BART DOSBOOT retired=%u original=%u next=%04x:%04x\n", boot_steps,
-		   boot_original, (unsigned)cpu->seg[SEG_CS].sel,
+		   boot_interpreted, (unsigned)cpu->seg[SEG_CS].sel,
 		   (unsigned)cpu->next_ip);
 	bart_drop();
 	return true;
 }
-static int boot_block_original(CPUI386* cpu, int budget, const AotRange* range) {
-	if (!boot_original_range)
+static int boot_interpret_block_step(CPUI386* cpu, int budget, const AotRange* range) {
+	if (!boot_interprets_block())
 		boot_original_left = range->hi - range->lo;
 	boot_original_range = range;
-	if (!boot_original_left)
+	if (boot_block_used_up())
 		return boot_release(cpu);
 	if (cpu->intr && (cpu->flags & IF))
 		return true;
 	boot_original_left--;
-	return boot_one(cpu, budget);
+	return boot_interpret_one(cpu, budget);
 }
-static bool boot_direct_store(CPUI386* cpu, const u8* bytes, u32 n, u32 origin, u32 extent) {
+static bool boot_store_hits_code(CPUI386* cpu, const u8* bytes, u32 n, u32 origin, u32 extent) {
 	u8 op = bytes[0];
 	u32 offset, width = 1u + (op & 1);
 	if (n >= 3 && (op == 0xa2 || op == 0xa3)) {
-		offset = bart_ne_word(bytes + 1);
+		offset = bart_u16(bytes + 1);
 	} else if (n >= 4 && (bytes[1] & 0xc7) == 6 &&
 			   (op == 0x88 || op == 0x89 || op == 0x8c || op == 0xc6 || op == 0xc7)) {
-		offset = bart_ne_word(bytes + 2);
+		offset = bart_u16(bytes + 2);
 		if (op == 0x8c) width = 2;
 	} else {
 		return false;
@@ -192,7 +196,7 @@ static bool boot_direct_store(CPUI386* cpu, const u8* bytes, u32 n, u32 origin, 
 	}
 	return false;
 }
-static bool boot_copy_span(CPUI386* cpu, int seg, u32 offset, u32 n, bool write) {
+static bool boot_span_is_ram(CPUI386* cpu, int seg, u32 offset, u32 n, bool write) {
 	u32 start = cpu->seg[seg].base + offset;
 	return n <= rep_room(cpu, seg, write, offset, 1, 1, 0xffff) &&
 		   start < 0xa0000 && n <= 0xa0000 - start && !rom_hole(cpu, start, n);
@@ -206,15 +210,15 @@ static int boot_movsb(CPUI386* cpu, const AotEntry* e, int budget) {
 	u32 remain = rep_stop(count, budget - setup, each);
 	u32 chunk = count - remain;
 	if (chunk && ((cpu->flags & DF) ||
-				  !boot_copy_span(cpu, SEG_DS, lreg16(6), chunk, false) ||
-				  !boot_copy_span(cpu, SEG_ES, lreg16(7), chunk, true)))
-		return boot_one(cpu, budget);
+				  !boot_span_is_ram(cpu, SEG_DS, lreg16(6), chunk, false) ||
+				  !boot_span_is_ram(cpu, SEG_ES, lreg16(7), chunk, true)))
+		return boot_interpret_one(cpu, budget);
 	aot_import(cpu);
 	aot_s.steps = budget;
 	aot_s.r[1] = (aot_s.r[1] & 0xffff0000u) | chunk;
 	u32 rc = bart->fn[e->fn](&aot_s, e->label);
 	if (rc == AOT_INTERP)
-		return boot_one(cpu, budget);
+		return boot_interpret_one(cpu, budget);
 	if (rc == AOT_FAULT) {
 		u32 untransferred = aot_s.r[1] & 0xffff;
 		aot_s.r[1] += remain;
@@ -240,22 +244,22 @@ static int boot_movsb(CPUI386* cpu, const AotEntry* e, int budget) {
 	return true;
 }
 static void boot_hardware_irq(CPUI386* cpu, int vector) {
-	if (!bart_boot(bart_active) || !bart || boot_wait || boot_hw.active ||
+	if (!bart_is_boot(bart_active) || !bart || boot_return != BOOT_NO_RETURN ||
 		!boot_mode(cpu) || (unsigned)vector > 255) {
 		return;
 	}
 	u32 sp = lreg16(4), frame = cpu->seg[SEG_SS].base + sp;
 	if (sp > 0xfffa || frame > 0xa0000 - 6 ||
-		bart_ne_word(cpu->phys_mem + 4 * vector) != cpu->next_ip ||
-		bart_ne_word(cpu->phys_mem + 4 * vector + 2) != cpu->seg[SEG_CS].sel) {
+		bart_u16(cpu->phys_mem + 4 * vector) != cpu->next_ip ||
+		bart_u16(cpu->phys_mem + 4 * vector + 2) != cpu->seg[SEG_CS].sel) {
 		return;
 	}
-	u16 ip = bart_ne_word(cpu->phys_mem + frame),
-		cs = bart_ne_word(cpu->phys_mem + frame + 2);
+	u16 ip = bart_u16(cpu->phys_mem + frame),
+		cs = bart_u16(cpu->phys_mem + frame + 2);
 	const u16* p = bart->hint.segs;
-	u32 extent = cs == p[1] ? bart->hi - bart->lo : p[33];
+	u32 extent = cs == p[HINT_ORIGIN] ? bart->hi - bart->lo : p[HINT_COPIED];
 	if (cs != (u16)(p[0] + aot_s.rs) || ip >= extent ||
-		!(bart_ne_word(cpu->phys_mem + frame + 4) & IF) ||
+		!(bart_u16(cpu->phys_mem + frame + 4) & IF) ||
 		!aot_search(((u32)p[0] << 16) | ip)) {
 		return;
 	}
@@ -264,32 +268,32 @@ static void boot_hardware_irq(CPUI386* cpu, int vector) {
 	boot_hw.ss = cpu->seg[SEG_SS].sel;
 	boot_hw.sp = sp;
 	boot_hw.cycle = (u32)cpu->cycle;
-	boot_hw.active = true;
+	boot_return = BOOT_HARDWARE_RETURN;
 }
 static bool boot_at_return(CPUI386* cpu, u32 ip, u16 cs, u16 target, u16 ss,
 						   u16 sp, bool hardware) {
 	struct fast_win win;
 	u32 frame = cpu->seg[SEG_SS].base + lreg16(4);
 	if (!boot_mode(cpu) || cpu->seg[SEG_SS].sel != ss || lreg16(4) != sp ||
-		frame > 0xa0000 - 6 || bart_ne_word(cpu->phys_mem + frame) != target ||
-		bart_ne_word(cpu->phys_mem + frame + 2) != cs ||
+		frame > 0xa0000 - 6 || bart_u16(cpu->phys_mem + frame) != target ||
+		bart_u16(cpu->phys_mem + frame + 2) != cs ||
 		!fast_window(cpu, ip, &win)) {
 		return false;
 	}
 	return *win.pc == 0xcf ||
 		   (!hardware && (*win.pc == 0xca || *win.pc == 0xcb));
 }
-static bool boot_int_return(CPUI386* cpu, u32 cs, u32 next, u8 vector) {
+static bool boot_begin_int_wait(CPUI386* cpu, u32 cs, u32 next, u8 vector) {
 	u32 st = cpu->seg[SEG_SS].base + lreg16(4), vec = 4u * vector;
 	if (lreg16(4) > 65530 || st > 0xa0000u - 6 ||
-		bart_ne_word(cpu->phys_mem + st) != (u16)next ||
-		bart_ne_word(cpu->phys_mem + st + 2) != cs ||
-		bart_ne_word(cpu->phys_mem + vec) != cpu->next_ip ||
-		bart_ne_word(cpu->phys_mem + vec + 2) != cpu->seg[SEG_CS].sel) {
+		bart_u16(cpu->phys_mem + st) != (u16)next ||
+		bart_u16(cpu->phys_mem + st + 2) != cs ||
+		bart_u16(cpu->phys_mem + vec) != cpu->next_ip ||
+		bart_u16(cpu->phys_mem + vec + 2) != cpu->seg[SEG_CS].sel) {
 		return false;
 	}
 	boot_interrupt = true;
-	boot_wait = cpu->seg[SEG_CS].sel != cs;
+	boot_return = cpu->seg[SEG_CS].sel != cs ? BOOT_SOFTWARE_RETURN : BOOT_NO_RETURN;
 	boot_wait_cycle = (u32)cpu->cycle;
 	boot_ip = next;
 	boot_sp = lreg16(4);
@@ -300,9 +304,9 @@ static int boot_exec(CPUI386* cpu, int budget) {
 	const u32 cs = cpu->seg[SEG_CS].sel, ip = cpu->next_ip,
 			  bootcs = (u16)(bart->hint.segs[0] + aot_s.rs);
 	const u16* p = bart->hint.segs;
-	u32 extent = bootcs == p[1] ? bart->hi - bart->lo : p[33];
-	if (boot_hw.active || boot_wait) {
-		bool hw = boot_hw.active;
+	u32 extent = bootcs == p[HINT_ORIGIN] ? bart->hi - bart->lo : p[HINT_COPIED];
+	if (boot_return != BOOT_NO_RETURN) {
+		bool hw = boot_return == BOOT_HARDWARE_RETURN;
 		u32 since = hw ? boot_hw.cycle : boot_wait_cycle;
 		u16 target = hw ? boot_hw.ip : boot_ip,
 			caller = hw ? boot_hw.cs : bootcs, ss = hw ? boot_hw.ss : boot_ss,
@@ -321,35 +325,33 @@ static int boot_exec(CPUI386* cpu, int budget) {
 		if (ok && cpu->seg[SEG_CS].sel == caller && cpu->next_ip == target &&
 			(!hw ||
 			 (cpu->seg[SEG_SS].sel == ss && lreg16(4) == (u16)(sp + 6)))) {
-			if (hw) {
-				boot_hw.active = false;
-			} else {
-				boot_wait = boot_interrupt = false;
+			if (!hw) {
+				boot_interrupt = false;
 			}
+			boot_return = BOOT_NO_RETURN;
 		}
 		return ok;
 	}
 	const AotEntry* e = NULL;
-	if (!boot_wait && boot_mode(cpu) && cs == bootcs && ip < extent) {
-		if (boot_original_range && ip + bart->lo >= boot_original_range->lo &&
+	if (boot_mode(cpu) && cs == bootcs && ip < extent) {
+		if (boot_interprets_block() && ip + bart->lo >= boot_original_range->lo &&
 			ip + bart->lo < boot_original_range->hi)
-			return boot_block_original(cpu, budget, boot_original_range);
+			return boot_interpret_block_step(cpu, budget, boot_original_range);
 		e = aot_search((bart->hint.segs[0] << 16) | ip);
 	}
-	boot_wait = false;
 	if (e && e->fn < bart->functions) {
 		AotRange r = bart->range[e->fn];
 		u32 lo = r.lo - bart->lo, n = r.hi - r.lo, pc = cs * 16 + ip;
 		if (lo == ip && n && !r.more && n <= extent - ip) {
 			if (memcmp(cpu->phys_mem + pc, bart->image + ip, n) ||
-				boot_direct_store(cpu, bart->image + ip, n, cs * 16, extent))
-				return boot_block_original(cpu, budget, &bart->range[e->fn]);
+				boot_store_hits_code(cpu, bart->image + ip, n, cs * 16, extent))
+				return boot_interpret_block_step(cpu, budget, &bart->range[e->fn]);
 			if (n == 3 && bart->image[ip] == 0xfb && bart->image[ip + 1] == 0xcd) {
 				if (cpu->intr && (cpu->flags & IF))
 					return true;
-				if (!boot_one(cpu, budget))
+				if (!boot_interpret_one(cpu, budget))
 					return false;
-				boot_int_return(cpu, cs, ip + n, bart->image[ip + 2]);
+				boot_begin_int_wait(cpu, cs, ip + n, bart->image[ip + 2]);
 				return true;
 			}
 			if (n == 2 && bart->image[ip] == 0xf3 && bart->image[ip + 1] == 0xa4)
@@ -365,7 +367,7 @@ static int boot_exec(CPUI386* cpu, int budget) {
 			cpu->ifetch.paddr = 0;
 			ftlb_check(cpu);
 			if (rc == AOT_INTERP && !delta && cpu->next_ip == ip && boot_body(&bart->hint))
-				return boot_block_original(cpu, budget, &bart->range[e->fn]);
+				return boot_interpret_block_step(cpu, budget, &bart->range[e->fn]);
 			cpu->cycle += delta;
 			if (rc == AOT_FAULT) {
 				bart_drop();
@@ -375,14 +377,14 @@ static int boot_exec(CPUI386* cpu, int budget) {
 			if ((rc == AOT_CHAIN || rc == AOT_LEAVE || rc == AOT_STOP) && ni) {
 				insns_native += ni;
 				boot_steps += ni;
-				boot_original_range = NULL;
+				boot_resume_translated();
 
-				u32 copy = p[33], dst = cpu->seg[SEG_CS].base;
-				if (cpu->seg[SEG_CS].sel != cs && cs == p[1] && copy &&
+				u32 copy = p[HINT_COPIED], dst = cpu->seg[SEG_CS].base;
+				if (cpu->seg[SEG_CS].sel != cs && cs == p[HINT_ORIGIN] && copy &&
 					copy <= bart->hi - bart->lo && dst >= 0x500 &&
-					dst <= 0xa0000 - copy && boot_mode(cpu) && p[34] < copy &&
-					cpu->next_ip == p[34] && p[35] == ip + n - 1 &&
-					bart->image[p[35]] == 0xcb &&
+					dst <= 0xa0000 - copy && boot_mode(cpu) && p[HINT_COPY_ENTRY] < copy &&
+					cpu->next_ip == p[HINT_COPY_ENTRY] && p[HINT_COPY_RETURN] == ip + n - 1 &&
+					bart->image[p[HINT_COPY_RETURN]] == 0xcb &&
 					!memcmp(cpu->phys_mem + cs * 16, cpu->phys_mem + dst,
 							copy)) {
 					printf("BART DOSBOOT copied=%u retired=%u next=%04x:%04x\n",
@@ -392,23 +394,23 @@ static int boot_exec(CPUI386* cpu, int budget) {
 					aot_s.rs = cpu->seg[SEG_CS].sel - p[0];
 					return true;
 				}
-				if (cs != p[1] && p[33] && n >= 5 &&
+				if (cs != p[HINT_ORIGIN] && p[HINT_COPIED] && n >= 5 &&
 					bart->image[ip + n - 5] == 0xea) {
 					for (unsigned i = 0; i < ncandidates; i++) {
 						Candidate* c = &candidates[i];
 						const u16* q = c->hint.segs;
-						if (!c->disabled && bart_boot(c) &&
+						if (!c->disabled && bart_is_boot(c) &&
 							boot_body(&c->hint) &&
-							q[1] == cpu->seg[SEG_CS].sel &&
-							q[2] == cpu->next_ip && q[5] == ip + n - 5 &&
-							q[6] == p[33] && !memcmp(p + 36, q + 36, 32)) {
+							q[HINT_ORIGIN] == cpu->seg[SEG_CS].sel &&
+							q[HINT_ENTRY] == cpu->next_ip && q[HINT_TRANSFER] == ip + n - 5 &&
+							q[HINT_TRANSFER_END] == p[HINT_COPIED] && !memcmp(p + HINT_PROGRAM, q + HINT_PROGRAM, 32)) {
 							handoff = c;
 							break;
 						}
 					}
 				}
 				if (n >= 2 && bart->image[ip + n - 2] == 0xcd &&
-					boot_int_return(cpu, cs, ip + n, bart->image[ip + n - 1])) {
+					boot_begin_int_wait(cpu, cs, ip + n, bart->image[ip + n - 1])) {
 					return true;
 				}
 				if (cpu->seg[SEG_CS].sel == cs) {
@@ -422,9 +424,9 @@ static int boot_exec(CPUI386* cpu, int budget) {
 				u32 st = cpu->seg[SEG_SS].base + lreg16(4);
 				if (boot_interrupt && lreg16(4) == boot_sp &&
 					st <= 0xa0000u - 6 && cpu->seg[SEG_SS].sel == boot_ss &&
-					bart_ne_word(cpu->phys_mem + st) == boot_ip &&
-					bart_ne_word(cpu->phys_mem + st + 2) == cs) {
-					boot_wait = true;
+					bart_u16(cpu->phys_mem + st) == boot_ip &&
+					bart_u16(cpu->phys_mem + st + 2) == cs) {
+					boot_return = BOOT_SOFTWARE_RETURN;
 					boot_wait_cycle = (u32)cpu->cycle;
 					return true;
 				}

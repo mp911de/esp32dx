@@ -1,9 +1,9 @@
 #include "../pass.h"
 
 static unsigned match(const IrBlock* block, int j) {
-	static const IrCode names[] = {IR_OP_ADD, IR_OP_SUB,  IR_OP_MUL, IR_OP_AND,
-								   IR_OP_OR,  IR_OP_XOR,  IR_OP_SHL, IR_OP_SHR,
-								   IR_OP_SAR, IR_OP_ANDC, IR_OP_ORC, IR_OP_EQV};
+	static const IrOpcode names[] = {
+		IR_OP_ADD, IR_OP_SUB, IR_OP_MUL, IR_OP_AND,  IR_OP_OR,  IR_OP_XOR,
+		IR_OP_SHL, IR_OP_SHR, IR_OP_SAR, IR_OP_ANDC, IR_OP_ORC, IR_OP_EQV};
 	if (!op_is(&block->op[j], IR_OP_LOAD)) {
 		return false;
 	}

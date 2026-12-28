@@ -13,7 +13,7 @@ static int fail(struct cle_segments *n, char error[CLE_ERROR], const char *reaso
     return 1;
 }
 
-static int grow(uint32_t **list, uint32_t *count, uint32_t value)
+static int append(uint32_t **list, uint32_t *count, uint32_t value)
 {
     if (!(*count & (*count + 1))) {
         uint32_t *more = realloc(*list, (2 * (size_t)*count + 2) * sizeof **list);
@@ -30,7 +30,7 @@ static int ascending(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-static uint32_t distinct(uint32_t *list, uint32_t count)
+static uint32_t sort_and_deduplicate(uint32_t *list, uint32_t count)
 {
     if (!count) return 0;
     qsort(list, count, sizeof *list, ascending);
@@ -40,7 +40,7 @@ static uint32_t distinct(uint32_t *list, uint32_t count)
     return kept;
 }
 
-static const uint8_t *exported(const uint8_t *table, size_t size, unsigned ordinal, unsigned *segment)
+static const uint8_t *entry_by_ordinal(const uint8_t *table, size_t size, unsigned ordinal, unsigned *segment)
 {
     for (size_t at = 0, number = 1; at + 2 <= size && table[at];) {
         unsigned count = table[at], kind = table[at + 1], each = kind == NE_MOVABLE ? 6 : kind ? 3 : 0;
@@ -57,7 +57,7 @@ static const uint8_t *exported(const uint8_t *table, size_t size, unsigned ordin
     return NULL;
 }
 
-int cle_ne(const uint8_t *data, size_t size, struct cle_segments *out, char error[CLE_ERROR])
+int cle_read_ne(const uint8_t *data, size_t size, struct cle_segments *out, char error[CLE_ERROR])
 {
     struct cle_segments n = { 0 };
     if (size < 64 || memcmp(data, "MZ", 2)) return fail(&n, error, "expected an NE program");
@@ -88,29 +88,30 @@ int cle_ne(const uint8_t *data, size_t size, struct cle_segments *out, char erro
             records = cle_u16(table);
         }
         uint32_t fixups = n.nfixup, targets = ntarget;
-        bool taken = true, full = false;
-        for (unsigned k = 0; k < records && taken; k++) {
+        enum { ACCEPTED, REJECTED, OUT_OF_MEMORY } state = ACCEPTED;
+        for (unsigned k = 0; k < records && state == ACCEPTED; k++) {
             const uint8_t *r = table + 2 + 8 * k;
             unsigned kind = r[0], to = r[1] & 3, pos = cle_u16(r + 2);
             unsigned width = to == 3 ? (cle_u16(r + 4) < 5 ? 3 : 2) : kind == 0 ? 1 : kind == 3 ? 4 : 2;
             bool once = to == 3 || r[1] & 4 || kind == 0;
-            taken = to == 3 || kind == 0 || kind == 2 || kind == 3 || kind == 5;
-            for (unsigned steps = 0; taken && pos != NE_END; steps++) {
-                taken = pos + width <= room && steps < room;
-                for (unsigned b = 0; taken && b < width && pos + b < length; b++)
-                    full |= grow(&n.fixup, &n.nfixup, n.size + pos + b);
+            if (to != 3 && kind != 0 && kind != 2 && kind != 3 && kind != 5) state = REJECTED;
+            for (unsigned steps = 0; state == ACCEPTED && pos != NE_END; steps++) {
+                if (pos + width > room || steps >= room) state = REJECTED;
+                for (unsigned b = 0; state == ACCEPTED && b < width && pos + b < length; b++)
+                    if (append(&n.fixup, &n.nfixup, n.size + pos + b)) state = OUT_OF_MEMORY;
                 if (once) break;
-                if (taken) pos = (pos < length ? image[pos] : 0) | (pos + 1 < length ? image[pos + 1] : 0) << 8;
+                if (state == ACCEPTED) pos = (pos < length ? image[pos] : 0) | (pos + 1 < length ? image[pos + 1] : 0) << 8;
             }
             if (to || kind != 3) continue;
             unsigned segment = r[4];
             const uint8_t *offset = r + 6;
-            if (segment == NE_MOVABLE) offset = exported(data + entries, entries_size, cle_u16(r + 6), &segment);
-            if (offset && segment) full |= grow(&target, &ntarget, segment << 16 | cle_u16(offset));
+            if (segment == NE_MOVABLE) offset = entry_by_ordinal(data + entries, entries_size, cle_u16(r + 6), &segment);
+            if (offset && segment && append(&target, &ntarget, segment << 16 | cle_u16(offset))) state = OUT_OF_MEMORY;
         }
-        uint8_t *more = taken && !full ? realloc(n.image, n.size + length) : NULL;
-        if (full || (taken && !more)) return free(target), fail(&n, error, "out of memory");
-        if (!taken) {
+        uint8_t *more = state == ACCEPTED ? realloc(n.image, n.size + length) : NULL;
+        if (state == ACCEPTED && !more) state = OUT_OF_MEMORY;
+        if (state == OUT_OF_MEMORY) return free(target), fail(&n, error, "out of memory");
+        if (state == REJECTED) {
             n.nfixup = fixups;
             ntarget = targets;
             continue;
@@ -123,7 +124,7 @@ int cle_ne(const uint8_t *data, size_t size, struct cle_segments *out, char erro
     if (!n.size) return free(target), fail(&n, error, "NE program has no code segment that can be read");
     for (uint32_t i = 0; i < ntarget; i++)
         if (target[i] >> 16 <= count && (target[i] & 0xffff) < n.segment[(target[i] >> 16) - 1] &&
-            grow(&n.entry, &n.nentry, target[i]))
+            append(&n.entry, &n.nentry, target[i]))
             return free(target), fail(&n, error, "out of memory");
     free(target);
     for (size_t at = 0; at + 2 <= entries_size && data[entries + at];) {
@@ -141,15 +142,15 @@ int cle_ne(const uint8_t *data, size_t size, struct cle_segments *out, char erro
             bool prolog = n.segment[segment - 1] - offset >= 3 && code[2] == 0x90 &&
                           ((code[0] == 0x1e && code[1] == 0x58) || (code[0] == 0x8c && code[1] == 0xd8));
             for (unsigned b = 0; prolog && b < 3; b++)
-                if (grow(&n.fixup, &n.nfixup, start + offset + b)) return fail(&n, error, "out of memory");
-            if (grow(&n.entry, &n.nentry, segment << 16 | offset)) return fail(&n, error, "out of memory");
+                if (append(&n.fixup, &n.nfixup, start + offset + b)) return fail(&n, error, "out of memory");
+            if (append(&n.entry, &n.nentry, segment << 16 | offset)) return fail(&n, error, "out of memory");
         }
     }
     unsigned cs = cle_u16(h + 22), ip = cle_u16(h + 20);
-    if (cs && cs <= count && ip < n.segment[cs - 1] && grow(&n.entry, &n.nentry, cs << 16 | ip))
+    if (cs && cs <= count && ip < n.segment[cs - 1] && append(&n.entry, &n.nentry, cs << 16 | ip))
         return fail(&n, error, "out of memory");
-    n.nfixup = distinct(n.fixup, n.nfixup);
-    n.nentry = distinct(n.entry, n.nentry);
+    n.nfixup = sort_and_deduplicate(n.fixup, n.nfixup);
+    n.nentry = sort_and_deduplicate(n.entry, n.nentry);
     if (!n.nentry) return fail(&n, error, "NE program has no entry in a code segment");
     *out = n;
     return 0;

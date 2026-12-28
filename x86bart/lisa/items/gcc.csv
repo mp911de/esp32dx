@@ -1,0 +1,42 @@
+id,kind,name,source,text
+GCC-01,change,gcc-zextw,"riscv-fusion.cc:1996, 1194, 806",shl 64 by 32 then shr 64 by 32 becomes zext32
+GCC-02,change,gcc-zextws,"riscv-fusion.cc:1998, 1209, 806",shl 64 by 32 then shr 64 by less than 32 becomes one deposit into zero
+GCC-03,change,gcc-zexth,"riscv-fusion.cc:2000, 1224, 806","shl then shr by 48 at width 64, or by 16 at width 32, becomes zext16"
+GCC-04,change,gcc-ldindexed,"riscv-fusion.cc:2002, 1239, 1061","add of two registers moves next to the load that uses it as address, a load has no offset operand so the offset is always 0"
+GCC-05,change,gcc-add-st,"riscv-fusion.cc:2004, 1263, 1061","add of two registers moves next to the store that uses it as address, the stored value is not the address"
+GCC-06,change,gcc-expanded-ld,"riscv-fusion.cc:2006, 1289","add of an imm12, or shl by 1 to 3 plus add, moves next to a 32 bit load that is the only reader of the address, the displaced add and the .uw forms have no shape in the IR"
+GCC-07,change,gcc-ldpreincrement,"riscv-fusion.cc:2008, 1342, 1091","in-place add of an imm12 to the base moves down next to the load, self-mv is not matched and the symbol form has no shape in the IR"
+GCC-08,change,gcc-preindex-st,"riscv-fusion.cc:2010, 1364, 1091","in-place add of an imm12 to the base moves down next to the store, the stored value is not the base"
+GCC-09,change,gcc-postindex-ld,"riscv-fusion.cc:2012, 1387, 1091",in-place add of an imm12 to the base moves up next to the load before it
+GCC-10,change,gcc-postindex-st,"riscv-fusion.cc:2014, 1409, 1091","in-place add of an imm12 to the base moves up next to the store before it, the stored value is not the base"
+GCC-11,change,gcc-lui-addi,"riscv-fusion.cc:2016, 1432","mov of a nonzero constant with 12 low zero bits then add of an imm12 becomes one mov, marked constants stay"
+GCC-12,none,-,"riscv-fusion.cc:2018, 1468",auipc then addi needs a pc-relative op and the Translation IR has none
+GCC-13,change,gcc-lui-ld,"riscv-fusion.cc:2020, 1498","mov of a constant address outside the imm12 range then a 32 bit load becomes a load from that constant, marked constants stay"
+GCC-14,none,-,"riscv-fusion.cc:2022, 1548",auipc then load needs a pc-relative op and the Translation IR has none
+GCC-15,report,gcc-aligned-store-pair,"riscv-fusion.cc:1580-1594, 2024","two stores of 1, 2 or 4 bytes to neighbouring addresses, lower offset aligned to twice the size; counted, one wide store would change what a device sees; offsets show only when the address is base plus constant"
+GCC-16,report,gcc-ldst-pair-inc,"riscv-fusion.cc:1596-1615, 2026","two 32 bit loads or stores at rising neighbouring offsets, no zero extending load, first load keeps the base; counted, the IR has no pair op; the 8 byte form does not exist here"
+GCC-17,report,gcc-ldst-pair-dec,"riscv-fusion.cc:1617-1636, 2028","the same pair at falling offsets; counted, the IR has no pair op; the 8 byte form does not exist here"
+GCC-18,none,-,"riscv-fusion.cc:1638-1656, 2030","float loads and stores at rising offsets, the Translation IR has no float op and no float register"
+GCC-19,none,-,"riscv-fusion.cc:1658-1676, 2032","float loads and stores at falling offsets, the Translation IR has no float op and no float register"
+GCC-20,change,gcc-bfext,"riscv-fusion.cc:1678-1696, 2034",32 bit shl then shr or sar by at least the same count becomes extract or sextract
+GCC-21,change,gcc-slli-srli,"riscv-fusion.cc:1698-1712, 2036","shl then shr of the same width becomes extract, or deposit into zero when the left count is larger; sar is left alone"
+GCC-22,report,gcc-srli-add,"riscv-fusion.cc:1714-1752, 2038","shr by 0 to 3 then add of the result as first source; counted, no op shifts and adds; the add.uw form with a zext32 between is not counted"
+GCC-23,none,-,"riscv-fusion.cc:1756-1758, 1786-1790","orc.b then not, the op table has no orc.b"
+GCC-24,change,gcc-ctz-andi,"riscv-fusion.cc:1760-1762, 1792-1798",ctz then and 63 becomes ctz alone when the result for zero is a constant up to 63
+GCC-25,report,gcc-sub-smax,"riscv-fusion.cc:1764-1767, 1800-1807","0 minus a then signed maximum with a, written as movcond; counted, the IR has no abs or smax"
+GCC-26,report,gcc-neg-smax,"riscv-fusion.cc:1769-1771, 1809-1814","neg a then signed maximum with a, written as movcond; counted, the IR has no abs or smax"
+GCC-27,change,gcc-sub-seqz,"riscv-fusion.cc:1819-1849, 2042",sub then setcond eq or ne with 0 becomes setcond on the two sources
+GCC-28,change,gcc-move-then-mask,"riscv-fusion.cc:1851-1884, 2044","mov or constant then mask becomes one op, an added constant above a low mask is dropped; a plain add then mask has no cheaper form and is not counted"
+GCC-29,change,gcc-mask-then-move,"riscv-fusion.cc:1886-1918, 2046",mask then mov becomes the mask into the final destination; mask then a real add has no cheaper form and is not counted
+GCC-30,change,gcc-logic-logic,"riscv-fusion.cc:1920-1971, 2048","two constants of one logic op fold, not then and, or, xor becomes andc, orc, eqv, xor then not becomes eqv, not twice becomes mov; other pairs are not counted"
+GCC-31,condition,-,riscv-fusion.cc:38-53,"fusion is enabled per pattern by a mask; a Tier holds this, a Pass runs only when the Tier names it"
+GCC-32,condition,-,riscv-fusion.cc:55-70,a conditional jump never ends a pair; no Pass of this slice matches brcond as second op
+GCC-33,condition,-,riscv-fusion.cc:2093-2095,a pair is not extended to a group of three; the memory Passes continue after the second access
+GCC-34,condition,is_only_use_on_straight_path,riscv-fusion.cc:169-217,"equal destinations are required only after register allocation; a temporary with one reader meets it, a Guest register must be written again by the second op"
+GCC-35,condition,-,"riscv-fusion.cc:993-1033, 1125-1172","table of size, kind, direction and alignment per memory pair; the pair and get_offsets_from_shared_base functions of the four memory Passes hold it"
+GCC-36,change,gcc-gather-accesses,riscv-fusion.cc:2143-2200,"accesses to neighbouring offsets of one base become adjacent by moving address ops above the first; accesses never swap; a reused address temporary blocks the move, and QEMU allocates one A0 per block (translate.c:6966)"
+GCC-37,condition,-,riscv-fusion.cc:2101-2103,each fused pair is written to the dump; every Pass counts it in sites and the caller prints the count
+GCC-38,condition,-,riscv-fusion.cc:1992-2085,the first enabled table entry that matches wins; the order of Passes in a Tier holds this
+GCC-39,condition,straight_between,"riscv-fusion.cc:993-995, 1125-1127","the pair rule does not prove that moving is safe, that must be shown separately"
+GCC-40,condition,-,riscv-fusion.cc:122-167,two registers are equal only as the same part of one register; same compares the full operand text
+GCC-41,condition,-,"riscv-fusion.cc:2107-2141, 2176-2177",sorting needs offsets aligned to the size and prefers rising order; gcc-gather-accesses checks the alignment and keeps the order the Guest wrote

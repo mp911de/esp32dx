@@ -24,7 +24,7 @@ static unsigned match(const IrBlock* block, int j) {
 			op_is(op, IR_OP_BRCOND) || op_is(op, IR_OP_JUMP)) {
 			return false;
 		}
-		if (op_writes(op, dest)) {
+		if (op_dest_is(op, dest)) {
 			return true;
 		}
 	}

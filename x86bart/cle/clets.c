@@ -59,7 +59,7 @@ static int write_cle(uint32_t origin, const uint8_t *image, size_t size, const u
                              program_crc, segment, nsegment, flat32);
     if (!(piped ? !fclose(stdout) && !bad : publish_close(&p, !bad)))
         return cli_fail(&cli, output, "cannot write the output");
-    cli_step(&cli, verbose, output, started);
+    cli_report_elapsed(&cli, verbose, output, started);
     return 0;
 }
 
@@ -79,14 +79,14 @@ static int convert(int argc, char **argv)
     verbose = false;
     nentry = 0;
     int status = cli_parse(&cli, argc, argv);
-    if (status >= 0) return status;
+    if (status != CLI_CONTINUE) return status;
     started = cli_clock();
     if (format && strcmp(format, "com") && strcmp(format, "exe") && strcmp(format, "kernel") && strcmp(format, "le"))
         return cli_fail(&cli, input, "--format takes com, exe, kernel or le");
     char name[FILENAME_MAX];
     if (!output) {
         if (!strcmp(input, "-")) return cli_fail(&cli, input, "standard input needs -o");
-        if (!cli_name(name, sizeof name, input, false, ".cle")) return cli_fail(&cli, input, "no output name, use -o");
+        if (!cli_output_name(name, sizeof name, input, false, ".cle")) return cli_fail(&cli, input, "no output name, use -o");
         output = name;
     }
     size_t size;
@@ -111,7 +111,7 @@ static int convert(int argc, char **argv)
     bool is_ne = header && !memcmp(header, "NE", 2);
     bool is_le = format ? !strcmp(format, "le") : !header && size >= 2 && !memcmp(data, "LE", 2);
     if (is_le || (!format && is_ne)) {
-        if ((is_le ? cle_le : cle_ne)(data, size, &segments, error)) return cli_fail(&cli, input, error);
+        if ((is_le ? cle_le : cle_read_ne)(data, size, &segments, error)) return cli_fail(&cli, input, error);
         return save_segments(&segments, is_le);
     }
     if (format && (size < 2 || memcmp(data, "MZ", 2))) return cli_fail(&cli, input, "expected an MZ file");

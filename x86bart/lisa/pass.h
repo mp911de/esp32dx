@@ -25,6 +25,7 @@
 			.args = {__VA_ARGS__}})
 
 enum { NONE = -1 };
+enum { FLAG_OPERAND_DST = 1, FLAG_OPERAND_SRC = 2, FLAG_OPERAND_SRC2 = 4 };
 enum { SLOT_TEMPS = IR_REGS, SLOTS = SLOT_TEMPS + IR_MAX_TEMPS };
 enum {
 	LOOP_ROUND_INSNS = 100,
@@ -46,16 +47,18 @@ typedef struct {
 
 typedef enum { RESUME_NEXT, RESUME_SAME, RESUME_START } Resume;
 
+enum { CHANGE_FAILED = -1, CHANGE_NONE, CHANGE_DONE };
+
 typedef struct {
 	const IrArg* base;
 	int64_t offset;
 	int from;
 } Address;
 
-bool op_is(const IrOp* op, IrCode code);
+bool op_is(const IrOp* op, IrOpcode code);
 bool op_real(const IrOp* op);
 bool op_pure(const IrOp* op);
-bool op_plain(const IrOp* op);
+bool op_has_no_side_effects(const IrOp* op);
 bool op_may_fault(const IrOp* op);
 bool op_names_its_writes(const IrOp* op);
 unsigned op_hidden_writes(const IrOp* op);
@@ -79,7 +82,7 @@ const IrArg* op_len(const IrOp* op);
 const IrArg* op_field(const IrOp* op);
 const IrArg* op_insn_address(const IrOp* op);
 bool op_reads(const IrOp* op, const IrArg* value);
-bool rule_takes(int rule, bool ended, const IrOp* op);
+bool fusion_rule_accepts(int rule, bool ended, const IrOp* op);
 const IrArg* op_side(const IrOp* op, int side);
 const IrArg* op_other(const IrOp* op, int side);
 const IrArg* op_input(const IrOp* op, int n);
@@ -101,11 +104,11 @@ int next_real(const IrBlock* block, int at);
 int find_prev_impure(const IrBlock* block, int at);
 int next_reader(const IrBlock* block, int at, const IrArg* value);
 int find_only_reader(const IrBlock* block, int def);
-bool is_single_use(const IrBlock* block, int def, int use);
-int count_reads(const IrBlock* block, const IrArg* value, int from, int to);
-bool op_writes(const IrOp* op, const IrArg* value);
+bool is_only_use_on_straight_path(const IrBlock* block, int def, int use);
+int count_readers(const IrBlock* block, const IrArg* value, int from, int to);
+bool op_dest_is(const IrOp* op, const IrArg* value);
 int find_last_writer(const IrBlock* block, int before, const IrArg* value);
-int find_def_in_segment(const IrBlock* block, int at, const IrArg* value);
+int find_writer_since_label(const IrBlock* block, int at, const IrArg* value);
 int find_writer_through_plain(const IrBlock* block, int at, const IrArg* value);
 int find_writer_in_insn(const IrBlock* block, int at, const IrArg* value);
 int find_fusion_partner(const IrBlock* block, int from);
@@ -116,20 +119,20 @@ bool unwritten_through_plain(const IrBlock* block, int from, int to,
 							 const IrArg* value);
 bool can_cross(const IrBlock* block, int at, int from, int to);
 bool stays_in_insn(const IrBlock* block, int at, int to);
-Address address(const IrBlock* block, int at);
+Address split_base_and_offset(const IrBlock* block, int at);
 int first_free_temp(const IrBlock* block, int count);
 int first_free_label(const IrBlock* block, int count);
 
 bool change_ops(Ir* ir, unsigned* matches, char* error, size_t size,
 				int (*change)(Ir* ir, IrBlock* block, int at), Resume resume);
-bool count_ops(const Ir* ir, unsigned* matches,
-			   unsigned (*match)(const IrBlock* block, int at));
+bool sum_op_matches(const Ir* ir, unsigned* matches,
+					unsigned (*match)(const IrBlock* block, int at));
 bool change_blocks(Ir* ir, unsigned* matches, char* error, size_t size,
 				   int (*change)(Ir* ir, IrBlock* block));
-bool count_blocks(const Ir* ir, unsigned* matches,
-				  unsigned (*match)(const IrBlock* block));
-unsigned greedy_fusion(const IrBlock* block, int max_length, bool count_runs,
-					   bool independent);
+bool sum_block_matches(const Ir* ir, unsigned* matches,
+					   unsigned (*match)(const IrBlock* block));
+unsigned count_greedy_fusions(const IrBlock* block, int max_length,
+							  bool count_runs, bool independent);
 void remove_dead_writes(Ir* ir, unsigned* matches,
 						bool (*wanted)(const IrOp* op));
 
@@ -140,45 +143,45 @@ bool is_plain_operand(const IrArg* value);
 bool fits_imm12(const IrArg* value);
 bool can_fuse_ops(const IrBlock* block, int first, int second);
 bool block_jumps_to_itself(const IrBlock* block);
-bool block_has_op(const IrBlock* block, IrCode code);
+bool block_has_op(const IrBlock* block, IrOpcode code);
 bool replace_with_const(Ir* ir, IrBlock* block, int at, int w,
 						const IrArg* dest, uint64_t value);
 bool step_reaches_reg(const IrBlock* block, int at, const IrArg* reg);
 bool is_reg_step(const IrBlock* block, int at, uint64_t* by);
 bool reg_stepped_later(const IrBlock* block, int at, const IrArg* reg);
-bool is_fusible_pair(const IrOp* a, const IrOp* b);
+bool has_fusible_opcodes(const IrOp* a, const IrOp* b);
 int next_insn_start(const IrBlock* block, int at);
-int find_branch_in_next_insn(const IrBlock* block, int at);
-bool flags_evaluated(const IrBlock* block, int at);
-int flags_result_size(const IrBlock* block, int at, int* flags);
+int find_flag_branch_in_next_insn(const IrBlock* block, int at);
+bool source_is_flags_all(const IrBlock* block, int at);
+int find_flags_result_log2_size(const IrBlock* block, int at, int* flags);
 int trace_to_base(const IrBlock* block, int at, const IrArg** value,
 				  uint32_t* by);
-bool addresses_differ_by(const IrBlock* block, int i, const IrArg* x, int j,
-						 const IrArg* y, uint32_t* by);
-bool same_base(const IrBlock* block, int first, int second, int64_t* low,
-			   int64_t* high);
+bool add_known_address_difference(const IrBlock* block, int i, const IrArg* x,
+								  int j, const IrArg* y, uint32_t* by);
+bool get_offsets_from_shared_base(const IrBlock* block, int first, int second,
+								  int64_t* low, int64_t* high);
 int find_next_same_op(const IrBlock* block, int at, bool independent);
-bool is_word_load(const IrOp* op, bool rmw);
-bool is_word_access(const IrOp* op);
+bool is_load32(const IrOp* op, bool rmw);
+bool is_access32(const IrOp* op);
 bool is_flags_word(const IrBlock* block, int at, const IrArg* value);
-bool is_word_pair(const IrOp* first, const IrOp* second);
-bool mask_of(const IrOp* op, uint64_t* mask);
+bool is_access32_pair(const IrOp* first, const IrOp* second);
+bool get_and_mask(const IrOp* op, uint64_t* mask);
 bool is_max_select(const IrOp* op, const IrArg* t, const IrArg* a);
 int live_flag_operands(uint64_t cc_op);
-bool unwritten_between_except(const IrBlock* block, int from, int to, int gone,
-							  int also, const IrArg* value);
+bool unwritten_through_plain_except(const IrBlock* block, int from, int to,
+									int gone, int also, const IrArg* value);
 bool branches_backward(const IrBlock* block, int at, int branch);
 bool only_branches_forward(const IrBlock* block);
 int find_label(const IrBlock* block, const IrArg* label);
 int find_block(const Ir* ir, uint32_t key);
 IrArg program_key(const Ir* ir, uint32_t key);
 int slot_of(const IrArg* arg);
-bool op_calculates(const IrOp* op);
+bool op_only_computes_dest(const IrOp* op);
 bool op_is_branch(const IrOp* op);
 bool op_ends_flow(const IrOp* op);
-bool value_read_once(const IrBlock* block, int def, int use);
-bool is_partial_write(const IrOp* op, int* pos, int* len);
-bool reg_fully_overwritten(const IrBlock* block, int at, int reader);
+bool has_no_other_reader(const IrBlock* block, int def, int use);
+bool get_written_bits(const IrOp* op, int* pos, int* len);
+bool written_bits_are_dead(const IrBlock* block, int at, int reader);
 bool readers_use_low_bits(const IrBlock* block, int at, int len);
 const IrArg* flag_source(const IrBlock* block, int at, const IrArg* value);
 int find_reader_through_plain(const IrBlock* block, int at, const IrArg* value);
@@ -194,14 +197,14 @@ bool replace_dest(Ir* ir, IrBlock* block, int at, const IrArg* to);
 	static bool run(Ir* ir, unsigned* matches, char* error, size_t size) { \
 		(void)error;                                                       \
 		(void)size;                                                        \
-		return count_ops(ir, matches, (match));                            \
+		return sum_op_matches(ir, matches, (match));                       \
 	}                                                                      \
 	PASS_INFO(symbol, name, item, PASS_REPORT)
 #define PASS_COUNT_BLOCKS(symbol, name, item, match)                       \
 	static bool run(Ir* ir, unsigned* matches, char* error, size_t size) { \
 		(void)error;                                                       \
 		(void)size;                                                        \
-		return count_blocks(ir, matches, (match));                         \
+		return sum_block_matches(ir, matches, (match));                    \
 	}                                                                      \
 	PASS_INFO(symbol, name, item, PASS_REPORT)
 #define PASS_CHANGE_OPS(symbol, name, item, rewrite, resume)               \
@@ -230,7 +233,7 @@ bool op_insert(Ir* ir, IrBlock* block, int at, IrOp op);
 bool op_append(Ir* ir, IrBlock* block, IrOp op);
 bool op_substitute(Ir* ir, IrBlock* block, int at, const IrArg* from,
 				   const IrArg* to);
-unsigned ir_ops(const Ir* ir);
+unsigned count_real_ops(const Ir* ir);
 void* alloc_zeroed(size_t count, size_t size);
 
 #endif

@@ -85,10 +85,10 @@ typedef enum {
 	IR_OP_COVERS,
 	IR_OP_COUNT,
 	IR_OPS,
-} IrCode;
+} IrOpcode;
 
 enum {
-	IR_MARK = 1,
+	IR_ANNOTATION = 1,
 	IR_PURE = 2,
 	IR_MAY_FAULT = 4,
 	IR_CONTROL = 8,
@@ -100,7 +100,7 @@ enum {
 };
 
 typedef struct IrForm {
-	IrCode code;
+	IrOpcode code;
 	const char *name, *operands;
 	unsigned flags;
 	int dest;
@@ -189,7 +189,7 @@ typedef struct {
 } IrArg;
 
 typedef struct {
-	IrCode code;
+	IrOpcode code;
 	int n;
 	IrArg args[IR_MAX_ARGS];
 } IrOp;
@@ -216,14 +216,23 @@ typedef struct Ir {
 	int nblock;
 } Ir;
 
+typedef enum { IR_FIXED, IR_MARKED, IR_SEGMENTS16, IR_FLAT32 } IrAddressing;
+
 extern const IrForm ir_forms[IR_OPS];
 
+static inline IrAddressing ir_addressing(const Ir* ir) {
+	return ir->flat32     ? IR_FLAT32
+		   : ir->segments ? IR_SEGMENTS16
+		   : ir->marked   ? IR_MARKED
+						  : IR_FIXED;
+}
+
 static inline uint32_t ir_segment(const Ir* ir, uint32_t key) {
-	return key >> (ir->flat32 ? IR_FLAT32_SHIFT : 16);
+	return key >> (ir_addressing(ir) == IR_FLAT32 ? IR_FLAT32_SHIFT : 16);
 }
 
 static inline uint32_t ir_offset(const Ir* ir, uint32_t key) {
-	return key & (ir->flat32 ? IR_FLAT32_OFFSET : 0xffff);
+	return key & (ir_addressing(ir) == IR_FLAT32 ? IR_FLAT32_OFFSET : 0xffff);
 }
 
 bool ir_check_op(const IrOp* op, bool marked, char* error, size_t size);
@@ -231,7 +240,7 @@ bool ir_add_op(IrBlock* block, const char* line);
 int ir_arg_text(const IrArg* arg, char* text, size_t size);
 Ir* ir_read(const char* path, char* error, size_t size);
 bool ir_validate(const Ir* ir, char* error, size_t size);
-bool ir_fill(Ir* ir, unsigned base, char* error, size_t size);
+bool ir_bind_base(Ir* ir, unsigned base, char* error, size_t size);
 bool ir_print(const Ir* ir, FILE* f);
 bool ir_write(const Ir* ir, const char* path, char* error, size_t size);
 void ir_free(Ir* ir);

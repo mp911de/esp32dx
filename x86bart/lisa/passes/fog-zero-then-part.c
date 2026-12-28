@@ -26,21 +26,21 @@ static int rewrite(Ir* ir, IrBlock* block, int j) {
 	const IrOp* op = &block->op[j];
 	if (!op_is(op, IR_OP_MOV) || op_width(op) != 32 ||
 		!is_const(op_src(op), &zero) || zero) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	const IrArg* reg = op_dest(op);
 	int at = find_partial_write(block, j, reg);
 	if (at < 0 || !unwritten_through_plain(block, j, at, reg)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	const IrOp* part = &block->op[at];
 	if (!op_replace(ir, block, at,
 					OP(op_len(part)->value == 8 ? IR_OP_ZEXT8 : IR_OP_ZEXT16,
 					   ARG_NUM(32), *op_dest(part), *op_src2(part)))) {
-		return -1;
+		return CHANGE_FAILED;
 	}
 	op_remove(block, j);
-	return 1;
+	return CHANGE_DONE;
 }
 
 PASS_CHANGE_OPS(fog_zero_then_part, "fog-zero-then-part", "FOG-35", rewrite,

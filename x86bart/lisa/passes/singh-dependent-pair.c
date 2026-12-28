@@ -5,7 +5,7 @@ static unsigned match(const IrBlock* block) {
 	for (int j = 0; j < block->nop; j++) {
 		int k = next_real(block, j);
 		if (k < 0 || !op_pure(&block->op[j]) || !op_pure(&block->op[k]) ||
-			!is_single_use(block, j, k)) {
+			!is_only_use_on_straight_path(block, j, k)) {
 			continue;
 		}
 		count++;

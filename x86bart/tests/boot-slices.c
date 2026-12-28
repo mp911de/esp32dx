@@ -2,9 +2,9 @@
 #include <assert.h>
 #include <stdio.h>
 
-static void setup(CPUI386 *cpu, unsigned ip, int wait, bool reverse) {
+static void setup(CPUI386 *cpu, unsigned ip, bool reverse) {
   cpui386_reset(cpu);
-  u32 cs = bart->hint.segs[1];
+  u32 cs = bart->hint.segs[HINT_ORIGIN];
   for (int i = 0; i < 6; i++)
     assert(set_seg(cpu, i, i == SEG_CS ? cs : i == SEG_ES ? 0x3000 : 0x2000));
   cpu->flags = reverse ? DF | 2 : 2;
@@ -41,11 +41,10 @@ int main(int argc, char **argv) {
   CPUI386 *actual = cpui386_new(3, calloc(1, 0x110000), 0x110000, NULL);
   unsigned slices = 0;
   for (unsigned profile = 0; profile < 4; profile++) {
-    int wait = profile & 1;
     bool reverse = profile >= 2;
-    setup(ref, ip, wait, reverse);
-    setup(actual, ip, wait, reverse);
-    boot_steps = boot_original = 0;
+    setup(ref, ip, reverse);
+    setup(actual, ip, reverse);
+    boot_steps = boot_interpreted = 0;
     const int budgets[] = {1, 9, 17, 127, 65536};
     for (unsigned j = 0; j < sizeof budgets / sizeof budgets[0]; j++) {
       int budget = budgets[j];
@@ -59,11 +58,11 @@ int main(int argc, char **argv) {
              ref->cycle == actual->cycle && ref->flags == actual->flags &&
              ref->repeating == actual->repeating &&
              !memcmp(ref->phys_mem, actual->phys_mem, ref->phys_mem_size));
-      assert(boot_steps + boot_original == !actual->repeating);
+      assert(boot_steps + boot_interpreted == !actual->repeating);
       slices++;
     }
     assert(!actual->repeating && actual->next_ip == ip + 2 &&
-           boot_steps == !reverse && boot_original == reverse);
+           boot_steps == !reverse && boot_interpreted == reverse);
   }
   printf("%u REP MOVSB slices matched original registers, restart state, "
          "guest clocks, retirement counts and RAM.\n", slices);

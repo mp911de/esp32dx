@@ -23,7 +23,7 @@ static int named_com(const char *path)
     return dot && dot != name && !strcasecmp(dot, ".com");
 }
 
-int load(const char *input, const char *image_path, const char *layout_path, int nflag, char **flag)
+int export_loaded_image(const char *input, const char *image_path, const char *layout_path, int nflag, char **flag)
 {
     unsigned flags = named_com(input) ? CLE_COM : 0;
     for (int i = 0; i < nflag; i++) {
@@ -60,7 +60,7 @@ int load(const char *input, const char *image_path, const char *layout_path, int
     return status;
 }
 
-int driver(const char *input)
+int print_driver_entries(const char *input)
 {
     size_t size;
     uint8_t *data = read_file(input, &size);
@@ -73,7 +73,7 @@ int driver(const char *input)
     return status;
 }
 
-int members(const char *input)
+int print_members(const char *input)
 {
     size_t size;
     uint8_t *data = read_file(input, &size);

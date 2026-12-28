@@ -3,19 +3,19 @@
 
 #include "fast/fast.c"
 
-static const Bart* load(const char* file, Candidate* candidate) {
+static const Bart* load_and_activate(const char* file, Candidate* candidate) {
 	size_t bytes;
 	bart = bart_boot_load(file, &bytes);
 	assert(bart && bart->abi == 1);
 	candidate->hint = bart->hint;
 	bart_active = candidate;
-	boot_wait = boot_hw.active = false;
-	boot_steps = boot_original = 0;
+	boot_return = BOOT_NO_RETURN;
+	boot_steps = boot_interpreted = 0;
 	return bart;
 }
 static void reset(CPUI386* c, unsigned ip) {
 	cpui386_reset(c);
-	u32 cs = bart->hint.segs[1];
+	u32 cs = bart->hint.segs[HINT_ORIGIN];
 	for (int i = 0; i < 6; i++) {
 		assert(set_seg(c, i, i == SEG_CS ? cs : 0x8000));
 	}
@@ -29,7 +29,7 @@ static void reset(CPUI386* c, unsigned ip) {
 	aot_s.rs = cs - bart->hint.segs[0];
 	c->cycle = 0;
 }
-static void equal(CPUI386* a, CPUI386* b) {
+static void assert_same_cpu(CPUI386* a, CPUI386* b) {
 	refresh_flags(a);
 	refresh_flags(b);
 	assert(a->next_ip == b->next_ip && a->flags == b->flags);
@@ -40,10 +40,10 @@ static void equal(CPUI386* a, CPUI386* b) {
 int main(int argc, char** argv) {
 	assert(argc == 2);
 	Candidate candidate = {0};
-	load(argv[1], &candidate);
+	load_and_activate(argv[1], &candidate);
 	CPUI386* ref = cpui386_new(3, calloc(1, 0x110000), 0x110000, NULL);
 	CPUI386* got = cpui386_new(3, calloc(1, 0x110000), 0x110000, NULL);
-	u32 cs = bart->hint.segs[1], base = cs << 4, size = bart->hi - bart->lo,
+	u32 cs = bart->hint.segs[HINT_ORIGIN], base = cs << 4, size = bart->hi - bart->lo,
 		key = bart->hint.segs[0] << 16;
 	u32 ip = 0;
 	for (; ip + 5 < size; ip++) {
@@ -66,8 +66,8 @@ int main(int argc, char** argv) {
 	for (int i = 0; i < 3; i++) {
 		assert(cpu_exec1(ref, 1, ref->cycle + 1));
 		assert(boot_exec(got, 1));
-		equal(ref, got);
-		assert(bart_active == &candidate && boot_original == (i ? 2 : 1) &&
+		assert_same_cpu(ref, got);
+		assert(bart_active == &candidate && boot_interpreted == (i ? 2 : 1) &&
 			   boot_steps == (i == 2));
 		if (i < 2) {
 			assert(ref->cycle == got->cycle);
@@ -77,8 +77,8 @@ int main(int argc, char** argv) {
 	memcpy(got->phys_mem + base + ip, bart->image + ip, 2);
 	got->next_ip = ref->next_ip = ip;
 	assert(cpu_exec1(ref, 1, ref->cycle + 1) && boot_exec(got, 1));
-	equal(ref, got);
-	assert(boot_original == 2 && boot_steps == 2);
+	assert_same_cpu(ref, got);
+	assert(boot_interpreted == 2 && boot_steps == 2);
 	puts(
 		"Changed jump executed INC AX and NOP on x86, resumed the next intact "
 		"native jump and accepted restored original bytes.");
@@ -95,14 +95,14 @@ int main(int argc, char** argv) {
 	}
 	assert(self + 6 < size);
 	u32 aligned = (self + 15) & ~15u;
-	u32 value = bart_ne_word(bart->image + self + 4);
+	u32 value = bart_u16(bart->image + self + 4);
 	u32 end = bart->range[aot_search(key | self)->fn].hi - bart->lo;
 	u32 second = self + 6;
 	while (second + 3 <= end && bart->image[second] != 0xa2) {
 		second++;
 	}
 	assert(second + 3 <= end);
-	u32 disp = bart_ne_word(bart->image + second + 1);
+	u32 disp = bart_u16(bart->image + second + 1);
 	u32 alias = (self + 15 - disp) & ~15u;
 	assert(alias + disp >= self && alias + disp < end);
 	u32 offsets[] = {0, aligned, alias};
@@ -114,15 +114,15 @@ int main(int argc, char** argv) {
 		u32 dest = offsets[j];
 		assert(set_seg(ref, SEG_DS, cs + (dest >> 4)) &&
 			   set_seg(got, SEG_DS, cs + (dest >> 4)));
-		boot_steps = boot_original = 0;
+		boot_steps = boot_interpreted = 0;
 		unsigned originals = 0;
 		do {
 			bool last = ref->next_ip == second;
 			assert(cpu_exec1(ref, 1, ref->cycle + 1) && boot_exec(got, 1));
 			originals++;
-			equal(ref, got);
+			assert_same_cpu(ref, got);
 			assert(bart_active == &candidate && !boot_steps &&
-				   boot_original == originals && ref->cycle == got->cycle);
+				   boot_interpreted == originals && ref->cycle == got->cycle);
 			assert(pload16(got, base + dest) == value);
 			if (j != 2 || last) {
 				break;
@@ -133,8 +133,8 @@ int main(int argc, char** argv) {
 		if (!j) {
 			ref->next_ip = got->next_ip = 0;
 			assert(cpu_exec1(ref, 1, ref->cycle + 1) && boot_exec(got, 1));
-			equal(ref, got);
-			assert(boot_steps == 0 && boot_original == 2 && got->next_ip == 2 &&
+			assert_same_cpu(ref, got);
+			assert(boot_steps == 0 && boot_interpreted == 2 && got->next_ip == 2 &&
 				   got->cycle == ref->cycle);
 		} else if (j == 2) {
 			assert(originals > 1 && got->phys_mem[base + alias + disp] !=
@@ -147,16 +147,16 @@ int main(int argc, char** argv) {
 		"translated blocks.");
 	reset(got, ip);
 	assert(boot_exec(got, 1));
-	boot_original = boot_steps = 0;
+	boot_interpreted = boot_steps = 0;
 	reset(ref, ip);
 	reset(got, ip);
 	got->phys_mem[base + ip + 1] = ref->phys_mem[base + ip + 1] = 0xfe;
 	for (int i = 0; i < 2; i++) {
 		assert(cpu_exec1(ref, 1, ref->cycle + 1) && boot_exec(got, 1));
-		equal(ref, got);
+		assert_same_cpu(ref, got);
 	}
 	assert(boot_exec(got, 1));
-	assert(!bart_active && boot_original == 2 && boot_steps == 0);
+	assert(!bart_active && boot_interpreted == 2 && boot_steps == 0);
 	puts(
 		"Replaced block looping on itself released the module after two "
 		"original instructions.");

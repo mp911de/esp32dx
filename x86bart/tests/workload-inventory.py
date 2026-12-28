@@ -26,7 +26,7 @@ def u32(data, offset):
     return struct.unpack_from("<I", data, offset)[0]
 
 
-def objects(header, fmt):
+def object_counts(header, fmt):
     if fmt == "NE":
         count = u16(header, 0x1C)
         offset = u16(header, 0x22)
@@ -50,7 +50,7 @@ def objects(header, fmt):
     }
 
 
-def w3(data, offset):
+def w3_members(data, offset):
     count = u16(data, offset + 4)
     start = offset + 16
     if start + count * 16 > len(data):
@@ -69,7 +69,7 @@ def w3(data, offset):
                 "name": name.rstrip().decode("ascii"),
                 "offset": pos,
                 **identity(member),
-                **objects(member, "LE"),
+                **object_counts(member, "LE"),
             }
         )
     return members
@@ -96,9 +96,9 @@ def classify(path, data, check_mz):
                 info.update(format="MZ+" + fmt, secondary_header=offset)
                 try:
                     if fmt == "W3":
-                        info["members"] = w3(data, offset)
+                        info["members"] = w3_members(data, offset)
                     else:
-                        info.update(objects(data[offset:], fmt))
+                        info.update(object_counts(data[offset:], fmt))
                 except (ValueError, struct.error) as exc:
                     info["secondary_header_warning"] = str(exc)
         return info

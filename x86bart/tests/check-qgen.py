@@ -1,5 +1,6 @@
 import argparse
 import collections
+import enum
 import hashlib
 import os
 import re
@@ -23,21 +24,27 @@ ROOT = HERE.parents[1]
 gather = runpy.run_path(str(HERE / "check-cle.py"), run_name="gather")["gather"]
 SEGMENT = 0x2000
 local = threading.local()
-FLAGS = ([], ["--short-final-page"], ["--dos-primary"], ["--short-final-page", "--dos-primary"])
+LOAD_OPTION_SETS = ([], ["--short-final-page"], ["--dos-primary"], ["--short-final-page", "--dos-primary"])
+STATUS_PREFIX = "= "
+Reading = enum.Enum("Reading", "NE_REJECTED REJECTED_BY_BOTH READ_BY_ONE ACCEPTED")
 
 
-def run(command, **options):
+def run_allowing_exit_1(command, **options):
     done = subprocess.run([str(c) for c in command], capture_output=True, timeout=600, close_fds=False, **options)
     if done.returncode not in (0, 1):
         raise RuntimeError(f"{command}: exit {done.returncode}, {done.stderr[-300:]!r}")
     return done
 
 
-def run_each(tool, *command):
-    running = local.__dict__
-    if tool not in running:
-        running[tool] = subprocess.Popen([tool, "each"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    process = running[tool]
+def serving_process(tool):
+    servers = local.__dict__
+    if tool not in servers:
+        servers[tool] = subprocess.Popen([tool, "each"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return servers[tool]
+
+
+def run_in_server(tool, *command):
+    process = serving_process(tool)
     limit = threading.Timer(600, process.kill)
     limit.start()
     try:
@@ -45,8 +52,8 @@ def run_each(tool, *command):
         process.stdin.flush()
         lines = []
         for line in process.stdout:
-            if line.startswith("= "):
-                status = int(line[2:])
+            if line.startswith(STATUS_PREFIX):
+                status = int(line[len(STATUS_PREFIX):])
                 if status not in (0, 1):
                     raise RuntimeError(f"{tool} {command}: exit {status}")
                 return status, lines
@@ -56,16 +63,16 @@ def run_each(tool, *command):
     raise RuntimeError(f"{tool} {command}: exit {process.wait()}")
 
 
-def layout(args, data, suffix, work):
+def load_with_frinc(args, data, suffix, work):
     path = work / f"program{suffix}"
     path.write_bytes(data)
-    status, lines = run_each(args.frinc, "driver", path)
+    status, lines = run_in_server(args.frinc, "driver", path)
     if not status:
         roots = [int(x, 16) for x in lines[0].split()]
         return bytearray(data), 0, list(dict.fromkeys((0, r) for r in roots)), []
-    for flags in FLAGS:
+    for options in LOAD_OPTION_SETS:
         image, table = work / "image", work / "table"
-        if run_each(args.frinc, "load", path, image, table, *flags)[0]:
+        if run_in_server(args.frinc, "load", path, image, table, *options)[0]:
             continue
         lines = [line.split() for line in table.read_text().splitlines()]
         origin = int(lines[0][1], 16) - SEGMENT * 16
@@ -75,7 +82,7 @@ def layout(args, data, suffix, work):
         if data[:2] == b"MZ":
             path = work / "inner"
             path.write_bytes(loaded)
-            status, lines = run_each(args.frinc, "driver", path)
+            status, lines = run_in_server(args.frinc, "driver", path)
             if not status:
                 entries += [(0, int(x, 16)) for x in lines[0].split()]
         for at in fixups:
@@ -124,7 +131,7 @@ def mz_program(code, fixup):
     return header + struct.pack("<HH", fixup, 0) + code
 
 
-def fallback(args, work):
+def check_relocation_exits(args, work):
     count, failures = collections.Counter(), []
     cases = (
         ("xor ax,ax / mov ax,SEG", "31c0b8050050f4", 3, 0),
@@ -138,8 +145,8 @@ def fallback(args, work):
         data = mz_program(bytes.fromhex(code), at)
         (folder / "program.exe").write_bytes(data)
         cle, marked = folder / "program.cle", folder / "marked.ir"
-        run([args.clets, folder / "program.exe", "-o", cle])
-        done = run([args.qgen, cle, "-o", marked])
+        run_allowing_exit_1([args.clets, folder / "program.exe", "-o", cle])
+        done = run_allowing_exit_1([args.qgen, cle, "-o", marked])
         count["fallback programs"] += 1
         if done.returncode:
             failures.append(f"{name}: qgen exit {done.returncode} {done.stderr.decode()[-200:]}")
@@ -154,16 +161,16 @@ def fallback(args, work):
     return count, failures
 
 
-def plain_far(args, work):
+def check_plain_far_target(args, work):
     folder = work / "far"
     folder.mkdir()
     (folder / "program.exe").write_bytes(mz_program(bytes.fromhex("7405ea07000020f40000"), 8))
     cle, marked = folder / "program.cle", folder / "marked.ir"
-    run([args.clets, folder / "program.exe", "-o", cle])
+    run_allowing_exit_1([args.clets, folder / "program.exe", "-o", cle])
     count, failures = collections.Counter({"plain far target programs": 1}), []
-    done = run([args.qgen, cle, "-o", marked])
+    done = run_allowing_exit_1([args.qgen, cle, "-o", marked])
     (folder / "code").mkdir()
-    if done.returncode or run([args.emit, marked, folder / "code"]).returncode:
+    if done.returncode or run_allowing_exit_1([args.emit, marked, folder / "code"]).returncode:
         return count, ["plain far target: not translated"]
     code = "".join((folder / "code" / f"aot_gen{i}.c").read_text() for i in range(16))
     if "L20000007:" not in code:
@@ -184,8 +191,8 @@ def translated(args, folder, data, suffix):
     folder.mkdir()
     source, cle, marked = folder / f"program{suffix}", folder / "program.cle", folder / "marked.ir"
     source.write_bytes(data)
-    run([args.clets, source, "-o", cle], check=True)
-    run([args.qgen, cle, "-o", marked], check=True)
+    run_allowing_exit_1([args.clets, source, "-o", cle], check=True)
+    run_allowing_exit_1([args.qgen, cle, "-o", marked], check=True)
     return cle, marked
 
 
@@ -194,7 +201,7 @@ def limit_file_size():
     resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
 
 
-def check_guards(args, work):
+def check_edge_cases(args, work):
     count, failures = collections.Counter(), []
     for index, code in enumerate(("6766f3a5f4", "6667f3a5f4", "66f367a5f4")):
         _, marked = translated(args, work / f"prefix{index}", mz_program(bytes.fromhex(code) + bytes(8), 8), ".exe")
@@ -227,7 +234,7 @@ def check_guards(args, work):
         (folder / "many.ir").write_text(f"bart-ir 1\nrange 0 100000\nreloc_exits 0\n{blocks}blocks {functions}\n")
         out = folder / str(functions)
         out.mkdir()
-        done = run([args.emit, folder / "many.ir", out])
+        done = run_allowing_exit_1([args.emit, folder / "many.ir", out])
         count["function limit cases"] += 1
         if (done.returncode == 0) != (functions == 65535):
             failures.append(f"{functions} functions: qgen-emit exit {done.returncode}")
@@ -249,12 +256,22 @@ def check_guards(args, work):
         same = folder / f"same-{name}{source.suffix}"
         original = source.read_bytes()
         same.write_bytes(original)
-        done = run(command(same), preexec_fn=limit_file_size)
+        done = run_allowing_exit_1(command(same), preexec_fn=limit_file_size)
         count["failed writes over the input"] += 1
         left = sorted(p.name for p in folder.glob(f"same-{name}*"))
         if not done.returncode or not same.exists() or same.read_bytes() != original or left != [same.name]:
             failures.append(f"{name}: a failed write over its input changed it or left files, exit {done.returncode}")
     return count, failures
+
+
+def reading_of(ne, rejected, loaded):
+    if ne:
+        return Reading.NE_REJECTED if rejected else Reading.ACCEPTED
+    if rejected and loaded is None:
+        return Reading.REJECTED_BY_BOTH
+    if rejected or loaded is None:
+        return Reading.READ_BY_ONE
+    return Reading.ACCEPTED
 
 
 def check(args, item):
@@ -265,10 +282,11 @@ def check(args, item):
         work = Path(folder)
         source = work / f"program{suffix}"
         source.write_bytes(data)
-        rejected = run_each(args.clets, source, "-o", cle)[0]
+        rejected = run_in_server(args.clets, source, "-o", cle)[0]
         ne = ne_offset(data)
-        loaded = None if ne else layout(args, data, suffix, work)
-        if ne and rejected:
+        loaded = None if ne else load_with_frinc(args, data, suffix, work)
+        reading = reading_of(ne, rejected, loaded)
+        if reading is Reading.NE_REJECTED:
             if cle.exists():
                 failures.append(f"{name}: clets left output after rejecting input")
             if any(not flags & 1 for _, _, flags in ne_segments(data, ne)):
@@ -276,10 +294,10 @@ def check(args, item):
             else:
                 count["Windows files without code"] += 1
             return count, failures, large
-        if not ne and (rejected or loaded is None):
+        if reading is not Reading.ACCEPTED:
             if rejected and cle.exists():
                 failures.append(f"{name}: clets left output after rejecting input")
-            elif bool(rejected) != (loaded is None):
+            elif reading is Reading.READ_BY_ONE:
                 failures.append(f"{name}: clets and frinc disagree on acceptance")
                 count["programs only one of clets and frinc reads"] += 1
             else:
@@ -296,11 +314,11 @@ def check(args, item):
                 failures.append(f"{name}: CLE file differs from what frinc loads")
             count["CLE files compared with frinc"] += 1
         marked = work / "marked.ir"
-        done = run([args.qgen, cle, "-o", marked])
+        done = run_allowing_exit_1([args.qgen, cle, "-o", marked])
         text = marked.read_bytes() if not done.returncode else b""
         identity = work / "identity.ir"
-        if text and run_each(args.lisa, marked, "-o", identity, "--tier", "0")[0]:
-            again = run([args.lisa, marked, "-o", identity, "--tier", "0"])
+        if text and run_in_server(args.lisa, marked, "-o", identity, "--tier", "0")[0]:
+            again = run_allowing_exit_1([args.lisa, marked, "-o", identity, "--tier", "0"])
             return count, [f"{name}: lisa each failed, alone it gives exit {again.returncode}, {again.stderr[-200:]!r}"], large
         if not text or identity.read_bytes() != text:
             return count, [f"{name}: QGen or tier 0 identity failed, {done.stderr[-200:]!r}"], large
@@ -314,12 +332,12 @@ def check(args, item):
     return count, failures, large
 
 
-def members(args, item):
+def container_and_members(args, item):
     name, _, data = item
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "container"
         path.write_bytes(data)
-        status, lines = run_each(args.frinc, "members", path)
+        status, lines = run_in_server(args.frinc, "members", path)
     if status:
         raise RuntimeError(f"{name}: frinc cannot read it")
     inner = [tuple(map(int, line.split()[:2])) for line in lines]
@@ -334,7 +352,7 @@ def init_worker(args, containers):
 def check_container(index):
     args, containers = shared
     found = []
-    for part, (name, suffix, data) in enumerate(members(args, containers[index])):
+    for part, (name, suffix, data) in enumerate(container_and_members(args, containers[index])):
         number = f"{index}-{part}"
         found.append((number, name, hashlib.sha256(data).digest(), *check(args, (number, name, suffix, data))))
     return found
@@ -365,7 +383,7 @@ def main():
     containers = list(gather([p.resolve() for p in args.inputs]))
     order = sorted(range(len(containers)), key=lambda index: -len(containers[index][2]))
     with ProcessPoolExecutor(os.cpu_count(), get_context("fork"), init_worker, (args, containers)) as pool:
-        extra = [pool.submit(run_in_tempdir, args, special) for special in (fallback, plain_far, check_guards)]
+        extra = [pool.submit(run_in_tempdir, args, special) for special in (check_relocation_exits, check_plain_far_target, check_edge_cases)]
         done = dict(zip(order, pool.map(check_container, order)))
     count, failures, large, items = collections.Counter(), [], [], {}
     for index in range(len(containers)):

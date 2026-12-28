@@ -10,13 +10,15 @@ struct Ir;
 enum { CALLS = 1, ENDS = 2 };
 enum { UNKNOWN = 1, RETURNED = 2 };
 
+enum QgenMode { QGEN_REAL_MODE, QGEN_SEGMENTS16, QGEN_FLAT32 };
+
 typedef struct { uint32_t key; int op; } QgenJump;
 
 void qgen_index(const struct Ir *ir);
 int qgen_find(const struct Ir *ir, uint32_t key);
 const QgenJump *qgen_jumps(const struct Ir *ir, int block, int *count);
 bool qgen_returns(const struct Ir *ir, const uint8_t *calls, int block);
-void qgen_open(const struct Ir *ir, const uint8_t *calls, uint8_t *open);
+void qgen_mark_open(const struct Ir *ir, const uint8_t *calls, uint8_t *open);
 void qgen_forget(void);
 void qgen_tables_forget(void);
 void qgen_tables(const struct Ir *ir, const uint8_t *calls, uint8_t *open, void (*found)(const struct Ir *ir, int block, const uint8_t *used));
@@ -32,7 +34,8 @@ typedef struct {
     const uint32_t *fixup, *start;
     const uint8_t *proc;
     size_t nfixup, nstart;
-    bool loop, protected, flat32;
+    bool from_all_blocks;
+    enum QgenMode mode;
 } QgenProgram;
 
 struct Ir *aot_program(struct CPUState *cpu, const QgenProgram *program, const char **why);

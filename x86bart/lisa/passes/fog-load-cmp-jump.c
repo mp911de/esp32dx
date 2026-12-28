@@ -19,7 +19,7 @@ static unsigned match(const IrBlock* block, int j) {
 	return (op_is(op, IR_OP_SUB) || op_is(op, IR_OP_AND)) &&
 		   arg_is(op_dest(op), ARG_REG(IR_CC_DST)) &&
 		   operand_is_loaded(block, j) &&
-		   find_branch_in_next_insn(block, j) >= 0;
+		   find_flag_branch_in_next_insn(block, j) >= 0;
 }
 
 PASS_COUNT_OPS(fog_load_cmp_jump, "fog-load-cmp-jump", "FOG-07", match);

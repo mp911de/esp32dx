@@ -1,4 +1,5 @@
 import argparse
+import enum
 import fcntl
 import os
 import runpy
@@ -37,6 +38,7 @@ if args.ratios:
     args.ratios = args.ratios.resolve()
 os.chdir(root)
 results = []
+Outcome = enum.Enum("Outcome", "PASSED TOO_SLOW FAILED TIMED_OUT")
 
 
 def record(line):
@@ -45,13 +47,13 @@ def record(line):
         print(line, file=summary)
 
 
-def finish(command, stream, timeout):
+def run_command(command, stream, timeout):
     with process_group(command, stream) as process:
         try:
-            return process.wait(timeout)
+            return Outcome.FAILED if process.wait(timeout) else Outcome.PASSED
         except subprocess.TimeoutExpired:
             print(f"Stopped after {timeout}s.", file=stream)
-            return 1
+            return Outcome.TIMED_OUT
 
 
 def gate(name, budget, *commands):
@@ -60,19 +62,21 @@ def gate(name, budget, *commands):
     with path.open("w") as stream:
         for command in commands:
             print(shlex.join(map(str, command)), file=stream, flush=True)
-            status = finish(command, stream, None if name == "build" else 60)
-            if status:
+            outcome = run_command(command, stream, None if name == "build" else 60)
+            if outcome is not Outcome.PASSED:
                 break
     seconds = time.monotonic() - start
     slow = name != "build" and seconds > budget
-    state = "FAIL" if status or slow else "PASS"
-    results.append(state)
+    if slow and outcome is Outcome.PASSED:
+        outcome = Outcome.TOO_SLOW
+    state = "PASS" if outcome is Outcome.PASSED else "FAIL"
+    results.append(outcome)
     record(f"{state:7} {name:23} {seconds:6.2f}s / {budget}s")
     if slow:
         record(f"{name} took longer than its limit of {budget}s.")
-    if status:
+    if outcome in (Outcome.FAILED, Outcome.TIMED_OUT):
         print(path.read_text(errors="replace")[-1200:], flush=True)
-    return not status
+    return outcome in (Outcome.PASSED, Outcome.TOO_SLOW)
 
 
 focused = args.scope == "focused"
@@ -113,6 +117,6 @@ else:
                                         "--accepted", tests / "accepted.txt", *inputs])
 elapsed = time.monotonic() - started
 limit = 30 if focused else 300
-status = 1 if "FAIL" in results else 3 if elapsed > limit else 0
+status = 1 if any(outcome is not Outcome.PASSED for outcome in results) else 3 if elapsed > limit else 0
 record(f"Mac {elapsed:.2f}s / {limit}s, exit {status}. P4 not run.")
 sys.exit(status)

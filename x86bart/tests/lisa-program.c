@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
 	expect_text("program.flags.ir", expected);
 	report[read_bytes("program.flags.report.txt", (uint8_t*)report,
 					  sizeof report - 1)] = 0;
-	if (!strstr(report, "\npass qemu-less matches 1 ops 8 7\n")) {
+	if (!strstr(report, "\npass qemu-signed-less-branch matches 1 ops 8 7\n")) {
 		fail("program.flags.report.txt holds:\n%s", report);
 	}
 }

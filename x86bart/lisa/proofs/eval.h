@@ -40,19 +40,25 @@ uint8_t __CPROVER_uninterpreted_start_byte(uint32_t address);
 typedef struct {
 	uint32_t reg[EVAL_REGS], env[IR_FIELDS], insn, steps;
 	int nstore;
-} EvalLeave;
+} EvalSnapshot;
 
 typedef struct {
 	uint32_t address, size, value;
-	bool faults;
-	EvalLeave leave;
+	bool may_fault;
+	EvalSnapshot leave;
 } EvalAccess;
+
+typedef enum {
+	EVAL_RUNNING,
+	EVAL_EXITED,
+	EVAL_EXITED_WITHOUT_KEY
+} EvalProgress;
 
 typedef struct {
 	uint32_t reg[EVAL_REGS], env[IR_FIELDS], code, steps, insn, insn_cc_op;
 	uint64_t temp[EVAL_TEMPS];
 	bool set[EVAL_TEMPS];
-	bool exited;
+	EvalProgress progress;
 	IrArg exit;
 	EvalAccess store[EVAL_ACCESSES], load[EVAL_ACCESSES];
 	int nstore, nload;
@@ -71,8 +77,8 @@ static uint32_t eval_size_mask(uint32_t size) {
 	return size == 32 ? ~0u : (1u << size) - 1;
 }
 
-static EvalLeave eval_leave_at(const EvalState* state) {
-	EvalLeave leave = {
+static EvalSnapshot eval_snapshot(const EvalState* state) {
+	EvalSnapshot leave = {
 		.insn = state->insn, .steps = state->steps, .nstore = state->nstore};
 	for (int reg = 0; reg < EVAL_REGS; reg++) {
 		leave.reg[reg] = state->reg[reg];
@@ -89,7 +95,7 @@ static EvalLeave eval_leave_at(const EvalState* state) {
 
 static uint32_t eval_load(EvalState* state, uint32_t address, uint32_t size) {
 	uint32_t value = 0;
-	bool faults = address >= EVAL_RAM;
+	bool may_fault = address >= EVAL_RAM;
 	for (uint32_t at = 0; at < size / 8; at++) {
 		bool stored = false;
 		uint8_t byte = __CPROVER_uninterpreted_start_byte(address + at);
@@ -103,14 +109,14 @@ static uint32_t eval_load(EvalState* state, uint32_t address, uint32_t size) {
 				}
 			}
 		}
-		faults |= !stored;
+		may_fault |= !stored;
 		value |= (uint32_t)byte << (8 * at);
 	}
 	assert(state->nload < EVAL_ACCESSES);
 	state->load[state->nload++] = (EvalAccess){.address = address,
 											   .size = size,
-											   .faults = faults,
-											   .leave = eval_leave_at(state)};
+											   .may_fault = may_fault,
+											   .leave = eval_snapshot(state)};
 	return value;
 }
 
@@ -129,17 +135,18 @@ static uint64_t eval_load_as(EvalState* state, int width, uint64_t address,
 static void eval_store(EvalState* state, uint64_t address, uint32_t size,
 					   uint64_t value) {
 	assert(state->nstore < EVAL_ACCESSES);
-	EvalLeave leave = eval_leave_at(state);
+	EvalSnapshot leave = eval_snapshot(state);
 	state->store[state->nstore++] =
 		(EvalAccess){.address = (uint32_t)address,
 					 .size = size,
 					 .value = (uint32_t)value & eval_size_mask(size),
-					 .faults = true,
+					 .may_fault = true,
 					 .leave = leave};
 }
 
 static void eval_exit(EvalState* state, uint32_t kind, uint32_t key) {
-	state->exited = true;
+	state->progress =
+		kind == IR_ARG_NONE ? EVAL_EXITED_WITHOUT_KEY : EVAL_EXITED;
 	state->exit = (IrArg){.value = key, .kind = kind};
 }
 

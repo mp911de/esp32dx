@@ -4,11 +4,14 @@
 #include "../pass.h"
 
 enum { FAR = 1 << 20 };
+enum { EXIT_LEAVES_LOOP = NONE, LOOP_HEAD = 0 };
+
+typedef enum { PART_FOUND, PART_EXPLORED, PART_VISITED, PART_PLACED } PartState;
 
 typedef struct {
 	int block, depth, exit[2], exits, before, after, run, position;
-	uint32_t back[LOOP_CALLS];
-	bool explored, visited;
+	uint32_t return_key[LOOP_CALLS];
+	PartState state;
 } Part;
 
 typedef struct {
@@ -43,10 +46,10 @@ static bool can_join_op(const IrBlock* block, int at) {
 				   !arg_is(op_field(op), ARG_FIELD(IR_SEL2)) &&
 				   !arg_is(op_field(op), ARG_FIELD(IR_EFLAGS));
 		case IR_OP_LEAVE:
-			return find_def_in_segment(block, at, &ir_regs[IR_EIP]) >= 0;
+			return find_writer_since_label(block, at, &ir_regs[IR_EIP]) >= 0;
 		default:
 			return !op_reads(op, &ir_regs[IR_EIP]) &&
-				   !op_writes(op, &ir_regs[IR_CS_BASE]);
+				   !op_dest_is(op, &ir_regs[IR_CS_BASE]);
 	}
 }
 
@@ -76,64 +79,66 @@ static bool pushes_return(const IrBlock* block) {
 	return false;
 }
 
-static int add_part(Region* region, int block, int depth,
-					const uint32_t* back) {
+static int find_or_add_part(Region* region, int block, int depth,
+							const uint32_t* return_key) {
 	for (int i = 0; i < region->parts; i++) {
 		const Part* part = &region->part[i];
 		if (part->block == block && part->depth == depth &&
-			!memcmp(part->back, back, (size_t)depth * sizeof *back)) {
+			!memcmp(part->return_key, return_key,
+					(size_t)depth * sizeof *return_key)) {
 			return i;
 		}
 	}
 	if (region->parts == LOOP_PARTS) {
-		return NONE;
+		return EXIT_LEAVES_LOOP;
 	}
 	Part* part = &region->part[region->parts];
 	*part = (Part){.block = block,
 				   .depth = depth,
 				   .before = FAR,
 				   .after = FAR,
-				   .position = NONE};
-	memcpy(part->back, back, (size_t)depth * sizeof *back);
+				   .state = PART_FOUND};
+	memcpy(part->return_key, return_key, (size_t)depth * sizeof *return_key);
 	return region->parts++;
 }
 
-static int part_after_exit(Region* region, int from, const IrOp* op) {
+static int add_part_after_exit(Region* region, int from, const IrOp* op) {
 	const IrBlock* block = block_of(region, from);
-	uint32_t back[LOOP_CALLS], key = 0;
+	uint32_t return_key[LOOP_CALLS], key = 0;
 	int depth = region->part[from].depth;
 	bool call = pushes_return(block);
-	memcpy(back, region->part[from].back, sizeof back);
+	memcpy(return_key, region->part[from].return_key, sizeof return_key);
 	if (op_is(op, IR_OP_LEAVE)) {
 		if (call || !depth) {
-			return NONE;
+			return EXIT_LEAVES_LOOP;
 		}
-		key = back[--depth];
+		key = return_key[--depth];
 	} else {
 		const IrArg* target = op_target(op);
 		if (region->ir->marked && target->kind != IR_ARG_MOVING_KEY) {
-			return NONE;
+			return EXIT_LEAVES_LOOP;
 		}
 		key = (uint32_t)target->value;
 		if (call && key != block->next) {
 			if (depth == LOOP_CALLS) {
-				return NONE;
+				return EXIT_LEAVES_LOOP;
 			}
-			back[depth++] = block->next;
+			return_key[depth++] = block->next;
 		}
 	}
 	int to = find_block(region->ir, key);
 	if (to < 0 || key >> 16 != block->key >> 16 ||
 		!can_join(&region->ir->block[to])) {
-		return NONE;
+		return EXIT_LEAVES_LOOP;
 	}
-	return add_part(region, to, depth, back);
+	return find_or_add_part(region, to, depth, return_key);
 }
 
 static int nearest_unexplored(const Region* region) {
 	int best = NONE, before = LOOP_ROUND_INSNS;
 	for (int i = 0; i < region->parts; i++) {
-		if (!region->part[i].explored && region->part[i].before < before) {
+		if (region->part[i].state == PART_FOUND &&
+			region->part[i].before < before) {
 			best = i;
 			before = region->part[i].before;
 		}
@@ -144,20 +149,20 @@ static int nearest_unexplored(const Region* region) {
 static void explore(Region* region, int head) {
 	static const uint32_t none[LOOP_CALLS];
 	region->parts = region->placed = 0;
-	add_part(region, head, 0, none);
+	find_or_add_part(region, head, 0, none);
 	region->part[0].before = 0;
 	for (int at = 0; at >= 0; at = nearest_unexplored(region)) {
 		Part* part = &region->part[at];
 		const IrBlock* block = block_of(region, at);
 		int before = part->before + (int)block->icount;
-		part->explored = true;
+		part->state = PART_EXPLORED;
 		for (int k = 0; k < block->nop && part->exits < 2; k++) {
 			if (!is_exit(&block->op[k])) {
 				continue;
 			}
-			int to = part_after_exit(region, at, &block->op[k]);
+			int to = add_part_after_exit(region, at, &block->op[k]);
 			part->exit[part->exits++] = to;
-			if (to >= 0 && before < region->part[to].before) {
+			if (to != EXIT_LEAVES_LOOP && before < region->part[to].before) {
 				region->part[to].before = before;
 			}
 		}
@@ -172,7 +177,9 @@ static void measure_way_back(Region* region) {
 			Part* part = &region->part[i];
 			for (int k = 0; k < part->exits; k++) {
 				int to = part->exit[k];
-				int after = to > 0 ? region->part[to].after : to < 0 ? FAR : 0;
+				int after = to == LOOP_HEAD          ? 0
+							: to == EXIT_LEAVES_LOOP ? FAR
+													 : region->part[to].after;
 				after += (int)block_of(region, i)->icount;
 				if (after < part->after) {
 					part->after = after;
@@ -184,8 +191,9 @@ static void measure_way_back(Region* region) {
 }
 
 static bool is_inside(const Region* region, int part) {
-	return part >= 0 && region->part[part].before + region->part[part].after <=
-							LOOP_ROUND_INSNS;
+	return part != EXIT_LEAVES_LOOP &&
+		   region->part[part].before + region->part[part].after <=
+			   LOOP_ROUND_INSNS;
 }
 
 static bool closes_loop(const Region* region) {
@@ -196,7 +204,7 @@ static bool closes_loop(const Region* region) {
 			continue;
 		}
 		for (int k = 0; k < part->exits; k++) {
-			if (!part->exit[k]) {
+			if (part->exit[k] == LOOP_HEAD) {
 				return true;
 			}
 		}
@@ -207,13 +215,13 @@ static bool closes_loop(const Region* region) {
 static void visit(Region* region, int at) {
 	Part* part = &region->part[at];
 	int longest = 0;
-	part->visited = true;
+	part->state = PART_VISITED;
 	for (int k = 0; k < part->exits; k++) {
 		int to = part->exit[k];
 		if (!is_inside(region, to)) {
 			continue;
 		}
-		if (!region->part[to].visited) {
+		if (region->part[to].state == PART_EXPLORED) {
 			visit(region, to);
 		}
 		if (region->part[to].run > longest) {
@@ -232,7 +240,9 @@ static void order_parts(Region* region) {
 		region->order[j] = swap;
 	}
 	for (int i = 0; i < region->placed; i++) {
-		region->part[region->order[i]].position = i;
+		Part* part = &region->part[region->order[i]];
+		part->position = i;
+		part->state = PART_PLACED;
 	}
 }
 
@@ -259,7 +269,7 @@ static bool put_ranges(Ir* ir, const Region* region, IrBlock* out) {
 	return good;
 }
 
-static int count_narrow_temps(const Region* region) {
+static int first_free_narrow_temp(const Region* region) {
 	int count = 0;
 	for (int i = 0; i < region->placed; i++) {
 		const IrBlock* block = block_of(region, region->order[i]);
@@ -277,14 +287,16 @@ static int count_narrow_temps(const Region* region) {
 
 static bool put_exit(Ir* ir, const Region* region, IrBlock* out, int from,
 					 int to, bool last, IrOp op, int* labels) {
-	const Part* target = to >= 0 ? &region->part[to] : NULL;
-	bool later = target && target->position > region->part[from].position;
-	if (!target || (to && !later) || (!to && op_is(&op, IR_OP_JUMP))) {
+	const Part* target = to != EXIT_LEAVES_LOOP ? &region->part[to] : NULL;
+	bool later = target && target->state == PART_PLACED &&
+				 target->position > region->part[from].position;
+	if (!target || (to != LOOP_HEAD && !later) ||
+		(to == LOOP_HEAD && op_is(&op, IR_OP_JUMP))) {
 		return op_append(ir, out, op);
 	}
 	if (op_is(&op, IR_OP_JUMP)) {
 		const IrOp* set = &out->op[out->nop - 1];
-		if (op_pure(set) && op_writes(set, &ir_regs[IR_EIP])) {
+		if (op_pure(set) && op_dest_is(set, &ir_regs[IR_EIP])) {
 			out->nop--;
 		}
 		return (last && target->position == region->part[from].position + 1) ||
@@ -292,7 +304,7 @@ static bool put_exit(Ir* ir, const Region* region, IrBlock* out, int from,
 	}
 	uint32_t key = block_of(region, to)->key;
 	IrArg ip = ARG_CONST(key & 0xffff);
-	if (to) {
+	if (to != LOOP_HEAD) {
 		return op_append(ir, out,
 						 OP(IR_OP_BRCOND, ARG_NUM(32), ARG_COND(IR_EQ),
 							ARG_REG(IR_EIP), ip, ARG_NUM(to))) &&
@@ -312,7 +324,8 @@ static bool put_part(Ir* ir, const Region* region, IrBlock* out, int at,
 	const Part* part = &region->part[at];
 	const IrBlock* block = block_of(region, at);
 	int first = *labels, exits = 0;
-	bool good = !at || op_append(ir, out, OP(IR_OP_LABEL, ARG_NUM(at)));
+	bool good =
+		at == LOOP_HEAD || op_append(ir, out, OP(IR_OP_LABEL, ARG_NUM(at)));
 	good &= op_append(ir, out, OP(IR_OP_COUNT, ARG_NUM(block->icount)));
 	*labels += first_free_label(block, 0);
 	for (int i = 0; good && i < block->nop; i++) {
@@ -326,7 +339,7 @@ static bool put_part(Ir* ir, const Region* region, IrBlock* out, int at,
 			}
 		}
 		if (is_exit(&op)) {
-			int to = exits < part->exits ? part->exit[exits] : NONE;
+			int to = exits < part->exits ? part->exit[exits] : EXIT_LEAVES_LOOP;
 			exits++;
 			good = put_exit(ir, region, out, at, to, i == block->nop - 1, op,
 							labels);
@@ -355,7 +368,7 @@ static int join_loop(Ir* ir, IrBlock* head) {
 	out.op = NULL;
 	out.nop = out.room = 0;
 	out.icount = 0;
-	int labels = LOOP_PARTS, narrow = count_narrow_temps(&region);
+	int labels = LOOP_PARTS, narrow = first_free_narrow_temp(&region);
 	bool good = put_ranges(ir, &region, &out);
 	for (int i = 0; good && i < region.placed; i++) {
 		good = put_part(ir, &region, &out, region.order[i], narrow, &labels);

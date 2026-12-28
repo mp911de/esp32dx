@@ -1,4 +1,4 @@
-static bool bart_hma_range(CPUI386 *cpu, u32 pos, u32 n)
+static bool bart_hma_range_ok(CPUI386 *cpu, u32 pos, u32 n)
 {
     u32 cs = cpu->seg[SEG_CS].sel, base = cpu->seg[SEG_CS].base;
     if (!n || n > 0xfff0 || pos < 0x100000 || pos > 0x10fff0 - n ||
@@ -10,7 +10,7 @@ static bool bart_hma_range(CPUI386 *cpu, u32 pos, u32 n)
     return (cpu->cr0 & (CR0_PG | 1)) == (CR0_PG | 1) &&
            (cpu->flags & (VM | 0x3000u)) == (VM | 0x3000u) && cpu->cpl == 3;
 }
-static bool bart_hma_page(CPUI386 *cpu, u32 addr, bool fetched)
+static bool bart_hma_page_ok(CPUI386 *cpu, u32 addr, bool fetched)
 {
     u32 limit = cpu->phys_mem_size - 4096, dir = cpu->cr3 & ~4095u;
     if (dir > limit || !direct_page(cpu, dir)) return false;
@@ -29,30 +29,30 @@ static bool bart_hma_page(CPUI386 *cpu, u32 addr, bool fetched)
     struct ftlb_entry *f = &ftlb[pg & (FTLB_N - 1)];
     return f->rtag != pg || f->delta == (uintptr_t)cpu->phys_mem;
 }
-static bool bart_hma_bytes(CPUI386 *cpu, u32 pos, u32 n)
+static bool bart_hma_span_ok(CPUI386 *cpu, u32 pos, u32 n)
 {
-    if (!bart_hma_range(cpu, pos, n)) return false;
+    if (!bart_hma_range_ok(cpu, pos, n)) return false;
     u32 last = pos + n - 1;
     if (cpu->cr0 & CR0_PG) {
         for (u32 pg = pos >> 12; pg <= (last >> 12); pg++)
-            if (!bart_hma_page(cpu, pg << 12, n <= 3)) return false;
+            if (!bart_hma_page_ok(cpu, pg << 12, n <= 3)) return false;
         return true;
     }
     struct fast_win w;
     return fast_window(cpu, pos - cpu->seg[SEG_CS].base, &w) &&
            w.pc == cpu->phys_mem + pos && w.pc + n - 1 < w.lo + w.len + 15;
 }
-static bool bart_hma_function(CPUI386 *cpu, u32 row)
+static bool bart_hma_function_ok(CPUI386 *cpu, u32 row)
 {
     static unsigned generation;
     static u32 accepted;
     if (generation != tlb_gen) generation = tlb_gen, accepted = 0;
     do {
         u32 pos = aot_range[row].lo + (aot_s.rs << 4), n = aot_range[row].hi - aot_range[row].lo;
-        if (!bart_hma_range(cpu, pos, n)) return false;
+        if (!bart_hma_range_ok(cpu, pos, n)) return false;
         for (u32 pg = pos >> 12; (cpu->cr0 & CR0_PG) && pg <= (pos + n - 1) >> 12; pg++) {
             if (accepted >> (pg & 31) & 1) continue;
-            if (!bart_hma_page(cpu, pg << 12, true)) return false;
+            if (!bart_hma_page_ok(cpu, pg << 12, true)) return false;
             accepted |= 1u << (pg & 31);
         }
     } while ((row = aot_range[row].more));

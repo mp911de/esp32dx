@@ -1,6 +1,6 @@
 #pragma once
 #include "rv32.h"
-static bool le_rv_execute_load(const u8* payload, u32* req, u32* out,
+static bool le_rv_execute_with_read(const u8* payload, u32* req, u32* out,
                                u32 target, bool bound, const u8* read) {
 	const u32 slot = 0x4a000000, ram = 0x30000000, end = 0xdead0000;
 	u32 regs[32] = {0}, mem[32] = {0};
@@ -32,7 +32,7 @@ static bool le_rv_execute_load(const u8* payload, u32* req, u32* out,
 }
 static bool le_rv_execute_bound(const u8* payload, u32* req, u32* out,
                                 u32 target, bool bound) {
-	return le_rv_execute_load(payload, req, out, target, bound, NULL);
+	return le_rv_execute_with_read(payload, req, out, target, bound, NULL);
 }
 static bool le_rv_execute(const u8* payload, u32* req, u32* out) {
 	return le_rv_execute_bound(payload, req, out, 0, false);

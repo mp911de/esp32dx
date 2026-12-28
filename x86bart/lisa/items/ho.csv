@@ -4,9 +4,9 @@ HO-02,report,ho-arith,"Ho p1 Fusion Rules, rule 1",counts runs of two or more ar
 HO-03,report,ho-arith-memory,"Ho p1 Fusion Rules, rule 2",counts runs of arithmetic ops that end in a load or a store
 HO-04,report,ho-arith-branch,"Ho p1 Fusion Rules, rule 3","counts runs of arithmetic ops that end in br, brcond or jump"
 HO-05,report,ho-arith-memory-branch,"Ho p1 Fusion Rules, rule 4","counts runs of arithmetic ops that end in a load, a store or a branch"
-HO-06,report,ho-greedy,"Ho p1-2 Fusion Algorithm, steps 1 to 3","walks the ops, drops the rules that cannot take the next op, starts a new block when none is left, counts blocks of two or more ops with no length limit"
+HO-06,report,ho-fused-runs,"Ho p1-2 Fusion Algorithm, steps 1 to 3","walks the ops, drops the rules that cannot take the next op, starts a new block when none is left, counts blocks of two or more ops with no length limit"
 HO-07,condition,-,Ho p2 Fusion Algorithm,ops are visited in address order: every Pass walks a block in op order and never joins ops across blocks
-HO-08,report,ho-fusion-rate,"Ho p2 Fusion Results, formula","counts the ops fused away by the greedy walk with no length limit, the rate is sites divided by ops before and the effective count is ops before minus sites"
+HO-08,report,ho-fused-ops,"Ho p2 Fusion Results, formula","counts the ops fused away by the greedy walk with no length limit, the rate is sites divided by ops before and the effective count is ops before minus sites"
 HO-09,report,ho-length-2,"Ho p2 Fusion Results, Figure 1, length 2",counts the ops fused away when a block holds at most 2 ops
 HO-10,report,ho-length-3,"Ho p2 Fusion Results, Figure 1, length 3",counts the ops fused away when a block holds at most 3 ops
 HO-11,report,ho-length-4,"Ho p2 Fusion Results, Figure 1, length 4",counts the ops fused away when a block holds at most 4 ops

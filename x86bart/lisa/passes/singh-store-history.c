@@ -3,18 +3,20 @@
 #include "../pass.h"
 #include "../place.h"
 
+typedef enum { ENTRY_EMPTY, ENTRY_HELD, ENTRY_PAIRED } EntryState;
+
 static unsigned match(const IrBlock* block) {
 	unsigned found = 0;
 	struct {
 		Place at;
 		int count;
-		bool valid;
+		EntryState state;
 	} entry[1] = {0};
 	int count = 0;
 	for (int j = 0; j < block->nop; j++) {
 		if (op_is(&block->op[j], IR_OP_LABEL)) {
 			for (int e = 0; e < 1; e++) {
-				entry[e].valid = false;
+				entry[e].state = ENTRY_EMPTY;
 			}
 		}
 		count += op_real(&block->op[j]);
@@ -24,20 +26,21 @@ static unsigned match(const IrBlock* block) {
 		Place p = place(block, j);
 		int hit = -1, to = 0;
 		for (int e = 0; e < 1; e++) {
-			bool nearby = entry[e].valid && count - entry[e].count <= 64 &&
+			bool too_old = count - entry[e].count > 64;
+			bool nearby = entry[e].state == ENTRY_HELD && !too_old &&
 						  places_share_base(&entry[e].at, &p);
 			if (nearby && entry[e].at.off / 64 == p.off / 64) {
 				hit = e;
 			}
 		}
 		if (hit >= 0) {
-			entry[hit].valid = false;
+			entry[hit].state = ENTRY_PAIRED;
 			found++;
 			continue;
 		}
 		entry[to].at = p;
 		entry[to].count = count;
-		entry[to].valid = true;
+		entry[to].state = ENTRY_HELD;
 	}
 	return found;
 }

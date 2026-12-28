@@ -3,7 +3,7 @@ static u32 sx(u32 v, int bits) {
   return (v ^ sign) - sign;
 }
 #include "rv32c.h"
-static u32 cv[65536];
+static u32 expanded[65536];
 static u32 run(u32 pc, u32 label, u32 limit) {
   u32 x[32] = {0};
   u32 n = 0;
@@ -27,7 +27,7 @@ static u32 run(u32 pc, u32 label, u32 limit) {
       reject("instruction limit", pc);
     u32 len = 4;
     if ((v & 3) != 3) {
-      v = cv[v & 65535];
+      v = expanded[v & 65535];
       len = 2;
     }
     u32 rd = v >> 7 & 31, f = v >> 12 & 7, a = x[v >> 15 & 31],

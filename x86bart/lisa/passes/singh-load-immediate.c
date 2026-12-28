@@ -6,13 +6,14 @@ static int rewrite(Ir* ir, IrBlock* block, int j) {
 	int k = next_real(block, j);
 	if (k < 0 || !op_is(first, IR_OP_MOV) || !is_const(op_src(first), &high) ||
 		!op_is(&block->op[k], IR_OP_ADD)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	const IrOp* second = &block->op[k];
 	if (op_width(second) != op_width(first) ||
 		!same_arg(op_src(second), op_dest(first)) ||
-		!is_const(op_src2(second), &low) || !is_single_use(block, j, k)) {
-		return 0;
+		!is_const(op_src2(second), &low) ||
+		!is_only_use_on_straight_path(block, j, k)) {
+		return CHANGE_NONE;
 	}
 	bool done =
 		op_width(second) == 64
@@ -23,10 +24,10 @@ static int rewrite(Ir* ir, IrBlock* block, int j) {
 						 OP(IR_OP_MOV, ARG_NUM(32), *op_dest(second),
 							ARG_CONST((unsigned)(uint32_t)(high + low))));
 	if (!done) {
-		return -1;
+		return CHANGE_FAILED;
 	}
 	op_remove(block, j);
-	return 1;
+	return CHANGE_DONE;
 }
 
 PASS_CHANGE_OPS(singh_load_immediate, "singh-load-immediate", "SINGH-22",

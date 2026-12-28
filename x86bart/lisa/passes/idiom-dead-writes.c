@@ -3,6 +3,8 @@
 
 #include "../pass.h"
 
+enum { REMOVED_OP = IR_OPS };
+
 typedef struct {
 	bool slot[SLOTS];
 } Live;
@@ -49,9 +51,9 @@ static int rewrite(Ir* ir, IrBlock* block) {
 	int matches = 0;
 	for (int at = block->nop - 1; at >= 0; at--) {
 		const IrArg* dest = op_dest(&block->op[at]);
-		if (dest && op_calculates(&block->op[at]) &&
+		if (dest && op_only_computes_dest(&block->op[at]) &&
 			!live.slot[slot_of(dest)]) {
-			block->op[at] = (IrOp){.code = IR_OPS};
+			block->op[at] = (IrOp){.code = REMOVED_OP};
 			matches++;
 			continue;
 		}
@@ -61,7 +63,7 @@ static int rewrite(Ir* ir, IrBlock* block) {
 	free(before);
 	int kept = 0;
 	for (int at = 0; at < block->nop; at++) {
-		if (block->op[at].code != IR_OPS) {
+		if (block->op[at].code != REMOVED_OP) {
 			block->op[kept++] = block->op[at];
 		}
 	}

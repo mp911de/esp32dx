@@ -12,7 +12,7 @@ static unsigned match(const IrBlock* block, int j) {
 			same_arg(op_store_value(&block->op[k]), op_dest(op))) {
 			return true;
 		}
-		if (op_writes(&block->op[k], op_dest(op))) {
+		if (op_dest_is(&block->op[k], op_dest(op))) {
 			return false;
 		}
 	}

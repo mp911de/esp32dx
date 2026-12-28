@@ -131,10 +131,10 @@ The generated C uses the macros and functions in `runtime/aot_gen.h` and `runtim
 |===
 |Call |Meaning
 
-|`LOAD()`, `STORE()` |Copy registers, flags and segment bases from `AotState` into locals and back.
+|`LOAD()`, `WRITE_BACK_AND_RETURN()` |Copy registers, flags and segment bases from `AotState` into locals and back.
 |`FIP(ip, cc)` |Save the current instruction pointer in case the instruction faults.
 |`COUNT(n)`, `BACK(ip, label)` |Deduct `n` instructions from the budget. Return on a backward jump if the budget runs out.
-|`LD8/16/32`, `LDW8/16/32`, `ST8/16/32` |Read or write guest memory. Use `LDW` when a write to the same address follows the read.
+|`LD8/16/32`, `LD_FOR_UPDATE8/16/32`, `ST8/16/32` |Read or write guest memory. Use `LD_FOR_UPDATE` when a write to the same address follows the read.
 |`INTERP(ip)` |Return to tiny386 to run the instruction at `ip`.
 |`LEAVE()`, `JUMP_OUT(ip)`, `CHAIN(ip, f, l)` |Return to the dispatcher, jump to a known instruction address or continue in another translated function.
 |`REP_A4` to `REP_AE` |Run repeated string operations through `aot_movs`, `aot_stos`, `aot_lods` and `aot_scan`.

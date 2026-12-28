@@ -26,7 +26,7 @@ static void *bart_le_load(const char *path, size_t *bytes) {
   }
   const u32 *h = ok ? (const u32 *)(blob + 80) : NULL;
   if (!ok || !bart_le_valid(h, blob + 208, (size_t)n - 80) ||
-      !bart_le_records(h, blob + 80)) {
+      !bart_le_records_valid(h, blob + 80)) {
     free(blob);
     return NULL;
   }

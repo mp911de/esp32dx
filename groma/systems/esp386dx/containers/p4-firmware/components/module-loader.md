@@ -12,7 +12,7 @@ groma:
       file: x86bart/modules/le-format.h
     - scanner: c
       file: x86bart/modules/driver-guard.h
-      symbol: bart_driver_ready
+      symbol: bart_cpu_allows_driver
     - scanner: c
       file: x86bart/modules/full-frame.h
     - scanner: c

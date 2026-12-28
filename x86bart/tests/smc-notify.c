@@ -31,7 +31,7 @@ static int disk(void* opaque, int port, uint8_t* buf, int size, int count) {
 static unsigned run(CPUI386* cpu, unsigned ip) {
 	cpu->next_ip = ip;
 	cpu->gprx[0].r32 = 0;
-	assert(aot_exec_(cpu, 2000));
+	assert(aot_exec_module(cpu, 2000));
 	return cpu->gprx[0].r32 & 0xff;
 }
 
@@ -52,18 +52,18 @@ static void prepare(CPUI386* cpu, const u8* code, size_t size) {
 	aot_s.rs = 0x1000;
 	aot_s.code_lo = 0x10010;
 	aot_s.code_n = sizeof image;
-	aot_on = true;
+	aot_module_found = true;
 	bart_watch_lo = 0x10010;
 	bart_watch_hi = 0x10014;
 	ftlb_check(cpu);
 	ftlb_flush(cpu);
 	memset(aot_recent, 0, sizeof aot_recent);
 	memset(aot_seen, 0, sizeof aot_seen);
-	aot_epoch = 1;
+	aot_code_check_epoch = 1;
 	bart_dirty = false;
 }
 
-static int check(CPUI386* cpu, const char* name, const u8* code, size_t size) {
+static int runs_stale_code(CPUI386* cpu, const char* name, const u8* code, size_t size) {
 	prepare(cpu, code, size);
 	unsigned before = entries;
 	assert(run(cpu, 0x10) == 1);
@@ -134,8 +134,8 @@ static int intervals(void) {
 	}
 	aot_s.code_lo = 0x1000;
 	aot_s.code_n = 0x8000;
-	if (!aot_code_range(&aot_s, 0x800, 0x4000)) {
-		printf("aot_code_range misses a store that starts below the code\n");
+	if (!aot_invalidate_if_range_hits_code(&aot_s, 0x800, 0x4000)) {
+		printf("aot_invalidate_if_range_hits_code misses a store that starts below the code\n");
 		wrong++;
 	}
 	printf("REP store overlap: %d wrong\n", wrong);
@@ -163,10 +163,10 @@ int main(void) {
 	CPU_CB* callbacks;
 	CPUI386* cpu = cpui386_new(3, calloc(1, 0x110000), 0x110000, &callbacks);
 	callbacks->io_read_string = disk;
-	int stale = check(cpu, "16-bit store", store, sizeof store);
-	stale += check(cpu, "16-bit word store", words, sizeof words);
-	stale += check(cpu, "16-bit string store", string, sizeof string);
-	stale += check(cpu, "disk read by REP INSW", insw, sizeof insw);
+	int stale = runs_stale_code(cpu, "16-bit store", store, sizeof store);
+	stale += runs_stale_code(cpu, "16-bit word store", words, sizeof words);
+	stale += runs_stale_code(cpu, "16-bit string store", string, sizeof string);
+	stale += runs_stale_code(cpu, "disk read by REP INSW", insw, sizeof insw);
 	stale += joined(cpu);
 	stale += intervals();
 	return stale != 0;

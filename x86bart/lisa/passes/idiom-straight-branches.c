@@ -1,6 +1,6 @@
 #include "../pass.h"
 
-static bool is_mark(const IrOp* op) {
+static bool is_label_or_insn(const IrOp* op) {
 	return op_is(op, IR_OP_LABEL) || op_is(op, IR_OP_INSN);
 }
 
@@ -27,41 +27,41 @@ static int retarget_past_branch(IrBlock* block, int at) {
 	IrOp* op = &block->op[at];
 	int to = find_label(block, op_target(op));
 	if (to <= at) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	while (op_is(&block->op[to], IR_OP_LABEL) && to + 1 < block->nop) {
 		to++;
 	}
 	if (!op_is(&block->op[to], IR_OP_BR) ||
 		same_arg(op_target(&block->op[to]), op_target(op))) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	op->args[op->n - 1] = *op_target(&block->op[to]);
-	return 1;
+	return CHANGE_DONE;
 }
 
 static int rewrite(Ir* ir, IrBlock* block, int at) {
 	const IrOp* op = &block->op[at];
 	if (op_is(op, IR_OP_LABEL)) {
 		if (is_used(block, op_label(op))) {
-			return 0;
+			return CHANGE_NONE;
 		}
 		op_remove(block, at);
-		return 1;
+		return CHANGE_DONE;
 	}
-	if (at && !is_mark(op) && op_ends_flow(&block->op[at - 1])) {
+	if (at && !is_label_or_insn(op) && op_ends_flow(&block->op[at - 1])) {
 		op_remove(block, at);
-		return 1;
+		return CHANGE_DONE;
 	}
 	if (!op_is_branch(op)) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	if (reaches(block, at + 1, op_target(op))) {
 		op_remove(block, at);
-		return 1;
+		return CHANGE_DONE;
 	}
-	if (retarget_past_branch(block, at)) {
-		return 1;
+	if (retarget_past_branch(block, at) == CHANGE_DONE) {
+		return CHANGE_DONE;
 	}
 	if (op_is(op, IR_OP_BRCOND) && at + 1 < block->nop &&
 		op_is(&block->op[at + 1], IR_OP_BR) &&
@@ -70,9 +70,9 @@ static int rewrite(Ir* ir, IrBlock* block, int at) {
 		turned.args[1] = *cond_inverse(op_cond(op));
 		turned.args[4] = *op_target(&block->op[at + 1]);
 		op_remove(block, at + 1);
-		return op_replace(ir, block, at, turned) ? 1 : -1;
+		return op_replace(ir, block, at, turned) ? CHANGE_DONE : CHANGE_FAILED;
 	}
-	return 0;
+	return CHANGE_NONE;
 }
 
 PASS_CHANGE_OPS(idiom_straight_branches, "idiom-straight-branches", "IDIOM-12",

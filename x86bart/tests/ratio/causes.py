@@ -18,7 +18,7 @@ CATEGORIES = [
     "data",
     "runtime",
 ]
-ACCESS = re.compile(r"\b(?:LDW?|ST)(?:8|16|32)\(")
+ACCESS = re.compile(r"\b(?:LD(?:_FOR_UPDATE)?|ST)(?:8|16|32)\(")
 ADDRESS = re.compile(r"\bt31\b|_base\b")
 FLOW = re.compile(r"\b(?:goto|BACK|CHAIN|INTERP|LEAVE|JUMP_OUT|STOP|eip)\b")
 SOURCE = re.compile(r"(aot_(?:cold|hot|gen)\d+\.c):(\d+)")
@@ -38,11 +38,13 @@ BRANCH = {
     "blez",
     "bgtz",
 }
+OUTSIDE = 0
 
 
-def source_map(path, excluded):
+def line_kinds(path, excluded):
     rows = [None]
-    base = ip = pc = 0
+    base = ip = 0
+    pc = OUTSIDE
     for raw in path.read_text().splitlines():
         line = raw.strip()
         marker = MARKERS.search(line)
@@ -53,18 +55,18 @@ def source_map(path, excluded):
             else:
                 pc = base + (ip if marker[4] else int(marker[3] or marker[5], 16))
         if raw in ("{", "}") or line.startswith(
-            ("u32 aot_f", "LOAD", "STORE", "switch", "case ", "default")
+            ("u32 aot_f", "LOAD", "WRITE_BACK_AND_RETURN", "switch", "case ", "default")
         ):
-            pc = 0
-        if pc and pc in excluded:
+            pc = OUTSIDE
+        if pc != OUTSIDE and pc in excluded:
             kind = "data"
-        elif line.startswith("STORE"):
+        elif line.startswith("WRITE_BACK_AND_RETURN"):
             kind = "writeback"
         elif line.startswith("LOAD"):
             kind = "load"
         elif line.startswith(("switch", "case ", "default")):
             kind = "dispatch"
-        elif not pc:
+        elif pc == OUTSIDE:
             kind = "frame"
         elif line.startswith(("COUNT(", "steps -=")):
             kind = "steps"
@@ -83,30 +85,30 @@ def source_map(path, excluded):
 
 
 def classify(rows):
-    failures = set()
-    called = False
+    failure_starts = set()
+    result_pending = False
     for i, (pc, kind, op, args) in enumerate(rows):
-        if kind == "access" and op in ("beqz", "bnez") and called:
+        if kind == "access" and op in ("beqz", "bnez") and result_pending:
             if op == "beqz":
                 if i + 1 < len(rows):
-                    failures.add(rows[i + 1][0])
+                    failure_starts.add(rows[i + 1][0])
             else:
-                failures.add(int(args.split(",")[-1].split()[0], 16))
+                failure_starts.add(int(args.split(",")[-1].split()[0], 16))
         if op in ("jal", "jalr"):
-            called = kind == "access"
+            result_pending = kind == "access"
             if (
-                called
+                result_pending
                 and "<ip_" in args
                 and i + 1 < len(rows)
                 and rows[i + 1][2] == "j"
             ):
-                failures.add(rows[i + 1][0])
+                failure_starts.add(rows[i + 1][0])
         elif op in BRANCH or op in ("j", "ret", "jr"):
-            called = False
-    failure = False
+            result_pending = False
+    in_failure_path = False
     for pc, kind, op, args in rows:
-        failure = pc in failures or (
-            failure and kind in ("access", "restart", "writeback")
+        in_failure_path = pc in failure_starts or (
+            in_failure_path and kind in ("access", "restart", "writeback")
         )
         if kind in ("data", "runtime"):
             yield kind
@@ -116,7 +118,7 @@ def classify(rows):
             yield "exit"
         elif kind in ("writeback", "load", "dispatch"):
             yield "frame"
-        elif failure:
+        elif in_failure_path:
             yield "exit" if op == "j" or op in BRANCH else "restart"
         elif kind != "access":
             yield kind
@@ -133,7 +135,7 @@ def classify(rows):
         else:
             yield "work"
         if op == "j" or op in BRANCH or op == "ret":
-            failure = False
+            in_failure_path = False
 
 
 def report(built, sites, linked, text):
@@ -188,7 +190,7 @@ def report(built, sites, linked, text):
             ):
                 name, num = match.groups()
                 if name not in maps:
-                    maps[name] = source_map(built / "src" / name, excluded)
+                    maps[name] = line_kinds(built / "src" / name, excluded)
                 kind = maps[name][int(num)]
                 locations += 1
         flush()

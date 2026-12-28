@@ -36,8 +36,10 @@ static inline void cle_push(struct cle_image *image, uint32_t fixup)
     image->fixup[image->nfixup++] = fixup;
 }
 
+enum cle_unpack_result { CLE_UNPACK_REJECTED = -1, CLE_NOT_PACKED = 0, CLE_UNPACKED = 1 };
+
 int cle_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR]);
-int cle_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
-int cle_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 
 #endif

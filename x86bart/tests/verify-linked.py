@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp:
     entries, bounds = dosblocks.tables(gen, 0x20100, len(image), 0)
     if len(bounds) != 2 or not any(key == 0x20000115 and label for key, _, label in entries):
         sys.exit("Expected a second function with a nonzero entry label at 2000:0115")
-    for op in ("LOAD", "STORE"):
+    for op in ("LOAD", "WRITE_BACK_AND_RETURN"):
         if code.count(f"{op}();") != len(bounds):
             sys.exit(f"Expected {op} in each generated function")
         code = code.replace(f"{op}();", f"{op}16();")

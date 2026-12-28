@@ -24,27 +24,27 @@ static int rewrite(Ir* ir, IrBlock* block, int at) {
 	if (!op_is(op, IR_OP_SETCOND) || op_width(op) != 32 ||
 		!arg_is(op_cond(op), ARG_COND(IR_NE)) || !is_temp(op_dest(op)) ||
 		temp < 0) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	if (!equals(op_src2(op), 0) ||
 		!value_is_flag_result(block, at, op_src(op))) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	int set = find_reader_through_plain(block, at, op_dest(op));
 	if (set < 0 || !op_is(&block->op[set], IR_OP_DEPOSIT) ||
-		!is_partial_write(&block->op[set], &pos, &len) || len != 8 ||
-		!value_read_once(block, at, set)) {
-		return 0;
+		!get_written_bits(&block->op[set], &pos, &len) || len != 8 ||
+		!has_no_other_reader(block, at, set)) {
+		return CHANGE_NONE;
 	}
 	const IrArg* reg = op_dest(&block->op[set]);
 	int wide = find_zero_extend_of(block, set, reg, pos);
 	if (wide < 0) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	int out = find_reader_through_plain(block, wide, op_dest(&block->op[wide]));
-	if (out < 0 || !is_partial_write(&block->op[out], &low, &size) || low ||
-		size < 16 || !value_read_once(block, wide, out)) {
-		return 0;
+	if (out < 0 || !get_written_bits(&block->op[out], &low, &size) || low ||
+		size < 16 || !has_no_other_reader(block, wide, out)) {
+		return CHANGE_NONE;
 	}
 	const IrArg *dest = op_dest(&block->op[out]), *left = op_src(op),
 				*right = op_src2(op),
@@ -63,28 +63,30 @@ static int rewrite(Ir* ir, IrBlock* block, int at) {
 		if (!op_replace(ir, block, def,
 						OP(block->op[def].code, ARG_NUM(32),
 						   *op_dest(&block->op[def]), *from))) {
-			return -1;
+			return CHANGE_FAILED;
 		}
 	}
-	bool gone = reg_fully_overwritten(block, set, wide), done = false;
+	bool gone = written_bits_are_dead(block, set, wide), done = false;
 	if (gone && size == 32) {
-		const IrArg *left_value = unwritten_between_except(block, at, out, set,
-														   wide, left_flags)
+		const IrArg *left_value = unwritten_through_plain_except(
+									  block, at, out, set, wide, left_flags)
 									  ? left_flags
 									  : left,
-					*right_value = unwritten_between_except(block, at, out, set,
-															wide, right_flags)
+					*right_value = unwritten_through_plain_except(
+									   block, at, out, set, wide, right_flags)
 									   ? right_flags
 									   : right;
-		if (unwritten_between_except(block, at, out, set, wide, left_value) &&
-			unwritten_between_except(block, at, out, set, wide, right_value)) {
+		if (unwritten_through_plain_except(block, at, out, set, wide,
+										   left_value) &&
+			unwritten_through_plain_except(block, at, out, set, wide,
+										   right_value)) {
 			done = op_replace(ir, block, out,
 							  OP(IR_OP_SETCOND, ARG_NUM(32), ARG_COND(IR_NE),
 								 *dest, *left_value, *right_value));
 			op_remove(block, wide);
 			op_remove(block, set);
 			op_remove(block, at);
-			return done ? 1 : -1;
+			return done ? CHANGE_DONE : CHANGE_FAILED;
 		}
 	}
 	done = op_replace(ir, block, at,
@@ -110,7 +112,7 @@ static int rewrite(Ir* ir, IrBlock* block, int at) {
 	if (gone) {
 		op_remove(block, set);
 	}
-	return done ? 1 : -1;
+	return done ? CHANGE_DONE : CHANGE_FAILED;
 }
 
 PASS_CHANGE_OPS(idiom_nonzero_boolean, "idiom-nonzero-boolean", "IDIOM-03",

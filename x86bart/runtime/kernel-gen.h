@@ -58,7 +58,7 @@
     else                                                                       \
       ST32(a, v);                                                              \
   } while (0)
-#define STRING_STEP(kind, z, seg, e, ip)                                       \
+#define RUN_REP_STRING(kind, z, seg, e, ip)                                       \
   do {                                                                         \
     u32 count = lo16(ecx), mask = (z) == 1 ? 255u : (z) == 2 ? 65535u : ~0u;   \
     u32 room = ((u32)steps > 32u ? ((u32)steps - 32u) / 32u : 0u), used = 0;   \
@@ -94,11 +94,11 @@
 #undef REP_AA
 #undef REP_AC
 #undef REP_AE
-#define REP_A4(z, seg, e, ip) STRING_STEP(0xa4, z, seg, e, ip)
-#define REP_A6(z, seg, e, ip) STRING_STEP(0xa6, z, seg, e, ip)
-#define REP_AA(z, seg, e, ip) STRING_STEP(0xaa, z, seg, e, ip)
-#define REP_AC(z, seg, e, ip) STRING_STEP(0xac, z, seg, e, ip)
-#define REP_AE(z, seg, e, ip) STRING_STEP(0xae, z, seg, e, ip)
+#define REP_A4(z, seg, e, ip) RUN_REP_STRING(0xa4, z, seg, e, ip)
+#define REP_A6(z, seg, e, ip) RUN_REP_STRING(0xa6, z, seg, e, ip)
+#define REP_AA(z, seg, e, ip) RUN_REP_STRING(0xaa, z, seg, e, ip)
+#define REP_AC(z, seg, e, ip) RUN_REP_STRING(0xac, z, seg, e, ip)
+#define REP_AE(z, seg, e, ip) RUN_REP_STRING(0xae, z, seg, e, ip)
 #undef NATIVE_STI
 #define NATIVE_STI(ip)                                                         \
   do {                                                                         \

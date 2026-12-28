@@ -1,8 +1,8 @@
 #include "../pass.h"
 
 static bool load_feeds_arithmetic(const IrBlock* block, int at) {
-	static const IrCode names[] = {IR_OP_ADD, IR_OP_SUB, IR_OP_AND, IR_OP_OR,
-								   IR_OP_XOR};
+	static const IrOpcode names[] = {IR_OP_ADD, IR_OP_SUB, IR_OP_AND, IR_OP_OR,
+									 IR_OP_XOR};
 	const IrArg* value = op_dest(&block->op[at]);
 	for (int i = at + 1; i < block->nop && !op_is(&block->op[i], IR_OP_INSN);
 		 i++) {

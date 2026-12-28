@@ -59,7 +59,7 @@ int main(int argc, char **argv)
         .inputs = 1,
     };
     int status = cli_parse(&cli, argc, argv);
-    if (status >= 0) return status;
+    if (status != CLI_CONTINUE) return status;
     size_t size;
     uint8_t *data = strcmp(input, "-") ? read_file(input, &size) : read_stream(stdin, &size);
     if (!data) return cli_fail(&cli, input, strerror(errno));

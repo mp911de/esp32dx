@@ -65,7 +65,7 @@ static void write_driver(void) {
 }
 
 static int load_file(const char* name, u8* file, size_t size, bool loads) {
-	u32 crc = bart_crc32(0, file + BARTFILE_CHECKED, size - BARTFILE_CHECKED);
+	u32 crc = bart_crc32(0, file + BARTFILE_CRC_START, size - BARTFILE_CRC_START);
 	memcpy(file + offsetof(BartfileHeader, crc), &crc, sizeof crc);
 	unlink("damaged");
 	add_bytes("damaged", file, size);

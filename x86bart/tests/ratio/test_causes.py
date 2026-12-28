@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from causes import classify, source_map
+from causes import classify, line_kinds
 
 
 class Attribution(unittest.TestCase):
@@ -12,7 +12,7 @@ class Attribution(unittest.TestCase):
             src.write_text(
                 "L21e90174: {\n FIP(0x174, 0);\n { u32 sp = esp;\n sp -= 2; ST16(ss_base + sp, 0x179u);\n }\n CHAIN(0xe4c, 661, 0);\n}\n"
             )
-            rows = source_map(src, range(0))
+            rows = line_kinds(src, range(0))
             self.assertEqual((rows[4], rows[6]), ("access", "blocks"))
 
     def test_slow_store_and_fast_path(self):
@@ -56,7 +56,7 @@ class Attribution(unittest.TestCase):
             src.write_text(
                 "L20000010: {\n COUNT(2);\n FIP(0x10, 0);\n ST8(t31,eax);\n FIP(0x11, 0);\n ST8(t31,eax);\n}\n"
             )
-            rows = source_map(src, range(0x20011, 0x20012))
+            rows = line_kinds(src, range(0x20011, 0x20012))
             self.assertEqual(
                 rows[2:], ["steps", "restart", "access", "data", "data", "frame"]
             )

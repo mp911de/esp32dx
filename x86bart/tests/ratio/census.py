@@ -19,9 +19,11 @@ DOS = {
     "MEM": r"C:\DOS\MEM.EXE /C",
 }
 LIMIT = 12_000_000
+CODE_BYTE = 1
+DATA_BYTE = 2
 
 
-def native(src, work):
+def build_census_library(src, work):
     header = RUNTIME / "aot_gen.h"
     hook = work / "hook.h"
     config = src / "aot_cfg.h"
@@ -44,7 +46,7 @@ int census_write(int, AotState *, int, u32, u32, u32, u32);
             (HERE / "census.c").read_text()
             + "extern AotFn *const aot_fn_native[];\n"
             + "".join(
-                f"static u32 w{i}(AotState *s,u32 l){{return emu_call(aot_fn_native[{i}],s,l);}}\n"
+                f"static u32 w{i}(AotState *s,u32 l){{return count_call(aot_fn_native[{i}],s,l);}}\n"
                 for i in range(count)
             )
             + "AotFn *const aot_fn[]={"
@@ -115,7 +117,7 @@ def collect(folder, work):
     fat = ROOT / "firmware/native/net-fat.py"
     built = work.parents[1] / "modules" / name
     module = built / "mod/module.bin"
-    lib = native(built / "src", work)
+    lib = build_census_library(built / "src", work)
     result = work / "sessions"
     deps = [
         lib,
@@ -142,9 +144,9 @@ def collect(folder, work):
             for line in (folder / "decoded").read_text().splitlines():
                 pc, size, *_ = line.split()
                 start = int(pc, 16)
-                population[start : start + int(size)] = bytes([1]) * int(size)
+                population[start : start + int(size)] = bytes([CODE_BYTE]) * int(size)
             lo, hi = DATA.get(name, (0, 0))
-            population[lo:hi] = bytes([2]) * (hi - lo)
+            population[lo:hi] = bytes([DATA_BYTE]) * (hi - lo)
             (d / "population").write_bytes(population)
             args = [
                 host,

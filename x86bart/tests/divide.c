@@ -12,7 +12,7 @@ static const struct {
 #include "aot_tab.inc"
 };
 
-static int wrong(u32 start, u32 divisor, u32 end) {
+static int divide_restart_fails(u32 start, u32 divisor, u32 end) {
 	AotState s = {.r = {[0] = 100, [1] = 7, [3] = divisor},
 				  .eip = start,
 				  .steps = 100,
@@ -36,6 +36,6 @@ static int wrong(u32 start, u32 divisor, u32 end) {
 }
 
 int main(void) {
-	return wrong(0x100, 0, 0x101) + wrong(0x200, 0, 0x201) +
-		   wrong(0x100, 5, 0x103) + wrong(0x200, 5, 0x203);
+	return divide_restart_fails(0x100, 0, 0x101) + divide_restart_fails(0x200, 0, 0x201) +
+		   divide_restart_fails(0x100, 5, 0x103) + divide_restart_fails(0x200, 5, 0x203);
 }

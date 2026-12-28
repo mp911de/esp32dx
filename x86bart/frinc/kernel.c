@@ -18,7 +18,7 @@ typedef struct {
 } ModuleHint;
 _Static_assert(sizeof(ModuleHint) == 128, "module header");
 
-static const char *resident(const struct cle_file *c, uint32_t *copied)
+static const char *find_copied_size(const struct cle_file *c, uint32_t *copied)
 {
     char error[CLE_ERROR];
     uint16_t origin, entry;
@@ -37,7 +37,7 @@ static const char *resident(const struct cle_file *c, uint32_t *copied)
     return *copied + SIGNATURE > end ? "the signature lies outside the resident part of the kernel" : NULL;
 }
 
-static bool hint(const struct cle_file *c, const Ir *ir, uint32_t copied, ModuleHint *found)
+static bool find_signature_hint(const struct cle_file *c, const Ir *ir, uint32_t copied, ModuleHint *found)
 {
     for (uint32_t at = copied; at <= copied + SIGNATURE - KEY; at++) {
         bool seen[256] = { 0 };
@@ -51,7 +51,7 @@ static bool hint(const struct cle_file *c, const Ir *ir, uint32_t copied, Module
     return false;
 }
 
-static bool shadowed(const IrBlock *b)
+static bool starts_interrupt_shadow(const IrBlock *b)
 {
     for (int i = 0; i < b->nop; i++)
         if (b->op[i].code == IR_OP_NATIVE_STI || (b->op[i].code == IR_OP_SETENV && b->op[i].args[0].value == IR_SEL2)) return true;
@@ -68,7 +68,7 @@ static bool shadow_kept(const Ir *ir, const int *function, int i)
     return false;
 }
 
-static const char *blocks(const Ir *ir)
+static const char *check_blocks(const Ir *ir)
 {
     int *function = calloc(ir->nblock + 1, sizeof *function), *first = calloc(ir->nblock + 1, sizeof *first);
     uint8_t *entry = calloc(ir->nblock + 1, 1);
@@ -76,7 +76,7 @@ static const char *blocks(const Ir *ir)
     qgen_layout(ir, function, entry, first);
     for (int i = 0; !why && i < ir->nblock; i++) {
         if (!entry[i]) why = "a block has no entry in the entry table";
-        else if (shadowed(&ir->block[i]) && !shadow_kept(ir, function, i)) why = "an interrupt shadow leaves its function";
+        else if (starts_interrupt_shadow(&ir->block[i]) && !shadow_kept(ir, function, i)) why = "an interrupt shadow leaves its function";
     }
     free(function);
     free(first);
@@ -84,7 +84,7 @@ static const char *blocks(const Ir *ir)
     return why;
 }
 
-static bool config(const CodeTable *t)
+static bool append_config(const CodeTable *t)
 {
     FILE *f = work_open("aot_cfg.h", "a");
     if (!f) return false;
@@ -93,7 +93,7 @@ static bool config(const CodeTable *t)
     return work_close(f);
 }
 
-static bool code(const CodeTable *t)
+static bool write_code_file(const CodeTable *t)
 {
     FILE *f = work_open("aot_kernel.c", "w");
     if (!f) return false;
@@ -103,8 +103,8 @@ static bool code(const CodeTable *t)
     return work_close(f);
 }
 
-static bool tables(const struct cle_file *c, const Ir *ir, const CodeTable *t, const BartfileSlot *slot, uint32_t nslot,
-                   uint32_t copied)
+static bool write_tables_file(const struct cle_file *c, const Ir *ir, const CodeTable *t, const BartfileSlot *slot, uint32_t nslot,
+                              uint32_t copied)
 {
     FILE *f = work_open("aot_tab.c", "w");
     if (!f) return false;
@@ -132,10 +132,10 @@ static bool tables(const struct cle_file *c, const Ir *ir, const CodeTable *t, c
     return work_close(f);
 }
 
-static const char *sources(const struct cle_file *c, const Ir *ir, uint32_t copied, char *header, size_t room)
+static const char *write_sources(const struct cle_file *c, const Ir *ir, uint32_t copied, char *header, size_t room)
 {
     CodeTable t;
-    const char *why = code_table(&t);
+    const char *why = read_code_table(&t);
     if (why) return why;
     if (t.nfunction >= FUNCTIONS || t.nrange >= RANGES) why = "the kernel has more code than the module format holds";
     for (uint32_t i = 0; !why && i < t.nentry; i++)
@@ -144,8 +144,8 @@ static const char *sources(const struct cle_file *c, const Ir *ir, uint32_t copi
         if (t.range[i].lo < ir->lo || t.range[i].lo >= t.range[i].hi || t.range[i].hi > ir->hi) why = "a block lies outside the kernel";
     uint32_t nslot;
     unsigned shift;
-    BartfileSlot *slot = code_slots(&t, &nslot, &shift);
-    if (!why && !(config(&t) && code(&t) && tables(c, ir, &t, slot, nslot, copied)))
+    BartfileSlot *slot = build_slot_hash(&t, &nslot, &shift);
+    if (!why && !(append_config(&t) && write_code_file(&t) && write_tables_file(c, ir, &t, slot, nslot, copied)))
         why = "cannot write into the working folder";
     snprintf(header, room, "0x%x,1,1,%u,%u,%u,%u,%u,%u,aot_hash,aot_fn,aot_range,aot_segs,aot_reloc,aot_image,0",
              (unsigned)BARTFILE_MAGIC, (unsigned)ir->lo, (unsigned)ir->hi, (unsigned)t.nfunction + 1, (unsigned)nslot, shift,
@@ -155,24 +155,24 @@ static const char *sources(const struct cle_file *c, const Ir *ir, uint32_t copi
     return why;
 }
 
-const char *kernel(const struct cle_file *c, const Ir *ir, const char *path, bool dry, const char *out)
+const char *build_kernel_module(const struct cle_file *c, const Ir *ir, const char *path, bool dry, const char *out)
 {
     char header[256] = "0";
     uint32_t copied;
     ModuleHint found;
-    const char *why = resident(c, &copied);
+    const char *why = find_copied_size(c, &copied);
     if (why) return why;
     if (ir->lo != ir->base * 16 + c->origin || ir->hi - ir->lo != c->size) return "the Translation IR does not fit the kernel";
-    if (!hint(c, ir, copied, &found)) return "the kernel has no usable signature";
-    if ((why = blocks(ir))) return why;
+    if (!find_signature_hint(c, ir, copied, &found)) return "the kernel has no usable signature";
+    if ((why = check_blocks(ir))) return why;
     if (!dry) {
         if (qgen_emit(path, work_folder(), -1, true, NULL)) return "cannot write the code";
-        if ((why = sources(c, ir, copied, header, sizeof header))) return why;
+        if ((why = write_sources(c, ir, copied, header, sizeof header))) return why;
     }
     const char *const object[] = { "aot_kernel.o", "aot_rt.o", "aot_tab.o" };
-    compile("aot_kernel.c", object[0], false);
-    compile(FRINC_RUNTIME "/aot_rt.c", object[1], false);
-    compile("aot_tab.c", object[2], false);
+    start_compile("aot_kernel.c", object[0], false);
+    start_compile(FRINC_RUNTIME "/aot_rt.c", object[1], false);
+    start_compile("aot_tab.c", object[2], false);
     uint8_t *bank;
     size_t size;
     if ((why = link_code(header, MODULE_HEADER, object, 3, &bank, &size)) || dry) return why;

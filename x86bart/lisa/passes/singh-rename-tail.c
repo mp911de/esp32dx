@@ -4,7 +4,7 @@
 #include "../pass.h"
 #include "../place.h"
 
-static int first_unused_temp(const IrBlock* block) {
+static int lowest_unused_temp(const IrBlock* block) {
 	bool used[IR_MAX_TEMPS] = {false};
 	for (int i = 0; i < block->nop; i++) {
 		for (int k = 0; k < block->op[i].n; k++) {
@@ -27,7 +27,8 @@ static int rewrite(Ir* ir, IrBlock* block) {
 		if (!op_is(&block->op[j], IR_OP_LOAD)) {
 			continue;
 		}
-		int k = find_pair_head(block, j), fresh = first_unused_temp(block);
+		int k = find_separated_pair_head(block, j),
+			fresh = lowest_unused_temp(block);
 		const IrArg* dest = op_dest(&block->op[j]);
 		bool touched = false;
 		if (k < 0 || fresh < 0) {
@@ -50,7 +51,7 @@ static int rewrite(Ir* ir, IrBlock* block) {
 				ir, block, j,
 				OP(IR_OP_LOAD, ARG_NUM(w), ARG_TEMP(fresh, wide),
 				   *op_addr(&block->op[j]), *op_size_arg(&block->op[j])))) {
-			return -1;
+			return CHANGE_FAILED;
 		}
 		j++;
 		count++;

@@ -18,7 +18,7 @@ static Value number(uint32_t n) { return (Value){ .number = n }; }
 
 Value value_mixed(void) { return (Value){ .from = { MIXED, MIXED, MIXED, MIXED } }; }
 
-Value value_source(State *s, int bytes)
+Value value_new_source(State *s, int bytes)
 {
     Value v = number(0);
     int id = ++s->sources;
@@ -27,7 +27,7 @@ Value value_source(State *s, int bytes)
     return v;
 }
 
-Value value_base(State *s) { return (Value){ .kind = BASE, .base = ++s->bases }; }
+Value value_new_base(State *s) { return (Value){ .kind = BASE, .base = ++s->bases }; }
 
 Value state_get(const State *s, const IrArg *a)
 {
@@ -42,7 +42,7 @@ static void write_arg(State *s, const IrArg *a, Value v)
     if (a->kind == IR_ARG_REG) {
         s->moved |= a->value == IR_CS_BASE;
         bool segment = a->value >= IR_ES_BASE && a->value <= IR_GS_BASE && a->value != IR_CS_BASE;
-        s->reg[a->value] = segment && (v.kind || value_origin(&v, 4)) ? value_base(s) : v;
+        s->reg[a->value] = segment && (v.kind || value_origin(&v, 4)) ? value_new_base(s) : v;
     } else if (a->kind == IR_ARG_TEMP && a->value < IR_MAX_TEMPS) s->temp[a->value] = v;
 }
 
@@ -77,7 +77,7 @@ Value value_sum(Value a, Value b, bool minus)
     return v;
 }
 
-static Value bits(IrCode code, Value a, Value b)
+static Value bits(IrOpcode code, Value a, Value b)
 {
     if (a.kind || b.kind) return value_mixed();
     if (code == IR_OP_XOR && same(&a, &b)) return number(0);
@@ -90,7 +90,7 @@ static Value bits(IrCode code, Value a, Value b)
     return v;
 }
 
-static Value shift(IrCode code, Value a, Value b)
+static Value shift(IrOpcode code, Value a, Value b)
 {
     if (a.kind || b.kind || value_origin(&b, 4) || b.number > 31) return value_mixed();
     int n = (int)b.number;
@@ -135,7 +135,7 @@ static bool same_place(const Value *a, const Value *b)
     return a->kind == b->kind && a->base == b->base && value_origin(a, 4) == value_origin(b, 4);
 }
 
-static bool pushed(const State *s, const Value *at)
+static bool on_stack(const State *s, const Value *at)
 {
     const Value *stack = &s->reg[IR_SS_BASE];
     return at->kind == BASE && stack->kind == BASE && at->base == stack->base && value_origin(at, 4) != FREE;
@@ -145,7 +145,7 @@ void state_drop_cells(State *s, bool stack)
 {
     int kept = 0;
     for (int i = 0; i < s->cells; i++)
-        if (!stack && pushed(s, &s->cell[i].at)) s->cell[kept++] = s->cell[i];
+        if (!stack && on_stack(s, &s->cell[i].at)) s->cell[kept++] = s->cell[i];
     s->cells = kept;
 }
 
@@ -171,7 +171,7 @@ static void store(State *s, Value at, Value v, unsigned bits)
         for (int i = 0; i < s->cells; i++) {
             const Value *c = &s->cell[i].at;
             bool apart = same_place(c, &at) ? ((c->number - at.number) & 0xffff) >= bits / 8 && ((at.number - c->number) & 0xffff) >= 2
-                                            : (c->kind != at.kind || c->base != at.base) && pushed(s, c);
+                                            : (c->kind != at.kind || c->base != at.base) && on_stack(s, c);
             if (apart) s->cell[kept++] = s->cell[i];
         }
         s->cells = kept;
@@ -189,11 +189,11 @@ static Value load(State *s, Value at, uint64_t kind)
         return at;
     }
     if (kind == IR_16U) {
-        Value v = value_source(s, 2);
+        Value v = value_new_source(s, 2);
         remember_cell(s, &at, v);
         return v;
     }
-    return kind == IR_8U ? value_source(s, 1) : value_mixed();
+    return kind == IR_8U ? value_new_source(s, 1) : value_mixed();
 }
 
 void state_step(State *s, const IrOp *op)

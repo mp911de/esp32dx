@@ -75,7 +75,7 @@ static bool stream_at(Stream *s, const uint8_t *data, size_t size, long long at)
     return true;
 }
 
-static const char *expand(const uint8_t *data, size_t length, size_t start, struct cle_image *out)
+static const char *expand_outer_stage(const uint8_t *data, size_t length, size_t start, struct cle_image *out)
 {
     static const struct { unsigned char base, bits; } counts[] = { {2, 1}, {4, 1}, {6, 1}, {8, 2}, {12, 3} };
     const uint8_t *stub = data + start;
@@ -132,7 +132,7 @@ static const char *expand(const uint8_t *data, size_t length, size_t start, stru
     return "SLR output exceeds conventional RAM";
 }
 
-static const char *relocate(const uint8_t *data, size_t length, size_t start, struct cle_image *out)
+static const char *unpack_second_layer(const uint8_t *data, size_t length, size_t start, struct cle_image *out)
 {
     const uint8_t *stub = data + start;
     size_t stub_size = length - start;
@@ -198,15 +198,15 @@ static const char *relocate(const uint8_t *data, size_t length, size_t start, st
     return s.error ? s.error : what;
 }
 
-int cle_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR])
+enum cle_unpack_result cle_unpack_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR])
 {
     static const char notice[] = "Copyright (C) SLR Systems 1990-91";
     size_t start = in->cs * 16u;
-    if (in->ip || start > in->size || in->size - start < 0x208) return 0;
+    if (in->ip || start > in->size || in->size - start < 0x208) return CLE_NOT_PACKED;
     if (memcmp(in->data + start, "\x87\xc0\xeb\x0b", 4) || memcmp(in->data + start + 0x1e7, notice, sizeof notice - 1))
-        return 0;
+        return CLE_NOT_PACKED;
     struct cle_image packed = {0};
-    const char *what = expand(in->data, in->size, start, &packed);
+    const char *what = expand_outer_stage(in->data, in->size, start, &packed);
     if (!what) {
         size_t next = packed.cs * 16u;
         if (packed.ip != 2 || next > packed.size || packed.size - next < 0x81
@@ -214,10 +214,11 @@ int cle_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ER
             || memcmp(packed.data + next + 0x7c, "\x2e\xff\x2e\x40\x01", 5))
             what = "unsupported SLR relocation loader";
         else
-            what = relocate(packed.data, packed.size, next, out);
+            what = unpack_second_layer(packed.data, packed.size, next, out);
     }
     cle_image_free(&packed);
-    if (!what) return 1;
+    if (!what) return CLE_UNPACKED;
     cle_image_free(out);
-    return cle_fail(error, what);
+    cle_fail(error, what);
+    return CLE_UNPACK_REJECTED;
 }

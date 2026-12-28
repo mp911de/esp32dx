@@ -6,13 +6,13 @@ static int rewrite(Ir* ir, IrBlock* block, int at) {
 	if (!op_is(op, IR_OP_FLAGS_C) || !is_const(op_cc_op(op), &cc_op) ||
 		!(cc_op == CC_OP_EFLAGS ||
 		  (cc_op >= CC_OP_SARB && cc_op <= CC_OP_SARL))) {
-		return 0;
+		return CHANGE_NONE;
 	}
 	return op_replace(ir, block, at,
 					  OP(IR_OP_AND, ARG_NUM(32), *op_dest(op), *op_cc_src(op),
 						 ARG_CONST(0x1)))
-			   ? 1
-			   : -1;
+			   ? CHANGE_DONE
+			   : CHANGE_FAILED;
 }
 
 PASS_CHANGE_OPS(qemu_carry_lsb, "qemu-carry-lsb", "QEMU-24", rewrite,

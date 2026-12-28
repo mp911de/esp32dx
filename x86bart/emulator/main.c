@@ -18,10 +18,10 @@ enum { INSTALL, INTERPRET, RUN, CHECK };
 static const char* const modes[] = {"install", "interpret", "run", "check"};
 static uint8_t* arena;
 static uint16_t screen[SCREEN_WIDTH * SCREEN_HEIGHT];
-static size_t taken;
+static size_t arena_used;
 static Machine* machine;
 static bool stopped;
-static char start[1024];
+static char start_folder[1024];
 
 uint64_t insns_native __attribute__((weak));
 uint64_t insns_interp __attribute__((weak));
@@ -29,9 +29,9 @@ unsigned long long bart_rv_retired __attribute__((weak));
 void bart_totals(unsigned long long* committed, unsigned long long* checked, unsigned long long* mismatches);
 
 void* bigmalloc(size_t size) {
-	const size_t start = taken;
-	taken += (size + PAGE - 1) & ~(size_t)(PAGE - 1);
-	if (taken > RAM + VRAM) {
+	const size_t start = arena_used;
+	arena_used += (size + PAGE - 1) & ~(size_t)(PAGE - 1);
+	if (arena_used > RAM + VRAM) {
 		abort();
 	}
 	return arena + start;
@@ -124,11 +124,11 @@ uint64_t machine_clock_us(void) {
 }
 uint32_t get_uticks(void) { return (uint32_t)machine_clock_us(); }
 void machine_clock_wait(uint64_t due) { (void)due; }
-int replay_usleep(unsigned us) {
+int skip_usleep(unsigned us) {
 	(void)us;
 	return 0;
 }
-time_t replay_time(time_t* out) {
+time_t guest_time(time_t* out) {
 	const time_t now = 788918400 + (time_t)(machine_clock_us() / 1000000);
 	if (out) {
 		*out = now;
@@ -139,10 +139,10 @@ time_t replay_time(time_t* out) {
 typedef struct {
 	uint8_t* data;
 	long size, at;
-} Volatile;
+} PrivateCopy;
 
 static int volatile_read(void* cookie, char* out, int n) {
-	Volatile* v = cookie;
+	PrivateCopy* v = cookie;
 	if (n > v->size - v->at) {
 		n = (int)(v->size - v->at);
 	}
@@ -151,7 +151,7 @@ static int volatile_read(void* cookie, char* out, int n) {
 	return n;
 }
 static int volatile_write(void* cookie, const char* in, int n) {
-	Volatile* v = cookie;
+	PrivateCopy* v = cookie;
 	if (n > v->size - v->at) {
 		return -1;
 	}
@@ -160,21 +160,21 @@ static int volatile_write(void* cookie, const char* in, int n) {
 	return n;
 }
 static fpos_t volatile_seek(void* cookie, fpos_t offset, int whence) {
-	Volatile* v = cookie;
+	PrivateCopy* v = cookie;
 	v->at = (long)(whence == SEEK_SET ? offset : whence == SEEK_CUR ? v->at + offset : v->size + offset);
 	return v->at;
 }
 
-static const char* kept;
-FILE* replay_open(const char* path, const char* mode) {
-	if (strcmp(mode, "r+b") != 0 || (kept != NULL && strcmp(path, kept) == 0)) {
+static const char* writable_disk;
+FILE* open_discarding_writes(const char* path, const char* mode) {
+	if (strcmp(mode, "r+b") != 0 || (writable_disk != NULL && strcmp(path, writable_disk) == 0)) {
 		return fopen(path, mode);
 	}
 	FILE* file = fopen(path, "rb");
 	if (file == NULL) {
 		return NULL;
 	}
-	Volatile* v = calloc(1, sizeof(*v));
+	PrivateCopy* v = calloc(1, sizeof(*v));
 	fseek(file, 0, SEEK_END);
 	v->size = ftell(file);
 	v->data = mmap(NULL, (size_t)v->size, PROT_READ | PROT_WRITE, MAP_PRIVATE,
@@ -208,7 +208,7 @@ void exchange_disc_close(ExchangeDisc* disc) { (void)disc; }
 void* storage_startup_checkpoint(void) { return NULL; }
 void storage_startup_rollback(void* checkpoint) { (void)checkpoint; }
 
-static void redraw(void* context, int x, int y, int width, int height) {
+static void ignore_redraw(void* context, int x, int y, int width, int height) {
 	(void)context;
 	(void)x;
 	(void)y;
@@ -230,14 +230,15 @@ static MachinePicture picture_shown(void) {
 }
 
 enum { VIEW_RATE = 30, VIEW_WIDTH = 640, VIEW_HEIGHT = 480, EXACT_RATE = 1000000 / FRAMEBUFFER_INTERVAL_US };
-static FILE* exact;
+#define NOT_RECORDING ((FILE*)NULL)
+static FILE* exact = NOT_RECORDING;
 static FILE* view;
 static FILE* sound;
 static const char* filmed;
-static const char* recorded;
+static const char* record_path;
 static uint64_t film_began, exact_frames, view_frames;
 
-static void film_sound(FILE* out) {
+static void drain_sound(FILE* out) {
 	int16_t block[MACHINE_SOUND_FRAMES * 2];
 	while (machine_claim_guest_audio_block(machine)) {
 		machine_mix_audio(machine, block, MACHINE_SOUND_FRAMES);
@@ -259,7 +260,7 @@ static void film_row(FILE* out, const uint16_t* from, int width, int step) {
 }
 
 static void film_step(void) {
-	film_sound(sound);
+	drain_sound(sound);
 	const uint64_t passed = machine_clock_us() - film_began;
 	for (; passed * EXACT_RATE >= exact_frames * 1000000; exact_frames++) {
 		for (int y = 0; y < SCREEN_HEIGHT; y++) {
@@ -274,7 +275,7 @@ static void film_step(void) {
 	}
 }
 
-static FILE* film_video(const char* path, int width, int height, int rate, const char* coding) {
+static FILE* open_video_encoder(const char* path, int width, int height, int rate, const char* coding) {
 	char command[4096];
 	snprintf(command, sizeof(command),
 			 "ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgb24 -s %dx%d -r %d -i - "
@@ -285,7 +286,7 @@ static FILE* film_video(const char* path, int width, int height, int rate, const
 }
 
 static bool film_end(void) {
-	if (exact == NULL) {
+	if (exact == NOT_RECORDING) {
 		return true;
 	}
 	char command[4096];
@@ -296,7 +297,7 @@ static bool film_end(void) {
 			 filmed, filmed, PCM_RATE, filmed, filmed, filmed, filmed, filmed, filmed);
 	const bool closed = pclose(exact) == 0;
 	const bool ok = pclose(view) == 0 && fclose(sound) == 0 && closed && system(command) == 0;
-	exact = NULL;
+	exact = NOT_RECORDING;
 	return ok;
 }
 
@@ -308,13 +309,13 @@ static bool film_start(const char* path) {
 	snprintf(name, sizeof(name), "%s.pcm", path);
 	sound = fopen(name, "wb");
 	snprintf(name, sizeof(name), "%s.view.mp4", path);
-	view = sound ? film_video(name, VIEW_WIDTH, VIEW_HEIGHT, VIEW_RATE, "yuv420p -crf 18") : NULL;
+	view = sound ? open_video_encoder(name, VIEW_WIDTH, VIEW_HEIGHT, VIEW_RATE, "yuv420p -crf 18") : NULL;
 	snprintf(name, sizeof(name), "%s.exact.mov", path);
-	FILE* video = view ? film_video(name, SCREEN_WIDTH, SCREEN_HEIGHT, EXACT_RATE, "yuv444p -qp 0 -preset ultrafast") : NULL;
+	FILE* video = view ? open_video_encoder(name, SCREEN_WIDTH, SCREEN_HEIGHT, EXACT_RATE, "yuv444p -qp 0 -preset ultrafast") : NULL;
 	if (video == NULL) {
 		return false;
 	}
-	film_sound(NULL);
+	drain_sound(NULL);
 	filmed = strdup(path);
 	say("INFO", "emulator", "record %s.mov %s.mp4", path, path);
 	film_began = machine_clock_us();
@@ -334,7 +335,9 @@ static void say_row(const char* level, const char* row, int width) {
 	}
 }
 
-static void say_screen(void) {
+enum { NOT_SCROLLED = 0 };
+
+static void log_screen_changes(void) {
 	static TextScreen before, now;
 	static char said[ROWS][COLUMNS + 1];
 	static uint64_t next;
@@ -350,8 +353,8 @@ static void say_screen(void) {
 		memcpy(shown, showing, sizeof(shown));
 		say("INFO", "video", "%s %dx%d", showing[0] ? "text" : "graphics", showing[1], showing[2]);
 	}
-	int up = 0;
-	for (int by = 1; by < now.height && up == 0 && memcmp(now.rows, before.rows, sizeof(now.rows)) != 0; by++) {
+	int up = NOT_SCROLLED;
+	for (int by = 1; by < now.height && up == NOT_SCROLLED && memcmp(now.rows, before.rows, sizeof(now.rows)) != 0; by++) {
 		if (memcmp(now.rows, before.rows + by, (size_t)(now.height - by) * sizeof(now.rows[0])) == 0) {
 			up = by;
 		}
@@ -359,8 +362,8 @@ static void say_screen(void) {
 	memmove(said, said + up, (size_t)(ROWS - up) * sizeof(said[0]));
 	memset(said + ROWS - up, 0, (size_t)up * sizeof(said[0]));
 	for (int y = 0; y < now.height; y++) {
-		if (y + up < ROWS && memcmp(now.rows[y], before.rows[y + up], sizeof(now.rows[y])) == 0 &&
-			memcmp(now.rows[y], said[y], sizeof(now.rows[y])) != 0) {
+		const bool settled = y + up < ROWS && memcmp(now.rows[y], before.rows[y + up], sizeof(now.rows[y])) == 0;
+		if (settled && memcmp(now.rows[y], said[y], sizeof(now.rows[y])) != 0) {
 			memcpy(said[y], now.rows[y], sizeof(now.rows[y]));
 			say_row("INFO", now.rows[y], now.width);
 		}
@@ -370,10 +373,10 @@ static void say_screen(void) {
 
 static void step(void) {
 	const MachineState state = machine_step(machine);
-	if (exact != NULL) {
+	if (exact != NOT_RECORDING) {
 		film_step();
 	}
-	say_screen();
+	log_screen_changes();
 	if (state == MACHINE_RESET) {
 		machine_reset(machine);
 	} else if (state != MACHINE_RUNNING) {
@@ -411,12 +414,12 @@ static bool on_screen(const char* wanted) {
 	return found;
 }
 
-static const char* placed(const char* path) {
+static const char* path_from_start(const char* path) {
 	if (path == NULL || path[0] == '/') {
 		return path;
 	}
-	char* whole = malloc(strlen(start) + strlen(path) + 2);
-	sprintf(whole, "%s/%s", start, path);
+	char* whole = malloc(strlen(start_folder) + strlen(path) + 2);
+	sprintf(whole, "%s/%s", start_folder, path);
 	return whole;
 }
 
@@ -427,7 +430,7 @@ static bool picture_is(const char* size) {
 	return strcmp(now, size) == 0;
 }
 
-static uint32_t sum(const uint8_t* at, size_t size) {
+static uint32_t hash_bytes(const uint8_t* at, size_t size) {
 	uint32_t value = 2166136261u;
 	for (size_t i = 0; i < size; i++) {
 		value = (value ^ at[i]) * 16777619u;
@@ -448,11 +451,13 @@ static bool wait_until(uint64_t ms, bool (*shown)(const char*), const char* want
 	return true;
 }
 
-static uint64_t since;
+enum { STILL_NOT_STARTED = 0 };
+static uint64_t since = STILL_NOT_STARTED;
 static bool still_for(const char* quiet) {
 	static uint32_t last;
-	const uint32_t now = sum((const uint8_t*)screen, sizeof(screen));
-	if (now != last || since == 0) {
+	const uint32_t now = hash_bytes((const uint8_t*)screen, sizeof(screen));
+	const bool changing = now != last;
+	if (changing || since == STILL_NOT_STARTED) {
 		last = now;
 		since = machine_clock_us();
 	}
@@ -513,7 +518,7 @@ static int key_of(char c) {
 		default: fprintf(stderr, "no key for %c\n", c); exit(2);
 	}
 }
-static void press(int code, int down) {
+static void send_key(int code, int down) {
 	machine_key(machine, down, code);
 	run_for(30);
 }
@@ -527,12 +532,12 @@ static void type(const char* text) {
 			text++;
 		}
 		const int key = key_of(c);
-		if (key & SHIFT) press(42, 1);
-		if (key & ALTGR) press(100, 1);
-		press(key & 255, 1);
-		press(key & 255, 0);
-		if (key & ALTGR) press(100, 0);
-		if (key & SHIFT) press(42, 0);
+		if (key & SHIFT) send_key(42, 1);
+		if (key & ALTGR) send_key(100, 1);
+		send_key(key & 255, 1);
+		send_key(key & 255, 0);
+		if (key & ALTGR) send_key(100, 0);
+		if (key & SHIFT) send_key(42, 0);
 	}
 }
 
@@ -552,7 +557,7 @@ static bool command(char* line) {
 	} else if (strcmp(line, "until") == 0 || strcmp(line, "picture") == 0 || strcmp(line, "still") == 0) {
 		char* wanted = NULL;
 		const uint64_t ms = strtoull(rest, &wanted, 10);
-		since = 0;
+		since = STILL_NOT_STARTED;
 		if (!wait_until(ms, line[0] == 'u' ? on_screen : line[0] == 'p' ? picture_is : still_for, wanted + 1)) {
 			return false;
 		}
@@ -561,29 +566,29 @@ static bool command(char* line) {
 	} else if (strcmp(line, "keys") == 0) {
 		for (char* at = strtok(rest, ","); at != NULL; at = strtok(NULL, ",")) {
 			const int code = atoi(at);
-			press(code < 0 ? -code : code, code > 0);
+			send_key(code < 0 ? -code : code, code > 0);
 		}
 	} else if (strcmp(line, "german") == 0) {
 		german = atoi(rest) != 0;
 	} else if (strcmp(line, "floppy") == 0) {
 		const bool out = strcmp(rest, "-") == 0;
-		FILE* file = out ? NULL : replay_open(placed(rest), "r+b");
+		FILE* file = out ? NULL : open_discarding_writes(path_from_start(rest), "r+b");
 		if ((file == NULL && !out) || emulink_set_floppy(machine_pc(machine)->emulink, 0, file, 1) != 0) {
 			say("ERROR", "script", "no floppy %s", rest);
 			return false;
 		}
 	} else if (strcmp(line, "shot") == 0) {
-		if (!shot(placed(rest))) {
+		if (!shot(path_from_start(rest))) {
 			say("ERROR", "script", "no picture file %s", rest);
 			return false;
 		}
 	} else if (strcmp(line, "record") == 0) {
-		if (recorded != NULL && !(strcmp(rest, "stop") == 0 ? film_end() : film_start(recorded))) {
-			say("ERROR", "script", "no recording %s", recorded);
+		if (record_path != NULL && !(strcmp(rest, "stop") == 0 ? film_end() : film_start(record_path))) {
+			say("ERROR", "script", "no recording %s", record_path);
 			return false;
 		}
 	} else if (strcmp(line, "memory") == 0) {
-		FILE* out = fopen(placed(rest), "wb");
+		FILE* out = fopen(path_from_start(rest), "wb");
 		if (out == NULL || fwrite(arena, 1, RAM, out) != RAM || fclose(out) != 0) {
 			say("ERROR", "script", "no memory file %s", rest);
 			return false;
@@ -628,9 +633,9 @@ int main(int argc, char** argv) {
 	}
 	const char* modules = option(argc, argv, "--modules");
 	const char* places = option(argc, argv, "--places");
-	recorded = option(argc, argv, "--record");
+	record_path = option(argc, argv, "--record");
 	debugging = option(argc, argv, "--log") != NULL;
-	const char* report = getcwd(start, sizeof(start)) ? placed(option(argc, argv, "--report")) : NULL;
+	const char* report = getcwd(start_folder, sizeof(start_folder)) ? path_from_start(option(argc, argv, "--report")) : NULL;
 	const bool translated = mode == RUN || mode == CHECK;
 	if (translated != (modules != NULL)) {
 		fprintf(stderr, "%s runs %s --modules\n", argv[1], translated ? "with" : "without");
@@ -638,7 +643,7 @@ int main(int argc, char** argv) {
 	}
 	char empty[] = "/tmp/tiny386-bart-XXXXXX";
 	FILE* script = fopen(argv[5], "r");
-	const char* disk = getcwd(start, sizeof(start)) ? placed(argv[4]) : NULL;
+	const char* disk = getcwd(start_folder, sizeof(start_folder)) ? path_from_start(argv[4]) : NULL;
 	if (script == NULL || disk == NULL || (!translated && mkdtemp(empty) == NULL) ||
 		chdir(translated ? modules : empty) != 0) {
 		perror(script ? "folder" : argv[5]);
@@ -649,17 +654,17 @@ int main(int argc, char** argv) {
 			setenv("BART_CHECK", "1", 1);
 		}
 		if (places != NULL) {
-			setenv("BART_RV_SITES", placed(places), 1);
+			setenv("BART_RV_SITES", path_from_start(places), 1);
 		}
 	} else {
 		rmdir(empty);
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	kept = mode == INSTALL ? disk : NULL;
+	writable_disk = mode == INSTALL ? disk : NULL;
 	arena = calloc(1, RAM + VRAM);
-	MachineConfig config = {.hardware = {.bios = placed(argv[2]),
-										 .vga_bios = placed(argv[3]),
-										 .floppy = placed(option(argc, argv, "--floppy")),
+	MachineConfig config = {.hardware = {.bios = path_from_start(argv[2]),
+										 .vga_bios = path_from_start(argv[3]),
+										 .floppy = path_from_start(option(argc, argv, "--floppy")),
 										 .mem_size = RAM,
 										 .vga_mem_size = VRAM,
 										 .width = SCREEN_WIDTH,
@@ -670,19 +675,19 @@ int main(int argc, char** argv) {
 										 .sound = SOUND_SBPRO},
 							.boot = {.disk = disk, .fpu = true},
 							.hold_reset = true};
-	machine = arena ? machine_new(&config, redraw, NULL, screen) : NULL;
+	machine = arena ? machine_new(&config, ignore_redraw, NULL, screen) : NULL;
 	if (machine == NULL || machine_boot(machine, config.boot) != MACHINE_BOOT_OK) {
 		say("ERROR", "emulator", "no machine");
 		return 2;
 	}
 	char line[1024];
-	bool placed_in_script = false;
+	bool script_controls_recording = false;
 	while (fgets(line, sizeof(line), script) != NULL) {
-		placed_in_script |= strncmp(line, "record", 6) == 0;
+		script_controls_recording |= strncmp(line, "record", 6) == 0;
 	}
 	rewind(script);
-	if (recorded != NULL && !placed_in_script && !film_start(recorded)) {
-		say("ERROR", "emulator", "no recording %s", recorded);
+	if (record_path != NULL && !script_controls_recording && !film_start(record_path)) {
+		say("ERROR", "emulator", "no recording %s", record_path);
 		return 2;
 	}
 	say("INFO", "emulator", "%s %s", argv[1], argv[5]);
@@ -722,7 +727,7 @@ int main(int argc, char** argv) {
 				"\"translated\": %llu, \"interpreted\": %llu, \"committed\": %llu, \"rv32\": %llu, \"checked\": %llu, "
 				"\"mismatches\": %llu, \"seconds\": %.2f}\n",
 				argv[1], ok ? "true" : "false", (unsigned long long)(machine_clock_us() / 1000),
-				(unsigned long long)machine_clocks(machine), sum(arena, RAM), sum(arena + RAM, VRAM),
+				(unsigned long long)machine_clocks(machine), hash_bytes(arena, RAM), hash_bytes(arena + RAM, VRAM),
 				(unsigned long long)insns_native, (unsigned long long)insns_interp, committed, bart_rv_retired, checked, mismatches, seconds);
 	}
 	if (report != NULL && (written == NULL || fclose(written) != 0)) {

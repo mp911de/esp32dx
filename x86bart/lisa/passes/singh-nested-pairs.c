@@ -15,13 +15,13 @@ static unsigned match(const IrBlock* block) {
 		for (int k = 0; k < 4 && loads; k++) {
 			loads = op_is(&block->op[at[k]], IR_OP_LOAD);
 		}
-		if (!loads || ops_share_line(block, at[0], at[1])) {
+		if (!loads || same_ops_within_64_bytes(block, at[0], at[1])) {
 			continue;
 		}
-		bool crossed = ops_share_line(block, at[0], at[2]) &&
-					   ops_share_line(block, at[1], at[3]);
-		bool nested = ops_share_line(block, at[0], at[3]) &&
-					  ops_share_line(block, at[1], at[2]);
+		bool crossed = same_ops_within_64_bytes(block, at[0], at[2]) &&
+					   same_ops_within_64_bytes(block, at[1], at[3]);
+		bool nested = same_ops_within_64_bytes(block, at[0], at[3]) &&
+					  same_ops_within_64_bytes(block, at[1], at[2]);
 		if (!crossed && !nested) {
 			continue;
 		}

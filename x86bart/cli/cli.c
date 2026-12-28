@@ -7,12 +7,12 @@
 static int usage(const Cli* cli) {
 	(void)fprintf(stderr, "Usage: %s\nTry '%s --help'.\n", cli->usage,
 				  cli->tool);
-	return 1;
+	return CLI_EXIT_ERROR;
 }
 
-static int wrong(const Cli* cli, const char* what, const char* arg) {
+static int argument_error(const Cli* cli, const char* what, const char* arg) {
 	(void)fprintf(stderr, "%s: %s %s\n", cli->tool, what, arg);
-	return 1;
+	return CLI_EXIT_ERROR;
 }
 
 static const CliOption* find(const Cli* cli, const char* arg, size_t length) {
@@ -31,7 +31,7 @@ int cli_parse(const Cli* cli, int argc, char** argv) {
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--help")) {
 			(void)printf("Usage: %s\n\n%s", cli->usage, cli->help);
-			return 0;
+			return CLI_EXIT_SUCCESS;
 		}
 	}
 	int inputs = 0;
@@ -44,7 +44,7 @@ int cli_parse(const Cli* cli, int argc, char** argv) {
 		}
 		if (plain || arg[0] != '-' || !arg[1]) {
 			if (inputs == cli->inputs) {
-				return wrong(cli, "unexpected argument", arg);
+				return argument_error(cli, "unexpected argument", arg);
 			}
 			cli->input[inputs++] = arg;
 			continue;
@@ -53,11 +53,11 @@ int cli_parse(const Cli* cli, int argc, char** argv) {
 		const CliOption* o =
 			find(cli, arg, equals ? (size_t)(equals - arg) : strlen(arg));
 		if (!o || (equals && !o->value)) {
-			return wrong(cli, "unknown option", arg);
+			return argument_error(cli, "unknown option", arg);
 		}
 		if (o->flag) {
 			if (*o->flag) {
-				return wrong(cli, "option given twice:", o->name);
+				return argument_error(cli, "option given twice:", o->name);
 			}
 			*o->flag = true;
 		}
@@ -65,20 +65,20 @@ int cli_parse(const Cli* cli, int argc, char** argv) {
 			continue;
 		}
 		if (*o->value) {
-			return wrong(cli, "option given twice:", o->name);
+			return argument_error(cli, "option given twice:", o->name);
 		}
 		if (!equals && i + 1 == argc) {
-			return wrong(cli, "option needs a value:", o->name);
+			return argument_error(cli, "option needs a value:", o->name);
 		}
 		*o->value = equals ? equals + 1 : argv[++i];
 	}
 	if (inputs != cli->inputs) {
 		return usage(cli);
 	}
-	return -1;
+	return CLI_CONTINUE;
 }
 
-bool cli_name(char* out, size_t size, const char* input, bool replace,
+bool cli_output_name(char* out, size_t size, const char* input, bool replace,
 			  const char* suffix) {
 	const char* slash = strrchr(input, '/');
 	const char* base = slash ? slash + 1 : input;
@@ -99,7 +99,7 @@ double cli_clock(void) {
 	return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
 }
 
-void cli_step(const Cli* cli, bool verbose, const char* what, double since) {
+void cli_report_elapsed(const Cli* cli, bool verbose, const char* what, double since) {
 	if (verbose) {
 		(void)fprintf(stderr, "%s: %s %.2f s\n", cli->tool, what,
 					  cli_clock() - since);

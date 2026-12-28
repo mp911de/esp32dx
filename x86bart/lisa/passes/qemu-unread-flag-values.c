@@ -12,8 +12,8 @@ static unsigned match(const IrBlock* block, int at) {
 	}
 	for (int i = 0; i < 3; i++) {
 		int def = find_writer_through_plain(block, at, &regs[i]);
-		if (!(live_flag_operands(cc_op) & 1 << i) && def >= 0 &&
-			!count_reads(block, &regs[i], def + 1, at)) {
+		if (!(live_flag_operands(cc_op) & FLAG_OPERAND_DST << i) && def >= 0 &&
+			!count_readers(block, &regs[i], def + 1, at)) {
 			return true;
 		}
 	}

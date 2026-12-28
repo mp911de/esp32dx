@@ -18,7 +18,7 @@ static unsigned match(const IrBlock* block) {
 			if (!op_accesses_memory(&block->op[k])) {
 				continue;
 			}
-			if (!ops_share_line(block, k, j)) {
+			if (!same_ops_within_64_bytes(block, k, j)) {
 				between = true;
 				continue;
 			}
