@@ -106,6 +106,7 @@ def operations(folder, ir, ran):
         pc = int(pc, 16)
         (data if pc < hi and pc + int(length) > lo else code).add(pc)
     run, module, state = {}, 0, Open.NOTHING
+    ops = []
     for line in [*ir.read_text().splitlines(), "end"]:
         op = line.split()
         if op[:1] in (["end"], ["insn"]) and state is not Open.NOTHING:
