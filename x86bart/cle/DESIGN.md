@@ -94,7 +94,7 @@ Derived from a prototype in `firmware/build/bart-suite/cle-proto`, whose `prove.
 
 The CLE file of a DOS kernel has one entry, its startup code. The INT 21h functions are reached through a table in the image, and the file does not list them. QGen does not follow that table: the kernel calls INT 2Ah between the comparison of the index and the jump, and QGen takes the index as unknown after an interrupt. `qgen --starts` takes the functions.
 
-Not carried: the boot files. They need facts from the boot sector. `TOPBENCH.EXE` has an unsupported PKLITE version. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
+Not carried: the boot files. They need facts from the boot sector. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
 
 Flat, MZ, the DOS kernel, NE, LE and W3 are built.
 
@@ -127,6 +127,12 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
 `CLE_DOS_PRIMARY`.
 
 - Fixups stay in file order until `cle_place` sorts them.
+- PKLITE 1.00 to 2.01 is recognised by its stub code, because the version
+  field in the file does not name the encoding. Scrambled stubs are decoded
+  first. Rejected: load-high files, files with uncompressed regions and files
+  whose stored original header disagrees with the image. A COM file packed by
+  PKLITE has no MZ header and is read as a flat program. The format reference
+  was `pklite.c` of the Deark project. No code was copied from it.
 - Packers stack. First the header packer, LZEXE or PKLITE. Then, only if no
   fixups remain, EXEPACK or SLR.
 - With `CLE_DOS_PRIMARY` the result is the DOS program in front of an NE, LE or

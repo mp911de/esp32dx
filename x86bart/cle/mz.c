@@ -91,8 +91,8 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
         uint16_t stack[2];
         if (cle_lzexe(data, (size_t)end, image, stack, error)) return -1;
         out->packer[out->npacker++] = CLE_LZEXE;
-    } else if (size >= 36 && !memcmp(data + 30, "PKLITE", 6)) {
-        if (cle_pklite(data, (size_t)end, (size_t)header, image, error)) return -1;
+    } else if (size >= 36 && (!memcmp(data + 30, "PKLITE", 6) || !memcmp(data + 30, "PKlite", 6))) {
+        if (cle_unpack_pklite(data, (size_t)end, (size_t)header, image, error) != CLE_UNPACKED) return -1;
         out->packer[out->npacker++] = CLE_PKLITE;
     } else {
         copy_image(image, data + header, (size_t)(end - header));

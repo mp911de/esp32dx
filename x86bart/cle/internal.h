@@ -19,6 +19,61 @@ static inline unsigned cle_u16(const uint8_t *at)
     return at[0] | (unsigned)at[1] << 8;
 }
 
+enum cle_stream_state { CLE_REFILL, CLE_HAS_BITS, CLE_TRUNCATED };
+
+struct cle_stream {
+    const uint8_t *data;
+    size_t size, at;
+    uint32_t bits;
+    unsigned remaining;
+    enum cle_stream_state state;
+};
+
+enum cle_walk { CLE_WALK_SEGMENT, CLE_WALK_STEP, CLE_WALK_END };
+
+static inline bool cle_truncated(const struct cle_stream *s)
+{
+    return s->state == CLE_TRUNCATED;
+}
+
+static inline unsigned cle_byte(struct cle_stream *s)
+{
+    if (s->at >= s->size) { s->state = CLE_TRUNCATED; return 0; }
+    return s->data[s->at++];
+}
+
+static inline unsigned cle_word(struct cle_stream *s)
+{
+    unsigned low = cle_byte(s);
+    return low | cle_byte(s) << 8;
+}
+
+static inline void cle_load(struct cle_stream *s, uint32_t bits, unsigned width)
+{
+    s->bits = bits;
+    s->remaining = width;
+    if (s->state == CLE_REFILL) s->state = CLE_HAS_BITS;
+}
+
+static inline void cle_load_word(struct cle_stream *s)
+{
+    cle_load(s, cle_word(s), 16);
+}
+
+static inline void cle_spend_bit(struct cle_stream *s)
+{
+    if (!--s->remaining && s->state == CLE_HAS_BITS) s->state = CLE_REFILL;
+}
+
+static inline unsigned cle_bit(struct cle_stream *s)
+{
+    unsigned value = s->bits & 1;
+    s->bits >>= 1;
+    cle_spend_bit(s);
+    if (s->state == CLE_REFILL) cle_load_word(s);
+    return value;
+}
+
 static inline uint8_t *cle_alloc(size_t size)
 {
     uint8_t *data = calloc(size ? size : 1, 1);
@@ -38,7 +93,7 @@ static inline void cle_push(struct cle_image *image, uint32_t fixup)
 
 enum cle_unpack_result { CLE_UNPACK_REJECTED = -1, CLE_NOT_PACKED = 0, CLE_UNPACKED = 1 };
 
-int cle_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 

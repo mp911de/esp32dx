@@ -5,48 +5,17 @@
 #define RELOCATION_LIMIT 0x10000u
 #define RELOCATION_TABLE 0x158u
 
-typedef struct {
-    const uint8_t *data;
-    size_t size, at;
-    unsigned word, left;
-    bool short_read;
-} Stream;
-
-static unsigned byte(Stream *s)
-{
-    if (s->at >= s->size) { s->short_read = true; return 0; }
-    return s->data[s->at++];
-}
-
-static unsigned word(Stream *s)
-{
-    unsigned low = byte(s);
-    return low | byte(s) << 8;
-}
-
-static void load(Stream *s)
-{
-    s->word = word(s);
-    s->left = 16;
-}
-
-static unsigned bit(Stream *s)
-{
-    unsigned value = s->word & 1;
-    s->word >>= 1;
-    if (!--s->left) load(s);
-    return value;
-}
+typedef struct cle_stream Stream;
 
 static const char *relocations(const uint8_t *module, size_t size, size_t header, struct cle_image *out)
 {
     Stream s = { .data = module, .size = size, .at = header + RELOCATION_TABLE };
     uint32_t segment = 0, offset = 0;
     for (;;) {
-        unsigned span = byte(&s);
+        unsigned span = cle_byte(&s);
         if (!span) {
-            span = word(&s);
-            if (s.short_read) return "truncated relocation table";
+            span = cle_word(&s);
+            if (cle_truncated(&s)) return "truncated relocation table";
             if (!span) {
                 segment += 0xfff;
                 if (segment > 0xffff) return "relocation segment out of range";
@@ -54,7 +23,7 @@ static const char *relocations(const uint8_t *module, size_t size, size_t header
             }
             if (span == 1) return NULL;
         }
-        if (s.short_read) return "truncated relocation table";
+        if (cle_truncated(&s)) return "truncated relocation table";
         offset += span;
         segment += (offset & ~0xfu) >> 4;
         offset &= 0xf;
@@ -67,36 +36,36 @@ static const char *expand(const uint8_t *module, size_t size, uint8_t *out, size
 {
     Stream s = { .data = module, .size = size };
     size_t n = 0;
-    load(&s);
+    cle_load_word(&s);
     for (;;) {
-        if (s.short_read) return "truncated compressed stream";
+        if (cle_truncated(&s)) return "truncated compressed stream";
         unsigned run;
         int span;
-        if (bit(&s)) {
-            unsigned literal = byte(&s);
-            if (s.short_read) return "truncated compressed stream";
+        if (cle_bit(&s)) {
+            unsigned literal = cle_byte(&s);
+            if (cle_truncated(&s)) return "truncated compressed stream";
             if (n == IMAGE_LIMIT) return "image too large";
             out[n++] = (uint8_t)literal;
             continue;
         }
-        if (!bit(&s)) {
-            run = bit(&s) * 2;
-            run += bit(&s);
+        if (!cle_bit(&s)) {
+            run = cle_bit(&s) * 2;
+            run += cle_bit(&s);
             run += 2;
-            span = (int)byte(&s) - 0x100;
+            span = (int)cle_byte(&s) - 0x100;
         } else {
-            unsigned low = byte(&s), high = byte(&s);
+            unsigned low = cle_byte(&s), high = cle_byte(&s);
             span = (int)(low | (high & ~7u) << 5 | 0xe000) - 0x10000;
             run = (high & 7) + 2;
             if (run == 2) {
-                run = byte(&s);
-                if (s.short_read) return "truncated compressed stream";
+                run = cle_byte(&s);
+                if (cle_truncated(&s)) return "truncated compressed stream";
                 if (!run) break;
                 if (run == 1) continue;
                 run++;
             }
         }
-        if (s.short_read) return "truncated compressed stream";
+        if (cle_truncated(&s)) return "truncated compressed stream";
         if ((size_t)-span > n) return "match distance before the start";
         if (run > IMAGE_LIMIT - n) return "image too large";
         for (unsigned i = 0; i < run; i++, n++) out[n] = out[n - (size_t)-span];

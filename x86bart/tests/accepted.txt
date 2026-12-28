@@ -238,8 +238,10 @@
 .bart-corpus-v1/emm.img:WINDOWS/WINVER.EXE
 .bart-corpus-v1/emm.img:WINDOWS/WRITE.EXE
 .bart-corpus-v1/perf.img:COMMAND.COM
+.bart-corpus-v1/perf.img:TOPBENCH.EXE
 .bart-corpus-v1/plain.img:CATALOG.EXE
 .bart-corpus-v1/plain.img:PFTEST.COM
+TCP-IP-32/TCP32B.EXE
 TCP-IP-32/TCP32B.EXE:ARP.EXE
 TCP-IP-32/TCP32B.EXE:FTP.EXE
 TCP-IP-32/TCP32B.EXE:IPCONFIG.EXE
@@ -352,6 +354,8 @@ norton-commander-5.51/Disk03.img:TERM95.EX_:TERM95.EXE
 sokoban/SOKOBAN.EXE
 sokoban/soko.ptl
 sokoban/start.com
+wolf3d/INSTALL.EXE
 wolf3d/W3D1_BBS._1:CATALOG.EXE
+wolf3d/W3D1_BBS._1:SWCBBS.EXE
 wolf3d/W3D1_BBS._1:WOLF3D.EXE
 xwing/XWing_Disk1.zip:DETECT.EXE
