@@ -19,6 +19,7 @@ class Condition(dict):
 class Device:
     def __init__(self, client):
         self.client = client
+        self.player = Player(client)
 
     def status(self):
         return media.status(self.client)
@@ -69,10 +70,10 @@ class Device:
         return self.client.reset()
 
     def play(self, path):
-        return play(self.client, Path(path))
+        return play(self.player, Path(path))
 
     def _step(self, step, **root):
-        return Player(self.client).play({**root, "steps": [step]})
+        return self.player.play({**root, "steps": [step]}, hold=True)
 
 
 def connect(target=None):

@@ -253,6 +253,9 @@ pc.play("setup.json")
 
 `Condition` takes the script checks as keywords. `floppy()` and `cdrom()` without a path eject.
 `answer` takes pairs of a condition and its reaction. A reaction is a list of script actions or a function.
+A key pressed with `keys` stays down across calls until its negative code. Remote control stays exclusive while a key is down.
+The end of a `play` file, a failed input or wait, and the end of the Python script release all keys. A failed media call does not.
+While a key is down, `mouse` keeps its buttons down too. Send `buttons=0` to release them.
 Failures raise `edxlib.Error`. Its `code` is an exit code from the table below.
 
 [cols="2,3",options="header"]

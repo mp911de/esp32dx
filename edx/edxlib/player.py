@@ -1,6 +1,8 @@
+import atexit
 import json
 import math
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -262,16 +264,47 @@ class Player:
     def __init__(self, client):
         self.client = client
         self.owner = None
+        self.held = set()
+        self.stopped = None
+        self.started = self.attempted = self.observed = None
 
     def session(self, action, deadline=None):
         started = time.monotonic()
         owner = self.owner
         if action == "release":
             self.owner = None
+            self.held.clear()
+            if self.stopped:
+                self.stopped.set()
+                self.stopped = None
+                atexit.unregister(self.release)
         result = self.client.session(action, owner, deadline)
         if action != "release":
             self.owner = result["owner"]
-            self.renew_at = started + result["ttl_ms"] / 2000
+            self.renew_every = result["ttl_ms"] / 2000
+            self.renew_at = started + self.renew_every
+
+    def release(self):
+        self.session("release", time.monotonic() + 3)
+
+    def track(self, codes):
+        for code in map(int, codes.split(",")):
+            (self.held.add if code > 0 else self.held.discard)(abs(code))
+        if self.held and not self.stopped:
+            self.stopped = threading.Event()
+            atexit.register(self.release)
+            threading.Thread(target=self.keep, args=(self.owner, self.renew_every, self.stopped), daemon=True).start()
+
+    def keep(self, owner, period, stopped):
+        pause = period
+        while not stopped.wait(pause):
+            try:
+                self.client.session("renew", owner, time.monotonic() + 3)
+                pause = period
+            except Error as exc:
+                if exc.details.get("http_status") == 409:
+                    return
+                pause = min(1, period)
 
     def check(self, deadline):
         remaining(deadline)
@@ -293,8 +326,8 @@ class Player:
         for kind, payload in events:
             if callable(payload):
                 self.attempted = kind
-                if self.owner:
-                    self.session("release", time.monotonic() + 3)
+                if self.owner and not self.held:
+                    self.release()
                 payload(self.client)
                 deadline = time.monotonic() + timeout
             else:
@@ -304,6 +337,8 @@ class Player:
                 else:
                     self.session("acquire", deadline)
                 self.client.send_input(self.owner, kind, payload, deadline)
+                if kind == "keys":
+                    self.track(payload["codes"])
         return deadline
 
     def step(self, conditions, step):
@@ -344,11 +379,13 @@ class Player:
                 continue
             time.sleep(min(0.25, remaining(deadline)))
 
-    def play(self, document, base=Path()):
-        steps = validate(document, base)
-        failure = None
+    def play(self, document, base=Path(), hold=False):
+        outer = self.started, self.attempted, self.observed
+        failure = step = None
+        holding = False
         self.started = None
         try:
+            steps = validate(document, base)
             self.started = self.uptime()
             for step in steps:
                 if step.name and self.client.notice:
@@ -356,9 +393,10 @@ class Player:
                 self.step(document.get("conditions", {}), step)
             if self.restarted():
                 raise Error("The Device restarted during the script.", 4)
+            holding = hold and bool(self.held)
         except Error as exc:
             failure = exc
-            if "step" not in exc.details:
+            if step and "step" not in exc.details:
                 if exc.code != 4 and self.restarted():
                     exc.args = (f"The Device restarted during the script. {exc}",)
                 exc.details.update(step=step.index, name=step.name, attempted=self.attempted,
@@ -371,9 +409,10 @@ class Player:
                 exc.args = (f"{step}. {exc}{screen}",)
             raise
         finally:
-            if self.owner:
+            self.started, self.attempted, self.observed = outer
+            if self.owner and not holding:
                 try:
-                    self.session("release", time.monotonic() + 3)
+                    self.release()
                 except Error as exc:
                     if failure is None:
                         raise Error(f"Input release unconfirmed. {exc}", exc.code) from exc
@@ -382,8 +421,8 @@ class Player:
         return {"steps": len(steps)}
 
 
-def play(client, path):
+def play(player, path):
     try:
-        return Player(client).play(json.loads(path.read_text(encoding="utf-8")), path.parent)
+        return player.play(json.loads(path.read_text(encoding="utf-8")), path.parent)
     except (ValueError, re.error, OverflowError) as exc:
         raise Error(f"Invalid script. {exc}") from exc

@@ -186,8 +186,8 @@ def copy(client, args):
 
 
 def script(client, args):
-    from .player import play
-    return play(client, Path(args.file))
+    from .player import Player, play
+    return play(Player(client), Path(args.file))
 
 
 def display_floppy(state):

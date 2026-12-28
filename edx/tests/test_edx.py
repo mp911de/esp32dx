@@ -6,9 +6,11 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import zlib
@@ -17,7 +19,7 @@ from unittest.mock import ANY, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from edxlib import cli, media, player, scan
+from edxlib import api, cli, media, player, scan
 from edxlib.service import Client, Error, Target
 
 
@@ -852,6 +854,174 @@ class Transfer(unittest.TestCase):
                     self.assertEqual([call.kwargs["expected"] for call in mount.call_args_list], [mounted, ""])
                 else:
                     mount.assert_not_called()
+
+
+class InputClient:
+    def __init__(self, ttl_ms=10000, log=lambda line: None):
+        self.ttl_ms = ttl_ms
+        self.log = log
+        self.owner = None
+        self.posted = 0
+        self.down = set()
+
+    def expire(self):
+        if self.owner and time.monotonic() - self.posted >= self.ttl_ms / 1000:
+            self.end()
+
+    def end(self):
+        self.owner = None
+        self.down.clear()
+        self.log("released")
+
+    def held(self):
+        self.expire()
+        return self.down
+
+    def session(self, action, owner, deadline):
+        self.expire()
+        if owner != self.owner:
+            raise Error("Remote input is busy or the session expired.", 3)
+        if action == "release":
+            self.end()
+            return {"ok": True}
+        self.owner = "abc"
+        self.posted = time.monotonic()
+        return {"owner": self.owner, "ttl_ms": self.ttl_ms}
+
+    def send_input(self, owner, kind, params, deadline):
+        self.expire()
+        if owner != self.owner:
+            raise Error("Remote input is busy or the session expired.", 3)
+        self.posted = time.monotonic()
+        for code in map(int, params.get("codes", "").split(",") if kind == "keys" else ()):
+            (self.down.add if code > 0 else self.down.discard)(abs(code))
+        self.log(f"down {sorted(self.down)}")
+
+    def status(self, deadline=None):
+        return {"ready": True}
+
+    def screen_text(self, deadline):
+        return ""
+
+
+class Hold(unittest.TestCase):
+    def setUp(self):
+        self.client = InputClient()
+        self.pc = api.Device(self.client)
+
+    def test_key_stays_down_across_calls_until_its_release(self):
+        self.pc.keys("106")
+        self.assertEqual(self.client.held(), {106})
+        self.pc.keys("29,-29")
+        self.pc.wait({"status": {"ready": True}}, settle=1)
+        self.assertEqual(self.client.held(), {106})
+        self.pc.keys("-106")
+        self.assertEqual(self.client.held(), set())
+        self.assertIsNone(self.client.owner)
+
+    def test_key_stays_down_past_the_lease(self):
+        self.client.ttl_ms = 200
+        self.pc.keys("106")
+        time.sleep(0.6)
+        self.assertEqual(self.client.held(), {106})
+        self.pc.keys("-106")
+        self.assertIsNone(self.client.owner)
+
+    def test_key_stays_down_while_a_function_answers(self):
+        self.pc.keys("106")
+        seen = []
+
+        def reaction():
+            self.pc.keys("28,-28")
+            seen.append(set(self.client.held()))
+
+        self.client.status = lambda deadline=None: {"ready": bool(seen)}
+        self.pc.answer([({"status": {"ready": False}}, reaction)], {"status": {"ready": True}}, settle=1)
+        self.assertEqual(seen, [{106}])
+        self.assertEqual(self.client.held(), {106})
+        self.pc.keys("-106")
+
+    def test_failed_call_releases_keys(self):
+        self.pc.keys("106")
+        self.assertEqual(self.client.held(), {106})
+        with self.assertRaises(Error):
+            self.pc.wait({"status": {"ready": False}}, timeout=0.05)
+        self.assertEqual(self.client.held(), set())
+        self.assertIsNone(self.client.owner)
+
+    def test_invalid_call_releases_keys(self):
+        for call in (lambda: self.pc.keys("bogus"), lambda: self.pc.wait({})):
+            self.pc.keys("106")
+            with self.assertRaises(Error):
+                call()
+            self.assertEqual(self.client.held(), set())
+            self.assertIsNone(self.client.owner)
+
+    def test_key_stays_down_after_a_failed_renewal(self):
+        self.client.ttl_ms = 1000
+        renew, failed = self.client.session, []
+
+        def session(action, owner, deadline):
+            if action == "renew" and not failed:
+                failed.append(action)
+                time.sleep(0.3)
+                raise Error("No reply.", 3)
+            return renew(action, owner, deadline)
+
+        self.client.session = session
+        with patch.object(player, "min", lambda *values: 0.1, create=True):
+            self.pc.keys("106")
+            time.sleep(1.5)
+        self.assertTrue(failed)
+        self.assertEqual(self.client.held(), {106})
+        self.pc.keys("-106")
+
+    def test_key_stays_down_while_an_answer_changes_the_floppy(self):
+        self.pc.keys("106")
+        seen = []
+        self.client.status = lambda deadline=None: {"ready": bool(seen)}
+        with patch.object(media, "change_floppy", lambda client, mount: seen.append(set(self.client.held()))):
+            self.pc.answer([({"status": {"ready": False}}, [{"floppy": None}])], {"status": {"ready": True}}, settle=1)
+        self.assertEqual(seen, [{106}])
+        self.pc.keys("-106")
+
+    def test_restart_before_a_nested_call_fails_the_outer_call(self):
+        seen = []
+        uptime = [5000]
+
+        def reaction():
+            uptime[0] = 10
+            self.pc.keys("28,-28")
+            seen.append(True)
+
+        self.client.status = lambda deadline=None: {"ready": bool(seen), "uptime_ms": uptime[0]}
+        with self.assertRaisesRegex(Error, "restarted"):
+            self.pc.answer([({"status": {"ready": False}}, reaction)], {"status": {"ready": True}}, settle=1)
+
+    def test_script_file_uses_the_session_and_releases_at_its_end(self):
+        self.pc.keys("106")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "script.json")
+            path.write_text('{"steps": [{"do": [{"keys": "29"}]}]}')
+            self.pc.play(path)
+        self.assertEqual(self.client.held(), set())
+        self.assertIsNone(self.client.owner)
+
+    def test_end_of_python_releases_keys(self):
+        for ending in ("", "raise SystemExit(3)", "raise ValueError"):
+            code = ("from test_edx import InputClient, api\n"
+                    "pc = api.Device(InputClient(log=lambda line: print(line, flush=True)))\n"
+                    f"pc.keys('106')\nprint('end')\n{ending}")
+            run = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).parent,
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.stdout.splitlines(), ["down [106]", "end", "released"])
+
+    def test_script_holds_across_steps_and_releases_at_its_end(self):
+        seen = []
+        self.client.log = seen.append
+        player.Player(self.client).play({"steps": [
+            {"do": [{"keys": "106"}]}, {"do": [{"keys": "29,-29"}]}, {"do": [{"keys": "30"}]}]})
+        self.assertEqual(seen, ["down [106]", "down [106]", "down [30, 106]", "released"])
 
 
 class Scripts(unittest.TestCase):
