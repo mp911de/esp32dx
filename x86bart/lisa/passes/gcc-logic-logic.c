@@ -28,7 +28,7 @@ static bool get_inverted_logic(const IrOp* op, IrOpcode* code) {
 
 static int rewrite(Ir* ir, IrBlock* block, int j) {
 	uint64_t c1 = 0, c2 = 0;
-	IrOpcode first, second, inverted;
+	IrOpcode first = IR_OP_AND, second = IR_OP_AND, inverted = IR_OP_AND;
 	const IrOp* one = &block->op[j];
 	bool first_has_const = get_logic_with_const(one, &first, &c1);
 	if (!first_has_const && !op_is(one, IR_OP_NOT) && !op_is(one, IR_OP_XOR)) {
