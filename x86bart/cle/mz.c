@@ -52,6 +52,7 @@ static int remove_packer(struct cle_program *program, enum layer *layer, char er
     enum cle_unpack_result result;
     if (nested && cle_is_pklite_image(in)) return cle_fail(error, "PKLITE program inside another packer is unsupported");
     if (nested && (result = cle_unpack_lzexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_LZEXE;
+    else if (nested && (result = cle_unpack_wwpack(in->data, in->size, in->cs, in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_WWPACK;
     else if ((result = cle_unpack_diet(in->data, in->size, &mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_DIET;
     else if (mz && (result = cle_unpack_upx(in->data, in->size, in->cs * 16u + in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_UPX;
     else if ((result = cle_unpack_apack(in->data, in->size, !mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_APACK;
@@ -124,6 +125,9 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     } else if (size >= 36 && (!memcmp(data + 30, "PKLITE", 6) || !memcmp(data + 30, "PKlite", 6))) {
         if (cle_unpack_pklite(data, (size_t)end, (size_t)header, image, error) != CLE_UNPACKED) return -1;
         out->packer[out->npacker++] = CLE_PKLITE;
+    } else if (!nr && size >= 32 && !memcmp(data + 28, "WWP ", 4)) {
+        if (cle_unpack_wwpack(data + header, (size_t)(end - header), cs, ip, image, error) != CLE_UNPACKED) return -1;
+        out->packer[out->npacker++] = CLE_WWPACK;
     } else {
         copy_image(image, data + header, (size_t)(end - header));
         image->cs = (uint16_t)cs;

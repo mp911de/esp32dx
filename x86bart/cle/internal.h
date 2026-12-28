@@ -109,6 +109,8 @@ size_t cle_diet_stream_at(const uint8_t *data, size_t size);
 enum cle_unpack_result cle_unpack_diet(const uint8_t *data, size_t size, bool *mz, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_upx(const uint8_t *body, size_t size, size_t entry, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_apack(const uint8_t *data, size_t size, bool com, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_wwpack(const uint8_t *body, size_t size, unsigned cs, unsigned ip, struct cle_image *out,
+               char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 bool cle_pmw1_unpack(const uint8_t *in, size_t size, uint8_t *out, size_t room);
 const char *cle_lzma(const uint8_t *data, size_t size, unsigned lc, unsigned lp, unsigned pb, uint8_t *out,

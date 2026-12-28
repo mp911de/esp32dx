@@ -210,6 +210,18 @@ static void apack_unpacks(void) {
 	expect_unpacked();
 }
 
+static const uint8_t wwpack[] = {
+	0xb8, 0, 0, 0x8c, 0xca, 3, 0xd0, 0x8c, 0xc9, 0x81, 0xc1, 1, 0, 0x51, 0xb2,
+	1, [0x3c] = 0xbe, 0, 0, 0xcb, 8, 8, 0xb8, 0, 0, 0x8e, 0xd8, 0, 0x80, 0xb4,
+	0x4c, 0xcd, 0x21, 0x90, 0x90, 0, 0xbe, 0x1c, 0, 0xbf, 1, 0, 0xb9, 0, 1, 2,
+	0, 0, 0, 0x81, 0xed, 1, 0, 0x0f, 0x10, 0, 5, 0, 0, 0, 0, 0xcb, 5, 0xc0,
+	0xff};
+
+static void wwpack_unpacks(void) {
+	write_packed("WWP ", 0, 0, wwpack, sizeof wwpack);
+	expect_unpacked();
+}
+
 static const uint8_t ne_code[] = {0xb8, 0xff, 0xff, 0xcb};
 
 static void write_ne(uint16_t segment_flags) {
@@ -387,6 +399,7 @@ static const struct {
 	{"upx.lzexe", upx_lzexe},
 	{"upx.pklite", upx_pklite},
 	{"apack.unpacks", apack_unpacks},
+	{"wwpack.unpacks", wwpack_unpacks},
 	{"ne.reads", ne_reads},
 	{"ne.data", ne_data},
 	{"ne.cut", ne_cut},
