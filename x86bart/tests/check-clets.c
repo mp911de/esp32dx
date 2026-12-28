@@ -95,6 +95,58 @@ static void kernel_segment(void) {
 				   "DOS kernel does not fit its segment at its origin");
 }
 
+static const uint8_t unpacked[16] = {0xb8, 0, 0, 0x8e, 0xd8, 0xb8, 0, 0,
+									 0x8e, 0xd8, 0xb4, 0x4c, 0xcd, 0x21, 0x90, 0x90};
+
+static void write_packed(const char mark[4], uint16_t cs, uint16_t ip,
+						 const uint8_t* body, size_t size) {
+	struct {
+		char signature[2];
+		uint16_t bytes_in_last_page, pages, relocations, header_paragraphs,
+			memory_and_stack[5], ip, cs, relocations_at, overlay;
+		char mark[4];
+	} header = {.signature = {'M', 'Z'},
+				.header_paragraphs = sizeof header / 16,
+				.ip = ip,
+				.cs = cs,
+				.relocations_at = offsetof(__typeof__(header), mark)};
+	_Static_assert(sizeof header == 32, "MZ layout");
+	header.bytes_in_last_page = (sizeof header + size) % 512;
+	header.pages = (sizeof header + size + 511) / 512;
+	memcpy(header.mark, mark, sizeof header.mark);
+	add_bytes("program.exe", &header, sizeof header);
+	add_bytes("program.exe", body, size);
+}
+
+static void expect_unpacked(void) {
+	run(0, (char*[]){clets, "program.exe", NULL});
+	expect_text("stdout", "");
+	expect_text("stderr", "");
+	struct {
+		uint32_t origin, size, fixups, entries;
+		uint8_t image[sizeof unpacked];
+		uint32_t fixup[2];
+		uint16_t ip, cs;
+	} cle = {.size = sizeof unpacked,
+			 .fixups = 2,
+			 .entries = 1,
+			 .fixup = {1, 6},
+			 .ip = 5};
+	memcpy(cle.image, unpacked, sizeof unpacked);
+	expect_bytes("program.exe.cle", 0, &cle, sizeof cle);
+}
+
+static const uint8_t diet[] = {
+	0xad, 0x8b, 0xe8, 0xb2, 0x10, 0xcb, 0x64, 0x6c, 0x7a, [0x11] = 0xdf, 0xf9,
+	0xb8, 0, 0, 0x8e, 0xd8, 0xfb, 0xb4, 0x4c, 0xcd, 0xff, 0xef, 0x21, 0x90,
+	0x90, 0x4d, 0x5a, 0x30, 0, 1, 0, 2, 0, 2, 0, 0xff, 0xf8, 0xdf, 0, 0, 0, 0,
+	5, 0, 0, 0, 0x1c, 0xf6, 0xf9, 0, 1, 0, 5, 0x80, 0xff, [0x5f] = 1};
+
+static void diet_unpacks(void) {
+	write_packed("diet", 0, 0, diet, sizeof diet);
+	expect_unpacked();
+}
+
 static const uint8_t ne_code[] = {0xb8, 0xff, 0xff, 0xcb};
 
 static void write_ne(uint16_t segment_flags) {
@@ -267,6 +319,7 @@ static const struct {
 	{"kernel.entry-end", kernel_entry_end},
 	{"kernel.origin", kernel_origin},
 	{"kernel.segment", kernel_segment},
+	{"diet.unpacks", diet_unpacks},
 	{"ne.reads", ne_reads},
 	{"ne.data", ne_data},
 	{"ne.cut", ne_cut},

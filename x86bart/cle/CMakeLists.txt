@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(cle C)
 
-add_library(cle STATIC mz.c ne.c le.c lzexe.c pklite.c exepack.c slr.c cle-file.c file.c)
+add_library(cle STATIC mz.c ne.c le.c lzexe.c pklite.c diet.c exepack.c slr.c cle-file.c file.c)
 target_include_directories(cle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(cle PUBLIC c_std_11)
 target_compile_options(cle PRIVATE -Wall -Wextra -Werror)
@@ -23,6 +23,7 @@ endforeach()
 
 enable_testing()
 foreach(case kernel.reads kernel.jump kernel.entry-header kernel.entry-end kernel.origin kernel.segment kernel.short
+        diet.unpacks
         ne.reads ne.data ne.cut le.reads le.data le.cut crc.program crc.damaged crc.older)
     add_test(NAME check-clets-${case} COMMAND check-clets $<TARGET_FILE:clets> $<TARGET_FILE:cle-fuzz> ${case})
 endforeach()

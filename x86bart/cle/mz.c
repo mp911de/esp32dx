@@ -71,7 +71,8 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     if (!pages || last > 511 || header < 28 || header >= end || end > (long long)size)
         return cle_fail(error, "invalid MZ image extent");
     if (nr && (table < 28 || table + 4ll * nr > header)) return cle_fail(error, "invalid MZ relocation table");
-    if (overlay) return cle_fail(error, "secondary MZ overlay has no standalone load address");
+    if (overlay && !cle_diet_stream_at(data + header, (size_t)(end - header)))
+        return cle_fail(error, "secondary MZ overlay has no standalone load address");
     if (flags & CLE_DOS_PRIMARY) {
         uint32_t extra = cle_u32(data + 60);
         if (table < 64 || header < 64 || header > (long long)extra || !signature(data, size, extra, "NELEW3"))
@@ -87,6 +88,7 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
         out->trailing = size - (size_t)end;
     }
     struct cle_image *image = &out->image;
+    enum cle_unpack_result result;
     if (size >= 32 && !memcmp(data + 28, "LZ91", 4)) {
         uint16_t stack[2];
         if (cle_lzexe(data, (size_t)end, image, stack, error)) return -1;
@@ -94,6 +96,10 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     } else if (size >= 36 && (!memcmp(data + 30, "PKLITE", 6) || !memcmp(data + 30, "PKlite", 6))) {
         if (cle_unpack_pklite(data, (size_t)end, (size_t)header, image, error) != CLE_UNPACKED) return -1;
         out->packer[out->npacker++] = CLE_PKLITE;
+    } else if ((result = cle_unpack_diet(data + header, (size_t)(end - header), &out->mz, image, error)) != CLE_NOT_PACKED) {
+        if (result == CLE_UNPACK_REJECTED) return -1;
+        out->packer[out->npacker++] = CLE_DIET;
+        if (!out->mz) return 0;
     } else {
         copy_image(image, data + header, (size_t)(end - header));
         image->cs = (uint16_t)cs;
@@ -113,11 +119,17 @@ int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_progra
     if (!is_mz(data, size)) {
         if (!(flags & CLE_COM) || !size || size > 0xff00)
             return cle_fail(error, "expected a DOS MZ or a 1..65280 byte flat COM file");
+        enum cle_unpack_result result = cle_unpack_diet(data, size, &out->mz, &out->image, error);
+        if (result == CLE_UNPACK_REJECTED) return -1;
+        if (result == CLE_UNPACKED) {
+            out->packer[out->npacker++] = CLE_DIET;
+            return 0;
+        }
         copy_image(&out->image, data, size);
         out->image.ip = 0x100;
         return 0;
     }
-    out->mz = 1;
+    out->mz = true;
     int status = read_mz(data, size, flags, out, error);
     if (status) cle_image_free(&out->image);
     return status ? -1 : 0;

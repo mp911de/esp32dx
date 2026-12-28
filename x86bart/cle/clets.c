@@ -21,8 +21,9 @@ static const Cli cli = {
     .tool = "clets",
     .usage = "clets [options] FILE",
     .help = "Read a Guest program and write its CLE file.\n"
-            "Unpacks LZEXE, PKLITE, EXEPACK and SLR. Reads the code segments\n"
-            "of a Windows NE program and the 32-bit code objects of LE and W3.\n"
+            "Unpacks LZEXE, PKLITE, DIET, EXEPACK and SLR. Reads the code\n"
+            "segments of a Windows NE program and the 32-bit code objects of\n"
+            "LE and W3.\n"
             "\n"
             "  -o FILE          write the CLE file to FILE\n"
             "  --format KIND    take FILE as com, exe, kernel or le, whatever its name.\n"

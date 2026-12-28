@@ -29,6 +29,7 @@ struct cle_stream {
     enum cle_stream_state state;
 };
 
+enum cle_token { CLE_LITERAL, CLE_MATCH, CLE_CONTROL, CLE_END };
 enum cle_walk { CLE_WALK_SEGMENT, CLE_WALK_STEP, CLE_WALK_END };
 
 static inline bool cle_truncated(const struct cle_stream *s)
@@ -94,6 +95,8 @@ static inline void cle_push(struct cle_image *image, uint32_t fixup)
 enum cle_unpack_result { CLE_UNPACK_REJECTED = -1, CLE_NOT_PACKED = 0, CLE_UNPACKED = 1 };
 
 enum cle_unpack_result cle_unpack_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR]);
+size_t cle_diet_stream_at(const uint8_t *data, size_t size);
+enum cle_unpack_result cle_unpack_diet(const uint8_t *data, size_t size, bool *mz, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_slr(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 
