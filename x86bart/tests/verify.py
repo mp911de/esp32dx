@@ -4,6 +4,7 @@ import fcntl
 import os
 import runpy
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -33,6 +34,9 @@ print(logs, flush=True)
 started = time.monotonic()
 os.environ["FRINC"] = str(build / "frinc/frinc")
 os.environ.pop("PYTHONOPTIMIZE", None)
+if not shutil.which("riscv32-esp-elf-gcc"):
+    gcc = max((Path.home() / ".espressif/tools/riscv32-esp-elf").glob("*/*/bin/riscv32-esp-elf-gcc"))
+    os.environ["PATH"] = f"{gcc.parent}:{os.environ['PATH']}"
 python = [sys.executable, "-B"]
 if args.ratios:
     args.ratios = args.ratios.resolve()
@@ -86,8 +90,12 @@ for key in ("VENV", "ESP386_CACHE"):
     if os.getenv(key):
         configure.append(f"-D{key}={os.environ[key]}")
 lisa = ["cmake", "-S", tests.parent / "lisa", "-B", build / "lisa", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
+(build / "no-software").mkdir(exist_ok=True)
+runtime = ["cmake", "-S", tests.parent / "emulator/arm64", "-B", build / "runtime", "-G", "Ninja",
+           f"-DEMULATOR_SOFTWARE={build / 'no-software'}"]
 if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all"],
-            lisa, ["cmake", "--build", build / "lisa", "--target", "lisa-cli"]):
+            lisa, ["cmake", "--build", build / "lisa", "--target", "lisa-cli"],
+            runtime, ["cmake", "--build", build / "runtime", "--target", "le-patch"]):
     sys.exit(1)
 gate("corpus", 5, [*python, tests / "check-corpus.py", *(["--focused"] if focused else [])],
      [*python, tests / "check-pklite.py"])
@@ -105,6 +113,8 @@ else:
     record("Private ratios excluded. Supply --ratios INPUTS to check them.")
 gate("segments", 5, *([build / f"frinc/cle/{check}", build / "frinc/cle/clets", qemu / "build/qgen", tests / f"{check}.ir"]
                       for check in ("qgen-ne", "qgen-le")))
+gate("le-patch", 5, [build / "runtime/le-patch", build / "frinc/cle/clets", qemu / "build/qgen", build / "lisa/lisa",
+                     build / "frinc/frinc"])
 if focused:
     record("Excluded by focused scope: translate-real-programs.")
 else:
