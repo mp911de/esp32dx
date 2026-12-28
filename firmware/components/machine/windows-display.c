@@ -81,13 +81,31 @@ static void hand_back(Call* call) {
 	call->machine->pc->full_update = 2;
 }
 
+static bool fits(const FramebufferPanel* panel, unsigned int width,
+				 unsigned int height) {
+	const bool turned = panel->origin != NULL && panel->across != 1;
+	if (!turned) {
+		return true;
+	}
+	const bool native = width == panel->width && height == panel->height;
+	const bool half =
+		width * 2U == panel->width && height * 2U == panel->height;
+	const bool monitor = width * 3U == height * 4U && width <= panel->width &&
+						 height <= panel->height;
+	return native || half || monitor;
+}
+
 static uint32_t enable(Call* call) {
 	enum { INQUIRE = 1, INFORMATION = 0x8000, LOGICAL_PIXELS = 96, SCALE = 24 };
 	static const uint16_t SCALES[] = {254, 2540, 100, 1000, 1440};
 	WindowsDisplay* windows = call->windows;
 	const uint16_t bits = windows_arg_word(call, 4);
-	const uint16_t height = windows_arg_word(call, 6);
-	const uint16_t width = windows_arg_word(call, 8);
+	uint16_t height = windows_arg_word(call, 6);
+	uint16_t width = windows_arg_word(call, 8);
+	if (!fits(&call->machine->video.framebuffer->panel, width, height)) {
+		width = 640;
+		height = 480;
+	}
 	const unsigned int style = windows_arg_word(call, 22);
 	const Far out = windows_arg_far(call, 24);
 	const Depth* depth = windows_depth(bits);

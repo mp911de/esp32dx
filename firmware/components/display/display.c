@@ -55,6 +55,11 @@ bool display_place(DisplaySize picture, DisplaySize output,
 		scale_x = scale_x < most ? scale_x : most;
 		scale_y = scale_x;
 	}
+	const bool nns = turned && picture.width == 320 && picture.height == 200;
+	const unsigned int nns_x = nns ? scale_x / 16U : 1U;
+	const unsigned int nns_y = nns ? scale_y / 16U : 1U;
+	scale_x = scale_x / nns_x * nns_x;
+	scale_y = scale_y / nns_y * nns_y;
 	const unsigned int shown_width = picture.width * scale_x / 16U;
 	const unsigned int shown_height = picture.height * scale_y / 16U;
 	const unsigned int width = turned ? shown_height : shown_width;
@@ -64,6 +69,8 @@ bool display_place(DisplaySize picture, DisplaySize output,
 									.rotation = rotation,
 									.scale_x = scale_x,
 									.scale_y = scale_y,
+									.nns_x = nns_x,
+									.nns_y = nns_y,
 									.x = (output.width - width) / 2,
 									.y = (output.height - height) / 2,
 									.width = width,
@@ -168,13 +175,10 @@ static bool half_steps(const DisplayPlacement* placement) {
 
 bool display_keeps_edges(const FramebufferView* view,
 						 const DisplayPlacement* placement) {
-	if (placement->rotation == DISPLAY_ROTATION_0) {
-		return false;
-	}
-	return (placement->picture.width == 320 &&
-			placement->picture.height == 200 && placement->scale_x % 16U == 0 &&
-			placement->scale_y % 16U == 0) ||
-		   (view->vga_graphics && half_steps(placement));
+	const bool whole = placement->scale_x == placement->nns_x * 16U &&
+					   placement->scale_y == placement->nns_y * 16U &&
+					   placement->nns_x * placement->nns_y > 1U;
+	return whole || (view->vga_graphics && half_steps(placement));
 }
 
 static uint16_t blend(uint16_t a, uint16_t b) {

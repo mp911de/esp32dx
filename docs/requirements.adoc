@@ -21,13 +21,31 @@ The goal is in link:definition-of-done.adoc[definition-of-done.adoc].
 
 == Display
 
-* Two outputs are supported: the 10.1 inch Raspberry Pi Touch Display 2 over DSI at 30 Hz, and HDMI.
+* Two outputs are supported: the Raspberry Pi Touch Display 2 over DSI, and HDMI. The panel is the 5 inch or 7 inch at 1280×720, or the 10.1 inch at 1920×1200 and 30 Hz.
 * The firmware detects at startup which output is connected.
-* The panel image is rotated by 90° or 270°. The Kconfig choice "Rotation of the panel picture" selects it. The default is 270°.
+* The panel image is rotated by 90° or 270°, the same for every panel. `PANEL_ROTATION` in `firmware/components/display/output.c` selects it. The default is 270°.
 * The panel driver uses the Raspberry Pi kernel driver code, which is GPL-2.0. That is allowed because nothing ships. It is revisited before the firmware is distributed.
-* A panel shows every resolution at full height, to within one 1/16 step of the scale. Pixels stay square unless the picture would be wider than the panel, then it gets narrower. On the 10.1 inch panel 640×480, 800×600 and 1024×768 become 1600×1200, and 720×400 text becomes 1890×1200.
-* On the 10.1 inch panel, 320×200 pictures and VGA graphics at 640×480 keep hard pixel edges. At 640×480 two pixels become five and the middle one is blended. Text, Windows with the `esp386vga` driver at 640×480 and all other sizes are enlarged smoothly.
-* The Kconfig setting "Keep games in their original 4:3 shape on a panel" is off by default. When it is on, games drawn at 320×200, 640×350 or 640×400 become 1600 pixels wide on the 10.1 inch panel. DOS text does not change.
+* A panel shows every resolution at full height with square pixels, in steps of 1/16. A picture that would be wider than the panel gets narrower.
+* A picture of 320×200 is enlarged by nearest-neighbour scaling as far as a whole number goes: each pixel becomes a block of identical pixels. Bilinear scaling does only the rest. Every larger picture is enlarged by bilinear scaling alone, because nearest-neighbour scaling there costs the Guest its speed.
+* Nearest-neighbour scaling before a bilinear rest needs memory beside the two frames of the panel. The 5 and 7 inch panels have it. The memory for the frames is reserved for the 10.1 inch panel, whichever panel is attached.
+* On the 10.1 inch panel, VGA graphics at 640×480 are enlarged 2.5 times without bilinear scaling: two pixels become five and the middle one is blended.
+
+[cols="2,3,3",options="header"]
+|===
+|Picture |10.1 inch panel |5 and 7 inch panel
+
+|Text 720×400 |1890×1200, bilinear |1260×700, bilinear
+|Text 720×480, 30 rows |1800×1200, bilinear |not used
+|320×200 |1920×1200, 6 times nearest-neighbour |1140×712, 3 times nearest-neighbour, then 1.19 bilinear
+|640×350 |1920×1181, bilinear |1280×700, bilinear
+|640×400 |1920×1200, bilinear |1120×700, bilinear
+|640×480 |1600×1200, bilinear. VGA graphics: two pixels become five |960×720, bilinear
+|800×600 |1600×1200, bilinear |950×712, bilinear
+|1024×768 |1600×1200, bilinear |not shown
+|===
+
+* The `esp386vga` driver draws the size of the panel straight to it: 1920×1200 on the 10.1 inch panel, 1280×720 on the 5 and 7 inch panels. Half of that size, 960×600 or 640×360, is doubled by bilinear scaling. 640×480, 800×600 and 1024×768 run on a panel they fit. Windows Setup lists every mode. Any other choice on a panel starts Windows at 640×480.
+* The Kconfig setting "Keep games in their original 4:3 shape on a panel" is off by default. When it is on, games drawn at 320×200, 640×350 or 640×400 become 1600 pixels wide on the 10.1 inch panel and 960 on the 5 and 7 inch panels. DOS text does not change.
 * On HDMI, low resolutions are pixel-doubled. 640×480 becomes 1280×960. 800×600 and 1024×768 render at native size, centered, with black bars.
 
 == Input

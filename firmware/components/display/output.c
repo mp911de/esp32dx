@@ -25,6 +25,8 @@
 #include "psram.h"
 #include "rpi_touch_display_2.h"
 
+#define PANEL_ROTATION 270
+
 #if CONFIG_ESP386_TOUCH
 #define TOUCH true
 #else
@@ -231,7 +233,7 @@ static esp_err_t choose_output(DisplayOutput* screen) {
 								  .clock_hz = timing->clock_mhz * 1000000U,
 								  .lanes = DISPLAY_DSI_LANES,
 								  .lane_mbps = timing->lane_mbps,
-								  .rotation = CONFIG_ESP386_DISPLAY_ROTATION};
+								  .rotation = PANEL_ROTATION};
 	mode = &touch_display;
 	screen->touch_address = attached->touch ? info.touch_address : 0;
 	screen->text_rows = attached->text_rows;

@@ -24,6 +24,12 @@ esp1024x4  = E:esp386vg.drv, "ESP386DX 1024x768 16",     "100,96,96", , 2:vgalog
 esp1024x8  = E:esp386vg.drv, "ESP386DX 1024x768 256",    "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp1024x8
 esp1024x16 = E:esp386vg.drv, "ESP386DX 1024x768 65k",    "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp1024x16
 esp1024x24 = E:esp386vg.drv, "ESP386DX 1024x768 16M",    "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp1024x24
+esp640x360x4  = E:esp386vg.drv, "ESP386DX 640x360 16",     "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp640x360x4
+esp640x360x8  = E:esp386vg.drv, "ESP386DX 640x360 256",    "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp640x360x8
+esp640x360x16 = E:esp386vg.drv, "ESP386DX 640x360 65k",    "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp640x360x16
+esp640x360x24 = E:esp386vg.drv, "ESP386DX 640x360 16M",    "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp640x360x24
+esp1280x720x16= E:esp386vg.drv, "ESP386DX 1280x720 65k",   "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp1280x720x16
+esp1280x720x24= E:esp386vg.drv, "ESP386DX 1280x720 16M",   "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp1280x720x24
 esp1920x16 = E:esp386vg.drv, "ESP386DX 1920x1200 65k",   "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp1920x16
 esp1920x24 = E:esp386vg.drv, "ESP386DX 1920x1200 16M",   "100,96,96", , 2:vgalogo.lgo, x:*vddvga, 2:vga.3gr,, 2:vgalogo.rle, esp1920x24
 
@@ -115,4 +121,34 @@ esp1920x24 = E:esp386vg.drv, "ESP386DX 1920x1200 16M",   "100,96,96", , 2:vgalog
 [esp1920x24]
 ,,system.ini,display,"Width=","Width=1920"
 ,,system.ini,display,"Height=","Height=1200"
+,,system.ini,display,"Depth=","Depth=24"
+
+[esp640x360x4]
+,,system.ini,display,"Width=","Width=640"
+,,system.ini,display,"Height=","Height=360"
+,,system.ini,display,"Depth=","Depth=4"
+
+[esp640x360x8]
+,,system.ini,display,"Width=","Width=640"
+,,system.ini,display,"Height=","Height=360"
+,,system.ini,display,"Depth=","Depth=8"
+
+[esp640x360x16]
+,,system.ini,display,"Width=","Width=640"
+,,system.ini,display,"Height=","Height=360"
+,,system.ini,display,"Depth=","Depth=16"
+
+[esp640x360x24]
+,,system.ini,display,"Width=","Width=640"
+,,system.ini,display,"Height=","Height=360"
+,,system.ini,display,"Depth=","Depth=24"
+
+[esp1280x720x16]
+,,system.ini,display,"Width=","Width=1280"
+,,system.ini,display,"Height=","Height=720"
+,,system.ini,display,"Depth=","Depth=16"
+
+[esp1280x720x24]
+,,system.ini,display,"Width=","Width=1280"
+,,system.ini,display,"Height=","Height=720"
 ,,system.ini,display,"Depth=","Depth=24"

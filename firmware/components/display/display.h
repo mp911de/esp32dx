@@ -23,6 +23,8 @@ typedef struct {
 	DisplayRotation rotation;
 	unsigned int scale_x;
 	unsigned int scale_y;
+	unsigned int nns_x;
+	unsigned int nns_y;
 	unsigned int x;
 	unsigned int y;
 	unsigned int width;

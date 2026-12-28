@@ -8,11 +8,15 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "psram.h"
 
 enum { CONVERT_TIMEOUT_MS = 100 };
 
 static const char* const tag = "display";
 static ppa_client_handle_t converter;
+static uint16_t* resized;
+static size_t resized_bytes;
+static bool refused;
 static SemaphoreHandle_t converted;
 static bool converting;
 
@@ -72,6 +76,47 @@ static esp_err_t enlarge(const FramebufferView* view,
 	return clear ? clear_bars(placement, frame) : ESP_OK;
 }
 
+static bool resize_nns(const DisplayPlacement* placement,
+					   const DisplayRect* area, const uint16_t* pixels,
+					   size_t stride) {
+	const unsigned int wide = placement->nns_x;
+	const unsigned int high = placement->nns_y;
+	const size_t width = (size_t)placement->picture.width * wide;
+	const size_t bytes =
+		width * placement->picture.height * high * sizeof(*resized);
+	if (resized_bytes < bytes) {
+		psram_give(PSRAM_PICTURE, resized);
+		resized = psram_take(PSRAM_PICTURE, bytes);
+		resized_bytes = resized ? bytes : 0;
+		if (!resized) {
+			if (!refused) {
+				ESP_LOGW(tag,
+						 "No memory for nearest-neighbour scaling, so this "
+						 "picture is "
+						 "scaled bilinear only.");
+			}
+			refused = true;
+			return false;
+		}
+	}
+	const size_t left = (size_t)area->x * wide;
+	const size_t span = (size_t)area->width * wide;
+	for (unsigned int y = area->y; y < area->y + area->height; y++) {
+		const uint16_t* from = pixels + (size_t)y * stride + area->x;
+		uint16_t* line = resized + (size_t)y * high * width + left;
+		uint16_t* to = line;
+		for (unsigned int x = 0; x < area->width; x++) {
+			for (unsigned int i = 0; i < wide; i++) {
+				*to++ = from[x];
+			}
+		}
+		for (unsigned int i = 1; i < high; i++) {
+			memcpy(line + i * width, line, span * sizeof(*line));
+		}
+	}
+	return true;
+}
+
 static esp_err_t scale_rotate(const DisplayPlacement* placement,
 							  const uint16_t* rows, unsigned int left,
 							  size_t stride, bool clear,
@@ -79,16 +124,26 @@ static esp_err_t scale_rotate(const DisplayPlacement* placement,
 	const DisplaySize output = placement->output;
 	const size_t frame_bytes =
 		(size_t)output.width * output.height * sizeof(*frame);
+	unsigned int wide = 1;
+	unsigned int high = 1;
 	DisplayPart part;
 	if (display_part(placement, uncovered, &part)) {
+		if (placement->nns_x * placement->nns_y > 1U &&
+			resize_nns(placement, &part.picture, rows + left, stride)) {
+			wide = placement->nns_x;
+			high = placement->nns_y;
+			rows = resized;
+			left = 0;
+			stride = (size_t)placement->picture.width * wide;
+		}
 		const ppa_srm_oper_config_t operation = {
 			.in = {.buffer = rows,
 				   .pic_w = (uint32_t)stride,
-				   .pic_h = placement->picture.height,
-				   .block_w = part.picture.width,
-				   .block_h = part.picture.height,
-				   .block_offset_x = left + part.picture.x,
-				   .block_offset_y = part.picture.y,
+				   .pic_h = placement->picture.height * high,
+				   .block_w = part.picture.width * wide,
+				   .block_h = part.picture.height * high,
+				   .block_offset_x = left + part.picture.x * wide,
+				   .block_offset_y = part.picture.y * high,
 				   .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
 			.out = {.buffer = frame,
 					.buffer_size = frame_bytes,
@@ -98,8 +153,8 @@ static esp_err_t scale_rotate(const DisplayPlacement* placement,
 					.block_offset_y = part.y,
 					.srm_cm = PPA_SRM_COLOR_MODE_RGB565},
 			.rotation_angle = ppa_angle(placement->rotation),
-			.scale_x = (float)placement->scale_x / 16.0F,
-			.scale_y = (float)placement->scale_y / 16.0F,
+			.scale_x = (float)placement->scale_x / (16.0F * (float)wide),
+			.scale_y = (float)placement->scale_y / (16.0F * (float)high),
 			.mode = PPA_TRANS_MODE_NON_BLOCKING};
 		const esp_err_t result =
 			ppa_do_scale_rotate_mirror(converter, &operation);
@@ -165,6 +220,9 @@ bool display_ppa_close(void) {
 				 "and converter stay reserved until the Device restarts.");
 		return false;
 	}
+	psram_give(PSRAM_PICTURE, resized);
+	resized = NULL;
+	resized_bytes = 0;
 	if (converter) {
 		ppa_unregister_client(converter);
 		converter = NULL;
