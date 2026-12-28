@@ -58,7 +58,7 @@ All sources feed the PS/2 bridge.
 * Brightness, volume and mute keys of a keyboard act on the Device and never reach the Guest. Apple keyboards need Fn held.
 * Eject requests one physical eject per press without Fn. The Device shows the disc and eject symbol in the same position as the volume bar.
 * Each keyboard is detected when it connects. An Apple ID with an Fn key in the descriptor gives Apple keys, other media keys in the descriptor come next, otherwise the keyboard only types.
-* Brightness has 16 levels and is never off. It acts on a panel only, HDMI has no control. Volume has 16 levels and 0 is mute. Unmute restores the volume. No level is stored. Debug and trace builds start at brightness 3 and volume 2, about 10%.
+* Brightness has 16 levels and is never off. It acts on a panel only, HDMI has no control. Volume has 16 levels and 0 is mute. Unmute restores the volume. Brightness, volume and mute are kept across restarts. Without stored levels the Device starts at brightness 11 and volume 8, debug and trace builds at brightness 3 and volume 2, about 10%.
 * Each brightness key and each volume or mute key plays its own short feedback sound on the Device. It follows the volume and is not part of the remote desktop sound or of recordings.
 
 == Splash screen

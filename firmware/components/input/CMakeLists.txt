@@ -1,6 +1,6 @@
 set(sources keyboard.c mouse.c touch-gestures.c media.c levels.c descriptor.c key-state.c usb-devices.c)
 if(IDF_TARGET STREQUAL "linux")
-    idf_component_register(SRCS ${sources} INCLUDE_DIRS include PRIV_REQUIRES freertos runtime)
+    idf_component_register(SRCS ${sources} INCLUDE_DIRS include PRIV_REQUIRES freertos)
     target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror -pedantic)
     return()
 endif()

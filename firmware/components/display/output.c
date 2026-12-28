@@ -7,7 +7,7 @@
 
 #include "board-i2c.h"
 #include "board-lt8912b.h"
-#include "config.h"
+#include "debug-console.h"
 #include "driver/i2c_master.h"
 #include "esp_attr.h"
 #include "esp_clk_tree.h"
@@ -404,8 +404,9 @@ esp_err_t display_output_start(void) {
 		if (result != ESP_OK) {
 			return result;
 		}
-		result = log_step("Backlight",
-						  display_output_set_brightness(START_BRIGHTNESS));
+		result =
+			log_step("Backlight", display_output_set_brightness(
+									  console_settings().levels.brightness));
 		if (result != ESP_OK) {
 			return result;
 		}

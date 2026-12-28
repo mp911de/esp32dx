@@ -1,4 +1,4 @@
-#include "config.h"
+#include "debug-console.h"
 #include "es8311-output.h"
 #include "es8311-volume.h"
 #include "esp_log.h"
@@ -55,9 +55,11 @@ esp_err_t sound_port_start(void) {
 		lock = NULL;
 		return result;
 	}
+	const Levels levels = console_settings().levels;
 	ESP_LOGI(tag,
-			 "ES8311, headphones mono, %d Hz, %d frames, volume %d of %d, "
+			 "ES8311, headphones mono, %d Hz, %d frames, volume %u of %d%s, "
 			 "microphone off",
-			 PCM_RATE, SOUND_BLOCK, START_VOLUME, SOUND_LEVELS);
+			 PCM_RATE, SOUND_BLOCK, levels.volume, SOUND_LEVELS,
+			 levels.muted ? " muted" : "");
 	return ESP_OK;
 }

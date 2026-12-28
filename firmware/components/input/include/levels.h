@@ -13,8 +13,6 @@ typedef struct {
 	bool muted;
 } Levels;
 
-extern const Levels levels_start;
-
 void levels_press(Levels* levels, InputMediaKey key);
 
 #endif

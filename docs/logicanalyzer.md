@@ -62,7 +62,7 @@ A DOS program marks a moment by writing a byte to port 8910h. A program `MARK.CO
 
 ## Reading a result
 
-- The trace build starts at volume 2 of 16. Record the jack with the normal build, or raise the volume first.
+- Without stored levels the trace build starts at volume 2 of 16. Record the jack with the normal build, or raise the volume first.
 - The analyzer shows above or below the threshold, and when. Volts, waveform and sound quality need another instrument.
 - At a threshold of 0 V the jack reads as noise. The share of time above it gives the direction of a shift, never its size.
 - A restart of the Device stops its clocks. Record from before the restart until the DOS prompt.

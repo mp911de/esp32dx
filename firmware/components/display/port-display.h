@@ -34,5 +34,5 @@ void display_show_eject(void);
 DisplayTouch display_port_touch(void);
 uint8_t display_port_text_rows(void);
 bool display_touch_placement(DisplayPlacement* placement);
-void display_set_brightness(unsigned int level);
-void display_show_volume(unsigned int level, bool muted);
+void display_show_brightness(void);
+void display_show_volume(void);

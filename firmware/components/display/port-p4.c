@@ -3,8 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "config.h"
 #include "controls-overlay.h"
+#include "debug-console.h"
 #include "display-ppa.h"
 #include "esp_cache.h"
 #include "esp_log.h"
@@ -39,7 +39,6 @@ static SemaphoreHandle_t published;
 static TaskHandle_t display_task;
 static DisplayAnimation* _Atomic animation;
 static _Atomic uint32_t controls_request;
-static atomic_uint brightness = START_BRIGHTNESS;
 static ControlsOverlay controls;
 static uint32_t controls_seen;
 static _Atomic uint32_t shown_picture;
@@ -113,20 +112,21 @@ bool display_touch_placement(DisplayPlacement* placement) {
 	return display_place(size, screen.size, screen.rotation, placement);
 }
 
-void display_set_brightness(unsigned int level) {
-	atomic_store(&brightness, level);
+void display_show_brightness(void) {
 	request_controls(
-		&(ControlsOverlay){.kind = CONTROL_BRIGHTNESS, .level = level});
+		&(ControlsOverlay){.kind = CONTROL_BRIGHTNESS,
+						   .level = console_settings().levels.brightness});
 }
 
-void display_show_volume(unsigned int level, bool muted) {
+void display_show_volume(void) {
+	const Levels levels = console_settings().levels;
 	request_controls(&(ControlsOverlay){
-		.kind = CONTROL_VOLUME, .level = level, .muted = muted});
+		.kind = CONTROL_VOLUME, .level = levels.volume, .muted = levels.muted});
 }
 
 static void update_backlight(void) {
-	static unsigned int applied = START_BRIGHTNESS;
-	const unsigned int level = atomic_load(&brightness);
+	static unsigned int applied;
+	const unsigned int level = console_settings().levels.brightness;
 	if (!screen.has_backlight || level == applied) {
 		return;
 	}

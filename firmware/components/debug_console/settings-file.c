@@ -16,7 +16,7 @@ esp_err_t console_settings_load(const char* path, ConsoleSettings* settings) {
 	if (file == NULL) {
 		return errno == ENOENT ? ESP_OK : ESP_FAIL;
 	}
-	ConsoleSettings value = {.countdown_s = CONSOLE_COUNTDOWN_S};
+	ConsoleSettings value = *settings;
 	unsigned fpu = 0;
 	unsigned safe = 0;
 	unsigned shown = 1;

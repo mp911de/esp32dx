@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -20,8 +21,13 @@ typedef struct {
 	bool (*apply)(const char* argument);
 } Command;
 
-static const ConsoleSettings defaults = {.countdown_s = CONSOLE_COUNTDOWN_S};
+static const ConsoleSettings defaults = {
+	.countdown_s = CONSOLE_COUNTDOWN_S,
+	.levels = {.brightness = START_BRIGHTNESS, .volume = START_VOLUME}};
 static ConsoleSettings settings;
+static portMUX_TYPE settings_lock = portMUX_INITIALIZER_UNLOCKED;
+static StaticSemaphore_t saving_memory;
+static SemaphoreHandle_t saving;
 static ConsoleConfig configuration;
 static const ServiceSystem* guest;
 static ServiceSystem wrapped;
@@ -32,25 +38,22 @@ bool console_settings_valid(const ConsoleSettings* value) {
 	return value->countdown_s <= CONSOLE_COUNTDOWN_MAX_S;
 }
 
-static void save(ConsoleSettings value, const char* when) {
-	const esp_err_t result =
-		console_settings_save(configuration.settings_path, &value);
-	if (result != ESP_OK) {
-		service_console_printf("Settings were not saved: %s.",
-							   esp_err_to_name(result));
-		return;
-	}
-	settings = value;
-	service_console_printf("Settings saved. They apply %s.", when);
+static void replace_except_levels(const ConsoleSettings* value) {
+	taskENTER_CRITICAL(&settings_lock);
+	const Levels levels = settings.levels;
+	settings = *value;
+	settings.levels = levels;
+	taskEXIT_CRITICAL(&settings_lock);
 }
 
 static void show_settings(void) {
+	const ConsoleSettings value = console_settings();
 	service_console_printf("Settings:");
-	service_console_printf("  387: %s", settings.fpu ? "on" : "off");
-	service_console_printf("  Safe mode: %s", settings.safe ? "on" : "off");
+	service_console_printf("  387: %s", value.fpu ? "on" : "off");
+	service_console_printf("  Safe mode: %s", value.safe ? "on" : "off");
 	service_console_printf("  Pre-boot screen: %s",
-						   settings.skip_preboot ? "off" : "on");
-	service_console_printf("  Countdown: %u s", settings.countdown_s);
+						   value.skip_preboot ? "off" : "on");
+	service_console_printf("  Countdown: %u s", value.countdown_s);
 }
 
 static void status(void) {
@@ -128,55 +131,75 @@ static bool toggle(const char* argument, bool* value) {
 	return false;
 }
 
-static bool fpu(const char* argument) {
-	ConsoleSettings value = settings;
+static esp_err_t put_locked(const ConsoleSettings* value) {
+	ConsoleSettings next = *value;
+	next.levels = console_settings().levels;
+	const esp_err_t result =
+		console_settings_save(configuration.settings_path, &next);
+	if (result == ESP_OK) {
+		replace_except_levels(&next);
+	}
+	return result;
+}
+
+static bool change(const char* argument,
+				   bool (*parse)(const char* argument, ConsoleSettings* value),
+				   const char* when) {
 	if (*argument == '\0') {
 		show_settings();
-	} else if (toggle(argument, &value.fpu)) {
-		save(value, AT_GUEST_RESET);
-	} else {
-		return false;
+		return true;
 	}
-	return true;
+	xSemaphoreTake(saving, portMAX_DELAY);
+	ConsoleSettings value = console_settings();
+	const bool parsed = parse(argument, &value);
+	const esp_err_t result = parsed ? put_locked(&value) : ESP_OK;
+	xSemaphoreGive(saving);
+	if (result != ESP_OK) {
+		service_console_printf("Settings were not saved: %s.",
+							   esp_err_to_name(result));
+	} else if (parsed) {
+		service_console_printf("Settings saved. They apply %s.", when);
+	}
+	return parsed;
+}
+
+static bool parse_fpu(const char* argument, ConsoleSettings* value) {
+	return toggle(argument, &value->fpu);
+}
+
+static bool fpu(const char* argument) {
+	return change(argument, parse_fpu, AT_GUEST_RESET);
+}
+
+static bool parse_safe(const char* argument, ConsoleSettings* value) {
+	return toggle(argument, &value->safe);
 }
 
 static bool safe(const char* argument) {
-	ConsoleSettings value = settings;
-	if (*argument == '\0') {
-		show_settings();
-	} else if (toggle(argument, &value.safe)) {
-		save(value, "after Device reboot");
-	} else {
-		return false;
-	}
-	return true;
+	return change(argument, parse_safe, "after Device reboot");
+}
+
+static bool parse_preboot(const char* argument, ConsoleSettings* value) {
+	bool shown = false;
+	const bool parsed = toggle(argument, &shown);
+	value->skip_preboot = !shown;
+	return parsed;
 }
 
 static bool preboot(const char* argument) {
-	ConsoleSettings value = settings;
-	bool shown = !value.skip_preboot;
-	if (*argument == '\0') {
-		show_settings();
-	} else if (toggle(argument, &shown)) {
-		value.skip_preboot = !shown;
-		save(value, AT_GUEST_RESET);
-	} else {
-		return false;
-	}
-	return true;
+	return change(argument, parse_preboot, AT_GUEST_RESET);
+}
+
+static bool parse_countdown(const char* argument, ConsoleSettings* value) {
+	char* end = NULL;
+	const unsigned long seconds = strtoul(argument, &end, 10);
+	value->countdown_s = (unsigned)seconds;
+	return end != argument && *end == '\0' && seconds >= 1 &&
+		   seconds <= CONSOLE_COUNTDOWN_MAX_S;
 }
 
 static bool countdown(const char* argument) {
-	ConsoleSettings value = settings;
-	char* end = NULL;
-	const unsigned long seconds = strtoul(argument, &end, 10);
-	if (*argument == '\0') {
-		show_settings();
-	} else if (end != argument && *end == '\0' && seconds >= 1 &&
-			   seconds <= CONSOLE_COUNTDOWN_MAX_S) {
-		value.countdown_s = (unsigned)seconds;
-		save(value, AT_GUEST_RESET);
-	} else {
+	if (!change(argument, parse_countdown, AT_GUEST_RESET)) {
 		service_console_printf("Usage: countdown 1..%d",
 							   CONSOLE_COUNTDOWN_MAX_S);
 	}
@@ -195,12 +218,19 @@ static bool record(const char* argument) {
 #endif
 
 static void forget(void) {
+	xSemaphoreTake(saving, portMAX_DELAY);
 	const esp_err_t result =
 		console_settings_forget(configuration.settings_path);
 	if (result == ESP_OK) {
+		taskENTER_CRITICAL(&settings_lock);
 		settings = defaults;
+		taskEXIT_CRITICAL(&settings_lock);
+	}
+	xSemaphoreGive(saving);
+	if (result == ESP_OK) {
 		service_console_printf(
-			"Settings forgotten. Defaults apply at the next Guest reset.");
+			"Settings forgotten. Volume resets now, brightness by the next "
+			"Device reboot, the rest at the next Guest reset.");
 	} else {
 		service_console_printf("Settings could not be forgotten: %s.",
 							   esp_err_to_name(result));
@@ -332,6 +362,7 @@ esp_err_t console_init(const ConsoleConfig* config) {
 	settings = defaults;
 	boot_tick = xTaskGetTickCount();
 	service_console_write("", 0);
+	saving = xSemaphoreCreateMutexStatic(&saving_memory);
 	lock = xSemaphoreCreateMutex();
 	if (lock == NULL) {
 		return ESP_ERR_NO_MEM;
@@ -347,27 +378,34 @@ esp_err_t console_init(const ConsoleConfig* config) {
 }
 
 esp_err_t console_settings_put(const ConsoleSettings* value) {
-	if (lock == NULL || !console_settings_valid(value)) {
+	if (saving == NULL || !console_settings_valid(value)) {
 		return ESP_ERR_INVALID_ARG;
 	}
-	xSemaphoreTake(lock, portMAX_DELAY);
+	xSemaphoreTake(saving, portMAX_DELAY);
+	const esp_err_t result = put_locked(value);
+	xSemaphoreGive(saving);
+	return result;
+}
+
+void console_levels_press(InputMediaKey key) {
+	taskENTER_CRITICAL(&settings_lock);
+	levels_press(&settings.levels, key);
+	taskEXIT_CRITICAL(&settings_lock);
+}
+
+esp_err_t console_levels_save(void) {
+	xSemaphoreTake(saving, portMAX_DELAY);
+	const ConsoleSettings value = console_settings();
 	const esp_err_t result =
-		console_settings_save(configuration.settings_path, value);
-	if (result == ESP_OK) {
-		settings = *value;
-	}
-	xSemaphoreGive(lock);
+		console_settings_save(configuration.settings_path, &value);
+	xSemaphoreGive(saving);
 	return result;
 }
 
 ConsoleSettings console_settings(void) {
-	if (lock != NULL) {
-		xSemaphoreTake(lock, portMAX_DELAY);
-	}
+	taskENTER_CRITICAL(&settings_lock);
 	const ConsoleSettings value = settings;
-	if (lock != NULL) {
-		xSemaphoreGive(lock);
-	}
+	taskEXIT_CRITICAL(&settings_lock);
 	return value;
 }
 

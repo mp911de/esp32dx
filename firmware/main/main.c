@@ -19,7 +19,6 @@
 #include "freertos/task.h"
 #include "guest-service.h"
 #include "input_usb.h"
-#include "levels.h"
 #include "machine.h"
 #include "memory-budget.h"
 #include "nvs-store.h"
@@ -42,8 +41,6 @@
 enum { PORT = 80, USER_LED_PIN = GPIO_NUM_2, USER_LED_LIT_LEVEL = 0 };
 
 static _Atomic(const ServiceSystem*) running;
-static portMUX_TYPE levels_lock = portMUX_INITIALIZER_UNLOCKED;
-static Levels levels;
 
 static void report(const char* part, esp_err_t result) {
 	service_console_printf(
@@ -127,17 +124,17 @@ static void media(InputMediaKey pressed) {
 		optical_eject();
 		return;
 	}
-	taskENTER_CRITICAL(&levels_lock);
-	levels_press(&levels, pressed);
-	const Levels now = levels;
-	taskEXIT_CRITICAL(&levels_lock);
+	console_levels_press(pressed);
 	if (pressed == INPUT_BRIGHTNESS_UP || pressed == INPUT_BRIGHTNESS_DOWN) {
-		display_set_brightness(now.brightness);
+		display_show_brightness();
 		sound_request_feedback(SOUND_FEEDBACK_BRIGHTNESS);
 	} else {
-		sound_set_volume(now.muted ? 0U : now.volume);
-		display_show_volume(now.volume, now.muted);
+		display_show_volume();
 		sound_request_feedback(SOUND_FEEDBACK_VOLUME);
+	}
+	const esp_err_t saved = console_levels_save();
+	if (saved != ESP_OK) {
+		report("Brightness and volume", saved);
 	}
 }
 
@@ -177,7 +174,6 @@ void esp386_app_main(void) {
 	input_key_state_init();
 	Framebuffer* framebuffer = app_framebuffer_create();
 	openrazer_start(framebuffer, app_splash_years);
-	levels = levels_start;
 	const InputSink sink = {.key = key, .mouse = mouse, .media = media};
 	input_usb_start(sink, usb_started);
 	const bool display_on = display_port_start(framebuffer);

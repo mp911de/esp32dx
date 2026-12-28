@@ -1,7 +1,5 @@
-#include <stdatomic.h>
-
 #include "board-i2c.h"
-#include "config.h"
+#include "debug-console.h"
 #include "driver/gpio.h"
 #include "es8311-output.h"
 #include "es8311-volume.h"
@@ -58,17 +56,20 @@ enum {
 static const char* const tag = "sound";
 static const audio_codec_if_t* codec_if;
 static esp_codec_dev_handle_t codec;
-static atomic_uint volume = START_VOLUME;
+static Es8311Volume gain;
 
-void sound_set_volume(unsigned level) { atomic_store(&volume, level); }
+static unsigned output_level(void) {
+	const Levels levels = console_settings().levels;
+	return levels.muted ? 0U : levels.volume;
+}
 
-static bool write_gain(uint8_t gain) {
-	return esp_codec_dev_write_reg(codec, DAC_VOLUME, gain) == ESP_CODEC_DEV_OK;
+static bool write_gain(uint8_t value) {
+	return esp_codec_dev_write_reg(codec, DAC_VOLUME, value) ==
+		   ESP_CODEC_DEV_OK;
 }
 
 static void update_volume(void) {
-	static Es8311Volume gain = {.requested = START_VOLUME};
-	const unsigned level = atomic_load(&volume);
+	const unsigned level = output_level();
 	const bool retry = gain.retry_blocks && gain.requested == level;
 	if (!es8311_apply_volume(&gain, level, write_gain) && !retry) {
 		ESP_LOGE(tag, "Volume level %u failed", level);
@@ -219,8 +220,9 @@ static esp_err_t power_up(void) {
 				 read_bus(MACHINE_STATE), read_bus(ANALOG_POWER));
 		return ESP_ERR_TIMEOUT;
 	}
+	gain = (Es8311Volume){.requested = output_level()};
 	const esp_err_t result =
-		set_register(DAC_VOLUME, es8311_volume_register(START_VOLUME));
+		set_register(DAC_VOLUME, es8311_volume_register(gain.requested));
 	start_finished = result == ESP_OK;
 	return result;
 }
