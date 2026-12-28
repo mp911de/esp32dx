@@ -54,6 +54,7 @@ static int remove_packer(struct cle_program *program, enum layer *layer, char er
     if (nested && (result = cle_unpack_lzexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_LZEXE;
     else if ((result = cle_unpack_diet(in->data, in->size, &mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_DIET;
     else if (mz && (result = cle_unpack_upx(in->data, in->size, in->cs * 16u + in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_UPX;
+    else if ((result = cle_unpack_apack(in->data, in->size, !mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_APACK;
     else if (plain && (result = cle_unpack_exepack(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_EXEPACK;
     else if (plain && (result = cle_unpack_slr(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_SLR;
     else {
