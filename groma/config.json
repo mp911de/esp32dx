@@ -54,7 +54,6 @@
         "x86bart/modules/**/*.py",
         "x86bart/tools/**/*.py",
         "light-eye/eye.py",
-        "firmware/tests/host/rules.py",
         "x86bart/tests/ratio/*.py"
       ],
       "exclude": [

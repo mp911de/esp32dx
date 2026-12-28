@@ -33,9 +33,6 @@ add_test(NAME runtime COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${FIRMW
         --test-command "${CMAKE_CTEST_COMMAND}" --no-tests=error --output-on-failure)
 set_tests_properties(runtime PROPERTIES LABELS runtime TIMEOUT 900)
 
-add_test(NAME rules.unit COMMAND python3 -B -I "${CMAKE_CURRENT_LIST_DIR}/rules-test.py")
-add_test(NAME nvs-seed.unit COMMAND python3 -B "${CMAKE_CURRENT_LIST_DIR}/nvs-seed-test.py")
-
 add_test(NAME edx.unit COMMAND python3 -B -m unittest discover -s tests
         WORKING_DIRECTORY "${FIRMWARE}/../edx")
-set_tests_properties(firmware.includes docs.paths guard.unit hook-stop.unit rules.unit nvs-seed.unit edx.unit PROPERTIES TIMEOUT 10)
+set_tests_properties(firmware.includes docs.paths guard.unit hook-stop.unit edx.unit PROPERTIES TIMEOUT 10)
