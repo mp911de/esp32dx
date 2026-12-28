@@ -654,7 +654,7 @@ static int ne_exec(CPUI386 *cpu, int stepcount) {
     ftlb_check(cpu);
     for (NeRunState run = NE_BIND;;) switch (run) {
     case NE_BIND:
-        b = cpu->stop || (cpu->intr && (cpu->flags & IF)) || left <= 0 ? NULL : ne_find_or_bind(cpu);
+        b = cpu->stop || fast_rescheduled || (cpu->intr && (cpu->flags & IF)) || left <= 0 ? NULL : ne_find_or_bind(cpu);
         if (!b) return 1;
         e = ne_lookup(cpu, b, cpu->next_ip);
         run = NE_SINGLE_STEP;

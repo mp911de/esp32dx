@@ -576,7 +576,7 @@ static inline const AotEntry *aot_validated_entry(CPUI386 *cpu, u32 cs, u32 ip)
             return NULL;
         return e;
     }
-    if (bart_watch_lo >= 0x100000 && (cs != cpu->seg[SEG_CS].sel || cpu->sp_mask != 0xffff ||
+    if (bart_watch_lo >= 0x100000 && (cs != cpu->seg[SEG_CS].sel || cpu->sp_mask != 0xffff || cpu->repeating ||
         (cpu->flags & (TF | 0x10000)) || !bart_hma_function_ok(cpu, e->fn))) return NULL;
     if (!aot_code_is_checked(e->fn)) {
 		if (!aot_same(cpu->phys_mem, aot_s.rs, e->fn)) { STAT(5); bart_changed++; WHY(cpu->phys_mem, aot_s.rs, e->fn); prof_note(0x1000000 + e->fn); return NULL; }
@@ -744,7 +744,7 @@ static int aot_exec_module(CPUI386 *cpu, int stepcount)
 			if (handoff.state == HANDOFF_REQUESTED) return 1;
 		}
 		left = (int)(deadline - cpu->cycle);
-		if (cpu->stop || (cpu->intr && (cpu->flags & IF)) || left <= 0) return 1;
+		if (cpu->stop || fast_rescheduled || (cpu->intr && (cpu->flags & IF)) || left <= 0) return 1;
 		if (bart_stage != BART_PLACED) return aot_interpret(cpu, left);
 	}
 }
@@ -766,7 +766,7 @@ static int aot_exec(CPUI386 *cpu, int stepcount)
         if (handoff.state == HANDOFF_REQUESTED) bart_update_active_module(cpu);
         else if (!windows && !ne_owns(cpu)) break;
         stepcount = (int)(deadline - cpu->cycle);
-        if (stepcount <= 0 || cpu->stop || (cpu->intr && (cpu->flags & IF))) break;
+        if (stepcount <= 0 || cpu->stop || fast_rescheduled || (cpu->intr && (cpu->flags & IF))) break;
     }
 	PROF_OUT(6);
 	return r;

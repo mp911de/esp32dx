@@ -276,16 +276,19 @@ u32 aot_scan(AotState *, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 sz, int eq, 
 #define REP_AE(z, seg, e, ip) INTERP(ip)
 #else
 #define AOT_REP_STORE(s, base, di, n, size) (aot_rep_overlaps(s, base, di, (n) * (size), size) && aot_invalidate_if_range_hits_code(s, (s)->code_lo, 1))
-#define REP_A4(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_movs(s, seg, lo16(esi), es_base, lo16(edi), n, z); \
+#define REP_CLOCKS(n, each, shift) ((n) >> (shift))
+#define REP_FITS(n, each, misaligned) 1
+#define REP_A4(z, seg, e, ip) do { u32 n = lo16(ecx), clocks = REP_CLOCKS(n, 4, 4); if (!REP_FITS(n, 4, ((seg + esi) | (es_base + edi)) & ((z) - 1)) || (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z)))) INTERP(ip); AOT_NI(1), steps -= 1 + clocks, s->extra += clocks; if (n) { u32 k = aot_movs(s, seg, lo16(esi), es_base, lo16(edi), n, z); \
 	SET16(esi, esi + s->df * k * (z)); SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
-#define REP_AA(z, seg, e, ip) do { u32 n = lo16(ecx); if (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z))) INTERP(ip); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 k = aot_stos(s, es_base, lo16(edi), n, z, eax); \
+#define REP_AA(z, seg, e, ip) do { u32 n = lo16(ecx), clocks = REP_CLOCKS(n, 5, 4); if (!REP_FITS(n, 5, 0) || (n && AOT_REP_STORE(s, es_base, lo16(edi), n, (z)))) INTERP(ip); AOT_NI(1), steps -= 1 + clocks, s->extra += clocks; if (n) { u32 k = aot_stos(s, es_base, lo16(edi), n, z, eax); \
 	SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
-#define REP_AC(z, seg, e, ip) do { u32 n = lo16(ecx); AOT_NI(1), steps -= 1 + (n >> 4), s->extra += n >> 4; if (n) { u32 v = aot_lods(s, seg, lo16(esi), n, z), k = s->fault ? s->done : n; \
+#define REP_AC(z, seg, e, ip) do { u32 n = lo16(ecx), clocks = REP_CLOCKS(n, 5, 4); if (!REP_FITS(n, 5, 0)) INTERP(ip); AOT_NI(1), steps -= 1 + clocks, s->extra += clocks; if (n) { u32 v = aot_lods(s, seg, lo16(esi), n, z), k = s->fault ? s->done : n; \
 	if (k) eax = (z) == 1 ? (eax & ~0xffu) | (v & 0xff) : (z) == 2 ? (eax & ~0xffffu) | (v & 0xffff) : v; \
 	SET16(esi, esi + s->df * k * (z)); SET16(ecx, n - k); if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
-#define REP_SCAN(z, seg, e, c, ip) do { u32 n = lo16(ecx); AOT_NI(1), steps -= 1; if (n) { u32 a = eax, b, k = aot_scan(s, seg, lo16(esi), es_base, lo16(edi), n, z, e, c, &a, &b); \
-	steps -= k >> 2, s->extra += k >> 2; if (c) SET16(esi, esi + s->df * k * (z)); SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); \
-	if (k) { cc_dst = a - b; cc_src = b; cc_op = OP_SUB + ((z) >> 1); } if (unlikely(s->fault)) FAULT_AT(ip); } } while (0)
+#define REP_SCAN(z, seg, e, c, ip) do { u32 n = lo16(ecx), clocks, k = 0; if (!REP_FITS(n, 8 + (c), 0)) INTERP(ip); AOT_NI(1); if (n) { u32 a = eax, b; k = aot_scan(s, seg, lo16(esi), es_base, lo16(edi), n, z, e, c, &a, &b); \
+	if (c) SET16(esi, esi + s->df * k * (z)); SET16(edi, edi + s->df * k * (z)); SET16(ecx, n - k); \
+	if (k) { cc_dst = a - b; cc_src = b; cc_op = OP_SUB + ((z) >> 1); } } \
+	clocks = REP_CLOCKS(k, 8 + (c), 2), steps -= 1 + clocks, s->extra += clocks; if (unlikely(s->fault)) FAULT_AT(ip); } while (0)
 #define REP_A6(z, seg, e, ip) REP_SCAN(z, seg, e, 1, ip)
 #define REP_AE(z, seg, e, ip) REP_SCAN(z, seg, e, 0, ip)
 #endif

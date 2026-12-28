@@ -73,7 +73,7 @@
 | `WRITE_BACK_AND_RETURN` | write registers to `AotState` and return | return to the runtime | the code set before |
 | `COUNT` | count the instructions of a block | inline code in the header | none |
 | `FIP` | mark the current Guest instruction, and count its step with `AOT_PAGED` | inline code in the header | none |
-| `TAIL` | with `AOT_PAGED`, leave before a block near the end of a page or with more instructions than steps left | return to the interpreter | `AOT_INTERP` |
+| `TAIL` | with `AOT_PAGED`, leave before a block near the end of a page or with more instructions than steps left. In the kernel module, leave before a block with more instructions than steps left | return to the interpreter, or to the runtime without steps left | `AOT_INTERP`, `AOT_LEAVE` |
 | `SEG` | check an offset against the segment limit | return to the interpreter | `AOT_INTERP` |
 | `SEG_NONE` | leave when the segment is unknown | return to the interpreter | `AOT_INTERP` |
 | `LEAVE` | leave with `eip` already set | return to the runtime | `AOT_LEAVE` |
@@ -85,11 +85,11 @@
 | `NATIVE_INT` | enter a real-mode interrupt handler | inline code in the header | `AOT_LEAVE`, `AOT_INTERP`, `AOT_FAULT`, `AOT_KERNEL_INT` |
 | `NATIVE_POPF` | run POPF | inline code in the header | `AOT_INTERP`, `AOT_STOP`, `AOT_FAULT` |
 | `NATIVE_STI` | run STI | inline code in the header | `AOT_INTERP` |
-| `REP_A4` | run repeated MOVS | return to the interpreter with `AOT_PAGED`, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
-| `REP_A6` | run repeated CMPS | return to the interpreter with `AOT_PAGED`, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
-| `REP_AA` | run repeated STOS | return to the interpreter with `AOT_PAGED`, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
-| `REP_AC` | run repeated LODS | return to the interpreter with `AOT_PAGED`, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
-| `REP_AE` | run repeated SCAS | return to the interpreter with `AOT_PAGED`, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
+| `REP_A4` | run repeated MOVS | return to the interpreter with `AOT_PAGED`, or in the kernel module when the clocks of the interpreter do not fit into the steps left, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
+| `REP_A6` | run repeated CMPS | return to the interpreter with `AOT_PAGED`, or in the kernel module when the clocks of the interpreter do not fit into the steps left, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
+| `REP_AA` | run repeated STOS | return to the interpreter with `AOT_PAGED`, or in the kernel module when the clocks of the interpreter do not fit into the steps left, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
+| `REP_AC` | run repeated LODS | return to the interpreter with `AOT_PAGED`, or in the kernel module when the clocks of the interpreter do not fit into the steps left, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
+| `REP_AE` | run repeated SCAS | return to the interpreter with `AOT_PAGED`, or in the kernel module when the clocks of the interpreter do not fit into the steps left, else call into the runtime | `AOT_INTERP`, `AOT_FAULT` |
 | `AOT_SMC` | leave before a store into translated bytes. With `AOT_PAGED` it does nothing, and the host refuses the store in `aot_st8` to `aot_st32` | return to the interpreter, nothing with `AOT_PAGED` | `AOT_INTERP`, none with `AOT_PAGED` |
 | `AOT_REP_STORE` | test a repeated store for translated bytes | inline code in the header | none |
 | `AOT_SLOW` | call a read and test for a fault | return to the runtime | `AOT_FAULT` |

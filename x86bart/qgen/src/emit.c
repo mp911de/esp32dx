@@ -80,6 +80,14 @@ static bool eip(const IrArg *a) { return a->kind == IR_ARG_REG && a->value == IR
 
 enum { NEAR_CALL = 0xe8 };
 
+static int most_steps(const IrBlock *b)
+{
+    int steps = b->kind == IR_CODE ? (int)b->icount : 1;
+    for (int i = 0; i < b->nop; i++)
+        if (b->op[i].code == IR_OP_COUNT) steps += (int)b->op[i].args[0].value;
+    return steps;
+}
+
 static bool pushes_return(const Blk *b, const IrOp *p)
 {
     const IrOp *end = &b->ir->op[b->ir->nop - 1];
@@ -370,7 +378,7 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
             Blk *c = &blk[j];
             fprintf(o, "L%08x: {\n    \n", c->key);
             if (c->ir->kind == IR_CODE) fprintf(o, "    COUNT(%d);\n", c->ir->icount);
-            if (c->ir->kind == IR_CODE && ir_has_segments(addressing)) fprintf(o, "    TAIL(0x%x, %u, %d);\n", offset(c->key), c->ir->next - c->key, c->ir->icount);
+            if (c->ir->kind == IR_CODE || !ir_has_segments(addressing)) fprintf(o, "    TAIL(0x%x, %u, %d);\n", offset(c->key), c->ir->next - c->key, most_steps(c->ir));
             body(o, c);
             fprintf(o, "}\n");
         }
