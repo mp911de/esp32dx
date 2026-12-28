@@ -20,7 +20,7 @@ int main(void)
         .next = next,
     };
     Ir ir = {
-        .marked = true, .base = source, .lo = start, .hi = start + 1,
+        .addressing = IR_MARKED, .base = source, .lo = start, .hi = start + 1,
         .block = &block, .nblock = 1,
     };
     char error[128];
@@ -28,7 +28,7 @@ int main(void)
     assert(accepted == (target + relative <= UINT16_MAX));
     if (accepted) {
         assert(ir.lo == (target + relative) * 16 + ip && ir.hi == ir.lo + 1);
-        assert(!ir.marked && !ir.base);
+        assert(ir.addressing == IR_FIXED && !ir.base);
         assert((block.key >> 16) == target + relative);
         assert((uint16_t)block.key == ip);
         assert((uint16_t)block.next == (uint16_t)next);

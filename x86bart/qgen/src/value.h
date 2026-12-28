@@ -25,7 +25,8 @@ typedef struct {
     Value value;
     uint64_t condition;
     uint32_t with;
-    bool taken, direct;
+    bool taken;
+    enum { TEST_OPEN, TEST_DIRECT, TEST_CLOSED } state;
 } Test;
 
 typedef struct {
@@ -33,7 +34,8 @@ typedef struct {
     Cell cell[CELLS];
     int cells, bases, source, sources, mask;
     uint32_t value, limit;
-    bool limited, taken, dead, moved, indexed;
+    enum { PATH_OPEN, PATH_BOUNDED, PATH_IMPOSSIBLE, PATH_OTHER_BRANCH } path;
+    bool code_segment_changed;
     Test test;
 } State;
 

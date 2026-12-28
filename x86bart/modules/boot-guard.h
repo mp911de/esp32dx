@@ -7,11 +7,11 @@ static struct {
 static enum { BOOT_NO_RETURN, BOOT_SOFTWARE_RETURN, BOOT_HARDWARE_RETURN } boot_return;
 static u16 boot_ip, boot_sp, boot_ss;
 static unsigned boot_steps, boot_interpreted;
-static const AotRange* boot_original_range;
-static u32 boot_original_left;
-static bool boot_interprets_block(void) { return boot_original_range != NULL; }
-static bool boot_block_used_up(void) { return !boot_original_left; }
-static void boot_resume_translated(void) { boot_original_range = NULL; }
+static struct {
+	enum { BOOT_TRANSLATED, BOOT_ORIGINAL, BOOT_ORIGINAL_USED_UP } state;
+	const AotRange* range;
+	u32 left;
+} boot_block;
 
 static u32 boot_wait_cycle;
 static bool boot_mode(CPUI386* cpu) {
@@ -56,13 +56,13 @@ static bool boot_request_handoff(CPUI386* cpu, u32 ip, u32 cs, u32 off) {
 	for (unsigned i = 0; i < ncandidates; i++) {
 		Candidate* c = &candidates[i];
 		const u16* p = c->hint.segs;
-		if (!bart_is_boot(c) || c->disabled || !boot_is_jump_hint(&c->hint) ||
+		if (!bart_is_boot(c) || c->state == BART_DISABLED || !boot_is_jump_hint(&c->hint) ||
 			p[HINT_ORIGIN] != cs || p[HINT_ENTRY] != off || p[HINT_JUMP] != cpu->seg[SEG_CS].base + ip ||
 			c->hi - c->lo > 0x7c00 - cs * 16 ||
 			memcmp(cpu->phys_mem + p[HINT_LOADER], p + HINT_LOADER_CODE, 56)) {
 			continue;
 		}
-		handoff = c;
+		bart_request_handoff(c);
 		return true;
 	}
 	return false;
@@ -83,7 +83,7 @@ static void* bart_boot_load(const char* path, size_t* bytes) {
 static bool boot_owns(CPUI386* cpu, const Candidate* c) {
 	const u16* p = c->hint.segs;
 	u32 start = (u32)p[HINT_ORIGIN] * 16;
-	return bart && bart->abi == 1 && bart->hint.segs[HINT_MODE] == BART_BOOT &&
+	return bart->abi == 1 && bart->hint.segs[HINT_MODE] == BART_BOOT &&
 		   bart->lo == c->lo && bart->hi == c->hi &&
 		   bart->hi - bart->lo <=
 			   (boot_body(&c->hint) ? 0xa0000u : 0x7c00u) - start &&
@@ -93,8 +93,8 @@ static bool boot_owns(CPUI386* cpu, const Candidate* c) {
 		   !memcmp(cpu->phys_mem + start, bart->image, bart->hi - bart->lo);
 }
 static bool boot_precedes(const Candidate* a, const Candidate* b) {
-	return a->boot_generation != b->boot_generation
-			   ? a->boot_generation > b->boot_generation
+	return a->generation != b->generation
+			   ? a->generation > b->generation
 			   : strcmp(a->path, b->path) < 0;
 }
 static void boot_activate(CPUI386* cpu, const Candidate* via) {
@@ -106,7 +106,7 @@ static void boot_activate(CPUI386* cpu, const Candidate* via) {
 		for (unsigned i = 0; i < ncandidates; i++) {
 			Candidate* c = &candidates[i];
 			const u16* p = c->hint.segs;
-			if (!bart_is_boot(c) || c->disabled || !boot_hint_applies(cpu, &c->hint) ||
+			if (!bart_is_boot(c) || c->state == BART_DISABLED || !boot_hint_applies(cpu, &c->hint) ||
 				(!jump &&
 				 (p[HINT_TRANSFER] != via->hint.segs[HINT_TRANSFER] || p[HINT_TRANSFER_END] != via->hint.segs[HINT_TRANSFER_END] ||
 				  memcmp(p + HINT_PROGRAM, via->hint.segs + HINT_PROGRAM, 32))) ||
@@ -123,13 +123,12 @@ static void boot_activate(CPUI386* cpu, const Candidate* via) {
 			return;
 		}
 		size_t bytes = 0;
-		bart = bart_boot_load(next->path, &bytes);
-		if (boot_owns(cpu, next) && bart->generation == next->boot_generation) {
+		if (bart_hold(bart_boot_load(next->path, &bytes)) && boot_owns(cpu, next) && bart->generation == next->generation) {
 			bart_active = next;
 			boot_return = BOOT_NO_RETURN;
 			boot_interrupt = false;
 			boot_steps = boot_interpreted = 0;
-			boot_resume_translated();
+			boot_block.state = BOOT_TRANSLATED;
 			aot_s.rs = cpu->seg[SEG_CS].sel - bart->hint.segs[0];
 			printf("BART active %s generation=%u mode=DOSBOOT\n", next->path,
 				   (unsigned)bart->generation);
@@ -164,14 +163,17 @@ static int boot_release(CPUI386* cpu) {
 	return true;
 }
 static int boot_interpret_block_step(CPUI386* cpu, int budget, const AotRange* range) {
-	if (!boot_interprets_block())
-		boot_original_left = range->hi - range->lo;
-	boot_original_range = range;
-	if (boot_block_used_up())
+	if (boot_block.state == BOOT_TRANSLATED) {
+		boot_block.state = BOOT_ORIGINAL;
+		boot_block.left = range->hi - range->lo;
+	}
+	boot_block.range = range;
+	if (boot_block.state == BOOT_ORIGINAL_USED_UP)
 		return boot_release(cpu);
 	if (cpu->intr && (cpu->flags & IF))
 		return true;
-	boot_original_left--;
+	if (!--boot_block.left)
+		boot_block.state = BOOT_ORIGINAL_USED_UP;
 	return boot_interpret_one(cpu, budget);
 }
 static bool boot_store_hits_code(CPUI386* cpu, const u8* bytes, u32 n, u32 origin, u32 extent) {
@@ -244,7 +246,7 @@ static int boot_movsb(CPUI386* cpu, const AotEntry* e, int budget) {
 	return true;
 }
 static void boot_hardware_irq(CPUI386* cpu, int vector) {
-	if (!bart_is_boot(bart_active) || !bart || boot_return != BOOT_NO_RETURN ||
+	if (!bart_is_boot(bart_active) || boot_return != BOOT_NO_RETURN ||
 		!boot_mode(cpu) || (unsigned)vector > 255) {
 		return;
 	}
@@ -334,9 +336,9 @@ static int boot_exec(CPUI386* cpu, int budget) {
 	}
 	const AotEntry* e = NULL;
 	if (boot_mode(cpu) && cs == bootcs && ip < extent) {
-		if (boot_interprets_block() && ip + bart->lo >= boot_original_range->lo &&
-			ip + bart->lo < boot_original_range->hi)
-			return boot_interpret_block_step(cpu, budget, boot_original_range);
+		if (boot_block.state != BOOT_TRANSLATED && ip + bart->lo >= boot_block.range->lo &&
+			ip + bart->lo < boot_block.range->hi)
+			return boot_interpret_block_step(cpu, budget, boot_block.range);
 		e = aot_search((bart->hint.segs[0] << 16) | ip);
 	}
 	if (e && e->fn < bart->functions) {
@@ -377,7 +379,7 @@ static int boot_exec(CPUI386* cpu, int budget) {
 			if ((rc == AOT_CHAIN || rc == AOT_LEAVE || rc == AOT_STOP) && ni) {
 				insns_native += ni;
 				boot_steps += ni;
-				boot_resume_translated();
+				boot_block.state = BOOT_TRANSLATED;
 
 				u32 copy = p[HINT_COPIED], dst = cpu->seg[SEG_CS].base;
 				if (cpu->seg[SEG_CS].sel != cs && cs == p[HINT_ORIGIN] && copy &&
@@ -399,12 +401,12 @@ static int boot_exec(CPUI386* cpu, int budget) {
 					for (unsigned i = 0; i < ncandidates; i++) {
 						Candidate* c = &candidates[i];
 						const u16* q = c->hint.segs;
-						if (!c->disabled && bart_is_boot(c) &&
+						if (c->state != BART_DISABLED && bart_is_boot(c) &&
 							boot_body(&c->hint) &&
 							q[HINT_ORIGIN] == cpu->seg[SEG_CS].sel &&
 							q[HINT_ENTRY] == cpu->next_ip && q[HINT_TRANSFER] == ip + n - 5 &&
 							q[HINT_TRANSFER_END] == p[HINT_COPIED] && !memcmp(p + HINT_PROGRAM, q + HINT_PROGRAM, 32)) {
-							handoff = c;
+							bart_request_handoff(c);
 							break;
 						}
 					}

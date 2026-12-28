@@ -294,7 +294,7 @@ static bool is_joined(const Ir* ir) {
 }
 
 static uint32_t key_kind(const Ir* ir) {
-	return ir->marked ? IR_ARG_MOVING_KEY : IR_ARG_KEY;
+	return ir->addressing == IR_MARKED ? IR_ARG_MOVING_KEY : IR_ARG_KEY;
 }
 
 static bool print_blocks(const Ir* ir, const char* side) {

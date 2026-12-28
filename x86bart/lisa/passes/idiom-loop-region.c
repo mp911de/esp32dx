@@ -115,7 +115,8 @@ static int add_part_after_exit(Region* region, int from, const IrOp* op) {
 		key = return_key[--depth];
 	} else {
 		const IrArg* target = op_target(op);
-		if (region->ir->marked && target->kind != IR_ARG_MOVING_KEY) {
+		if (region->ir->addressing == IR_MARKED &&
+			target->kind != IR_ARG_MOVING_KEY) {
 			return EXIT_LEAVES_LOOP;
 		}
 		key = (uint32_t)target->value;
@@ -200,7 +201,7 @@ static bool closes_loop(const Region* region) {
 	for (int i = 0; i < region->parts; i++) {
 		const Part* part = &region->part[i];
 		if (part->depth || !is_inside(region, i) ||
-			block_of(region, i)->key < block_of(region, 0)->key) {
+			block_of(region, i)->key < block_of(region, LOOP_HEAD)->key) {
 			continue;
 		}
 		for (int k = 0; k < part->exits; k++) {
@@ -233,7 +234,7 @@ static void visit(Region* region, int at) {
 }
 
 static void order_parts(Region* region) {
-	visit(region, 0);
+	visit(region, LOOP_HEAD);
 	for (int i = 0, j = region->placed - 1; i < j; i++, j--) {
 		int swap = region->order[i];
 		region->order[i] = region->order[j];

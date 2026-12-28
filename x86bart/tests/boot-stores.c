@@ -5,7 +5,7 @@
 
 static const Bart* load_and_activate(const char* file, Candidate* candidate) {
 	size_t bytes;
-	bart = bart_boot_load(file, &bytes);
+	bart_hold(bart_boot_load(file, &bytes));
 	assert(bart && bart->abi == 1);
 	candidate->hint = bart->hint;
 	bart_active = candidate;

@@ -1,7 +1,5 @@
 #include "../pass.h"
 
-enum { RESULT_BYTE, RESULT_WORD, RESULT_DWORD };
-
 static int rewrite(Ir* ir, IrBlock* block) {
 	int count = 0;
 	static const IrOpcode narrow[] = {[RESULT_BYTE] = IR_OP_ZEXT8,
@@ -15,9 +13,9 @@ static int rewrite(Ir* ir, IrBlock* block) {
 			mask != 0x40) {
 			continue;
 		}
-		int flags = 0, size = find_flags_result_log2_size(block, j, &flags),
-			jump = next_reader(block, j, op_dest(op));
-		if (size < RESULT_BYTE || size > RESULT_DWORD || jump < 0 ||
+		int flags = 0, jump = next_reader(block, j, op_dest(op));
+		ResultSize size = find_flags_result_size(block, j, &flags);
+		if (size == RESULT_NONE || size == RESULT_QWORD || jump < 0 ||
 			!is_only_use_on_straight_path(block, j, jump)) {
 			continue;
 		}

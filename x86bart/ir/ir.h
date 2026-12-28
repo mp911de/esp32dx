@@ -203,39 +203,36 @@ typedef struct {
 	int nop, room;
 } IrBlock;
 
+typedef enum { IR_FIXED, IR_MARKED, IR_SEGMENTS16, IR_FLAT32 } IrAddressing;
+
 typedef struct Ir {
 	uint32_t lo, hi;
 	unsigned reloc_exits;
-	bool marked;
+	IrAddressing addressing;
 	unsigned base;
 	bool has_cle;
 	uint32_t cle_crc;
 	unsigned segments;
-	bool flat32;
 	IrBlock* block;
 	int nblock;
 } Ir;
 
-typedef enum { IR_FIXED, IR_MARKED, IR_SEGMENTS16, IR_FLAT32 } IrAddressing;
-
 extern const IrForm ir_forms[IR_OPS];
 
-static inline IrAddressing ir_addressing(const Ir* ir) {
-	return ir->flat32     ? IR_FLAT32
-		   : ir->segments ? IR_SEGMENTS16
-		   : ir->marked   ? IR_MARKED
-						  : IR_FIXED;
+static inline bool ir_has_segments(IrAddressing addressing) {
+	return addressing == IR_SEGMENTS16 || addressing == IR_FLAT32;
 }
 
 static inline uint32_t ir_segment(const Ir* ir, uint32_t key) {
-	return key >> (ir_addressing(ir) == IR_FLAT32 ? IR_FLAT32_SHIFT : 16);
+	return key >> (ir->addressing == IR_FLAT32 ? IR_FLAT32_SHIFT : 16);
 }
 
 static inline uint32_t ir_offset(const Ir* ir, uint32_t key) {
-	return key & (ir_addressing(ir) == IR_FLAT32 ? IR_FLAT32_OFFSET : 0xffff);
+	return key & (ir->addressing == IR_FLAT32 ? IR_FLAT32_OFFSET : 0xffff);
 }
 
-bool ir_check_op(const IrOp* op, bool marked, char* error, size_t size);
+bool ir_check_op(const IrOp* op, IrAddressing addressing, char* error,
+				 size_t size);
 bool ir_add_op(IrBlock* block, const char* line);
 int ir_arg_text(const IrArg* arg, char* text, size_t size);
 Ir* ir_read(const char* path, char* error, size_t size);

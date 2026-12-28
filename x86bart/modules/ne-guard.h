@@ -67,7 +67,7 @@ static bool bart_ne_probe(CPUI386 *cpu, const BartHint *hint, u32 ip, const u8 *
 
 static bool bart_ne_step(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 n)
 {
-    if (!bart || !bart_ne_probe(cpu, &bart->hint, ip, fetched, n)) return false;
+    if (!bart_ne_probe(cpu, &bart->hint, ip, fetched, n)) return false;
     if ((fetched[0] >= 0xb8 && fetched[0] <= 0xbf) ? n != 3 : n != 1) return false;
     AotState s = {.eip = ip, .steps = 1, .mem = (u8 *)fetched};
     for (int i = 0; i < 8; i++) s.r[i] = cpu->gprx[i].r32;

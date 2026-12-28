@@ -36,27 +36,26 @@ static void prof_print_and_reset_when_due(void)
 #define PROF_IN() ((void)0)
 #define PROF_OUT(n) ((void)0)
 #endif
-static bool aot_module_found;
 static u32 aot_code_check_epoch = 1;
 static bool aot_paged;
-static unsigned aot_map_gen = -1u, aot_map_exits = -1u;
-static bool aot_map_good;
+static enum { AOT_MAP_UNCHECKED, AOT_MAP_GOOD, AOT_MAP_BAD } aot_map;
+static unsigned aot_map_gen, aot_map_exits;
 static unsigned long long aot_map_checks, aot_map_bad, aot_faults, aot_smc_exits;
 #include "map.h"
-#define AOT_MAP_IS_CHECKED() (aot_map_gen == tlb_gen && (aot_map_good || aot_map_exits == vm_exits))
 static inline bool aot_map_ok(CPUI386 *cpu)
 {
 #ifdef AOT_NO_MAPCHECK
 	return true;
 #endif
-	if (likely(AOT_MAP_IS_CHECKED())) return aot_map_good;
+	if (likely(aot_map == AOT_MAP_GOOD && aot_map_gen == tlb_gen)) return true;
+	if (aot_map == AOT_MAP_BAD && aot_map_gen == tlb_gen && aot_map_exits == vm_exits) return false;
 	aot_map_gen = tlb_gen; aot_map_exits = vm_exits;
 	aot_map_checks++;
-	bool was = aot_map_good;
-	aot_map_good = aot_paged_ok(cpu);
-	if (!aot_map_good) aot_map_bad++;
-	if (was != aot_map_good) aot_code_check_epoch++;
-	return aot_map_good;
+	const bool was_good = aot_map == AOT_MAP_GOOD;
+	aot_map = aot_paged_ok(cpu) ? AOT_MAP_GOOD : AOT_MAP_BAD;
+	if (aot_map == AOT_MAP_BAD) aot_map_bad++;
+	if (was_good != (aot_map == AOT_MAP_GOOD)) aot_code_check_epoch++;
+	return aot_map == AOT_MAP_GOOD;
 }
 static bool aot_probe_page_or_fault(CPUI386 *cpu, u32 lin, int size, int write)
 {
@@ -389,8 +388,8 @@ static void aot_import(CPUI386 *cpu)
 	s->flags_mask = cpu->flags_mask;
 	s->vm = !!(cpu->flags & VM);
 	s->fault = 0;
-	s->code_lo = bart ? AOT_LO + (s->rs << 4) : 0;
-	s->code_n = bart ? AOT_HI - AOT_LO : 0;
+	s->code_lo = bart_stage != BART_NONE ? AOT_LO + (s->rs << 4) : 0;
+	s->code_n = bart_stage != BART_NONE ? AOT_HI - AOT_LO : 0;
 }
 
 static void aot_export(CPUI386 *cpu)
@@ -494,7 +493,7 @@ static noinline void aot_detect(CPUI386 *cpu)
 		u32 rs = cpu->seg[1].sel - seg;
 		u32 start=AOT_LO+(rs<<4); if (bart->hint.segs[HINT_MODE] == BART_KERNEL && start < 0x100000) continue; if ((start < 0x1000 || start > 0xa0000 - (AOT_HI-AOT_LO)) && !((bart->hint.segs[HINT_MODE] == BART_HMA || bart->hint.segs[HINT_MODE] == BART_KERNEL) && bart_hma_span_ok(cpu, start, AOT_HI-AOT_LO))) continue;
 		if (aot_same(cpu->phys_mem, rs, AOT_SIGNATURE)) {
-			aot_module_found = true;
+			bart_stage = BART_PLACED;
 			aot_s.rs = rs;
 			aot_code_check_epoch++;
 			return;
@@ -516,7 +515,7 @@ static void cov_one(CPUI386 *cpu)
 {
 	u32 lin = cpu->seg[1].base + cpu->next_ip, lo = AOT_LO + (aot_s.rs << 4), hi = AOT_HI + (aot_s.rs << 4);
 	if (cpu->flags & VM) cov_vm++;
-	if (!aot_module_found) cov_off++;
+	if (bart_stage != BART_PLACED) cov_off++;
 	else if (lin - lo < hi - lo) cov_img++;
 	else if (lin < lo) cov_low++;
 	else if (lin < 0xa0000) cov_high++;
@@ -562,7 +561,7 @@ static inline const AotEntry *aot_validated_entry(CPUI386 *cpu, u32 cs, u32 ip)
         u32 pc = (cs << 4) + ip, offset = pc - bart_watch_lo;
         if (!kernel_active() || cpu->sp_mask != 0xffff || cpu->repeating || bart_watch_lo < 0x100000 ||
             !n || n > AOT_HI-AOT_LO || offset > AOT_HI-AOT_LO-n || cs != cpu->seg[SEG_CS].sel ||
-            (cpu->flags & (TF | 0x10000)) || (!kernel_interrupt_shadow && (cpu->flags & IF) && cpu->intr) ||
+            (cpu->flags & (TF | 0x10000)) || (kernel_state != KERNEL_INTERRUPTS_HELD && (cpu->flags & IF) && cpu->intr) ||
             !bart_hma_span_ok(cpu,pc,n) || memcmp(cpu->phys_mem+pc,aot_image+offset,n))
             return NULL;
         for (int i=0;i<6;i++) {
@@ -600,16 +599,22 @@ static noinline const AotEntry *aot_refresh_and_find_entry(CPUI386 *cpu, long *l
 	return aot_validated_entry(cpu, cs, ip);
 }
 
+typedef enum { AOT_RUN_NATIVE, AOT_INTERPRET_ONE, AOT_INTERPRET_OUTSIDE } AotRunMode;
+static inline AotRunMode aot_mode_without_entry(CPUI386 *cpu)
+{
+	if (kernel_state != KERNEL_INTERRUPTS_HELD && (cpu->seg[1].base + cpu->next_ip - AOT_LO - (aot_s.rs << 4)) >= AOT_HI - AOT_LO) return AOT_INTERPRET_OUTSIDE;
+	STAT(3); bart_miss++;
+	prof_note(cpu->seg[1].base + cpu->next_ip - (aot_s.rs << 4));
+#ifdef AOT_STATS
+	aot_miss[(cpu->seg[1].base + cpu->next_ip) % 0xA0000]++;
+#endif
+	return AOT_INTERPRET_ONE;
+}
+
 /* fast_exec, with Wolf3D's own code run natively: 0 fault, 1 done */
 static int aot_exec_module(CPUI386 *cpu, int stepcount)
 {
-	static u32 tick;
 	AotState *s = &aot_s;
-	if (!aot_module_found) {
-		if ((++tick & 15) || !aot_mode_allows_native(cpu)) return aot_interpret(cpu, stepcount);
-		aot_detect(cpu);
-		if (!aot_module_found) return aot_interpret(cpu, stepcount);
-	}
 	if (!aot_mode_allows_native(cpu)) aot_code_check_epoch++;
 #ifdef AOT_PROFILE
 	prof_print_and_reset_when_due();
@@ -620,10 +625,11 @@ static int aot_exec_module(CPUI386 *cpu, int stepcount)
 	ftlb_check(cpu);
 	for (;;) {
 		if (ne_owns(cpu)) return 1;
-		if (kernel_active() && !kernel_interrupt_shadow && cpu->intr && (cpu->flags & IF)) return 1;
-        if (!kernel_interrupt_shadow && unlikely(cpu->next_ip == 0x100 || cpu->seg[SEG_ES].base == cpu->seg[SEG_DS].base) && bart_request_dos_handoff(cpu, cpu->next_ip)) return 1;
+		if (kernel_state == KERNEL_INTERRUPTS_ALLOWED && cpu->intr && (cpu->flags & IF)) return 1;
+        if (kernel_state != KERNEL_INTERRUPTS_HELD && unlikely(cpu->next_ip == 0x100 || cpu->seg[SEG_ES].base == cpu->seg[SEG_DS].base) && bart_request_dos_handoff(cpu, cpu->next_ip)) return 1;
 		const AotEntry *e = aot_mode_allows_native(cpu) ? aot_refresh_and_find_entry(cpu, &last_module_cycle) : NULL;
-		if (e) {
+		AotRunMode mode = e ? AOT_RUN_NATIVE : aot_mode_without_entry(cpu);
+		if (mode == AOT_RUN_NATIVE) {
 			aot_import(cpu);
 			s->steps = left;
 #ifdef AOT_COUNT
@@ -636,22 +642,23 @@ static int aot_exec_module(CPUI386 *cpu, int stepcount)
                 int entry_steps = s->steps;
                 if (bart->hint.segs[HINT_MODE] == BART_DRIVER) s->next = bart_cpu_allows_driver(cpu) ? AOT_DRIVER_READY : AOT_DRIVER_NOT_READY;
                 if (unlikely(kernel_active())) {
-                    ret = kernel_step(s,aot_fn[f],l);
-                    if (kernel_step_is_interrupt(ret)) {
+                    const KernelStep step = kernel_step(s,aot_fn[f],l);
+                    if (step == KERNEL_INTERRUPT) {
                         BartSite site = bart_site(cpu,entry_ip);
-                        bool ok = kernel_interrupt(cpu,ret & 255u);
+                        bool ok = kernel_interrupt(cpu);
                         if (ok) {
                             bart_record_site(BART_HMA,site);
                             insns_native++;
                         }
-                        kernel_interrupt_shadow = false;
+                        kernel_allow_interrupts();
                         cpu->ifetch.paddr = 0;
                         ftlb_check(cpu);
                         return ok;
                     }
-                    if (ret == KERNEL_STEP_COMMITTED) {
-                        kernel_interrupt_shadow = (l & KERNEL_LABEL_SHADOW) != 0;
-                        if (kernel_interrupt_shadow && !s->steps) {
+                    ret = step == KERNEL_COMMITTED ? AOT_LEAVE : AOT_INTERP;
+                    if (step == KERNEL_COMMITTED) {
+                        kernel_state = l & KERNEL_LABEL_SHADOW ? KERNEL_INTERRUPTS_HELD : KERNEL_INTERRUPTS_ALLOWED;
+                        if (kernel_state == KERNEL_INTERRUPTS_HELD && !s->steps) {
                             deadline++;
                             left++;
                             s->steps++;
@@ -697,11 +704,10 @@ static int aot_exec_module(CPUI386 *cpu, int stepcount)
 			if (left <= 0) {
 				if (ret == AOT_FAULT) { cpu->ip = cpu->next_ip; return 0; }
 				if (ret != AOT_INTERP) return 1;
-				left = 1;
 			}
 			last_module_cycle = cpu->cycle;
-			if (kernel_active() && ret == KERNEL_STEP_COMMITTED) {
-                if (cpu->stop || (!kernel_interrupt_shadow && cpu->intr && (cpu->flags & IF))) return 1;
+			if (kernel_active() && ret == AOT_LEAVE) {
+                if (cpu->stop || (kernel_state == KERNEL_INTERRUPTS_ALLOWED && cpu->intr && (cpu->flags & IF))) return 1;
                 continue;
             }
             if (ret == AOT_STOP) return 1;
@@ -712,17 +718,11 @@ static int aot_exec_module(CPUI386 *cpu, int stepcount)
 #ifdef AOT_STATS
 				aot_ints[(cpu->seg[1].base + cpu->next_ip) % 0xA0000]++;
 #endif
-				goto interpret_one;
-			}
+				mode = AOT_INTERPRET_ONE;
+			} else mode = aot_mode_without_entry(cpu);
 		}
-		if (kernel_interrupt_shadow || (cpu->seg[1].base + cpu->next_ip - AOT_LO - (s->rs << 4)) < AOT_HI - AOT_LO ) {
-			STAT(3); bart_miss++;
-			prof_note(cpu->seg[1].base + cpu->next_ip - (s->rs << 4));
-#ifdef AOT_STATS
-			aot_miss[(cpu->seg[1].base + cpu->next_ip) % 0xA0000]++;
-#endif
-interpret_one:
-            kernel_interrupt_shadow=false;
+		if (mode == AOT_INTERPRET_ONE) {
+			kernel_allow_interrupts();
 			cpu->ifetch.paddr = 0;
 			COV_ONE(cpu);
 			PROF_IN();
@@ -741,11 +741,11 @@ interpret_one:
 			fast_stop_n = 0;
 			PROF_OUT(4);
 			if (!went) return 0;
-			if (handoff) return 1;
+			if (handoff.state == HANDOFF_REQUESTED) return 1;
 		}
 		left = (int)(deadline - cpu->cycle);
 		if (cpu->stop || (cpu->intr && (cpu->flags & IF)) || left <= 0) return 1;
-		if (!aot_module_found) return aot_interpret(cpu, left);
+		if (bart_stage != BART_PLACED) return aot_interpret(cpu, left);
 	}
 }
 
@@ -760,10 +760,10 @@ static int aot_exec(CPUI386 *cpu, int stepcount)
         bool windows = ne_owns(cpu);
         if (windows) r = ne_exec(cpu, stepcount);
         else if (bart_is_boot(bart_active)) r = boot_exec(cpu, stepcount);
-        else if (bart && !bart_protected(bart_active)) r = aot_exec_module(cpu, stepcount);
+        else if (bart_stage == BART_PLACED) r = aot_exec_module(cpu, stepcount);
         else r = fast_exec(cpu, stepcount);
         if (!r) break;
-        if (handoff) bart_update_active_module(cpu);
+        if (handoff.state == HANDOFF_REQUESTED) bart_update_active_module(cpu);
         else if (!windows && !ne_owns(cpu)) break;
         stepcount = (int)(deadline - cpu->cycle);
         if (stepcount <= 0 || cpu->stop || (cpu->intr && (cpu->flags & IF))) break;

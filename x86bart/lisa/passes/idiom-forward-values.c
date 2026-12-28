@@ -5,8 +5,6 @@
 
 enum { VN_BITS = IR_OPS, VN_IMMEDIATE, VN_UNKNOWN };
 
-enum { NO_BOUNDED_WORD = 0 };
-
 enum {
 	VN_PARTS = 6,
 	SLOT_FIELDS = SLOTS,
@@ -20,13 +18,16 @@ typedef struct {
 
 typedef enum { DEF_NOT_WANTED, DEF_WANTED } DefState;
 
+typedef enum { WORD_WITHOUT_BOUNDS, WORD_WITH_BOUNDS } WordState;
+
+typedef enum { UNREACHABLE, REACHABLE } Reach;
+
 typedef struct {
 	int value[VALUE_SLOTS], since[VALUE_SLOTS], *def, defs;
+	WordState word_state;
 	int bounded_word;
 	int64_t low, high;
 } State;
-
-#define UNREACHABLE ((State*)NULL)
 
 typedef struct {
 	uint64_t label;
@@ -40,6 +41,7 @@ typedef struct {
 	int *bucket, values, room, buckets;
 	Arrival* arrival;
 	int arrivals;
+	Reach reach;
 	State* now;
 	DefState* def_state;
 	int clock;
@@ -191,7 +193,7 @@ static int vn_simplify_for_low_bits(Walk* walk, int id, int len) {
 
 static bool vn_stays_in_word(const Walk* walk, int base, uint32_t offset) {
 	const State* now = walk->now;
-	return now->bounded_word != NO_BOUNDED_WORD &&
+	return now->word_state == WORD_WITH_BOUNDS &&
 		   (int)walk->value[now->bounded_word].part[0] == base &&
 		   now->low + (int32_t)offset >= 0 &&
 		   now->high + (int32_t)offset <= 0xffff;
@@ -424,9 +426,10 @@ static void merge_states(Walk* walk, State* state, const State* other) {
 			state->since[slot] = other->since[slot];
 		}
 	}
-	if (state->bounded_word != other->bounded_word ||
+	if (state->word_state != other->word_state ||
+		state->bounded_word != other->bounded_word ||
 		state->low != other->low || state->high != other->high) {
-		state->bounded_word = NO_BOUNDED_WORD;
+		state->word_state = WORD_WITHOUT_BOUNDS;
 	}
 	if (state->defs > other->defs) {
 		state->defs = other->defs;
@@ -439,7 +442,7 @@ static void merge_states(Walk* walk, State* state, const State* other) {
 }
 
 static void save_state_for_label(Walk* walk, const IrArg* label) {
-	if (walk->now != UNREACHABLE) {
+	if (walk->reach == REACHABLE) {
 		walk->arrival[walk->arrivals++] =
 			(Arrival){label->value, copy_state(walk->now)};
 	}
@@ -451,19 +454,22 @@ static void merge_states_at_label(Walk* walk, const IrArg* label) {
 		if (!arrival->state || arrival->label != label->value) {
 			continue;
 		}
-		if (walk->now != UNREACHABLE) {
+		if (walk->reach == REACHABLE) {
 			merge_states(walk, walk->now, arrival->state);
 			drop_state(arrival->state);
 		} else {
 			walk->now = arrival->state;
+			walk->reach = REACHABLE;
 		}
 		arrival->state = NULL;
 	}
 }
 
 static void drop_current_state(Walk* walk) {
-	drop_state(walk->now);
-	walk->now = UNREACHABLE;
+	if (walk->reach == REACHABLE) {
+		drop_state(walk->now);
+		walk->reach = UNREACHABLE;
+	}
 }
 
 static int vn_find_def(const Walk* walk, int id) {
@@ -603,7 +609,7 @@ static bool forward_result(Walk* walk, int at) {
 static void vn_note_word_bound(Walk* walk, const IrOp* op) {
 	uint64_t most = 0;
 	uint32_t offset = 0;
-	if (is_wide(op) || walk->now->bounded_word != NO_BOUNDED_WORD ||
+	if (is_wide(op) || walk->now->word_state == WORD_WITH_BOUNDS ||
 		!arg_is(op_cond(op), ARG_COND(IR_GTU)) ||
 		!is_const(op_src2(op), &most) || most > 0xffff ||
 		!is_temp_or_reg(op_src(op))) {
@@ -616,6 +622,7 @@ static void vn_note_word_bound(Walk* walk, const IrOp* op) {
 		by < -0xffff || by > 0xffff) {
 		return;
 	}
+	walk->now->word_state = WORD_WITH_BOUNDS;
 	walk->now->bounded_word = base;
 	walk->now->low = by < 0 ? -by : 0;
 	walk->now->high = (int64_t)most - by;
@@ -628,7 +635,7 @@ static bool forward_op(Walk* walk, int at) {
 		merge_states_at_label(walk, op_label(op));
 		return false;
 	}
-	if (walk->now == UNREACHABLE) {
+	if (walk->reach == UNREACHABLE) {
 		return false;
 	}
 	if (op_only_computes_dest(op)) {
@@ -689,8 +696,7 @@ static bool forward_op(Walk* walk, int at) {
 	return false;
 }
 
-static bool keep_wanted(Walk* walk) {
-	bool kept = false;
+static void keep_wanted(Walk* walk) {
 	for (int at = walk->block->nop - 1; at >= 0; at--) {
 		IrOp op = walk->block->op[at];
 		if (walk->def_state[at] == DEF_NOT_WANTED) {
@@ -705,10 +711,8 @@ static bool keep_wanted(Walk* walk) {
 			op_insert(walk->ir, walk->block, at + 1,
 					  OP(IR_OP_MOV, ARG_NUM(32), dest, kept_in))) {
 			walk->matches++;
-			kept = true;
 		}
 	}
-	return kept;
 }
 
 static bool forward_once(Ir* ir, IrBlock* block, int* matches) {
@@ -720,6 +724,7 @@ static bool forward_once(Ir* ir, IrBlock* block, int* matches) {
 		.room = 1024,
 		.buckets = 4096,
 		.arrival = alloc_zeroed((size_t)block->nop, sizeof(Arrival)),
+		.reach = REACHABLE,
 		.now = alloc_zeroed(1, sizeof(State)),
 		.def_state = alloc_zeroed((size_t)block->nop, sizeof(DefState))};
 	walk.now->def = alloc_zeroed(1, sizeof(int));
@@ -732,7 +737,7 @@ static bool forward_once(Ir* ir, IrBlock* block, int* matches) {
 			at--;
 		}
 	}
-	bool again = keep_wanted(&walk) || walk.matches;
+	keep_wanted(&walk);
 	drop_current_state(&walk);
 	for (int k = 0; k < walk.arrivals; k++) {
 		drop_state(walk.arrival[k].state);
@@ -742,7 +747,7 @@ static bool forward_once(Ir* ir, IrBlock* block, int* matches) {
 	free(walk.arrival);
 	free(walk.def_state);
 	*matches += (int)walk.matches;
-	return again;
+	return walk.matches != 0;
 }
 
 static int rewrite(Ir* ir, IrBlock* block) {

@@ -55,23 +55,24 @@ static Ir *translate_segments(const struct cle_file *c, const char **why)
 {
     static char error[256];
     const uint32_t lo = QGEN_SEGMENT * 16;
-    if (c->flat32 && c->nsegment > IR_FLAT32_SEGMENTS) {
+    const bool flat = c->layout == CLE_LAYOUT_FLAT32;
+    if (flat && c->nsegment > IR_FLAT32_SEGMENTS) {
         *why = "more than 4095 segments";
         return NULL;
     }
     uint8_t *memory = g_malloc(MEMORY);
     Ir *all = g_new0(Ir, 1);
-    *all = (Ir){ .hi = c->flat32 ? CLE_FLAT32_SEGMENT : 0x10000, .segments = c->nsegment, .flat32 = c->flat32 };
+    *all = (Ir){ .hi = flat ? CLE_FLAT32_SEGMENT : 0x10000, .addressing = flat ? IR_FLAT32 : IR_SEGMENTS16, .segments = c->nsegment };
     for (uint32_t i = 0, at = 0, size; i < c->nsegment; i++, at += size) {
         size = cle_u32(c->segment + 4 * i);
         g_autoptr(GArray) start = g_array_new(false, false, 4);
         g_autoptr(GArray) proc = g_array_new(false, false, 1);
         g_autoptr(GArray) fixup = g_array_new(false, false, 4);
-        for (uint32_t k = 0; k < c->nentry && c->flat32; k++) {
+        for (uint32_t k = 0; k < c->nentry && flat; k++) {
             const uint8_t *e = c->entry + 8 * (size_t)k;
             if (cle_u32(e) == i + 1) add_start(start, proc, (i + 1) << IR_FLAT32_SHIFT | cle_u32(e + 4), true);
         }
-        for (uint32_t k = 0; k < c->nentry && !c->flat32; k++) {
+        for (uint32_t k = 0; k < c->nentry && !flat; k++) {
             uint32_t e = cle_u32(c->entry + 4 * k);
             if (e >> 16 == i + 1) add_start(start, proc, QGEN_SEGMENT << 16 | (e & 0xffff), true);
         }
@@ -89,11 +90,11 @@ static Ir *translate_segments(const struct cle_file *c, const char **why)
             .memory = memory, .size = MEMORY, .lo = lo, .hi = lo + size, .base = QGEN_SEGMENT,
             .fixup = (const uint32_t *)fixup->data, .nfixup = fixup->len,
             .start = (const uint32_t *)start->data, .proc = (const uint8_t *)proc->data, .nstart = start->len,
-            .from_all_blocks = true, .mode = c->flat32 ? QGEN_FLAT32 : QGEN_SEGMENTS16,
+            .from_all_blocks = true, .mode = flat ? QGEN_FLAT32 : QGEN_SEGMENTS16,
         };
         Ir *one = aot_program(first_cpu, &program, why);
         if (!one) return NULL;
-        if (!c->flat32 && !ir_bind_base(one, i + 1, error, sizeof error)) {
+        if (!flat && !ir_bind_base(one, i + 1, error, sizeof error)) {
             *why = error;
             return NULL;
         }
@@ -137,14 +138,14 @@ static int translate(int argc, char **argv)
     struct cle_file c;
     const char *why = cle_file_read(data, size, &c);
     if (why) return cli_fail(&cli, input, why);
-    if (c.nsegment && list) return cli_fail(&cli, input, "--starts is not for a program with segments");
+    if (c.layout != CLE_LAYOUT_REAL_MODE && list) return cli_fail(&cli, input, "--starts is not for a program with segments");
     uint32_t lo = base * 16 + c.origin;
-    if (!c.nsegment && lo + c.size > MEMORY) return cli_fail(&cli, input, "image does not fit at that segment");
+    if (c.layout == CLE_LAYOUT_REAL_MODE && lo + c.size > MEMORY) return cli_fail(&cli, input, "image does not fit at that segment");
 
     uint8_t *memory = g_malloc0(MEMORY);
-    if (!c.nsegment) memcpy(memory + lo, c.image, c.size);
+    if (c.layout == CLE_LAYOUT_REAL_MODE) memcpy(memory + lo, c.image, c.size);
     g_autofree uint32_t *fixup = g_new(uint32_t, c.nfixup + 1);
-    for (uint32_t i = 0; i < c.nfixup && !c.nsegment; i++) {
+    for (uint32_t i = 0; i < c.nfixup && c.layout == CLE_LAYOUT_REAL_MODE; i++) {
         fixup[i] = lo + cle_u32(c.fixup + 4 * i);
         uint8_t *at = memory + fixup[i];
         unsigned value = (at[0] | at[1] << 8) + base;
@@ -172,7 +173,7 @@ static int translate(int argc, char **argv)
     qemu_init(G_N_ELEMENTS(qemu) - 1, (char **)qemu);
     char error[512] = "cannot write";
     const char *file = input;
-    Ir *ir = c.nsegment ? translate_segments(&c, &why) : aot_program(first_cpu, &program, &why);
+    Ir *ir = c.layout == CLE_LAYOUT_REAL_MODE ? aot_program(first_cpu, &program, &why) : translate_segments(&c, &why);
     if (ir) {
         ir->has_cle = true;
         ir->cle_crc = c.crc;

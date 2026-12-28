@@ -1,21 +1,29 @@
+typedef enum {
+  KERNEL_COLLECTING,
+  KERNEL_REFUSED,
+  KERNEL_COMMITTED,
+  KERNEL_INTERRUPT
+} KernelStep;
 typedef struct {
   u32 pos[1024];
   u8 val[1024];
   unsigned count;
-  bool refused;
+  KernelStep step;
 } KernelWriteLog;
 static KernelWriteLog *kernel_memory;
-static bool kernel_interrupt_shadow;
+static enum {
+  KERNEL_INACTIVE,
+  KERNEL_INTERRUPTS_ALLOWED,
+  KERNEL_INTERRUPTS_HELD
+} kernel_state;
 enum { KERNEL_LABEL_SHADOW = 0x800 };
-enum {
-  KERNEL_STEP_COMMITTED = AOT_LEAVE,
-  KERNEL_STEP_REFUSED = AOT_INTERP,
-  KERNEL_STEP_INTERRUPT = AOT_KERNEL_INT
-};
 
-static inline bool kernel_active(void) { return kernel_memory != NULL; }
-static inline bool kernel_step_is_interrupt(u32 ret) {
-  return (ret & ~255u) == KERNEL_STEP_INTERRUPT;
+static inline bool kernel_active(void) {
+  return kernel_state != KERNEL_INACTIVE;
+}
+static inline void kernel_allow_interrupts(void) {
+  if (kernel_state == KERNEL_INTERRUPTS_HELD)
+    kernel_state = KERNEL_INTERRUPTS_ALLOWED;
 }
 
 static bool kernel_canonical(CPUI386 *cpu, unsigned i) {
@@ -53,21 +61,27 @@ static bool kernel_ignores_descriptors(CPUI386 *cpu, const u8 *p, unsigned n) {
 extern void *bart_arena_tail(size_t size);
 static bool kernel_acquire(void) {
   kernel_memory = bart_arena_tail(sizeof(*kernel_memory));
-  return kernel_memory != NULL;
+  if (!kernel_memory)
+    return false;
+  kernel_state = KERNEL_INTERRUPTS_ALLOWED;
+  return true;
 }
 static void kernel_release(void) {
   kernel_memory = NULL;
-  kernel_interrupt_shadow = false;
+  kernel_state = KERNEL_INACTIVE;
 }
 #else
 static bool kernel_acquire(void) {
   kernel_memory = calloc(1, sizeof(*kernel_memory));
-  return kernel_memory != NULL;
+  if (!kernel_memory)
+    return false;
+  kernel_state = KERNEL_INTERRUPTS_ALLOWED;
+  return true;
 }
 static void kernel_release(void) {
   free(kernel_memory);
   kernel_memory = NULL;
-  kernel_interrupt_shadow = false;
+  kernel_state = KERNEL_INACTIVE;
 }
 #endif
 static bool kernel_map(CPUI386 *cpu, u32 lin, int n, int write, u32 *out) {
@@ -113,7 +127,7 @@ static u32 kernel_read(AotState *s, u32 lin, int n, int write) {
   CPUI386 *cpu = s->cpu;
   u32 pos, v = 0;
   if (!kernel_map(cpu, lin, n, write, &pos)) {
-    kernel_memory->refused = true;
+    kernel_memory->step = KERNEL_REFUSED;
     return 0;
   }
   for (int i = 0; i < n; i++) {
@@ -128,7 +142,7 @@ static u32 kernel_read(AotState *s, u32 lin, int n, int write) {
 static void kernel_queue_write(AotState *s, u32 lin, int n, u32 value) {
   u32 pos;
   if (!kernel_map(s->cpu, lin, n, 1, &pos) || kernel_memory->count + n > 1024) {
-    kernel_memory->refused = true;
+    kernel_memory->step = KERNEL_REFUSED;
     return;
   }
   for (int i = 0; i < n; i++) {
@@ -138,30 +152,33 @@ static void kernel_queue_write(AotState *s, u32 lin, int n, u32 value) {
   }
 }
 
-static u32 kernel_step(AotState *s, AotFn *fn, u32 label) {
+static KernelStep kernel_step(AotState *s, AotFn *fn, u32 label) {
   AotState before = *s;
   kernel_memory->count = 0;
-  kernel_memory->refused = false;
+  kernel_memory->step = KERNEL_COLLECTING;
   u32 ret = fn(s, label);
   CPUI386 *cpu = s->cpu;
-  if (kernel_step_is_interrupt(ret) && before.vm && label >> 12 == 2 &&
-      !kernel_memory->refused && !kernel_memory->count && !s->fault &&
-      s->steps == before.steps - 1 && s->eip == before.eip + 2) {
+  if (s->fault || s->steps != before.steps - 1)
+    kernel_memory->step = KERNEL_REFUSED;
+  if (kernel_memory->step == KERNEL_COLLECTING && ret == AOT_LEAVE) {
+    for (unsigned i = 0; i < kernel_memory->count; i++)
+      pstore8(cpu, kernel_memory->pos[i], kernel_memory->val[i]);
+    return kernel_memory->step = KERNEL_COMMITTED;
+  }
+  if (kernel_memory->step == KERNEL_COLLECTING &&
+      (ret & ~255u) == AOT_KERNEL_INT && before.vm && label >> 12 == 2 &&
+      !kernel_memory->count && s->eip == before.eip + 2) {
     u32 pc = cpu->seg[SEG_CS].base + before.eip;
     if (cpu->phys_mem[pc] == 0xcd && cpu->phys_mem[pc + 1] == (ret & 255))
-      return ret;
+      return kernel_memory->step = KERNEL_INTERRUPT;
   }
-  if (ret != KERNEL_STEP_COMMITTED || s->fault || s->steps != before.steps - 1 ||
-      kernel_memory->refused) {
-    *s = before;
-    return KERNEL_STEP_REFUSED;
-  }
-  for (unsigned i = 0; i < kernel_memory->count; i++)
-    pstore8(cpu, kernel_memory->pos[i], kernel_memory->val[i]);
-  return ret;
+  *s = before;
+  return kernel_memory->step = KERNEL_REFUSED;
 }
 
-static bool kernel_interrupt(CPUI386 *cpu, u32 vector) {
+static bool kernel_interrupt(CPUI386 *cpu) {
+  const u8 vector =
+      cpu->phys_mem[cpu->seg[SEG_CS].base + cpu->next_ip + 1];
   cpu->ip = cpu->next_ip;
   cpu->next_ip += 2;
   COUNT_STEPS(1);

@@ -230,8 +230,8 @@ static MachinePicture picture_shown(void) {
 }
 
 enum { VIEW_RATE = 30, VIEW_WIDTH = 640, VIEW_HEIGHT = 480, EXACT_RATE = 1000000 / FRAMEBUFFER_INTERVAL_US };
-#define NOT_RECORDING ((FILE*)NULL)
-static FILE* exact = NOT_RECORDING;
+static enum { NOT_RECORDING, RECORDING } recording;
+static FILE* exact;
 static FILE* view;
 static FILE* sound;
 static const char* filmed;
@@ -286,7 +286,7 @@ static FILE* open_video_encoder(const char* path, int width, int height, int rat
 }
 
 static bool film_end(void) {
-	if (exact == NOT_RECORDING) {
+	if (recording == NOT_RECORDING) {
 		return true;
 	}
 	char command[4096];
@@ -297,7 +297,7 @@ static bool film_end(void) {
 			 filmed, filmed, PCM_RATE, filmed, filmed, filmed, filmed, filmed, filmed);
 	const bool closed = pclose(exact) == 0;
 	const bool ok = pclose(view) == 0 && fclose(sound) == 0 && closed && system(command) == 0;
-	exact = NOT_RECORDING;
+	recording = NOT_RECORDING;
 	return ok;
 }
 
@@ -311,8 +311,8 @@ static bool film_start(const char* path) {
 	snprintf(name, sizeof(name), "%s.view.mp4", path);
 	view = sound ? open_video_encoder(name, VIEW_WIDTH, VIEW_HEIGHT, VIEW_RATE, "yuv420p -crf 18") : NULL;
 	snprintf(name, sizeof(name), "%s.exact.mov", path);
-	FILE* video = view ? open_video_encoder(name, SCREEN_WIDTH, SCREEN_HEIGHT, EXACT_RATE, "yuv444p -qp 0 -preset ultrafast") : NULL;
-	if (video == NULL) {
+	exact = view ? open_video_encoder(name, SCREEN_WIDTH, SCREEN_HEIGHT, EXACT_RATE, "yuv444p -qp 0 -preset ultrafast") : NULL;
+	if (exact == NULL) {
 		return false;
 	}
 	drain_sound(NULL);
@@ -320,7 +320,7 @@ static bool film_start(const char* path) {
 	say("INFO", "emulator", "record %s.mov %s.mp4", path, path);
 	film_began = machine_clock_us();
 	exact_frames = view_frames = 0;
-	exact = video;
+	recording = RECORDING;
 	return true;
 }
 
@@ -373,7 +373,7 @@ static void log_screen_changes(void) {
 
 static void step(void) {
 	const MachineState state = machine_step(machine);
-	if (exact != NOT_RECORDING) {
+	if (recording == RECORDING) {
 		film_step();
 	}
 	log_screen_changes();
@@ -451,13 +451,13 @@ static bool wait_until(uint64_t ms, bool (*shown)(const char*), const char* want
 	return true;
 }
 
-enum { STILL_NOT_STARTED = 0 };
-static uint64_t since = STILL_NOT_STARTED;
+static enum { STILL_NOT_STARTED, STILL_TIMED } still;
 static bool still_for(const char* quiet) {
 	static uint32_t last;
+	static uint64_t since;
 	const uint32_t now = hash_bytes((const uint8_t*)screen, sizeof(screen));
-	const bool changing = now != last;
-	if (changing || since == STILL_NOT_STARTED) {
+	if (now != last || still == STILL_NOT_STARTED) {
+		still = STILL_TIMED;
 		last = now;
 		since = machine_clock_us();
 	}
@@ -557,7 +557,7 @@ static bool command(char* line) {
 	} else if (strcmp(line, "until") == 0 || strcmp(line, "picture") == 0 || strcmp(line, "still") == 0) {
 		char* wanted = NULL;
 		const uint64_t ms = strtoull(rest, &wanted, 10);
-		since = STILL_NOT_STARTED;
+		still = STILL_NOT_STARTED;
 		if (!wait_until(ms, line[0] == 'u' ? on_screen : line[0] == 'p' ? picture_is : still_for, wanted + 1)) {
 			return false;
 		}

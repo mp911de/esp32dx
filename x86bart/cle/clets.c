@@ -50,13 +50,13 @@ static int ascending(const void *a, const void *b)
 }
 
 static int write_cle(uint32_t origin, const uint8_t *image, size_t size, const uint32_t *fixup, size_t nfixup,
-                     const uint32_t *list, uint32_t nlist, const uint32_t *segment, uint32_t nsegment, bool flat32)
+                     const uint32_t *list, uint32_t nlist, enum cle_layout layout, const uint32_t *segment, uint32_t nsegment)
 {
     bool piped = !strcmp(output, "-");
     Publish p = { .file = stdout };
     if (!piped && !publish_open(&p, output)) return cli_fail(&cli, output, "cannot open the output");
     int bad = cle_file_write(p.file, origin, image, (uint32_t)size, fixup, (uint32_t)nfixup, list, nlist,
-                             program_crc, segment, nsegment, flat32);
+                             program_crc, layout, segment, nsegment);
     if (!(piped ? !fclose(stdout) && !bad : publish_close(&p, !bad)))
         return cli_fail(&cli, output, "cannot write the output");
     cli_report_elapsed(&cli, verbose, output, started);
@@ -65,12 +65,12 @@ static int write_cle(uint32_t origin, const uint8_t *image, size_t size, const u
 
 static int save(uint32_t origin, const uint8_t *image, size_t size, const uint32_t *fixup, size_t nfixup)
 {
-    return write_cle(origin, image, size, fixup, nfixup, entry, nentry, NULL, 0, false);
+    return write_cle(origin, image, size, fixup, nfixup, entry, nentry, CLE_LAYOUT_REAL_MODE, NULL, 0);
 }
 
-static int save_segments(const struct cle_segments *s, bool flat32)
+static int save_segments(const struct cle_segments *s)
 {
-    return write_cle(0, s->image, s->size, s->fixup, s->nfixup, s->entry, s->nentry, s->segment, s->nsegment, flat32);
+    return write_cle(0, s->image, s->size, s->fixup, s->nfixup, s->entry, s->nentry, s->layout, s->segment, s->nsegment);
 }
 
 static int convert(int argc, char **argv)
@@ -112,7 +112,7 @@ static int convert(int argc, char **argv)
     bool is_le = format ? !strcmp(format, "le") : !header && size >= 2 && !memcmp(data, "LE", 2);
     if (is_le || (!format && is_ne)) {
         if ((is_le ? cle_le : cle_read_ne)(data, size, &segments, error)) return cli_fail(&cli, input, error);
-        return save_segments(&segments, is_le);
+        return save_segments(&segments);
     }
     if (format && (size < 2 || memcmp(data, "MZ", 2))) return cli_fail(&cli, input, "expected an MZ file");
     const char *dot = strrchr(input, '.');

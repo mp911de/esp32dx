@@ -53,7 +53,7 @@ static void assert_same_cpu(CPUI386* a, CPUI386* b) {
 int main(int argc, char** argv) {
 	assert(argc == 2);
 	size_t n;
-	bart = bart_boot_load(argv[1], &n);
+	bart_hold(bart_boot_load(argv[1], &n));
 	assert(bart);
 	Candidate candidate = {.hint = bart->hint};
 	unsigned ip = 0;

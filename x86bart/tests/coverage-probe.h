@@ -4,12 +4,18 @@ enum {
   COV_OWNER_SERVICE_2,
   COV_OWNER_WINDOWS
 };
-enum { COV_NO_ID = 0 };
 
 static unsigned cov_service, cov_return, cov_cs, cov_sequence, cov_win_count;
-static unsigned cov_last[2], cov_win_last;
+static struct {
+  enum {
+    COV_NO_INSTRUCTION,
+    COV_CANCELLABLE,
+    COV_CANCELLABLE_WINDOWS
+  } state;
+  unsigned id;
+  u32 cs, ip;
+} cov_last[2];
 static unsigned cov_hma_start;
-static u32 cov_fast_cs, cov_fast_ip;
 static bool cov_reference, cov_windows;
 static FILE *cov_file;
 
@@ -133,15 +139,18 @@ static int cov_record_instruction(CPUI386 *cpu, u32 ip, u8 fetched, char engine,
   if (!op || *op != fetched)
     abort();
   unsigned id = ++cov_sequence;
-  if (slot >= 0)
-    cov_last[slot] = id;
-  if (slot == 0) {
-    cov_fast_cs = cpu->seg[SEG_CS].sel;
-    cov_fast_ip = ip;
-  }
   if (owner == COV_OWNER_WINDOWS) {
     cov_win_count++;
-    cov_win_last = id;
+    for (unsigned i = 0; i < 2; i++)
+      if (cov_last[i].state == COV_CANCELLABLE_WINDOWS)
+        cov_last[i].state = COV_CANCELLABLE;
+  }
+  if (slot >= 0) {
+    cov_last[slot].state =
+        owner == COV_OWNER_WINDOWS ? COV_CANCELLABLE_WINDOWS : COV_CANCELLABLE;
+    cov_last[slot].id = id;
+    cov_last[slot].cs = cpu->seg[SEG_CS].sel;
+    cov_last[slot].ip = ip;
   }
   fprintf(cov_file, "I %u %u %04x %04x %08x %d %d %d %c ", id, owner,
           cpu->seg[SEG_CS].sel, ip, lin, cpu->cpl, !!(cpu->flags & VM),
@@ -159,23 +168,20 @@ static int cov_record_instruction(CPUI386 *cpu, u32 ip, u8 fetched, char engine,
 }
 
 static void cov_cancel(int slot, char reason) {
-  unsigned id = cov_last[slot];
-  if (id != COV_NO_ID) {
-    fprintf(cov_file, "X %u %c\n", id, reason);
-    if (cov_win_last == id) {
-      cov_win_count--;
-      cov_win_last = COV_NO_ID;
-    }
-    cov_last[slot] = COV_NO_ID;
-  }
+  if (cov_last[slot].state == COV_NO_INSTRUCTION)
+    return;
+  fprintf(cov_file, "X %u %c\n", cov_last[slot].id, reason);
+  if (cov_last[slot].state == COV_CANCELLABLE_WINDOWS)
+    cov_win_count--;
+  cov_last[slot].state = COV_NO_INSTRUCTION;
 }
 
 static void cov_mark_last_native(CPUI386 *cpu, u32 ip) {
-  if (cov_last[0] != COV_NO_ID) {
-    if (cov_fast_cs != cpu->seg[SEG_CS].sel || cov_fast_ip != ip)
-      abort();
-    fprintf(cov_file, "N %u\n", cov_last[0]);
-  }
+  if (cov_last[0].state == COV_NO_INSTRUCTION)
+    return;
+  if (cov_last[0].cs != cpu->seg[SEG_CS].sel || cov_last[0].ip != ip)
+    abort();
+  fprintf(cov_file, "N %u\n", cov_last[0].id);
 }
 
 static void cov_record_native(CPUI386 *cpu, u32 ip) {

@@ -139,7 +139,7 @@ static bool needs_real_mode(const PassInfo* pass) {
 
 bool pass_run_if_supported(const PassInfo* pass, Ir* ir, unsigned* matches,
 						   char* error, size_t size) {
-	return (ir->segments && needs_real_mode(pass)) ||
+	return (ir_has_segments(ir->addressing) && needs_real_mode(pass)) ||
 		   pass->run(ir, matches, error, size);
 }
 

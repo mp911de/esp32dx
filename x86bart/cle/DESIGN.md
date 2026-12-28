@@ -120,7 +120,7 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
 | `cle_read_ne(data, size, ne, error)` | the code segments of an NE program, the bytes its loader changes, and its entries: the entry table, the start address and the far addresses inside the program that its relocations name | none. It replaced `win16.code_segment` with the same bytes and fixups for all 1,567 code segments of the Windows for Workgroups 3.11 disk. It adds the three bytes `1E 58 90` or `8C D8 90` at an exported entry, which the loader changes |
 | `cle_le(data, size, segments, error)` | the 32-bit code objects of an LE or W3 file, the bytes its loader changes, and its entries: the places in 32-bit code objects that its fixups name | none |
-| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, segment, nsegment, flat32)` | a CLE file | none |
+| `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, layout, segment, nsegment)` | a CLE file | none |
 | `cle_file_read(data, size, file)` | the parts of a CLE file, or the reason it is refused | none |
 
 Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,

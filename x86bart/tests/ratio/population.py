@@ -1,6 +1,7 @@
 import re
 import struct
 import subprocess
+from enum import Enum
 
 DATA = {"MEM": (0x25A98, 0x25C20), "TOPBENCH": (0x27DD5, 0x282AE)}
 GAMES = ("WOLF3D", "TOPBENCH")
@@ -94,7 +95,7 @@ def shortest(ops):
     return left[0]
 
 
-NOTHING_OPEN = None
+Open = Enum("Open", "NOTHING INSTRUCTION INTERPRETED")
 
 
 def operations(folder, ir, ran):
@@ -104,24 +105,29 @@ def operations(folder, ir, ran):
         pc, length, _ = line.split("\t", 2)
         pc = int(pc, 16)
         (data if pc < hi and pc + int(length) > lo else code).add(pc)
-    run, module, ops, kind = {}, 0, NOTHING_OPEN, None
+    run, module, state = {}, 0, Open.NOTHING
     for line in [*ir.read_text().splitlines(), "end"]:
         op = line.split()
-        if op[:1] in (["end"], ["insn"]) and ops is not NOTHING_OPEN:
+        if op[:1] in (["end"], ["insn"]) and state is not Open.NOTHING:
             if pc in code:
                 run[pc] = min(run.get(pc, len(ops)), shortest(ops))
                 module += sum(o[0] != "label" for o in ops)
-            elif pc not in data and kind != "interp":
+            elif pc not in data and state is not Open.INTERPRETED:
                 raise ValueError(f"{folder.name}: IR instruction at {pc:x} outside the decoded map")
-            ops = NOTHING_OPEN
         if op[:1] == ["block"]:
             key = int(op[1], 16)
             base, pc = (key >> 16) * 16, (key >> 16) * 16 + (key & 65535)
-            kind = op[2]
-            ops = NOTHING_OPEN if kind == "code" else []
+            state = {"code": Open.NOTHING, "interp": Open.INTERPRETED}.get(op[2], Open.INSTRUCTION)
+            ops = []
         elif op[:1] == ["insn"]:
             pc, ops = base + int(op[1], 16), []
+            if state is Open.NOTHING:
+                state = Open.INSTRUCTION
+        elif op[:1] == ["end"]:
+            state = Open.NOTHING
         elif line.startswith("  "):
+            if state is Open.NOTHING:
+                raise ValueError(f"{folder.name}: IR operation outside an instruction")
             ops.append(op)
     if not module:
         raise ValueError(f"{folder.name}: no operations in {ir}")

@@ -166,8 +166,7 @@ static u32 ne_page_sum(CPUI386 *cpu, u32 slot) {
 static void ne_forget(void) {
     for (u32 i = 0; i < ne_pages; i++) {
         u32 page = ne_page[i];
-        bart_code_pages[page >> 3] &= ~(1u << (page & 7));
-        bart_code_dirty[page >> 3] &= ~(1u << (page & 7));
+        bart_code_page[page] = BART_PAGE_UNWATCHED;
         ne_slot[page] = 0;
         memset(ne_bits[i], 0, sizeof ne_bits[i]);
     }
@@ -179,7 +178,7 @@ static bool ne_written(CPUI386 *cpu) {
     bool changed = n > BART_CODE_QUEUE;
     for (u32 i = 0; i < n && i < BART_CODE_QUEUE; i++) {
         u32 page = bart_code_written[(ne_writes + i) & (BART_CODE_QUEUE - 1)], slot = ne_slot[page];
-        bart_code_dirty[page >> 3] &= ~(1u << (page & 7));
+        bart_code_page[page] = BART_PAGE_CLEAN;
         if (!slot || ne_page_sum(cpu, slot - 1) != ne_sum[slot - 1]) changed = true;
     }
     ne_writes = bart_code_writes;
@@ -191,7 +190,7 @@ static const u8 *ne_at(CPUI386 *cpu, u32 lin, u32 n) { return cpu->cpl ? bart_ne
 static bool ne_mark_page(u32 page, u32 first, u32 n) {
     if (!ne_slot[page]) {
         if (ne_pages == NE_PAGES) return false;
-        bart_code_pages[page >> 3] |= 1u << (page & 7);
+        bart_code_page[page] = BART_PAGE_CLEAN;
         ne_page[ne_pages++] = page;
         ne_slot[page] = (u16)ne_pages;
     }

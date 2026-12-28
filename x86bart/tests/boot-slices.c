@@ -24,7 +24,7 @@ static void setup(CPUI386 *cpu, unsigned ip, bool reverse) {
 int main(int argc, char **argv) {
   assert(argc == 2);
   size_t size;
-  bart = bart_boot_load(argv[1], &size);
+  bart_hold(bart_boot_load(argv[1], &size));
   assert(bart);
   Candidate candidate = {.hint = bart->hint};
   bart_active = &candidate;

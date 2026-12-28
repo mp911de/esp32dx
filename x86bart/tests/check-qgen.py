@@ -26,7 +26,8 @@ SEGMENT = 0x2000
 local = threading.local()
 LOAD_OPTION_SETS = ([], ["--short-final-page"], ["--dos-primary"], ["--short-final-page", "--dos-primary"])
 STATUS_PREFIX = "= "
-Reading = enum.Enum("Reading", "NE_REJECTED REJECTED_BY_BOTH READ_BY_ONE ACCEPTED")
+ServerState = enum.Enum("ServerState", "NOT_STARTED SERVING DEAD")
+Reading = enum.Enum("Reading", "ACCEPTED REJECTED_BY_CLETS REJECTED_BY_FRINC REJECTED_BY_BOTH")
 
 
 def run_allowing_exit_1(command, **options):
@@ -36,31 +37,41 @@ def run_allowing_exit_1(command, **options):
     return done
 
 
-def serving_process(tool):
-    servers = local.__dict__
-    if tool not in servers:
-        servers[tool] = subprocess.Popen([tool, "each"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    return servers[tool]
+class Server:
+    def __init__(self, tool):
+        self.tool = tool
+        self.state = ServerState.NOT_STARTED
+
+    def run(self, command):
+        if self.state is ServerState.DEAD:
+            raise RuntimeError(f"{self.tool} {command}: server is dead")
+        if self.state is ServerState.NOT_STARTED:
+            self.process = subprocess.Popen([self.tool, "each"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            self.state = ServerState.SERVING
+        limit = threading.Timer(600, self.process.kill)
+        limit.start()
+        try:
+            self.process.stdin.write("\t".join(map(str, command)) + "\n")
+            self.process.stdin.flush()
+            lines = []
+            for line in self.process.stdout:
+                if line.startswith(STATUS_PREFIX):
+                    status = int(line[len(STATUS_PREFIX):])
+                    if status not in (0, 1):
+                        raise RuntimeError(f"{self.tool} {command}: exit {status}")
+                    return status, lines
+                lines.append(line)
+        except BrokenPipeError:
+            self.state = ServerState.DEAD
+            raise
+        finally:
+            limit.cancel()
+        self.state = ServerState.DEAD
+        raise RuntimeError(f"{self.tool} {command}: exit {self.process.wait()}")
 
 
 def run_in_server(tool, *command):
-    process = serving_process(tool)
-    limit = threading.Timer(600, process.kill)
-    limit.start()
-    try:
-        process.stdin.write("\t".join(map(str, command)) + "\n")
-        process.stdin.flush()
-        lines = []
-        for line in process.stdout:
-            if line.startswith(STATUS_PREFIX):
-                status = int(line[len(STATUS_PREFIX):])
-                if status not in (0, 1):
-                    raise RuntimeError(f"{tool} {command}: exit {status}")
-                return status, lines
-            lines.append(line)
-    finally:
-        limit.cancel()
-    raise RuntimeError(f"{tool} {command}: exit {process.wait()}")
+    return local.__dict__.setdefault(tool, Server(tool)).run(command)
 
 
 def load_with_frinc(args, data, suffix, work):
@@ -264,16 +275,6 @@ def check_edge_cases(args, work):
     return count, failures
 
 
-def reading_of(ne, rejected, loaded):
-    if ne:
-        return Reading.NE_REJECTED if rejected else Reading.ACCEPTED
-    if rejected and loaded is None:
-        return Reading.REJECTED_BY_BOTH
-    if rejected or loaded is None:
-        return Reading.READ_BY_ONE
-    return Reading.ACCEPTED
-
-
 def check(args, item):
     number, name, suffix, data = item
     count, failures, large = collections.Counter(), [], []
@@ -282,11 +283,13 @@ def check(args, item):
         work = Path(folder)
         source = work / f"program{suffix}"
         source.write_bytes(data)
-        rejected = run_in_server(args.clets, source, "-o", cle)[0]
+        reading = Reading.REJECTED_BY_CLETS if run_in_server(args.clets, source, "-o", cle)[0] else Reading.ACCEPTED
         ne = ne_offset(data)
-        loaded = None if ne else load_with_frinc(args, data, suffix, work)
-        reading = reading_of(ne, rejected, loaded)
-        if reading is Reading.NE_REJECTED:
+        if not ne:
+            loaded = load_with_frinc(args, data, suffix, work)
+            if loaded is None:
+                reading = Reading.REJECTED_BY_BOTH if reading is Reading.REJECTED_BY_CLETS else Reading.REJECTED_BY_FRINC
+        if ne and reading is Reading.REJECTED_BY_CLETS:
             if cle.exists():
                 failures.append(f"{name}: clets left output after rejecting input")
             if any(not flags & 1 for _, _, flags in ne_segments(data, ne)):
@@ -295,9 +298,9 @@ def check(args, item):
                 count["Windows files without code"] += 1
             return count, failures, large
         if reading is not Reading.ACCEPTED:
-            if rejected and cle.exists():
+            if reading is not Reading.REJECTED_BY_FRINC and cle.exists():
                 failures.append(f"{name}: clets left output after rejecting input")
-            elif reading is Reading.READ_BY_ONE:
+            elif reading is not Reading.REJECTED_BY_BOTH:
                 failures.append(f"{name}: clets and frinc disagree on acceptance")
                 count["programs only one of clets and frinc reads"] += 1
             else:

@@ -39,6 +39,40 @@ static bool report_name(char* out, size_t size, const char* output) {
 	return length > 0 && (size_t)length < size;
 }
 
+static bool apply_passes(const Cli* cli, const Tier* tier, Ir* ir, FILE* report,
+						 char* error, size_t size, bool verbose) {
+	for (const PassInfo* const* at = tier->pass; *at; at++) {
+		double since = cli_clock();
+		if (!pass_run_checked(*at, ir, report, error, size)) {
+			return false;
+		}
+		char what[128];
+		(void)snprintf(what, sizeof what, "pass %s", (*at)->name);
+		cli_report_elapsed(cli, verbose, what, since);
+	}
+	return true;
+}
+
+static bool flush_report(FILE* report, char* error, size_t size) {
+	if (fflush(report)) {
+		(void)snprintf(error, size, "%s", strerror(errno));
+		return false;
+	}
+	return true;
+}
+
+static bool write_output(const Cli* cli, const Ir* ir, const char* output,
+						 char* error, size_t size, bool verbose) {
+	double since = cli_clock();
+	(void)snprintf(error, size, "cannot write");
+	if (!(is_standard_stream(output) ? ir_print(ir, stdout)
+									 : ir_write(ir, output, error, size))) {
+		return false;
+	}
+	cli_report_elapsed(cli, verbose, output, since);
+	return true;
+}
+
 static int run(const Cli* cli, const Tier* tier, Ir* ir, const char* input,
 			   const char* output, const char* report, long base,
 			   bool verbose) {
@@ -47,52 +81,41 @@ static int run(const Cli* cli, const Tier* tier, Ir* ir, const char* input,
 	if (!publish_open(&p, report)) {
 		return cli_fail(cli, report, strerror(errno));
 	}
-	enum { APPLY_PASSES, BIND_BASE, FLUSH_REPORT, WRITE_OUTPUT };
+	enum {
+		APPLY_PASSES,
+		BIND_BASE,
+		FLUSH_REPORT,
+		WRITE_OUTPUT,
+		PUBLISH_REPORT,
+		FINISHED
+	} step = APPLY_PASSES;
 	const char* const file[] = {[APPLY_PASSES] = input,
 								[BIND_BASE] = input,
 								[FLUSH_REPORT] = report,
-								[WRITE_OUTPUT] = output};
-	int step = APPLY_PASSES;
-	bool done = true;
-	for (const PassInfo* const* at = tier->pass; done && *at; at++) {
-		double since = cli_clock();
-		done = pass_run_checked(*at, ir, p.file, error, sizeof error);
-		if (done) {
-			char what[128];
-			(void)snprintf(what, sizeof what, "pass %s", (*at)->name);
-			cli_report_elapsed(cli, verbose, what, since);
-		}
-	}
-	if (done) {
+								[WRITE_OUTPUT] = output,
+								[PUBLISH_REPORT] = report};
+	if (apply_passes(cli, tier, ir, p.file, error, sizeof error, verbose)) {
 		step = BIND_BASE;
-		done =
-			base < 0 || ir_bind_base(ir, (unsigned)base, error, sizeof error);
 	}
-	if (done) {
+	if (step == BIND_BASE &&
+		(base < 0 || ir_bind_base(ir, (unsigned)base, error, sizeof error))) {
 		step = FLUSH_REPORT;
-		done = !fflush(p.file);
-		if (!done) {
-			(void)snprintf(error, sizeof error, "%s", strerror(errno));
-		}
 	}
-	if (done) {
-		double since = cli_clock();
+	if (step == FLUSH_REPORT && flush_report(p.file, error, sizeof error)) {
 		step = WRITE_OUTPUT;
-		(void)snprintf(error, sizeof error, "cannot write");
-		done = is_standard_stream(output)
-				   ? ir_print(ir, stdout)
-				   : ir_write(ir, output, error, sizeof error);
-		if (done) {
-			cli_report_elapsed(cli, verbose, output, since);
-		}
+	}
+	if (step == WRITE_OUTPUT &&
+		write_output(cli, ir, output, error, sizeof error, verbose)) {
+		step = PUBLISH_REPORT;
 	}
 	double since = cli_clock();
-	bool closed = publish_close(&p, done);
-	if (!done) {
-		return cli_fail(cli, file[step], error);
+	if (publish_close(&p, step == PUBLISH_REPORT)) {
+		step = FINISHED;
+	} else if (step == PUBLISH_REPORT) {
+		(void)snprintf(error, sizeof error, "cannot write");
 	}
-	if (!closed) {
-		return cli_fail(cli, report, "cannot write");
+	if (step != FINISHED) {
+		return cli_fail(cli, file[step], error);
 	}
 	cli_report_elapsed(cli, verbose, report, since);
 	return 0;

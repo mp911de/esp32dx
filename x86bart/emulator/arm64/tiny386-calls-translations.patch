@@ -36,7 +36,7 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast.h t/fast/fast.h
 +        if (paddr < bart_watch_hi && paddr + 4096 > bart_watch_lo) {
 +            e->wtag = -1;
 +            bart_dirty = true;
-+        } else if (unlikely(bart_code_watch) && bart_code_page(paddr)) {
++        } else if (unlikely(bart_code_watch) && bart_code_page[paddr >> 12] != BART_PAGE_UNWATCHED) {
 +            e->wtag = -1;
 +            bart_mark_code_page_dirty(paddr);
 +        } else e->wtag = pg;
@@ -280,36 +280,33 @@ diff -ruN -x *.orig -x *.rej t0/fast/fast_ops.h t/fast/fast_ops.h
 diff -ruN -x *.orig -x *.rej t0/i386.c t/i386.c
 --- t0/i386.c	2026-12-27 18:23:32
 +++ t/i386.c	2026-12-27 18:23:37
-@@ -243,8 +243,52 @@
+@@ -243,8 +243,49 @@
  	return cpu->phys_mem[addr];
  }
  
 +static uword bart_watch_lo, bart_watch_hi;
 +static bool bart_dirty;
-+static u8 bart_code_pages[1 << 17], bart_code_dirty[1 << 17];
++enum { BART_PAGE_UNWATCHED, BART_PAGE_CLEAN, BART_PAGE_DIRTY };
++static u8 bart_code_page[1 << 20];
 +enum { BART_CODE_QUEUE = 64 };
 +static u32 bart_code_written[BART_CODE_QUEUE];
 +static u32 bart_code_writes;
 +static bool bart_code_watch;
-+static inline bool bart_code_page(uword addr)
-+{
-+    return bart_code_pages[addr >> 15] >> (addr >> 12 & 7) & 1;
-+}
 +
 +static void bart_mark_code_page_dirty(uword addr)
 +{
 +    u32 page = addr >> 12;
-+    if (bart_code_dirty[page >> 3] >> (page & 7) & 1)
++    if (bart_code_page[page] != BART_PAGE_CLEAN)
 +        return;
-+    bart_code_dirty[page >> 3] |= 1u << (page & 7);
++    bart_code_page[page] = BART_PAGE_DIRTY;
 +    bart_code_written[bart_code_writes++ & (BART_CODE_QUEUE - 1)] = page;
 +}
 +
 +static inline void bart_note_code_write(uword addr, unsigned size)
 +{
 +    if (unlikely(bart_code_watch)) {
-+        if (bart_code_page(addr)) bart_mark_code_page_dirty(addr);
-+        if (bart_code_page(addr + size - 1)) bart_mark_code_page_dirty(addr + size - 1);
++        if (bart_code_page[addr >> 12] == BART_PAGE_CLEAN) bart_mark_code_page_dirty(addr);
++        if (bart_code_page[(addr + size - 1) >> 12] == BART_PAGE_CLEAN) bart_mark_code_page_dirty(addr + size - 1);
 +    }
 +}
 +

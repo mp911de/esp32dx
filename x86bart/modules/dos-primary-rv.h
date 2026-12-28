@@ -159,8 +159,7 @@ static bool primary_bind_tables(Bart *module) {
     return false;
 }
 
-static void *bart_load(const char *path, size_t *bytes) {
-    static Bart module;
+static void bart_unload(void) {
     static bool registered;
     if (!registered) {
         atexit(primary_summary);
@@ -171,8 +170,11 @@ static void *bart_load(const char *path, size_t *bytes) {
     free(primary_ops);
     primary_packet = NULL;
     primary_ops = NULL;
-    if (!path)
-        return NULL;
+}
+
+static void *bart_load(const char *path, size_t *bytes) {
+    static Bart module;
+    bart_unload();
     FILE *f = fopen(path, "rb");
     if (!f)
         return NULL;

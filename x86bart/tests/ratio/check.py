@@ -12,7 +12,14 @@ from pathlib import Path
 import causes
 import census
 import modules
-from population import PROGRAMS, copies, guest, instructions, measure_coverage, operations
+from population import (
+    PROGRAMS,
+    copies,
+    guest,
+    instructions,
+    measure_coverage,
+    operations,
+)
 
 HERE = Path(__file__).resolve().parent
 METRICS = ("RV/x86", ".text/x86-byte", "veto/entry")

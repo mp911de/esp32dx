@@ -636,7 +636,7 @@ void op_move(IrBlock* block, int from, int to) {
 }
 
 bool op_replace(Ir* ir, IrBlock* block, int at, IrOp op) {
-	if (!ir_check_op(&op, ir->marked, NULL, 0)) {
+	if (!ir_check_op(&op, ir->addressing, NULL, 0)) {
 		return false;
 	}
 	block->op[at] = op;
@@ -656,7 +656,7 @@ bool op_substitute(Ir* ir, IrBlock* block, int at, const IrArg* from,
 }
 
 bool op_insert(Ir* ir, IrBlock* block, int at, IrOp op) {
-	if (!ir_check_op(&op, ir->marked, NULL, 0)) {
+	if (!ir_check_op(&op, ir->addressing, NULL, 0)) {
 		return false;
 	}
 	if (block->nop == block->room) {
@@ -872,24 +872,24 @@ bool source_is_flags_all(const IrBlock* block, int at) {
 	return def >= 0 && op_is(&block->op[def], IR_OP_FLAGS_ALL);
 }
 
-int find_flags_result_log2_size(const IrBlock* block, int at, int* flags) {
+ResultSize find_flags_result_size(const IrBlock* block, int at, int* flags) {
 	uint64_t cc_op = 0;
 	const IrOp* op = &block->op[at];
 	*flags = find_writer_since_label(block, at, op_src(op));
 	if (*flags < 0 || !op_is(&block->op[*flags], IR_OP_FLAGS_ALL)) {
-		return -1;
+		return RESULT_NONE;
 	}
 	const IrOp* all = &block->op[*flags];
 	const IrArg* result = op_cc_dst(all);
 	if (!is_const(op_cc_op(all), &cc_op) || cc_op < CC_OP_MULB ||
 		cc_op > CC_OP_BMILGQ || (!is_temp_or_reg(result))) {
-		return -1;
+		return RESULT_NONE;
 	}
 	if (same_arg(result, op_dest(all)) ||
 		!unwritten_through_plain(block, *flags, at, result)) {
-		return -1;
+		return RESULT_NONE;
 	}
-	return (int)((cc_op - CC_OP_MULB) & 3);
+	return (ResultSize)(RESULT_BYTE + ((cc_op - CC_OP_MULB) & 3));
 }
 
 int trace_to_base(const IrBlock* block, int at, const IrArg** value,
@@ -1143,7 +1143,8 @@ int find_block(const Ir* ir, uint32_t key) {
 }
 
 IrArg program_key(const Ir* ir, uint32_t key) {
-	return ARG(ir->marked ? IR_ARG_MOVING_KEY : IR_ARG_KEY, key);
+	return ARG(ir->addressing == IR_MARKED ? IR_ARG_MOVING_KEY : IR_ARG_KEY,
+			   key);
 }
 
 int slot_of(const IrArg* arg) {

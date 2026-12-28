@@ -398,7 +398,7 @@ static const char* add_members(const uint8_t* data, size_t size, size_t w3,
 
 int cle_le(const uint8_t* data, size_t size, struct cle_segments* out,
 		   char error[CLE_ERROR]) {
-	struct cle_segments s = {0};
+	struct cle_segments s = {.layout = CLE_LAYOUT_FLAT32};
 	size_t at = size >= 64 && !memcmp(data, "MZ", 2) ? cle_u32(data + 60) : 0;
 	const char* why = NULL;
 	if (!inside(at, 2, size)) {

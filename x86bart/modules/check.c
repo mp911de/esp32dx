@@ -22,7 +22,7 @@ static void record(void *opaque, uword address, u8 value) {
 
 static void check_block(CPUI386 *cpu, const char *path, bool vectors) {
     size_t bytes = 0;
-    bart = bart_load(path, &bytes);
+    bart_hold(bart_load(path, &bytes));
     assert(bart && AOT_FUNCS > 241 && aot_range[241].lo == 0x1e177);
     u8 *snapshot = malloc(0x200000);
     u8 *mem = cpu->phys_mem;

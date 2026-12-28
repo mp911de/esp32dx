@@ -33,6 +33,11 @@ enum {
     NE_CONTROL_CALL_INDIRECT = 14,
     NE_CONTROL_STRING = 15
 };
-enum { NE_STEP_COPY_BACK = 1 };
-int ne_native(NeFrame *,const unsigned char *,N32);
+typedef enum {
+    NE_STEP_FAULT = -1,
+    NE_STEP_NOT_TRANSLATED = 0,
+    NE_STEP_COPY_BACK = 1,
+    NE_STEP_DONE_BY_CONTROL = 2
+} NeStep;
+NeStep ne_native(NeFrame *,const unsigned char *,N32);
 #endif

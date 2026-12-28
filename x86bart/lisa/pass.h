@@ -49,6 +49,14 @@ typedef enum { RESUME_NEXT, RESUME_SAME, RESUME_START } Resume;
 
 enum { CHANGE_FAILED = -1, CHANGE_NONE, CHANGE_DONE };
 
+typedef enum {
+	RESULT_NONE,
+	RESULT_BYTE,
+	RESULT_WORD,
+	RESULT_DWORD,
+	RESULT_QWORD
+} ResultSize;
+
 typedef struct {
 	const IrArg* base;
 	int64_t offset;
@@ -153,7 +161,7 @@ bool has_fusible_opcodes(const IrOp* a, const IrOp* b);
 int next_insn_start(const IrBlock* block, int at);
 int find_flag_branch_in_next_insn(const IrBlock* block, int at);
 bool source_is_flags_all(const IrBlock* block, int at);
-int find_flags_result_log2_size(const IrBlock* block, int at, int* flags);
+ResultSize find_flags_result_size(const IrBlock* block, int at, int* flags);
 int trace_to_base(const IrBlock* block, int at, const IrArg** value,
 				  uint32_t* by);
 bool add_known_address_difference(const IrBlock* block, int i, const IrArg* x,

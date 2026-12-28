@@ -134,19 +134,20 @@ int main(void)
             AotState t = s;
             t.df = df;
             completed = 0;
+            fault_after = partial;
             for (phase = COPY_INTERRUPTED; phase <= COPY_RESUMED; phase++) {
-                bool resume = phase == COPY_RESUMED;
-                fault_after = resume ? 4 : partial;
+                unsigned moved = phase == COPY_RESUMED ? 4 : partial;
                 t.fault = 0;
                 unsigned exit = aot_f0(&t, 0);
-                int step = df * (int)fault_after;
+                int step = df * (int)moved;
                 u32 si = 0x43210000u | (u16)(0xfffc + step), di = 0x67890000u | (u16)step;
-                if (exit != (resume ? AOT_CHAIN : AOT_FAULT) || t.fault != !resume ||
-                    t.eip != (resume ? 0x102 : 0x100) || t.r[1] != s.r[1] - fault_after ||
-                    t.r[6] != si || t.r[7] != di || completed != fault_after ||
+                if (exit != (phase == COPY_RESUMED ? AOT_CHAIN : AOT_FAULT) ||
+                    t.fault != (phase == COPY_INTERRUPTED) ||
+                    t.eip != (phase == COPY_RESUMED ? 0x102 : 0x100) || t.r[1] != s.r[1] - moved ||
+                    t.r[6] != si || t.r[7] != di || completed != moved ||
                     t.df != df || t.cc_op != s.cc_op || t.cc_src != s.cc_src) {
                     fprintf(stderr, "MOVSB DF=%d partial=%u resume=%d exit=%u IP=%x CX=%x/%x SI=%x/%x DI=%x/%x\n",
-                            df, partial, resume, exit, t.eip, t.r[1], s.r[1] - fault_after, t.r[6], si, t.r[7], di);
+                            df, partial, phase == COPY_RESUMED, exit, t.eip, t.r[1], s.r[1] - moved, t.r[6], si, t.r[7], di);
                     return 1;
                 }
             }

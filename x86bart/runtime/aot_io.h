@@ -1,7 +1,7 @@
 typedef struct { u32 addr, value, kind; } AotEvent;
 static AotEvent *aot_events;
 static size_t aot_event_count, aot_capacity, aot_pos;
-static enum { AOT_IO_RECORDING, AOT_IO_REPLAYING } aot_io_mode;
+static enum { AOT_IO_DIRECT, AOT_IO_RECORDING, AOT_IO_REPLAYING } aot_io_mode;
 static __typeof__(((CPUI386 *)0)->cb) aot_callbacks;
 
 static u32 aot_record_or_replay_event(u32 addr, u32 value, u32 kind)
@@ -54,4 +54,16 @@ static void aot_record_io(CPUI386 *cpu)
 	cpu->cb.io_write_string = NULL;
 	cpu->cb.iomem_write_string = NULL;
 	cpu->cb.iomem_fill = NULL;
+}
+
+static void aot_replay_io(void)
+{
+	aot_io_mode = AOT_IO_REPLAYING;
+}
+
+static void aot_finish_replay_io(CPUI386 *cpu)
+{
+	if (aot_pos != aot_event_count) aot_replay_abort("extra translated I/O");
+	cpu->cb = aot_callbacks;
+	aot_io_mode = AOT_IO_DIRECT;
 }

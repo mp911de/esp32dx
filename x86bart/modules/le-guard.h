@@ -136,12 +136,12 @@ static Candidate *le_owner(CPUI386 *cpu, u32 ip, const u8 *fetched, u32 *base) {
     unsigned index = (unsigned)(bart_active - candidates);
     if (le_locate(cpu, bart_active, index, ip, fetched, base))
       return bart_active;
-    if ((u32)cpu->cycle - ne_load_cycle < NE_RESIDENCY_CYCLES)
+    if ((u32)cpu->cycle - ne_last_load.cycle < NE_RESIDENCY_CYCLES)
       return NULL;
   }
   for (unsigned i = 0; i < ncandidates; i++) {
     Candidate *c = &candidates[i];
-    if (c != bart_active && bart_le_kind(c) && !c->disabled &&
+    if (c != bart_active && bart_le_kind(c) && c->state != BART_DISABLED &&
         le_locate(cpu, c, i, ip, fetched, base))
       return c;
   }
@@ -197,7 +197,7 @@ static int bart_le_execute(CPUI386 *cpu, u32 ip, const u8 *fetched, const u8 *re
   if (c != bart_active) {
     if (bart_handoff_tried_now(cpu))
       return BART_NOT_HANDLED;
-    handoff = c;
+    bart_request_handoff(c);
     return BART_HANDOFF;
   }
 #ifdef BUILD_ESP32

@@ -18,24 +18,25 @@ static void print_image(const uint8_t *image, uint32_t size)
 static void print_cle(const struct cle_file *c, bool verbose)
 {
     printf("Program CRC-32: %08x\n", (unsigned)c->program_crc);
-    if (c->nsegment) printf("Number of segments: %u%s\n", (unsigned)c->nsegment, c->flat32 ? ", flat 32-bit" : "");
+    if (c->layout != CLE_LAYOUT_REAL_MODE)
+        printf("Number of segments: %u%s\n", (unsigned)c->nsegment, c->layout == CLE_LAYOUT_FLAT32 ? ", flat 32-bit" : "");
     else printf("Origin: 0x%x\n", (unsigned)c->origin);
     printf("Image size: %u\n", (unsigned)c->size);
     printf("Number of fixups: %u\n", (unsigned)c->nfixup);
     printf("Number of entries: %u\n", (unsigned)c->nentry);
     printf("\nEntries, segment:offset\n");
-    for (uint32_t i = 0; i < c->nentry && c->flat32; i++) {
+    for (uint32_t i = 0; i < c->nentry && c->layout == CLE_LAYOUT_FLAT32; i++) {
         const uint8_t *e = c->entry + 8 * (size_t)i;
         printf("  %04x:%08x\n", (unsigned)cle_u32(e), (unsigned)cle_u32(e + 4));
     }
-    for (uint32_t i = 0; i < c->nentry && !c->flat32; i++) {
+    for (uint32_t i = 0; i < c->nentry && c->layout != CLE_LAYOUT_FLAT32; i++) {
         uint32_t e = cle_u32(c->entry + 4 * i);
         printf("  %04x:%04x\n", (unsigned)(e >> 16), (unsigned)(e & 0xffff));
     }
-    if (c->nsegment) printf("\nSegments, number and size\n");
+    if (c->layout != CLE_LAYOUT_REAL_MODE) printf("\nSegments, number and size\n");
     for (uint32_t i = 0; i < c->nsegment; i++)
         if (cle_u32(c->segment + 4 * i)) 
-            printf("  %4u %*u\n", (unsigned)i + 1, c->flat32 ? 6 : 5, (unsigned)cle_u32(c->segment + 4 * i));
+            printf("  %4u %*u\n", (unsigned)i + 1, c->layout == CLE_LAYOUT_FLAT32 ? 6 : 5, (unsigned)cle_u32(c->segment + 4 * i));
     if (!verbose) return;
     if (c->nfixup) printf("\nFixups, image offsets\n");
     for (uint32_t i = 0; i < c->nfixup; i++) printf("  %05x\n", (unsigned)cle_u32(c->fixup + 4 * i));

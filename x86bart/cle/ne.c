@@ -59,7 +59,7 @@ static const uint8_t *entry_by_ordinal(const uint8_t *table, size_t size, unsign
 
 int cle_read_ne(const uint8_t *data, size_t size, struct cle_segments *out, char error[CLE_ERROR])
 {
-    struct cle_segments n = { 0 };
+    struct cle_segments n = { .layout = CLE_LAYOUT_SEGMENTS16 };
     if (size < 64 || memcmp(data, "MZ", 2)) return fail(&n, error, "expected an NE program");
     size_t ne = cle_u32(data + 60);
     if (ne > size || size - ne < 64 || memcmp(data + ne, "NE", 2)) return fail(&n, error, "expected an NE program");

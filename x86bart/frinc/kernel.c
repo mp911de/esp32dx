@@ -62,7 +62,7 @@ static bool shadow_kept(const Ir *ir, const int *function, int i)
 {
     const IrBlock *b = &ir->block[i];
     const IrOp *last = &b->op[b->nop - 1];
-    if (last->code != IR_OP_JUMP || (ir->marked && last->args[0].kind != IR_ARG_MOVING_KEY)) return false;
+    if (last->code != IR_OP_JUMP || (ir->addressing == IR_MARKED && last->args[0].kind != IR_ARG_MOVING_KEY)) return false;
     for (int next = i + 1; next < ir->nblock && function[next] == function[i]; next++)
         if (ir->block[next].key == last->args[0].value) return true;
     return false;

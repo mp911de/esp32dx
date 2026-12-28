@@ -1,6 +1,7 @@
 import re
 import subprocess
 from collections import Counter
+from enum import Enum
 
 from population import DATA, MARKERS
 
@@ -38,13 +39,15 @@ BRANCH = {
     "blez",
     "bgtz",
 }
-OUTSIDE = 0
+Region = Enum("Region", "OUTSIDE INSTRUCTION EXCLUDED_DATA")
+CallResult = Enum("CallResult", "NONE PENDING")
+CodePath = Enum("CodePath", "NORMAL FAILURE")
 
 
 def line_kinds(path, excluded):
     rows = [None]
     base = ip = 0
-    pc = OUTSIDE
+    region = Region.OUTSIDE
     for raw in path.read_text().splitlines():
         line = raw.strip()
         marker = MARKERS.search(line)
@@ -54,11 +57,12 @@ def line_kinds(path, excluded):
                 pc = base + ip
             else:
                 pc = base + (ip if marker[4] else int(marker[3] or marker[5], 16))
+            region = Region.EXCLUDED_DATA if pc in excluded else Region.INSTRUCTION
         if raw in ("{", "}") or line.startswith(
             ("u32 aot_f", "LOAD", "WRITE_BACK_AND_RETURN", "switch", "case ", "default")
         ):
-            pc = OUTSIDE
-        if pc != OUTSIDE and pc in excluded:
+            region = Region.OUTSIDE
+        if region is Region.EXCLUDED_DATA:
             kind = "data"
         elif line.startswith("WRITE_BACK_AND_RETURN"):
             kind = "writeback"
@@ -66,7 +70,7 @@ def line_kinds(path, excluded):
             kind = "load"
         elif line.startswith(("switch", "case ", "default")):
             kind = "dispatch"
-        elif pc == OUTSIDE:
+        elif region is Region.OUTSIDE:
             kind = "frame"
         elif line.startswith(("COUNT(", "steps -=")):
             kind = "steps"
@@ -86,30 +90,31 @@ def line_kinds(path, excluded):
 
 def classify(rows):
     failure_starts = set()
-    result_pending = False
+    result = CallResult.NONE
     for i, (pc, kind, op, args) in enumerate(rows):
-        if kind == "access" and op in ("beqz", "bnez") and result_pending:
+        if kind == "access" and op in ("beqz", "bnez") and result is CallResult.PENDING:
             if op == "beqz":
                 if i + 1 < len(rows):
                     failure_starts.add(rows[i + 1][0])
             else:
                 failure_starts.add(int(args.split(",")[-1].split()[0], 16))
         if op in ("jal", "jalr"):
-            result_pending = kind == "access"
+            result = CallResult.PENDING if kind == "access" else CallResult.NONE
             if (
-                result_pending
+                result is CallResult.PENDING
                 and "<ip_" in args
                 and i + 1 < len(rows)
                 and rows[i + 1][2] == "j"
             ):
                 failure_starts.add(rows[i + 1][0])
         elif op in BRANCH or op in ("j", "ret", "jr"):
-            result_pending = False
-    in_failure_path = False
+            result = CallResult.NONE
+    path = CodePath.NORMAL
     for pc, kind, op, args in rows:
-        in_failure_path = pc in failure_starts or (
-            in_failure_path and kind in ("access", "restart", "writeback")
-        )
+        if pc in failure_starts:
+            path = CodePath.FAILURE
+        elif kind not in ("access", "restart", "writeback"):
+            path = CodePath.NORMAL
         if kind in ("data", "runtime"):
             yield kind
         elif "(sp)" in args and kind != "frame":
@@ -118,7 +123,7 @@ def classify(rows):
             yield "exit"
         elif kind in ("writeback", "load", "dispatch"):
             yield "frame"
-        elif in_failure_path:
+        elif path is CodePath.FAILURE:
             yield "exit" if op == "j" or op in BRANCH else "restart"
         elif kind != "access":
             yield kind
@@ -135,7 +140,7 @@ def classify(rows):
         else:
             yield "work"
         if op == "j" or op in BRANCH or op == "ret":
-            in_failure_path = False
+            path = CodePath.NORMAL
 
 
 def report(built, sites, linked, text):

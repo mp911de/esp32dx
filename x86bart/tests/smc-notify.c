@@ -52,15 +52,12 @@ static void prepare(CPUI386* cpu, const u8* code, size_t size) {
 	aot_s.rs = 0x1000;
 	aot_s.code_lo = 0x10010;
 	aot_s.code_n = sizeof image;
-	aot_module_found = true;
+	bart_stage = BART_PLACED;
 	bart_watch_lo = 0x10010;
 	bart_watch_hi = 0x10014;
 	ftlb_check(cpu);
 	ftlb_flush(cpu);
-	memset(aot_recent, 0, sizeof aot_recent);
-	memset(aot_seen, 0, sizeof aot_seen);
-	aot_code_check_epoch = 1;
-	bart_dirty = false;
+	aot_code_check_epoch++;
 }
 
 static int runs_stale_code(CPUI386* cpu, const char* name, const u8* code, size_t size) {

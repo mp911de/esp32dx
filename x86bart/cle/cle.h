@@ -15,18 +15,21 @@ enum { CLE_HEADER = 16 };
 #define CLE_FLAT32 0x40000000u
 #define CLE_FLAT32_SEGMENT 0xa0000u
 
+enum cle_layout { CLE_LAYOUT_REAL_MODE, CLE_LAYOUT_SEGMENTS16, CLE_LAYOUT_FLAT32 };
+
 struct cle_file {
     uint32_t origin;
     uint32_t nfixup, nentry;
     uint32_t size;
     const uint8_t *image, *fixup, *entry;
     uint32_t program_crc, crc;
+    enum cle_layout layout;
     uint32_t nsegment;
     const uint8_t *segment;
-    bool flat32;
 };
 
 struct cle_segments {
+    enum cle_layout layout;
     uint8_t *image;
     uint32_t size;
     uint32_t *segment, *fixup, *entry;
@@ -67,7 +70,7 @@ static inline uint32_t cle_u32(const uint8_t *at)
 uint32_t cle_crc32(uint32_t crc, const uint8_t *data, size_t size);
 int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size,
                    const uint32_t *fixup, uint32_t nfixup, const uint32_t *entry, uint32_t nentry,
-                   uint32_t program_crc, const uint32_t *segment, uint32_t nsegment, bool flat32);
+                   uint32_t program_crc, enum cle_layout layout, const uint32_t *segment, uint32_t nsegment);
 const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out);
 
 int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_program *out, char error[CLE_ERROR]);

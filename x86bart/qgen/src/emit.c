@@ -14,11 +14,11 @@ typedef struct {
 
 static Blk *blk; static int nblk;
 static char tmark[IR_MAX_TEMPS]; static char ttype[IR_MAX_TEMPS];
-static bool relocatable, segmented, flat;
+static IrAddressing addressing;
 static const uint8_t *const *code;
 static char owner[IR_MAX_TEMPS], kept[IR_MAX_TEMPS];
 
-static uint32_t offset(uint32_t key) { return key & (flat ? IR_FLAT32_OFFSET : 0xffff); }
+static uint32_t offset(uint32_t key) { return key & (addressing == IR_FLAT32 ? IR_FLAT32_OFFSET : 0xffff); }
 
 static Blk *find(uint32_t k)
 {
@@ -68,7 +68,7 @@ static const char *env(const IrArg *f)
 
 static void jumpto(FILE *o, Blk *b, uint32_t k, bool moves)
 {
-    Blk *t = relocatable && !moves ? NULL : find(k);
+    Blk *t = addressing == IR_MARKED && !moves ? NULL : find(k);
     if (!t) fprintf(o, "JUMP_OUT(0x%x);", offset(k));
     else if (t->fn != b->fn) fprintf(o, "CHAIN(0x%x, %d, %d);", offset(k), t->fn, t->label);
     else if (k <= b->key) fprintf(o, "BACK(0x%x, L%08x);", offset(k), k);
@@ -84,7 +84,7 @@ static bool pushes_return(const Blk *b, const IrOp *p)
 {
     const IrOp *end = &b->ir->op[b->ir->nop - 1];
     bool onward = end->code == IR_OP_JUMP && end->args[0].value == b->ir->next;
-    return flat && b->insn == b->last && (!onward || code[(b->key >> IR_FLAT32_SHIFT) - 1][b->insn] == NEAR_CALL) && p->args[1].kind == IR_ARG_CONST && p->args[1].value == offset(b->ir->next) &&
+    return addressing == IR_FLAT32 && b->insn == b->last && (!onward || code[(b->key >> IR_FLAT32_SHIFT) - 1][b->insn] == NEAR_CALL) && p->args[1].kind == IR_ARG_CONST && p->args[1].value == offset(b->ir->next) &&
            p->args[3].value == 32;
 }
 
@@ -133,14 +133,14 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     int w = ir_forms[c].flags & IR_SIZED ? (int)p->args[0].value : 32;
     const char *T = w == 64 ? "u64" : "u32", *S = w == 64 ? "s64" : "s32";
     int bits = w;
-    if (segmented) emit_segment_tracking(o, p);
+    if (ir_has_segments(addressing)) emit_segment_tracking(o, p);
     static const struct { IrOpcode c; const char *s; } bin[] = { {IR_OP_ADD,"+"},{IR_OP_SUB,"-"},{IR_OP_MUL,"*"},{IR_OP_AND,"&"},{IR_OP_OR,"|"},{IR_OP_XOR,"^"} };
     for (int i = 0; i < 6; i++) if (c == bin[i].c) { O("%s = %s %s %s;\n", use_arg(&p->args[1]), use_arg(&p->args[2]), bin[i].s, use_arg(&p->args[3])); return; }
     if (c == IR_OP_INSN) { b->insn = (uint32_t)p->args[0].value; O("FIP(0x%x, %llu);\n", b->insn, (unsigned long long)p->args[1].value); }
     else if (c == IR_OP_LABEL) O("X%08x_%llu: ;\n", b->key, (unsigned long long)p->args[0].value);
     else if (c == IR_OP_BR) O("goto X%08x_%llu;\n", b->key, (unsigned long long)p->args[0].value);
     else if (c == IR_OP_BRCOND) { const char *x = use_arg(&p->args[2]), *y = use_arg(&p->args[3]); O("if (%s) goto X%08x_%llu;\n", cond(&p->args[1], w, x, y), b->key, (unsigned long long)p->args[4].value); }
-    else if (c == IR_OP_MOV && flat && eip(&p->args[1]) && p->args[2].kind == IR_ARG_CONST) O("eip = AOT_EIP(%s);\n", use_arg(&p->args[2]));
+    else if (c == IR_OP_MOV && addressing == IR_FLAT32 && eip(&p->args[1]) && p->args[2].kind == IR_ARG_CONST) O("eip = AOT_EIP(%s);\n", use_arg(&p->args[2]));
     else if (c == IR_OP_MOV) O("%s = %s;\n", use_arg(&p->args[1]), use_arg(&p->args[2]));
     else if (c == IR_OP_SETCOND) { const char *d = use_arg(&p->args[2]), *x = use_arg(&p->args[3]), *y = use_arg(&p->args[4]); O("%s = %s;\n", d, cond(&p->args[1], w, x, y)); }
     else if (c == IR_OP_MOVCOND) { const char *d = use_arg(&p->args[2]), *x = use_arg(&p->args[3]), *y = use_arg(&p->args[4]); O("%s = (%s) ? %s : %s;\n", d, cond(&p->args[1], w, x, y), use_arg(&p->args[5]), use_arg(&p->args[6])); }
@@ -186,7 +186,7 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     else if (c == IR_OP_READ_EFLAGS) O("%s = cc_all(cc_dst, cc_src, cc_src2, cc_op) | (s->df & 0x400) | (s->eflags & ~0x30000u);\n", use_arg(&p->args[0]));
     else if (c == IR_OP_DIV || c == IR_OP_IDIV) {
         const char *sg = m[0] == 'i' ? "i" : ""; char sz = "bwl"[p->args[0].value];
-        if (segmented) O("if (rt_%sdiv%c_bad(eax, edx, %s)) goto smc;\n", sg, sz, use_arg(&p->args[1]));
+        if (ir_has_segments(addressing)) O("if (rt_%sdiv%c_bad(eax, edx, %s)) goto smc;\n", sg, sz, use_arg(&p->args[1]));
         else O("if (rt_%sdiv%c_bad(eax, edx, %s)) INTERP(0x%x);\n", sg, sz, use_arg(&p->args[1]), b->insn);
         O("{ u64 r = rt_%sdiv%c(eax, edx, %s); eax = (u32)r; edx = (u32)(r >> 32); }\n", sg, sz, use_arg(&p->args[1]));
     }
@@ -266,7 +266,7 @@ static int by_start(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-static uint32_t linear(const Ir *ir, uint32_t key) { return ir_segment(ir, key) * (ir->flat32 ? IR_FLAT32_OFFSET + 1 : 16) + ir_offset(ir, key); }
+static uint32_t linear(const Ir *ir, uint32_t key) { return ir_segment(ir, key) * (ir->addressing == IR_FLAT32 ? IR_FLAT32_OFFSET + 1 : 16) + ir_offset(ir, key); }
 
 static int spans(const Ir *ir, int from, int to, Span **out)
 {
@@ -319,16 +319,14 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
         ir_free(ir);
         return 1;
     }
-    if (ir->flat32 && !segment) {
+    if (ir->addressing == IR_FLAT32 && !segment) {
         fprintf(stderr, "%s: a flat 32-bit program needs its CLE file\n", path);
         ir_free(ir);
         return 1;
     }
     code = segment;
     nblk = ir->nblock;
-    relocatable = ir->marked;
-    segmented = ir->segments != 0;
-    flat = ir->flat32;
+    addressing = ir->addressing;
     blk = calloc(nblk + 1, sizeof *blk);
     for (int i = 0; i < nblk; i++) { blk[i].ir = &ir->block[i]; blk[i].key = ir->block[i].key; }
     int *first = malloc((nblk + 1) * sizeof *first), *fn = malloc((nblk + 1) * sizeof *fn);
@@ -372,7 +370,7 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
             Blk *c = &blk[j];
             fprintf(o, "L%08x: {\n    \n", c->key);
             if (c->ir->kind == IR_CODE) fprintf(o, "    COUNT(%d);\n", c->ir->icount);
-            if (c->ir->kind == IR_CODE && segmented) fprintf(o, "    TAIL(0x%x, %u, %d);\n", offset(c->key), c->ir->next - c->key, c->ir->icount);
+            if (c->ir->kind == IR_CODE && ir_has_segments(addressing)) fprintf(o, "    TAIL(0x%x, %u, %d);\n", offset(c->key), c->ir->next - c->key, c->ir->icount);
             body(o, c);
             fprintf(o, "}\n");
         }
@@ -382,7 +380,7 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
     FILE *f = out_open(outdir, "aot_cfg.h");
     fprintf(f, "#define AOT_RELOC_EXITS %u\n", ir->reloc_exits);
     fputs("#define AOT_SEGMENTED_EXITS 1\n", f);
-    if (flat) fputs("#define AOT_FLAT32 1\n", f);
+    if (addressing == IR_FLAT32) fputs("#define AOT_FLAT32 1\n", f);
     fprintf(f, "#define AOT_LO 0x%x\n#define AOT_HI 0x%x\n#define AOT_FUNCS %d\n#define AOT_ENTRIES %d\n", ir->lo, ir->hi, nf, entries);
     for (int i = 0; i < nf; i++) fprintf(f, "u32 aot_f%d(AotState *, u32);\n", i);
     out_close(f, outdir);

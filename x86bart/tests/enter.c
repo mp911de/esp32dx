@@ -42,9 +42,8 @@ static u32 run_next(AotState* s, u32 label) {
 }
 
 enum { POPF = 0x9d, INT = 0xcd, IRET = 0xcf, STI = 0xfb };
-enum { MODULE_MACROS, KERNEL_MACROS };
 static u8 native_opcode;
-static bool macros;
+static enum { MODULE_MACROS, KERNEL_MACROS } macros;
 static u32 run_kernel(AotState* s, u32 label);
 
 static u32 run_native(AotState* s, u32 label) {
@@ -232,7 +231,7 @@ static void setup(void) {
 	add_entry(LONG, 0);
 	add_entry(SHORT, 1);
 	add_entry(CHAINED, 2);
-	aot_module_found = true;
+	bart_stage = BART_PLACED;
 	static Candidate active;
 	bart = &module;
 	bart_active = &active;

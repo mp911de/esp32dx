@@ -294,16 +294,18 @@ static bool destination_ok(const IrArg* a) {
 		   (a->kind == IR_ARG_TEMP && a->value < IR_MAX_TEMPS);
 }
 
-static bool value_ok(const IrArg* a, bool marked, const bool* defined) {
+static bool value_ok(const IrArg* a, IrAddressing addressing,
+					 const bool* defined) {
 	switch (a->kind) {
 		case IR_ARG_CONST:
 			return a->value <= 0xffffffff;
 		case IR_ARG_WIDE:
 			return true;
 		case IR_ARG_SELECTOR:
-			return marked && a->value <= 0xffff;
+			return addressing == IR_MARKED && a->value <= 0xffff;
 		case IR_ARG_PARAGRAPH:
-			return marked && a->value <= 0xffff0 && !(a->value & 15);
+			return addressing == IR_MARKED && a->value <= 0xffff0 &&
+				   !(a->value & 15);
 		case IR_ARG_TEMP:
 			return destination_ok(a) && (!defined || defined[a->value]);
 		default:
@@ -311,18 +313,19 @@ static bool value_ok(const IrArg* a, bool marked, const bool* defined) {
 	}
 }
 
-static bool arg_ok(char type, const IrArg* a, bool marked, const bool* defined,
-				   const bool* labels) {
+static bool arg_ok(char type, const IrArg* a, IrAddressing addressing,
+				   const bool* defined, const bool* labels) {
 	bool number = a->kind == IR_ARG_NUMBER;
 	switch (type) {
 		case 'x':
 			return a->kind == IR_ARG_HEX && a->value <= 0xffffffff;
 		case 'k':
-			return (a->kind == IR_ARG_KEY ||
-					(marked && a->kind == IR_ARG_MOVING_KEY)) &&
+			return (a->kind == IR_ARG_KEY || (addressing == IR_MARKED &&
+											  a->kind == IR_ARG_MOVING_KEY)) &&
 				   a->value <= 0xffffffff;
 		case 'K':
-			return a->kind == (marked ? IR_ARG_MOVING_KEY : IR_ARG_KEY) &&
+			return a->kind == (addressing == IR_MARKED ? IR_ARG_MOVING_KEY
+													   : IR_ARG_KEY) &&
 				   a->value <= 0xffffffff;
 		case 'u':
 		case 'L':
@@ -349,7 +352,7 @@ static bool arg_ok(char type, const IrArg* a, bool marked, const bool* defined,
 		case 'd':
 			return destination_ok(a);
 		case 'v':
-			return value_ok(a, marked, defined);
+			return value_ok(a, addressing, defined);
 		default:
 			return false;
 	}
@@ -377,8 +380,9 @@ static int operand_count(const IrOp* op) {
 	return have;
 }
 
-static const IrForm* check_op(const IrOp* op, bool marked, const bool* defined,
-							  const bool* labels, char* error, size_t size) {
+static const IrForm* check_op(const IrOp* op, IrAddressing addressing,
+							  const bool* defined, const bool* labels,
+							  char* error, size_t size) {
 	if ((unsigned)op->code >= IR_OPS) {
 		(void)fail(error, size, "unknown op", NULL);
 		return NULL;
@@ -390,7 +394,8 @@ static const IrForm* check_op(const IrOp* op, bool marked, const bool* defined,
 		return NULL;
 	}
 	for (int j = 0; j < want; j++) {
-		if (!arg_ok(f->operands[j], &op->args[j], marked, defined, labels)) {
+		if (!arg_ok(f->operands[j], &op->args[j], addressing, defined,
+					labels)) {
 			char text[32];
 			(void)ir_arg_text(&op->args[j], text, sizeof text);
 			(void)snprintf(error, size, "bad operand of %s: %s", f->name, text);
@@ -404,8 +409,9 @@ static const IrForm* check_op(const IrOp* op, bool marked, const bool* defined,
 	return f;
 }
 
-bool ir_check_op(const IrOp* op, bool marked, char* error, size_t size) {
-	return check_op(op, marked, NULL, NULL, error, size) != NULL;
+bool ir_check_op(const IrOp* op, IrAddressing addressing, char* error,
+				 size_t size) {
+	return check_op(op, addressing, NULL, NULL, error, size) != NULL;
 }
 
 static bool label_ok(const IrOp* op) {
@@ -413,8 +419,8 @@ static bool label_ok(const IrOp* op) {
 		   op->args[0].value < IR_MAX_LABELS;
 }
 
-static bool check_block(const IrBlock* block, bool marked, bool* labels,
-						char* error, size_t size) {
+static bool check_block(const IrBlock* block, IrAddressing addressing,
+						bool* labels, char* error, size_t size) {
 	bool defined[IR_MAX_TEMPS] = {false};
 	for (int i = 0; i < block->nop; i++) {
 		const IrOp* op = &block->op[i];
@@ -433,7 +439,8 @@ static bool check_block(const IrBlock* block, bool marked, bool* labels,
 	}
 	for (int i = 0; i < block->nop; i++) {
 		const IrOp* op = &block->op[i];
-		const IrForm* f = check_op(op, marked, defined, labels, error, size);
+		const IrForm* f =
+			check_op(op, addressing, defined, labels, error, size);
 		if (!f) {
 			return false;
 		}
@@ -446,10 +453,10 @@ static bool check_block(const IrBlock* block, bool marked, bool* labels,
 	return true;
 }
 
-static bool validate_block(const IrBlock* block, bool marked, char* error,
-						   size_t size) {
+static bool validate_block(const IrBlock* block, IrAddressing addressing,
+						   char* error, size_t size) {
 	static bool labels[IR_MAX_LABELS];
-	bool good = check_block(block, marked, labels, error, size);
+	bool good = check_block(block, addressing, labels, error, size);
 	for (int i = 0; i < block->nop; i++) {
 		if (block->op[i].code == IR_OP_LABEL && label_ok(&block->op[i])) {
 			labels[block->op[i].args[0].value] = false;
@@ -464,8 +471,8 @@ static bool covers_ok(const Ir* ir, const IrBlock* block) {
 		uint32_t key = (uint32_t)op->args[0].value;
 		uint32_t next = (uint32_t)op->args[1].value;
 		if (op->code == IR_OP_COVERS &&
-			(ir->segments || key >> 16 != next >> 16 || key >= next ||
-			 LIN(key) < ir->lo || LIN(next) > ir->hi)) {
+			(ir_has_segments(ir->addressing) || key >> 16 != next >> 16 ||
+			 key >= next || LIN(key) < ir->lo || LIN(next) > ir->hi)) {
 			return false;
 		}
 	}
@@ -473,7 +480,7 @@ static bool covers_ok(const Ir* ir, const IrBlock* block) {
 }
 
 bool ir_validate(const Ir* ir, char* error, size_t size) {
-	IrAddressing addressing = ir_addressing(ir);
+	bool segmented = ir_has_segments(ir->addressing);
 	if (ir->lo >= ir->hi) {
 		return fail(error, size, "empty range", NULL);
 	}
@@ -485,17 +492,14 @@ bool ir_validate(const Ir* ir, char* error, size_t size) {
 			return fail(error, size, where, "out of order or repeated");
 		}
 		uint32_t segment = ir_segment(ir, block->key);
-		uint32_t at = addressing == IR_FLAT32 || addressing == IR_SEGMENTS16
-						  ? ir_offset(ir, block->key)
-						  : LIN(block->key);
-		if (ir->segments && (!segment || segment > ir->segments)) {
+		uint32_t at = segmented ? ir_offset(ir, block->key) : LIN(block->key);
+		if (segmented && (!segment || segment > ir->segments)) {
 			return fail(error, size, where, "outside the segments");
 		}
 		if (at < ir->lo || at >= ir->hi) {
 			return fail(error, size, where, "outside the range");
 		}
-		if (!validate_block(block, addressing == IR_MARKED, detail,
-							sizeof detail)) {
+		if (!validate_block(block, ir->addressing, detail, sizeof detail)) {
 			return fail(error, size, where, detail);
 		}
 		if (!covers_ok(ir, block)) {
@@ -619,13 +623,14 @@ bool ir_add_op(IrBlock* block, const char* line) {
 
 static bool parse(Ir* ir, char* at, char* error, size_t size) {
 	char *line = next_line(&at), expect[128];
-	ir->marked = line && !strcmp(line, IR_MARKED_HEADER);
-	if (!line || (!ir->marked && strcmp(line, IR_HEADER))) {
+	ir->addressing =
+		line && !strcmp(line, IR_MARKED_HEADER) ? IR_MARKED : IR_FIXED;
+	if (!line || (ir->addressing == IR_FIXED && strcmp(line, IR_HEADER))) {
 		return fail(error, size, "not " IR_HEADER " or " IR_MARKED_HEADER,
 					NULL);
 	}
 	line = next_line(&at);
-	if (ir->marked) {
+	if (ir->addressing == IR_MARKED) {
 		if (!line || sscanf(line, "base %x", &ir->base) != 1 ||
 			ir->base > 0xffff) {
 			return fail(error, size, "bad base line", line);
@@ -650,15 +655,16 @@ static bool parse(Ir* ir, char* at, char* error, size_t size) {
 	if (line && !strncmp(line, "segments ", 9)) {
 		char kind[8] = "";
 		int fields = sscanf(line, "segments %u %7s", &ir->segments, kind);
-		ir->flat32 = !strcmp(kind, "flat32");
-		if (fields < 1 || !ir->segments ||
-			ir->segments > (ir_addressing(ir) == IR_FLAT32 ? IR_FLAT32_SEGMENTS
-														   : 0xffff) ||
-			ir->marked) {
+		IrAddressing segmented =
+			!strcmp(kind, "flat32") ? IR_FLAT32 : IR_SEGMENTS16;
+		if (ir->addressing != IR_FIXED || fields < 1 || !ir->segments ||
+			ir->segments >
+				(segmented == IR_FLAT32 ? IR_FLAT32_SEGMENTS : 0xffff)) {
 			return fail(error, size, "bad segments line", line);
 		}
+		ir->addressing = segmented;
 		(void)snprintf(expect, sizeof expect, "segments %u%s", ir->segments,
-					   ir_addressing(ir) == IR_FLAT32 ? " flat32" : "");
+					   ir->addressing == IR_FLAT32 ? " flat32" : "");
 		if (strcmp(line, expect)) {
 			return fail(error, size, "bad segments line", line);
 		}
@@ -773,7 +779,7 @@ static char* flush_if_full(FILE* f, char* text, char* at) {
 
 bool ir_print(const Ir* ir, FILE* f) {
 	char text[TEXT], *at = text;
-	if (ir_addressing(ir) == IR_MARKED) {
+	if (ir->addressing == IR_MARKED) {
 		(void)fprintf(f, IR_MARKED_HEADER "\nbase %x\n", ir->base);
 	} else {
 		(void)fputs(IR_HEADER "\n", f);
@@ -781,9 +787,9 @@ bool ir_print(const Ir* ir, FILE* f) {
 	if (ir->has_cle) {
 		(void)fprintf(f, "cle %08x\n", ir->cle_crc);
 	}
-	if (ir->segments) {
+	if (ir_has_segments(ir->addressing)) {
 		(void)fprintf(f, "segments %u%s\n", ir->segments,
-					  ir_addressing(ir) == IR_FLAT32 ? " flat32" : "");
+					  ir->addressing == IR_FLAT32 ? " flat32" : "");
 	}
 	(void)fprintf(f, "range %x %x\nreloc_exits %u\n", ir->lo, ir->hi,
 				  ir->reloc_exits);
@@ -825,7 +831,7 @@ static uint32_t rebase_key(uint32_t key, unsigned delta) {
 }
 
 bool ir_bind_base(Ir* ir, unsigned base, char* error, size_t size) {
-	if (ir_addressing(ir) != IR_MARKED) {
+	if (ir->addressing != IR_MARKED) {
 		return fail(error, size, "the IR has no load-address marks", NULL);
 	}
 	unsigned delta = (base - ir->base) & 0xffff;
@@ -857,7 +863,7 @@ bool ir_bind_base(Ir* ir, unsigned base, char* error, size_t size) {
 			}
 		}
 	}
-	ir->marked = false;
+	ir->addressing = IR_FIXED;
 	ir->base = 0;
 	return ir_validate(ir, error, size);
 }

@@ -18,18 +18,18 @@ static void setup(CPUI386 *cpu, u32 ip) {
   cpu->gprx[4].r16 = 0x8000;
   aot_s.rs = origin_shift;
   bart_active = &trial;
-  aot_module_found = true;
+  bart_stage = BART_PLACED;
   bart_watch_lo = AOT_LO + (origin_shift << 4);
   bart_watch_hi = AOT_HI + (origin_shift << 4);
   memcpy(cpu->phys_mem + bart_watch_lo, aot_image, AOT_HI - AOT_LO);
-  kernel_interrupt_shadow = false;
+  kernel_allow_interrupts();
   ftlb_flush(cpu);
   tlb_clear(cpu);
 }
 int main(int argc, char **argv) {
   assert(argc == 2);
   size_t n = 0;
-  bart = bart_kernel_load(argv[1], &n);
+  bart_hold(bart_kernel_load(argv[1], &n));
   assert(bart);
   assert(kernel_acquire());
   u8 *mem = calloc(1, 0x200000);
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
       tiny386_step(cpu, 1);
     assert(cpu->flags & IF);
     assert(cpu->intr && cpu->next_ip == 0x418f && cpu->gprx[3].r16 == 0x1000 &&
-           !kernel_interrupt_shadow);
+           kernel_state == KERNEL_INTERRUPTS_ALLOWED);
     tiny386_step(cpu, 1);
     assert(!cpu->intr && cpu->seg[SEG_CS].sel == 0x2000 &&
            pload16(cpu, 0x17ffa) == 0x418f);
@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
   aot_import(cpu);
   aot_s.steps = 96;
   before = aot_s;
-  assert(kernel_step(&aot_s, aot_fn[e->fn], e->label) == AOT_INTERP);
+  assert(kernel_step(&aot_s, aot_fn[e->fn], e->label) == KERNEL_REFUSED);
   assert(!memcmp(&before, &aot_s, sizeof(before)) && kernel_memory->count == 2);
   for (unsigned i = 0; i < 37; i++)
     assert(mem[0x10300 + i] == 0);
@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
   aot_s.steps = 500;
   before = aot_s;
   u16 previous = pload16(cpu, 0x105ec);
-  assert(kernel_step(&aot_s, aot_fn[e->fn], e->label) == AOT_INTERP &&
+  assert(kernel_step(&aot_s, aot_fn[e->fn], e->label) == KERNEL_REFUSED &&
          !memcmp(&before, &aot_s, sizeof(before)));
   assert(pload16(cpu, 0x105ec) == previous);
   assert(!cpu_exec1(cpu, 1, cpu->cycle + 1) && cpu->excno == EX_PF &&
@@ -222,5 +222,5 @@ int main(int argc, char **argv) {
   puts("XOR preserved the hidden ES and FS state. MOV AX used DS and delegated "
        "a changed DS base or limit to x86.");
   kernel_release();
-  assert(!kernel_memory && !aot_validated_entry(cpu, cs, 0x456f));
+  assert(!kernel_active() && !aot_validated_entry(cpu, cs, 0x456f));
 }

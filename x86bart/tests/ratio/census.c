@@ -3,20 +3,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { UNKNOWN_BYTE, CODE_BYTE, DATA_BYTE, BYTE_KINDS };
+enum byte_kind { UNKNOWN_BYTE, CODE_BYTE, DATA_BYTE, BYTE_KINDS };
+enum { NEW_ENTRY, CONTINUED_ENTRY };
 
 static unsigned calls, entries, counts[2][BYTE_KINDS], limit;
 static u8 population[1 << 20];
 static bool veto;
 
-static unsigned classify(u32 base, u32 offset, u32 n, int direction, u32 size)
+static enum byte_kind classify(u32 base, u32 offset, u32 n, int direction, u32 size)
 {
-    unsigned kind = DATA_BYTE;
+    enum byte_kind kind = DATA_BYTE;
     assert(n && size && size <= 4);
     for (; n; n--, offset = (offset + direction * size) & 65535) {
         for (u32 j = 0; j < size; j++) {
             u32 a = base + offset + j;
-            unsigned type = a < sizeof population ? population[a] : UNKNOWN_BYTE;
+            enum byte_kind type = a < sizeof population ? population[a] : UNKNOWN_BYTE;
             if (type == CODE_BYTE) return CODE_BYTE;
             if (type == UNKNOWN_BYTE) kind = UNKNOWN_BYTE;
         }
@@ -48,8 +49,6 @@ static void write_session(void)
 
 static u32 count_call(AotFn *native, AotState *s, u32 label)
 {
-    static const bool *entry_irq;
-    static bool chain_marker;
     if (!calls) {
         FILE *map = fopen("population", "rb");
         assert(map && fread(population, 1, sizeof population, map) == sizeof population);
@@ -57,17 +56,15 @@ static u32 count_call(AotFn *native, AotState *s, u32 label)
         limit = atoi(getenv("CALL_LIMIT"));
         atexit(write_session);
     }
-    bool chained = s->irq == &chain_marker;
-    if (chained) s->irq = entry_irq;
-    else {
+    if (s->fault == NEW_ENTRY) {
         if (limit && calls >= limit) exit(0);
         entries++;
     }
     calls++;
     veto = false;
+    s->fault = 0;
     u32 ret = native(s, label);
     assert(!veto || ret == AOT_INTERP);
-    entry_irq = s->irq;
-    s->irq = &chain_marker;
+    s->fault = CONTINUED_ENTRY;
     return ret;
 }

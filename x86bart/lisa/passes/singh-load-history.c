@@ -3,7 +3,9 @@
 #include "../pass.h"
 #include "../place.h"
 
-typedef enum { ENTRY_EMPTY, ENTRY_HELD, ENTRY_PAIRED } EntryState;
+typedef enum { ENTRY_EMPTY, ENTRY_HELD } EntryState;
+
+enum { ENTRY_LIFETIME = 64 };
 
 static unsigned match(const IrBlock* block) {
 	unsigned found = 0;
@@ -26,8 +28,10 @@ static unsigned match(const IrBlock* block) {
 		Place p = place(block, j);
 		int hit = -1, to = 0;
 		for (int e = 0; e < 6; e++) {
-			bool too_old = count - entry[e].count > 64;
-			bool nearby = entry[e].state == ENTRY_HELD && !too_old &&
+			if (count - entry[e].count > ENTRY_LIFETIME) {
+				entry[e].state = ENTRY_EMPTY;
+			}
+			bool nearby = entry[e].state == ENTRY_HELD &&
 						  places_share_base(&entry[e].at, &p);
 			if (nearby && entry[e].at.off / 64 == p.off / 64) {
 				hit = e;
@@ -39,7 +43,7 @@ static unsigned match(const IrBlock* block) {
 			}
 		}
 		if (hit >= 0) {
-			entry[hit].state = ENTRY_PAIRED;
+			entry[hit].state = ENTRY_EMPTY;
 			found++;
 			continue;
 		}

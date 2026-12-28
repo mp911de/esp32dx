@@ -269,9 +269,11 @@ void qgen_forget(void)
     }
     free(blocks);
     free(slot);
+    free(place);
+    free(cached_block);
     blocks = NULL;
-    slot = NULL;
-    nblocks = slots = 0;
+    slot = place = cached_block = NULL;
+    nblocks = slots = places = place_room = 0;
 }
 
 static void record_write(Block *k, const State *s, const IrOp *op)

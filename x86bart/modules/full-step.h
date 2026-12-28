@@ -1,5 +1,5 @@
 #include "full-frame.h"
-typedef int (*BartFullEntry)(NeFrame *,const u8 *,u32);
+typedef NeStep (*BartFullEntry)(NeFrame *,const u8 *,u32);
 static bool bart_is_full(const Candidate *c) {
     return c && c->hint.segs[HINT_MODE] == BART_WIN16_FULL;
 }
@@ -8,7 +8,7 @@ static bool bart_protected(const Candidate *c) {
 }
 static const u8 *bart_full_code_at(CPUI386 *cpu,const Candidate *c,u32 ip) {
     u32 limit=cpu->seg[SEG_CS].limit;
-    if (!bart_is_full(c) || c->disabled || ip>=c->hi || limit+1-c->hi>=256 ||
+    if (!bart_is_full(c) || c->state == BART_DISABLED || ip>=c->hi || limit+1-c->hi>=256 ||
         cpu->seg[SEG_CS].base>0xffffffffu-limit) return NULL;
     const u8 *pc=bart_ne_page(cpu,cpu->seg[SEG_CS].base+ip,1);
     return pc && bart_ne_probe_mode(cpu,&c->hint,ip,pc,1,16) ? pc : NULL;
@@ -29,8 +29,11 @@ typedef struct {
     OptAddr update;
     unsigned long deadline;
     bool update_open;
-    bool decoded;
 } BartFullCall;
+
+static bool bart_full_decoded(void) {
+    return bart->functions==BART_FULL_CONTRACT_DECODED;
+}
 
 static bool bart_copy_words(CPUI386 *cpu,int repeated,unsigned long deadline) {
     OptAddr meml;
@@ -75,7 +78,7 @@ static bool bart_run_string_form(CPUI386 *cpu, unsigned form, unsigned long dead
 
 static int bart_full_read(NeFrame *f,N32 seg,N32 a,N32 n,N32 *out) {
     CPUI386 *cpu=f->cookie;
-    if (((BartFullCall *)f)->decoded) cpu->next_ip=f->ip;
+    if (bart_full_decoded()) cpu->next_ip=f->ip;
     if (n==NE_ACCESS_OPERAND_WORD) {
         OptAddr operand;
         if (!translate16(cpu,&operand,1,seg,a)) return 0;
@@ -94,7 +97,7 @@ static int bart_full_read(NeFrame *f,N32 seg,N32 a,N32 n,N32 *out) {
 }
 static int bart_full_write(NeFrame *f,N32 seg,N32 a,N32 n,N32 v) {
     CPUI386 *cpu=f->cookie;
-    if (((BartFullCall *)f)->decoded) cpu->next_ip=f->ip;
+    if (bart_full_decoded()) cpu->next_ip=f->ip;
     if (n==NE_ACCESS_UPDATE_WORD) {
         BartFullCall *call=(BartFullCall *)f;
         if (!call->update_open) return 0;
@@ -185,9 +188,8 @@ static int bart_full_step(CPUI386 *cpu,u8 op,unsigned long deadline) {
     if (bart_active!=c) {
         size_t bytes=0;
         bart_drop();
-        bart=bart_full_load(c->path,&bytes);
-        if (!bart || memcmp(&bart->hint,&c->hint,sizeof(c->hint)) || c->hi != bart_hint_word(&bart->hint, HINT_NE_LAST) + 1u) {
-            bart_drop(); c->disabled=true; return BART_NOT_HANDLED;
+        if (!bart_hold(bart_full_load(c->path,&bytes)) || memcmp(&bart->hint,&c->hint,sizeof(c->hint)) || c->hi != bart_hint_word(&bart->hint, HINT_NE_LAST) + 1u) {
+            bart_drop(); c->state=BART_DISABLED; return BART_NOT_HANDLED;
         }
         bart_active=c;
         printf("BART active %s generation=%u mode=WIN16FULL\n",c->path,(unsigned)bart->generation);
@@ -199,7 +201,7 @@ static int bart_full_step(CPUI386 *cpu,u8 op,unsigned long deadline) {
     if (n>15) n=15;
     u8 contiguous[15];
     if (n>pg) {
-        const u8 *tail=bart->functions==BART_FULL_CONTRACT_DECODED ?
+        const u8 *tail=bart_full_decoded() ?
             bart_ne_lookup(cpu,cpu->seg[SEG_CS].base+ip+pg,n-pg,true) : NULL;
         if (tail) {
             memcpy(contiguous,pc,pg);
@@ -207,7 +209,7 @@ static int bart_full_step(CPUI386 *cpu,u8 op,unsigned long deadline) {
             pc=contiguous;
         } else n=pg;
     }
-    BartFullCall call={.deadline=deadline,.decoded=bart->functions==BART_FULL_CONTRACT_DECODED};
+    BartFullCall call={.deadline=deadline};
     NeFrame *f=&call.guest;
     refresh_flags(cpu);
     for (unsigned i=0;i<8;i++) f->r[i]=cpu->gprx[i].r32;
@@ -219,12 +221,12 @@ static int bart_full_step(CPUI386 *cpu,u8 op,unsigned long deadline) {
 #else
     BartFullEntry run=bart_host_full;
 #endif
-    int rc=run(f,pc,n);
-    if (rc==BART_NOT_HANDLED) {bart_full_misses++;return BART_NOT_HANDLED;}
+    NeStep step=run(f,pc,n);
+    if (step==NE_STEP_NOT_TRANSLATED) {bart_full_misses++;return BART_NOT_HANDLED;}
     bart_full_last_cycle=(u32)cpu->cycle;
     insns_interp--;
-    if (rc<=BART_STOP) {bart_full_traps++;return BART_STOP;}
-    if (rc==NE_STEP_COPY_BACK) {
+    if (step<=NE_STEP_FAULT) {bart_full_traps++;return BART_STOP;}
+    if (step==NE_STEP_COPY_BACK) {
         for (unsigned i=0;i<8;i++) cpu->gprx[i].r32=f->r[i];
         cpu->flags=f->flags;cpu->cc.mask=0;cpu->next_ip=f->ip;
     }

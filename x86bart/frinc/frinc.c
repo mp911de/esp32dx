@@ -304,7 +304,7 @@ static const char *build(const struct cle_file *c, const Ir *ir, const char *out
     BartfileSlot *slot = build_slot_hash(&rows, &nslot, &shift);
 
     BartfileHeader head = { BARTFILE_MAGIC, BARTFILE_FORMAT, 0, 0, c->program_crc, FRINC_FIRMWARE,
-                            c->nsegment, ncover, nslot, nfunction, BARTFILE_ADDRESS, c->flat32, (uint32_t)bank };
+                            c->nsegment, ncover, nslot, nfunction, BARTFILE_ADDRESS, c->layout == CLE_LAYOUT_FLAT32, (uint32_t)bank };
     size_t total = sizeof head + c->nsegment * sizeof *segment + ncover * sizeof *cover + nslot * sizeof *slot +
                    nfunction * sizeof *function + bank;
     uint8_t *file = malloc(total), *w = file + sizeof head;
@@ -352,9 +352,9 @@ int frinc(int argc, char **argv)
     Ir *ir = ir_read(input[1], error, sizeof error);
     if (!ir) return cli_fail(&cli, input[1], error);
     if (!ir->has_cle || ir->cle_crc != c.crc) return cli_fail(&cli, input[1], "the Translation IR was not made from this CLE file");
-    if (ir->segments != c.nsegment || ir->flat32 != c.flat32)
+    if (ir->segments != c.nsegment || (ir->addressing == IR_FLAT32) != (c.layout == CLE_LAYOUT_FLAT32))
         return cli_fail(&cli, input[1], "the Translation IR does not fit the CLE file");
-    why = c.nsegment ? build(&c, ir, output) : build_kernel_module(&c, ir, input[1], dry, output);
+    why = c.layout == CLE_LAYOUT_REAL_MODE ? build_kernel_module(&c, ir, input[1], dry, output) : build(&c, ir, output);
     ir_free(ir);
     free(data);
     if (why) return cli_fail(&cli, input[1], why);

@@ -40,7 +40,7 @@ Value state_get(const State *s, const IrArg *a)
 static void write_arg(State *s, const IrArg *a, Value v)
 {
     if (a->kind == IR_ARG_REG) {
-        s->moved |= a->value == IR_CS_BASE;
+        s->code_segment_changed |= a->value == IR_CS_BASE;
         bool segment = a->value >= IR_ES_BASE && a->value <= IR_GS_BASE && a->value != IR_CS_BASE;
         s->reg[a->value] = segment && (v.kind || value_origin(&v, 4)) ? value_new_base(s) : v;
     } else if (a->kind == IR_ARG_TEMP && a->value < IR_MAX_TEMPS) s->temp[a->value] = v;
@@ -159,7 +159,7 @@ static void remember_cell(State *s, const Value *at, Value v)
 static void mark_indexed(State *s, const Value *at)
 {
     int from = value_origin(at, 4);
-    s->indexed |= from != MIXED && from != FREE && SOURCE(from) == s->source;
+    if (s->test.state == TEST_OPEN && from != MIXED && from != FREE && SOURCE(from) == s->source) s->test.state = TEST_CLOSED;
 }
 
 static void store(State *s, Value at, Value v, unsigned bits)
@@ -202,9 +202,9 @@ void state_step(State *s, const IrOp *op)
     switch (op->code) {
     case IR_OP_INSN: case IR_OP_LABEL: return;
     case IR_OP_STORE: store(s, state_get(s, &a[2]), state_get(s, &a[1]), (unsigned)a[3].value); return;
-    case IR_OP_LCALL16: s->moved = true; return;
+    case IR_OP_LCALL16: s->code_segment_changed = true; return;
     case IR_OP_SETENV:
-        s->moved |= a[0].value == IR_SEL1;
+        s->code_segment_changed |= a[0].value == IR_SEL1;
         s->env[a[0].value] = state_get(s, &a[1]);
         return;
     case IR_OP_GETENV: write_arg(s, &a[0], a[2].value == 8 ? value_mixed() : s->env[a[1].value]); return;

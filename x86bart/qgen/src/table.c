@@ -53,7 +53,7 @@ static bool is_direct(const Value *v)
 
 static bool test_passes(const Test *t, uint32_t source)
 {
-    if (!t->direct) return true;
+    if (t->state != TEST_DIRECT) return true;
     uint32_t v = t->value.number;
     if (t->value.sum) v = (v & 0xffff0000u) | ((source + t->value.plus) & 0xffff);
     else for (int i = 0; i < 4; i++)
@@ -61,7 +61,7 @@ static bool test_passes(const Test *t, uint32_t source)
     return condition_holds(t->condition, v, t->with) == t->taken;
 }
 
-static void apply_test(State *s, const IrOp *op, bool taken)
+static void apply_test(State *s, const IrOp *op, bool taken, int phase)
 {
     Value a = state_get(s, &op->args[2]);
     uint64_t condition = op->args[1].value;
@@ -69,16 +69,19 @@ static void apply_test(State *s, const IrOp *op, bool taken)
     if (op->args[0].value != 32 || a.kind || from == MIXED || op->args[3].kind != IR_ARG_CONST) return;
     uint32_t b = (uint32_t)op->args[3].value;
     bool holding = condition_holds(condition, a.number, b) == taken;
-    if (from == FREE) s->dead |= !holding;
+    if (from == FREE && !holding) s->path = PATH_IMPOSSIBLE;
     if (from == FREE || SOURCE(from) != s->source) return;
-    if (!s->test.direct && !s->indexed) s->test = (Test){ a, condition, b, taken, is_direct(&a) };
+    if (phase == TRY_VALUES) {
+        if (!holding) s->path = PATH_OTHER_BRANCH;
+        return;
+    }
+    if (s->test.state == TEST_OPEN && is_direct(&a)) s->test = (Test){ a, condition, b, taken, TEST_DIRECT };
     s->mask |= from & 15;
-    s->taken &= holding;
     bool upper = taken ? condition == IR_LTU || condition == IR_LEU || condition == IR_EQ
                        : condition == IR_GEU || condition == IR_GTU || condition == IR_NE;
     uint32_t limit = b + (condition != IR_LTU && condition != IR_GEU);
-    if (!upper || (s->limited && s->limit <= limit)) return;
-    s->limited = true;
+    if (!upper || (s->path == PATH_BOUNDED && s->limit <= limit)) return;
+    s->path = PATH_BOUNDED;
     s->limit = limit;
 }
 
@@ -108,8 +111,8 @@ static bool run_block_until(State *s, const IrBlock *b, int end, int phase)
         int label = find_label(b, op->args[4].value);
         if (label < i) return false;
         if (label < end && !jumps_out(b, i, label)) return false;
-        apply_test(s, op, label < end);
-        if (phase == TRY_VALUES && !s->taken) return false;
+        apply_test(s, op, label < end, phase);
+        if (s->path == PATH_OTHER_BRANCH) return false;
         if (label < end) i = label;
     }
     return true;
@@ -153,7 +156,7 @@ static void after_call(State *s)
     s->reg[IR_ESP] = value_new_source(s, 4);
     s->reg[IR_EAX] = s->reg[IR_EIP] = s->env[IR_DF] = value_mixed();
     s->reg[IR_CS_BASE] = (Value){ .kind = CODE };
-    s->moved = false;
+    s->code_segment_changed = false;
 }
 
 static bool run_path(State *s, const Search *f, int phase, int source, uint32_t value)
@@ -162,7 +165,6 @@ static bool run_path(State *s, const Search *f, int phase, int source, uint32_t 
     memset(&s->cells, 0, sizeof *s - offsetof(State, cells));
     s->source = source;
     s->value = value;
-    s->taken = true;
     forget_registers(s);
     for (int i = f->length - 1; i >= 0; i--) {
         const IrBlock *b = &f->ir->block[f->path[i]];
@@ -172,7 +174,7 @@ static bool run_path(State *s, const Search *f, int phase, int source, uint32_t 
             else after_call(s);
             state_drop_cells(s, false);
         }
-        if (s->moved) return false;
+        if (s->code_segment_changed) return false;
     }
     return s->reg[IR_EIP].kind == ENTRY;
 }
@@ -220,7 +222,7 @@ static bool enumerate_targets(Search *f, int from, int mask, uint32_t limit, con
     uint32_t count = 0, step = mask & 1 ? 1 : 0x100, end = mask & 2 ? VALUES : 0x100;
     memset(f->path_used, 0, VALUES);
     for (uint32_t v = 0; v < end && count <= limit; v += step) {
-        if (!test_passes(test, v) || !run_path(&s, f, TRY_VALUES, SOURCE(from), v) || !s.taken) continue;
+        if (!test_passes(test, v) || !run_path(&s, f, TRY_VALUES, SOURCE(from), v)) continue;
         uint32_t at = s.reg[IR_EIP].number & 0xffff;
         count += !f->path_used[at];
         f->path_used[at] = 1;
@@ -233,13 +235,13 @@ static bool read_path(Search *f, bool *bounded)
     static State s;
     memset(f->path_used, 0, VALUES);
     if (!run_path(&s, f, FIND_SOURCE, 0, 0)) return false;
-    if (s.dead) return true;
+    if (s.path == PATH_IMPOSSIBLE) return true;
     int from = value_origin(&s.reg[IR_EIP], 4);
     if (from == FREE) {
         f->path_used[s.reg[IR_EIP].number & 0xffff] = 1;
         return true;
     }
-    if (from == MIXED || !run_path(&s, f, FIND_LIMIT, SOURCE(from), 0) || !s.limited) return false;
+    if (from == MIXED || !run_path(&s, f, FIND_LIMIT, SOURCE(from), 0) || s.path != PATH_BOUNDED) return false;
     *bounded = enumerate_targets(f, from, s.mask | (from & 15), s.limit, &s.test);
     return *bounded;
 }

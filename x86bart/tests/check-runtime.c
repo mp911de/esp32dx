@@ -28,7 +28,7 @@ typedef struct {
 
 static CPUI386 machine;
 static AotState aot_s;
-static const void *bart;
+static enum { BART_NONE } bart_stage;
 static u32 insns_interp;
 static unsigned long long aot_map_checks, aot_map_bad, aot_smc_exits;
 void (*aot_wrote)(uword, unsigned);

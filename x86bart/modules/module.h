@@ -9,6 +9,7 @@
 #define bart_us esp_timer_get_time
 #define BART_DIR "/sdcard"
 extern void *bart_load(const char *, size_t *);
+extern void bart_unload(void);
 #else
 #include <dlfcn.h>
 #include <sys/time.h>
@@ -50,6 +51,12 @@ typedef struct {
     BartHint hint;
 } Bart;
 static const Bart *bart;
+static enum { BART_NONE, BART_LOADED, BART_PLACED } bart_stage;
+static bool bart_hold(const Bart *loaded) {
+    bart = loaded;
+    bart_stage = loaded ? BART_LOADED : BART_NONE;
+    return loaded != NULL;
+}
 #ifndef BART_LINKED
 #define AOT_LO (bart->lo)
 #define AOT_HI (bart->hi)

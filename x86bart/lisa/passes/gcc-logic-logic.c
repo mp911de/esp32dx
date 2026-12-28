@@ -1,71 +1,69 @@
 #include "../pass.h"
 
-enum { NOT_LOGIC = IR_OPS };
-
-typedef enum { FIRST_OTHER, FIRST_CONST, FIRST_NOT, FIRST_XOR } FirstOp;
-
-static IrOpcode logic_code_and_const(const IrOp* op, uint64_t* constant) {
+static bool get_logic_with_const(const IrOp* op, IrOpcode* code,
+								 uint64_t* constant) {
 	if (op_is(op, IR_OP_ZEXT8)) {
+		*code = IR_OP_AND;
 		*constant = 0xff;
-		return IR_OP_AND;
+		return true;
 	}
-	bool known =
-		op_is(op, IR_OP_AND) || op_is(op, IR_OP_OR) || op_is(op, IR_OP_XOR);
-	return known && is_const(op_src2(op), constant) ? op->code : NOT_LOGIC;
+	*code = op->code;
+	return (op_is(op, IR_OP_AND) || op_is(op, IR_OP_OR) ||
+			op_is(op, IR_OP_XOR)) &&
+		   is_const(op_src2(op), constant);
 }
 
-static IrOpcode inverted_logic_code(const IrOp* op) {
+static bool get_inverted_logic(const IrOp* op, IrOpcode* code) {
 	if (op_is(op, IR_OP_AND)) {
-		return IR_OP_ANDC;
+		*code = IR_OP_ANDC;
+		return true;
 	}
 	if (op_is(op, IR_OP_OR)) {
-		return IR_OP_ORC;
+		*code = IR_OP_ORC;
+		return true;
 	}
-	return op_is(op, IR_OP_XOR) ? IR_OP_EQV : NOT_LOGIC;
+	*code = IR_OP_EQV;
+	return op_is(op, IR_OP_XOR);
 }
 
 static int rewrite(Ir* ir, IrBlock* block, int j) {
 	uint64_t c1 = 0, c2 = 0;
-	IrOpcode first = logic_code_and_const(&block->op[j], &c1);
-	FirstOp kind = op_is(&block->op[j], IR_OP_NOT)   ? FIRST_NOT
-				   : op_is(&block->op[j], IR_OP_XOR) ? FIRST_XOR
-				   : first != NOT_LOGIC              ? FIRST_CONST
-													 : FIRST_OTHER;
-	if (kind == FIRST_OTHER) {
+	IrOpcode first, second, inverted;
+	const IrOp* one = &block->op[j];
+	bool first_has_const = get_logic_with_const(one, &first, &c1);
+	if (!first_has_const && !op_is(one, IR_OP_NOT) && !op_is(one, IR_OP_XOR)) {
 		return CHANGE_NONE;
 	}
-	int k = find_fusion_partner(block, j), w = op_width(&block->op[j]);
+	int k = find_fusion_partner(block, j), w = op_width(one);
 	if (k < 0 || op_width(&block->op[k]) != w) {
 		return CHANGE_NONE;
 	}
-	const IrOp *one = &block->op[j], *two = &block->op[k];
+	const IrOp* two = &block->op[k];
 	const IrArg *dest = op_dest(two), *first_dest = op_dest(one);
-	IrOpcode second = logic_code_and_const(two, &c2);
 	bool ok = false;
-	if (first != NOT_LOGIC && first == second &&
-		same_arg(op_src(two), first_dest)) {
+	if (first_has_const && get_logic_with_const(two, &second, &c2) &&
+		first == second && same_arg(op_src(two), first_dest)) {
 		uint64_t constant = first == IR_OP_AND  ? c1 & c2
 							: first == IR_OP_OR ? c1 | c2
 												: c1 ^ c2;
 		ok = op_replace(ir, block, k,
 						OP(first, ARG_NUM(w), *dest, *op_src(one),
 						   w == 64 ? ARG_WIDE(constant) : ARG_CONST(constant)));
-	} else if (kind == FIRST_NOT && op_is(two, IR_OP_NOT)) {
+	} else if (op_is(one, IR_OP_NOT) && op_is(two, IR_OP_NOT)) {
 		ok = op_replace(ir, block, k,
 						OP(IR_OP_MOV, ARG_NUM(w), *dest, *op_src(one)));
-	} else if (kind == FIRST_XOR && op_is(two, IR_OP_NOT)) {
+	} else if (op_is(one, IR_OP_XOR) && op_is(two, IR_OP_NOT)) {
 		ok = op_replace(
 			ir, block, k,
 			OP(IR_OP_EQV, ARG_NUM(w), *dest, *op_src(one), *op_src2(one)));
-	} else if (kind == FIRST_NOT && inverted_logic_code(two) != NOT_LOGIC) {
+	} else if (op_is(one, IR_OP_NOT) && get_inverted_logic(two, &inverted)) {
 		const IrArg* other =
 			same_arg(op_src(two), first_dest) ? op_src2(two) : op_src(two);
 		if (same_arg(other, first_dest)) {
 			return CHANGE_NONE;
 		}
 		ok = op_replace(ir, block, k,
-						OP(inverted_logic_code(two), ARG_NUM(w), *dest, *other,
-						   *op_src(one)));
+						OP(inverted, ARG_NUM(w), *dest, *other, *op_src(one)));
 	} else {
 		return CHANGE_NONE;
 	}
