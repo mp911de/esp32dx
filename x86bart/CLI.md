@@ -104,12 +104,13 @@ Usage: clets [options] FILE
 Read a Guest program and write its CLE file.
 Unpacks LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE,
 EXEPACK and SLR. Reads the code segments of a Windows NE program
-and the 32-bit code objects of LE and W3.
+and the 32-bit code objects of LE, W3 and PMW1, the compressed
+LE of PMODE/W.
 
   -o FILE          write the CLE file to FILE
   --format KIND    take FILE as com, exe, kernel or le, whatever its name.
                    A DOS kernel is read only with --format kernel.
-                   A DOS program that also holds LE or W3 is read
+                   A DOS program that also holds LE, W3 or PMW1 is read
                    as a DOS program without --format le.
   -v               print how long it took and the file written
   --help           print this help
@@ -117,7 +118,7 @@ and the 32-bit code objects of LE and W3.
 
 A DOS kernel, such as `MSDOS.SYS`, needs `--format kernel`. Its header is a near jump and the origin, with no signature. COM files and some drivers start the same way, so `clets` does not guess.
 
-A Windows 386 driver, such as `VPMTD.386`, and `WIN386.EXE` need `--format le`, and so does a program bound to DOS/4G or DOS/4GW, such as `DOOM.EXE`. All of them start with a DOS program. A file that starts with `LE` needs no option.
+A Windows 386 driver, such as `VPMTD.386`, and `WIN386.EXE` need `--format le`, and so does a program bound to DOS/4G or DOS/4GW, such as `DOOM.EXE`, or to PMODE/W, compressed or not. All of them start with a DOS program. A file that starts with `LE` needs no option.
 
 ## qgen
 

@@ -135,7 +135,7 @@ def jobs(disk):
     found = []
     for name, data in fat_disk_image.Fat(disk.read_bytes()).files():
         required = name.endswith(".386") or name == "WINDOWS/SYSTEM/WIN386.EXE"
-        if required or is_dos4g(data):
+        if required or is_dos4g(data) or is_pmodew(data):
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC, "le"], required))
         elif name == "MSDOS.SYS":
             found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, FRINC, "kernel"], True))
@@ -153,6 +153,11 @@ def is_dos4g(data):
 def windows(data):
     header = int.from_bytes(data[60:64], "little")
     return data[:2] == b"MZ" and data[header:header + 2] == b"NE"
+
+
+def is_pmodew(data):
+    header = int.from_bytes(data[60:64], "little")
+    return data[:2] == b"MZ" and data[header:header + 4] in (b"LE\0\0", b"PMW1") and b"PMODE/W" in data[:header]
 
 
 def bartfile(folder, data, tools, label, required):

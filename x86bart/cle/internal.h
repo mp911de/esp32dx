@@ -31,6 +31,12 @@ struct cle_stream {
 
 enum cle_token { CLE_LITERAL, CLE_MATCH, CLE_CONTROL, CLE_END };
 enum cle_walk { CLE_WALK_SEGMENT, CLE_WALK_STEP, CLE_WALK_END };
+enum cle_stage { CLE_RUNNING, CLE_FAILED };
+
+static inline enum cle_stage cle_stage(const char *why)
+{
+    return why ? CLE_FAILED : CLE_RUNNING;
+}
 
 static inline bool cle_truncated(const struct cle_stream *s)
 {

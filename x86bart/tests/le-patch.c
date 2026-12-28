@@ -153,6 +153,12 @@ static void patch_itself(void) {
 	run_at(BASE);
 }
 
+static void patch_without_paging(void) {
+	cpu->cr0 = 1;
+	tlb_clear(cpu);
+	patch_itself();
+}
+
 static void store_without_paging(void) {
 	run_at(BASE);
 	paging(false);
@@ -188,6 +194,8 @@ static const struct {
 	u32 ebx;
 } checks[] = {
 	{"loop that patches itself", patch_itself, 0x33333333},
+	{"loop that patches itself without paging", patch_without_paging,
+	 0x33333333},
 	{"store with paging off", store_without_paging, 0x22225555},
 	{"jump from another page", jump_from_another_page, 0x22222222},
 	{"jump to another page", jump_to_another_page, 0x44444444},

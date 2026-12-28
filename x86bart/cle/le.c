@@ -19,7 +19,9 @@ enum {
 	W3_HEADER = 16,
 	W3_MEMBER = 16,
 	MZ_HEADER = 64,
-	BW_NEXT = 0x1c
+	BW_NEXT = 0x1c,
+	PMW1_HEADER = 40,
+	PMW1_FIXUP = 10
 };
 
 struct site {
@@ -37,11 +39,14 @@ struct module {
 	uint32_t objects, pages, last_page;
 	const uint8_t *page_map, *fixup_page, *record;
 	uint64_t logical, physical;
-	uint32_t records;
+	uint32_t records, entry_object, entry;
+	bool pmw1, packed;
 };
 
 static const char memory[] = "out of memory",
-				  table[] = "LE table or page outside the file";
+				  table[] = "LE table or page outside the file",
+				  outside[] = "PMW1 table or data outside the file",
+				  unpack[] = "PMW1 data does not unpack";
 
 static bool inside(uint64_t start, uint64_t size, uint64_t end) {
 	return start <= end && size <= end - start;
@@ -88,6 +93,8 @@ static const char* open_module(struct module* m) {
 	m->pages = cle_u32(h + 0x14);
 	m->last_page = cle_u32(h + 0x2c);
 	m->objects = cle_u32(h + 0x44);
+	m->entry_object = cle_u32(h + 0x18);
+	m->entry = cle_u32(h + 0x1c);
 	m->physical = cle_u32(h + 0x80);
 	if (cle_u32(h + 0x28) != LE_PAGE || m->last_page > LE_PAGE) {
 		return "unsupported LE page size";
@@ -104,11 +111,11 @@ static const char* open_module(struct module* m) {
 		const uint8_t* o = m->object + LE_OBJECT * (size_t)i;
 		uint64_t first = cle_u32(o + 12), count = cle_u32(o + 16),
 				 size = cle_u32(o);
-		if (!count || !first || size <= (count - 1) * LE_PAGE ||
-			size > CLE_FLAT32_SEGMENT) {
+		if (!size || (is_code(o) && size > CLE_FLAT32_SEGMENT) ||
+			(count && (!first || size <= (count - 1) * LE_PAGE))) {
 			return "unsupported LE object span";
 		}
-		if (first + count - 1 > m->logical) {
+		if (count && first + count - 1 > m->logical) {
 			m->logical = first + count - 1;
 		}
 	}
@@ -133,6 +140,34 @@ static const char* open_module(struct module* m) {
 		return table;
 	}
 	m->record = h + cle_u32(h + 0x6c);
+	return NULL;
+}
+
+static const char* open_pmw1(struct module* m) {
+	const uint8_t* h = m->header;
+	if (m->header_size < PMW1_HEADER) {
+		return outside;
+	}
+	uint32_t objects = cle_u32(h + 0x18), records = cle_u32(h + 0x20);
+	m->pmw1 = true;
+	m->packed = cle_u16(h + 6) & 1;
+	m->entry_object = cle_u32(h + 8);
+	m->entry = cle_u32(h + 12);
+	m->objects = cle_u32(h + 0x1c);
+	m->physical = cle_u32(h + 0x24);
+	if (!inside(objects, (uint64_t)m->objects * LE_OBJECT, m->header_size) ||
+		records > m->physical || m->physical > m->header_size) {
+		return outside;
+	}
+	m->object = h + objects;
+	m->record = h + records;
+	m->records = (uint32_t)m->physical - records;
+	for (uint32_t i = 0; i < m->objects; i++) {
+		const uint8_t* o = m->object + LE_OBJECT * (size_t)i;
+		if (!cle_u32(o) || (is_code(o) && cle_u32(o) > CLE_FLAT32_SEGMENT)) {
+			return "unsupported PMW1 object span";
+		}
+	}
 	return NULL;
 }
 
@@ -206,6 +241,9 @@ static const char* read_object(const struct module* m, const uint8_t* object,
 							   struct site** site, uint32_t* nsite) {
 	uint32_t size = cle_u32(object), first = cle_u32(object + 12) - 1,
 			 count = cle_u32(object + 16);
+	if (!count) {
+		return NULL;
+	}
 	uint64_t zeros = 0;
 	for (uint32_t i = 0; i < first; i++) {
 		zeros += m->page_map[4 * (size_t)i + 3] == LE_ZERO_PAGE;
@@ -240,6 +278,10 @@ static const char* read_object(const struct module* m, const uint8_t* object,
 			return why;
 		}
 	}
+	return NULL;
+}
+
+static const char* sort_sites(struct site** site, uint32_t* nsite) {
 	if (!*nsite) {
 		return NULL;
 	}
@@ -263,6 +305,98 @@ static const char* read_object(const struct module* m, const uint8_t* object,
 	return NULL;
 }
 
+static const char* read_block(const struct module* m, const uint8_t* data,
+							  uint32_t stored, uint8_t* out, uint32_t size) {
+	if (m->packed) {
+		return cle_pmw1_unpack(data, stored, out, size) ? NULL : unpack;
+	}
+	if (stored != size) {
+		return unpack;
+	}
+	memcpy(out, data, size);
+	return NULL;
+}
+
+static const char* read_pmw1_fixups(const struct module* m,
+									const uint8_t* object, struct site** site,
+									uint32_t* nsite) {
+	uint32_t at = cle_u32(object + 12), size = cle_u32(object);
+	uint8_t* block = malloc(0xffff);
+	const char* why = block ? NULL : memory;
+	for (uint32_t left = cle_u32(object + 16);
+		 cle_stage(why) == CLE_RUNNING && left; left--) {
+		if (!inside(at, 4, m->records) ||
+			!inside((uint64_t)at + 4, cle_u16(m->record + at), m->records)) {
+			why = outside;
+			break;
+		}
+		const uint8_t* head = m->record + at;
+		uint32_t stored = cle_u16(head), length = cle_u16(head + 2);
+		at += 4 + stored;
+		why = length % PMW1_FIXUP ? unpack
+								  : read_block(m, head + 4, stored, block, length);
+		for (const uint8_t* f = block;
+			 cle_stage(why) == CLE_RUNNING && f < block + length;
+			 f += PMW1_FIXUP) {
+			struct site s = {.offset = (int32_t)cle_u32(f + 1),
+							 .object = f[5],
+							 .addend = cle_u32(f + 6),
+							 .width = 4,
+							 .relative = f[0] == LE_RELATIVE32};
+			if (f[0] != LE_OFFSET32 && f[0] != LE_RELATIVE32) {
+				why = "unsupported PMW1 fixup";
+			} else if (!s.object || s.object > m->objects) {
+				why = "PMW1 fixup names no object";
+			} else if (s.offset < 0 || s.offset + 4 > size) {
+				why = "PMW1 fixup outside its object";
+			} else if (!more(site, *nsite, sizeof **site)) {
+				why = memory;
+			} else {
+				(*site)[(*nsite)++] = s;
+			}
+		}
+	}
+	free(block);
+	return why;
+}
+
+static const char* read_pmw1_object(const struct module* m,
+									const uint8_t* object, uint8_t* image,
+									struct site** site, uint32_t* nsite) {
+	uint64_t at = m->physical;
+	for (const uint8_t* o = m->object; o < object; o += LE_OBJECT) {
+		at += cle_u32(o + 4);
+	}
+	uint32_t size = cle_u32(object), stored = cle_u32(object + 4),
+			 length = cle_u32(object + 20);
+	if (!inside(at, stored, m->header_size)) {
+		return outside;
+	}
+	if (image && length) {
+		uint8_t* data = malloc(length);
+		const char* why =
+			data ? read_block(m, m->header + at, stored, data, length) : memory;
+		if (cle_stage(why) == CLE_RUNNING) {
+			memcpy(image, data, length < size ? length : size);
+		}
+		free(data);
+		if (why) {
+			return why;
+		}
+	}
+	return read_pmw1_fixups(m, object, site, nsite);
+}
+
+static const char* add_entry(struct cle_segments* out, uint32_t segment,
+							 uint32_t offset) {
+	if (!more(&out->entry, out->nentry, 2 * sizeof *out->entry)) {
+		return memory;
+	}
+	out->entry[2 * (size_t)out->nentry] = segment;
+	out->entry[2 * (size_t)out->nentry++ + 1] = offset;
+	return NULL;
+}
+
 static const char* add_object(const struct module* m, const uint8_t* object,
 							  const uint32_t* number, uint8_t* used,
 							  struct cle_segments* out) {
@@ -281,7 +415,11 @@ static const char* add_object(const struct module* m, const uint8_t* object,
 		out->image = grown;
 		image = memset(grown + out->size, 0, size);
 	}
-	why = read_object(m, object, used, image, &site, &nsite);
+	why = m->pmw1 ? read_pmw1_object(m, object, image, &site, &nsite)
+				  : read_object(m, object, used, image, &site, &nsite);
+	if (!why) {
+		why = sort_sites(&site, &nsite);
+	}
 	for (uint32_t i = 0; !why && i < nsite; i++) {
 		const uint8_t* target =
 			m->object + LE_OBJECT * (size_t)(site[i].object - 1);
@@ -297,12 +435,7 @@ static const char* add_object(const struct module* m, const uint8_t* object,
 			site[i].addend >= cle_u32(target)) {
 			continue;
 		}
-		if (!more(&out->entry, out->nentry, 2 * sizeof *out->entry)) {
-			why = memory;
-			continue;
-		}
-		out->entry[2 * (size_t)out->nentry] = number[site[i].object - 1];
-		out->entry[2 * (size_t)out->nentry++ + 1] = site[i].addend;
+		why = add_entry(out, number[site[i].object - 1], site[i].addend);
 	}
 	if (code) {
 		out->size += size;
@@ -317,7 +450,9 @@ static const char* add_module(const uint8_t* data, size_t at, size_t end,
 					   .size = end,
 					   .header = data + at,
 					   .header_size = header_end - at};
-	const char* why = open_module(&m);
+	const char* why = m.header_size >= 4 && !memcmp(m.header, "PMW1", 4)
+						  ? open_pmw1(&m)
+						  : open_module(&m);
 	if (why) {
 		return why;
 	}
@@ -343,6 +478,13 @@ static const char* add_module(const uint8_t* data, size_t at, size_t end,
 	for (uint32_t i = 0; !why && i < m.objects; i++) {
 		why =
 			add_object(&m, m.object + LE_OBJECT * (size_t)i, number, used, out);
+	}
+	if (!why && m.entry_object && m.entry_object <= m.objects) {
+		const uint8_t* object =
+			m.object + LE_OBJECT * (size_t)(m.entry_object - 1);
+		if (is_code(object) && m.entry < cle_u32(object)) {
+			why = add_entry(out, number[m.entry_object - 1], m.entry);
+		}
 	}
 	free(number);
 	free(used);

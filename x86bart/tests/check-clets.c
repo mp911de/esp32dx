@@ -381,6 +381,25 @@ static void le_offset16(void) {
 				   "LE program has no entry in a 32-bit code object");
 }
 
+static void le_reads_object_without_pages(void) {
+	write_le(LE_READABLE | LE_EXECUTABLE | LE_32BIT, LE_OFFSET32, 0);
+	FILE* f = open_file("driver.386", "r+b");
+	const uint32_t objects = 2, at = sizeof(LeStart) + sizeof le_code;
+	const LeObject object[] = {{.size = sizeof le_code + 2,
+								.flags = LE_READABLE | LE_EXECUTABLE | LE_32BIT,
+								.first_page = 1,
+								.pages = 1},
+							   {.size = 0x2000, .flags = LE_READABLE | LE_32BIT}};
+	if (fseek(f, offsetof(LeHeader, objects), SEEK_SET) ||
+		fwrite(&objects, sizeof objects, 1, f) != 1 ||
+		fseek(f, offsetof(LeHeader, object_table_at), SEEK_SET) ||
+		fwrite(&at, sizeof at, 1, f) != 1 || fclose(f)) {
+		fail("driver.386: cannot write");
+	}
+	add_bytes("driver.386", object, sizeof object);
+	expect_le();
+}
+
 static void le_data(void) {
 	write_le(LE_READABLE | LE_32BIT, LE_OFFSET32, 0);
 	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
@@ -394,6 +413,52 @@ static void le_cut(void) {
 	}
 	run(1, (char*[]){clets, "--format", "le", "driver.386", NULL});
 	expect_refusal("driver.386", "LE table or page outside the file");
+}
+
+static void write_pmw1(uint32_t unpacked) {
+	const Pmw1Start start = {
+		.header =
+			{
+				.signature = {'P', 'M', 'W', '1'},
+				.flags = 1,
+				.start_object = 1,
+				.object_table_at = offsetof(Pmw1Start, object),
+				.objects = 1,
+				.fixups_at = offsetof(Pmw1Start, fixups),
+				.data_at = offsetof(Pmw1Start, code),
+			},
+		.object = {.size = sizeof le_code + 2,
+				   .stored = sizeof start.code,
+				   .flags = LE_READABLE | LE_EXECUTABLE | LE_32BIT,
+				   .fixup_blocks = 1,
+				   .unpacked = unpacked},
+		.fixups = {.stored = sizeof start.fixups.data,
+				   .unpacked = 10,
+				   .data = {7, 0, 0, 0x40, 0, 1, 0, 0, 0, 1, 5}},
+		.code = {0xb8, 0, 0, 0, 0x22, 5, 0, 1, 0xc3},
+	};
+	add_bytes("program.exe", &start, offsetof(Pmw1Start, code));
+	add_bytes("program.exe", start.code, sizeof start.code);
+}
+
+static void pmw1_reads(void) {
+	write_pmw1(sizeof le_code);
+	run(0, (char*[]){clets, "--format", "le", "program.exe", NULL});
+	expect_text("stdout", "");
+	expect_text("stderr", "");
+	const struct {
+		uint32_t segments, size, fixups, entries, segment_size;
+		uint8_t code[8];
+		uint32_t fixup[4], entry[4];
+	} cle = {0xc0000001,   8,           4, 2, 8, {0xb8, 0x05, 0, 0, 0, 0xc3, 0, 0},
+			 {1, 2, 3, 4}, {1, 0, 1, 5}};
+	expect_bytes("program.exe.cle", 0, &cle, sizeof cle);
+}
+
+static void pmw1_rejects_wrong_size(void) {
+	write_pmw1(sizeof le_code + 1);
+	run(1, (char*[]){clets, "--format", "le", "program.exe", NULL});
+	expect_refusal("program.exe", "PMW1 data does not unpack");
 }
 
 static void read_mz(void) {
@@ -464,8 +529,11 @@ static const struct {
 	{"le.reads", le_reads},
 	{"le.bound", le_bound},
 	{"le.offset16", le_offset16},
+	{"le.reads-object-without-pages", le_reads_object_without_pages},
 	{"le.data", le_data},
 	{"le.cut", le_cut},
+	{"pmw1.reads", pmw1_reads},
+	{"pmw1.rejects-wrong-size", pmw1_rejects_wrong_size},
 	{"crc.program", crc_program},
 	{"crc.damaged", crc_damaged},
 	{"crc.older", crc_older},

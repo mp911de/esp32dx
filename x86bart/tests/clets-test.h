@@ -73,6 +73,33 @@ typedef struct {
 	uint8_t record[7], end;
 } LeStart;
 
+typedef struct {
+	char signature[4];
+	uint16_t version, flags;
+	uint32_t start_object, start, stack_object, stack, object_table_at, objects,
+		fixups_at, data_at;
+} Pmw1Header;
+
+typedef struct {
+	uint32_t size, stored, flags, fixups_at, fixup_blocks, unpacked;
+} Pmw1Object;
+
+typedef struct {
+	uint16_t stored, unpacked;
+	uint8_t data[15];
+} Pmw1Fixups;
+
+typedef struct {
+	Pmw1Header header;
+	Pmw1Object object;
+	Pmw1Fixups fixups;
+	uint8_t code[10];
+} Pmw1Start;
+
+_Static_assert(sizeof(Pmw1Header) == 40 && sizeof(Pmw1Object) == 24 &&
+				   offsetof(Pmw1Start, code) == 84,
+			   "PMW1 layout");
+
 _Static_assert(sizeof(LeHeader) == 0x84 && sizeof(LeStart) == 0xb0,
 			   "LE layout");
 
@@ -86,7 +113,7 @@ enum { LE_OFFSET16 = 5, LE_OFFSET32 = 7 };
 
 static char work[1024];
 
-static inline void leave_work(void) {
+static inline void delete_work(void) {
 	DIR* folder = opendir(".");
 	for (struct dirent* file; folder && (file = readdir(folder));) {
 		if (file->d_name[0] != '.') {
@@ -115,7 +142,7 @@ static inline void enter_work(void) {
 	if (!mkdtemp(work) || chdir(work)) {
 		fail("%s: cannot make the work folder", work);
 	}
-	atexit(leave_work);
+	atexit(delete_work);
 }
 
 static inline FILE* open_file(const char* name, const char* mode) {
@@ -174,7 +201,7 @@ static inline void run(int expected, char* const command[]) {
 		 out, err);
 }
 
-static inline bool compared(const char* line) {
+static inline bool is_compared_line(const char* line) {
 	static const char* const start[] = {"segments", "block ", "  interp",
 										"  native"};
 	for (size_t i = 0; i < sizeof start / sizeof *start; i++) {
@@ -201,7 +228,7 @@ static inline void expect_blocks(const char* name, FILE* expected) {
 				strcpy(have, "no more lines\n");
 				break;
 			}
-		} while (!compared(have));
+		} while (!is_compared_line(have));
 		if (strcmp(have, want)) {
 			fail("qgen wrote: %sline %d expects: %s", have, number, want);
 		}

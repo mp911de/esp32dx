@@ -9,8 +9,8 @@ Its steps spell SPUCLR:
 
 1. Scan the file and detect the format.
 2. Parse headers and fixups.
-3. Unpack: LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE, EXEPACK and
-   SLR.
+3. Unpack: LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE, EXEPACK,
+   SLR and PMWLITE.
 4. Check which bytes depend on the load address.
 5. Load the program as the Guest would.
 6. Reject parts that cannot be parsed or processed, each with its reason.
@@ -35,11 +35,11 @@ without a recording of a real run is open, see
   stdin is rejected.
 - `--format` overrides the file name and the content. `com` takes 1 to 65,280
   bytes as they are, also when they start with `MZ`. `exe` rejects a file that
-  does not start with `MZ`. `kernel` takes a DOS kernel file. `le` takes an LE
-  or W3 file, with or without a DOS program in front. It also takes a program bound
-  to DOS/4G or DOS/4GW: an MZ extender, a chain of `BW` modules, then an MZ
+  does not start with `MZ`. `kernel` takes a DOS kernel file. `le` takes an LE,
+  W3 or PMW1 file, with or without a DOS program in front. It also takes a program
+  bound to DOS/4G or DOS/4GW: an MZ extender, a chain of `BW` modules, then an MZ
   program with the LE header.
-- An MZ file that also holds LE or W3 is read as a DOS program without
+- An MZ file that also holds LE, W3 or PMW1 is read as a DOS program without
   `--format le`. A file that starts with `LE` is read as LE without it.
 - A DOS kernel file starts with a near jump, `E9` and a 16-bit distance, then a
   word with the origin. The whole file is the image. The entry is the origin
@@ -78,7 +78,7 @@ A Windows NE program has several code segments, and Windows gives each its own s
 | Fixups | Each is one byte that the Windows loader changes. In a DOS program each is a word |
 | Entries | Offset, then the number of the segment, counted from 1 as in the NE file |
 
-A flat 32-bit program, which is an LE or W3 file, has one segment for each 32-bit code object. In a W3 file the objects of all members are numbered in one row. Its CLE file differs from one with 16-bit segments in these places:
+A flat 32-bit program, which is an LE, W3 or PMW1 file, has one segment for each 32-bit code object. In a W3 file the objects of all members are numbered in one row. Its CLE file differs from one with 16-bit segments in these places:
 
 | Field | In a flat 32-bit program |
 |---|---|
@@ -99,7 +99,13 @@ The CLE file of a DOS kernel has one entry, its startup code. The INT 21h functi
 
 Not carried: the boot files. They need facts from the boot sector. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
 
-Flat, MZ, the DOS kernel, NE, LE and W3 are built.
+Flat, MZ, the DOS kernel, NE, LE, W3 and PMW1 are built.
+
+PMW1 is the LE that PMWLITE compresses for the DOS extender PMODE/W. Its
+objects and its blocks of fixups are packed one by one. `cle/pmw1.c` unpacks
+them. The layout is in `docs/pmw1fmt.txt` of the PMODE/W 1.33 source. The CLE
+file is the same as that of the LE before PMWLITE, except for the CRCs.
+Only fixups with a 32-bit offset are read.
 
 ## Intent
 
@@ -122,7 +128,7 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_next_member(data, size, from, member)` | embedded MZ images | `mz_members.members` |
 | `cle_crc32(crc, data, size)` | the CRC-32 of both CRC fields, 0 to start | none |
 | `cle_read_ne(data, size, ne, error)` | the code segments of an NE program, the bytes its loader changes, and its entries: the entry table, the start address and the far addresses inside the program that its relocations name | none. It replaced `win16.code_segment` with the same bytes and fixups for all 1,567 code segments of the Windows for Workgroups 3.11 disk. It adds the three bytes `1E 58 90` or `8C D8 90` at an exported entry, which the loader changes |
-| `cle_le(data, size, segments, error)` | the 32-bit code objects of an LE or W3 file, the bytes its loader changes, and its entries: the places in 32-bit code objects that its 32-bit fixups name | none |
+| `cle_le(data, size, segments, error)` | the 32-bit code objects of an LE, W3 or PMW1 file, the bytes its loader changes, and its entries: the start address and the places in 32-bit code objects that its 32-bit fixups name | none |
 | `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, layout, segment, nsegment)` | a CLE file | none |
 | `cle_file_read(data, size, file)` | the parts of a CLE file, or the reason it is refused | none |
 
@@ -199,7 +205,7 @@ a mistake that both builds make is not found.
 `cle_file_read` accepts one. Give it CLE files.
 
 `x86bart/tests/check-clets.c` runs `clets` and `cle-fuzz` on small files that it
-writes itself. `ctest` in the build folder of `cle` runs its 26 cases.
+writes itself. `ctest` in the build folder of `cle` runs its 29 cases.
 
 | Cases | Program | Checks |
 |---|---|---|
@@ -211,7 +217,8 @@ writes itself. `ctest` in the build folder of `cle` runs its 26 cases.
 | `check-clets-ucexe.unpacks` | The same program packed with UCEXE | The same. |
 | `check-clets-kernel.*` | One good DOS kernel and six damaged ones | The CLE file of the good one. For the others the reason, the exit status and that no CLE file is left. |
 | `check-clets-ne.*` | One good Windows NE program, one with a data segment only, one cut off | The same. |
-| `check-clets-le.*` | One good LE driver, the same behind a bound DOS extender, one whose only fixup is a 16-bit offset, one with a data object only, one cut off | The same. |
+| `check-clets-le.*` | One good LE driver, the same behind a bound DOS extender, one whose only fixup is a 16-bit offset, one with an object without file pages, one with a data object only, one cut off | The same. |
+| `check-clets-pmw1.*` | One good PMW1 program, one with a wrong unpacked size | The same. |
 | `check-clets-crc.*` | A small MZ program, and a CLE file without the program CRC | The program CRC in the CLE file, that `cle-fuzz` accepts no damaged copy, and the reason for refusing the older file. |
 
 `x86bart/tests/qgen-ne.c` writes a small NE program, runs `clets` and `qgen` on it
