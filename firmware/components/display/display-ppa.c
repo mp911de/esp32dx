@@ -43,7 +43,11 @@ bool display_ppa_wait(unsigned int timeout_ms) {
 		xSemaphoreTake(converted, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) {
 		converting = false;
 	}
-	return !converting && block_copy_wait(timeout_ms);
+	if (converting || !block_copy_wait(timeout_ms)) {
+		return false;
+	}
+	block_copy_release();
+	return true;
 }
 
 static ppa_srm_rotation_angle_t ppa_angle(DisplayRotation rotation) {

@@ -481,15 +481,22 @@ esp_err_t enlarge(const FramebufferView* view,
 		return written;
 	}
 	const Job job = {view, placement, frame, all, touched, bands, top, rows};
+	const esp_err_t held = block_copy_hold();
+	if (held != ESP_OK) {
+		return held;
+	}
 	const esp_err_t result = display_half_steps(placement)
 								 ? enlarge_half(&job, known)
 								 : enlarge_whole(&job, known);
 	if (result != ESP_OK) {
+		(void)block_copy_wait(BLOCK_COPY_TIMEOUT_MS);
+		block_copy_release();
 		return result;
 	}
 	if (!block_copy_wait(BLOCK_COPY_TIMEOUT_MS)) {
 		return ESP_ERR_TIMEOUT;
 	}
+	block_copy_release();
 	known->frame = frame;
 	return ESP_OK;
 }

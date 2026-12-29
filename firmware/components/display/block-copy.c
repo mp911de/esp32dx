@@ -5,10 +5,13 @@
 #include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
+#include "esp_intr_alloc.h"
 #include "esp_private/dma2d.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "hal/cache_ll.h"
+#include "hal/dma2d_ll.h"
+#include "hal/dma2d_periph.h"
 #include "soc/dma2d_channel.h"
 
 typedef struct {
@@ -46,17 +49,32 @@ static unsigned int ended;
 static SemaphoreHandle_t finished;
 static bool copying;
 
-bool block_copy_pending(void) { return copying; }
+typedef struct {
+	void* group;
+	int id;
+} ChannelHead;
 
-static bool IRAM_ATTR copied(dma2d_channel_handle_t channel,
-							 dma2d_event_data_t* event, void* context) {
-	(void)channel;
-	(void)event;
-	(void)context;
+static dma2d_channel_handle_t held_from;
+static dma2d_channel_handle_t held_to;
+static volatile int held_id = -1;
+static intr_handle_t interrupts[DMA2D_LL_GET(RX_CHANS_PER_INST)];
+
+static void IRAM_ATTR held_copied(void* context) {
+	const int id = (int)(intptr_t)context;
+	dma2d_dev_t* device = DMA2D_LL_GET_HW(0);
+	const uint32_t status = dma2d_ll_rx_get_interrupt_status(device, id);
+	if (id != held_id || (status & DMA2D_LL_EVENT_RX_SUC_EOF) == 0) {
+		return;
+	}
+	dma2d_ll_rx_clear_interrupt_status(device, id, UINT32_MAX);
 	BaseType_t wake = pdFALSE;
 	xSemaphoreGiveFromISR(finished, &wake);
-	return wake == pdTRUE;
+	if (wake == pdTRUE) {
+		portYIELD_FROM_ISR();
+	}
 }
+
+bool block_copy_pending(void) { return copying; }
 
 bool block_copy_wait(unsigned int timeout_ms) {
 	if (copying &&
@@ -82,23 +100,57 @@ static void prepare(dma2d_channel_handle_t channel, int peripheral) {
 	dma2d_configure_color_space_conversion(channel, &plain);
 }
 
-static bool picked(uint32_t count, const dma2d_trans_channel_info_t* channels,
-				   void* context) {
+static bool taken(uint32_t count, const dma2d_trans_channel_info_t* channels,
+				  void* context) {
 	(void)context;
+	(void)count;
 	const unsigned int read =
 		channels[0].dir == DMA2D_CHANNEL_DIRECTION_TX ? 0 : 1;
-	(void)count;
-	dma2d_channel_handle_t from = channels[read].chan;
-	dma2d_channel_handle_t to = channels[1U - read].chan;
-	prepare(from, SOC_DMA2D_TRIG_PERIPH_M2M_TX);
-	prepare(to, SOC_DMA2D_TRIG_PERIPH_M2M_RX);
-	dma2d_rx_event_callbacks_t events = {.on_recv_eof = copied};
-	dma2d_register_rx_event_callbacks(to, &events, NULL);
-	dma2d_set_desc_addr(to, (intptr_t)chain->write);
-	dma2d_set_desc_addr(from, (intptr_t)chain->read);
-	dma2d_start(to);
-	dma2d_start(from);
-	return false;
+	held_from = channels[read].chan;
+	held_to = channels[1U - read].chan;
+	prepare(held_from, SOC_DMA2D_TRIG_PERIPH_M2M_TX);
+	prepare(held_to, SOC_DMA2D_TRIG_PERIPH_M2M_RX);
+	held_id = ((const ChannelHead*)held_to)->id;
+	BaseType_t wake = pdFALSE;
+	xSemaphoreGiveFromISR(finished, &wake);
+	return wake == pdTRUE;
+}
+
+esp_err_t block_copy_hold(void) {
+	static const dma2d_trans_config_t job = {
+		.tx_channel_num = 1,
+		.rx_channel_num = 1,
+		.channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
+		.on_job_picked = taken};
+	if (held_id >= 0) {
+		return ESP_OK;
+	}
+	const esp_err_t result = dma2d_enqueue(pool, &job, transaction);
+	if (result != ESP_OK) {
+		return result;
+	}
+	copying = true;
+	return block_copy_wait(BLOCK_COPY_TIMEOUT_MS) ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+void block_copy_release(void) {
+	if (held_id < 0 || copying) {
+		return;
+	}
+	bool yield = false;
+	held_id = -1;
+	(void)dma2d_force_end(transaction, &yield);
+}
+
+static void start_held(void) {
+	dma2d_dev_t* device = DMA2D_LL_GET_HW(0);
+	dma2d_ll_rx_clear_interrupt_status(device, held_id, UINT32_MAX);
+	dma2d_set_desc_addr(held_to, (intptr_t)chain->write);
+	dma2d_set_desc_addr(held_from, (intptr_t)chain->read);
+	dma2d_ll_rx_enable_interrupt(device, held_id, DMA2D_LL_EVENT_RX_SUC_EOF,
+								 true);
+	dma2d_ll_rx_start(device, held_id);
+	dma2d_start(held_from);
 }
 
 static uint32_t block_size(const BlockCopy* copy, bool last) {
@@ -138,15 +190,30 @@ esp_err_t block_copy_open(void) {
 	link_items();
 	ended = BLOCK_COPIES - 1U;
 	const dma2d_pool_config_t config = {.pool_id = 0};
-	return dma2d_acquire_pool(&config, &pool);
+	const esp_err_t acquired = dma2d_acquire_pool(&config, &pool);
+	for (int i = 0; acquired == ESP_OK && i < DMA2D_LL_GET(RX_CHANS_PER_INST);
+		 i++) {
+		const esp_intr_alloc_info_t info = {
+			.source = dma2d_periph_signals.groups[0].rx_irq_id[i],
+			.flags = ESP_INTR_FLAG_SHARED_PRIVATE | ESP_INTR_FLAG_LOWMED,
+			.intrstatusreg = (uint32_t)dma2d_ll_rx_get_interrupt_status_reg(
+				DMA2D_LL_GET_HW(0), i),
+			.intrstatusmask = DMA2D_LL_RX_EVENT_MASK,
+			.handler = held_copied,
+			.arg = (void*)(intptr_t)i,
+			.bind_by.name = dma2d_periph_signals.groups[0].module_name};
+		const esp_err_t shared = esp_intr_alloc_info(&info, &interrupts[i]);
+		if (shared != ESP_OK) {
+			return shared;
+		}
+	}
+	return acquired;
 }
 
 esp_err_t block_copy_start(const BlockCopy* copies, unsigned int count) {
-	static const dma2d_trans_config_t job = {
-		.tx_channel_num = 1,
-		.rx_channel_num = 1,
-		.channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
-		.on_job_picked = picked};
+	if (held_id < 0) {
+		return ESP_ERR_INVALID_STATE;
+	}
 	if (count == 0 || count > BLOCK_COPIES) {
 		return ESP_ERR_INVALID_ARG;
 	}
@@ -171,12 +238,18 @@ esp_err_t block_copy_start(const BlockCopy* copies, unsigned int count) {
 		items->write[i].pixels = copy->to;
 	}
 	atomic_thread_fence(memory_order_seq_cst);
-	const esp_err_t result = dma2d_enqueue(pool, &job, transaction);
-	copying = result == ESP_OK;
-	return result;
+	start_held();
+	copying = true;
+	return ESP_OK;
 }
 
 void block_copy_close(void) {
+	for (int i = 0; i < DMA2D_LL_GET(RX_CHANS_PER_INST); i++) {
+		if (interrupts[i] != NULL) {
+			(void)esp_intr_free(interrupts[i]);
+			interrupts[i] = NULL;
+		}
+	}
 	if (pool != NULL) {
 		dma2d_release_pool(pool);
 		pool = NULL;
