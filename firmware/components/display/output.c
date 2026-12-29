@@ -431,8 +431,8 @@ void display_output_wait_frame(unsigned int timeout_ms) {
 }
 
 esp_err_t display_output_present(uint16_t* frame) {
-	const esp_err_t result = esp_lcd_panel_draw_bitmap(
-		panel, 0, 0, (int)mode->width, (int)mode->height, frame);
+	const esp_err_t result =
+		esp_lcd_panel_draw_bitmap(panel, 0, 0, (int)mode->width, 1, frame);
 	if (result == ESP_OK) {
 		reusable = atomic_load(&dma_frames) + 1U;
 	}
