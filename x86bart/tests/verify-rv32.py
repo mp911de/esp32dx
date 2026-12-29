@@ -62,3 +62,18 @@ bad = subprocess.run(["./check"], check=False, cwd=work, input=code, capture_out
 if bad.returncode != 1 or b"state+0 " not in bad.stderr:
     raise SystemExit("Missing EAX store did not cause an EAX mismatch")
 print("Detected missing EAX store", bad.stderr.decode().strip())
+
+objcopy = Path(gcc).with_name("riscv32-esp-elf-objcopy")
+run(gcc, "-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f", "-nostdlib", "-Wl,-Ttext=0x4a000000,-e,start,--no-relax",
+    Path(__file__).with_name("verify-compact.S").resolve(), "-o", "compact.elf")
+run(objcopy, "-O", "binary", "-j", ".text", "compact.elf", "compact.bin")
+code = bytearray((work / "compact.bin").read_bytes())
+run("./check", "compact", input=code)
+at = code.find((0x9F75).to_bytes(2, "little"))
+if at < 0:
+    raise SystemExit("Missing c.not a4")
+code[at : at + 2] = (0x9F61).to_bytes(2, "little")
+bad = subprocess.run(["./check", "compact"], check=False, cwd=work, input=code, capture_output=True, timeout=30)
+if bad.returncode != 1 or b"check 7 " not in bad.stderr:
+    raise SystemExit("A wrong compact instruction was not detected")
+print("Detected wrong compact instruction", bad.stderr.decode().strip())

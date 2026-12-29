@@ -2,14 +2,8 @@ segments 1
 block 00010000 code 00010001 1 1 1
 block 00010001 interp 00010004 1 1 1
   interp 1
-block 00010004 code 00010005 1 1 1
-block 00010005 interp 00010007 1 1 1
-  interp 5
-block 00010007 code 00010008 1 1 1
-block 00010008 interp 00010009 1 1 1
-  interp 8
+block 00010004 code 00010008 3 1 1
+block 00010008 code 00010009 1 1 1
 block 00010009 code 0001000a 1 1 1
-block 0001000a interp 0001000b 1 1 1
-  interp a
-block 0001000b interp 0001000c 1 1 1
-  interp b
+block 0001000a code 0001000b 1 1 1
+block 0001000b code 0001000c 1 1 1

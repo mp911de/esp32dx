@@ -130,8 +130,8 @@ enum cle_unpack_result cle_unpack_diet(const uint8_t *data, size_t size, bool *m
     const char *what = expand(&s, out);
     bool com = !*mz;
     for (size_t at = s.at; !what && !com && at + sizeof COM_EXIT - 1 <= size; at++) com = MATCHES(data + at, COM_EXIT);
-    uint16_t roots[2];
-    if (!what && com && !cle_read_driver_entries(out->data, out->size, roots, error)) {
+    uint32_t roots[2];
+    if (!what && com && cle_driver(out->data, out->size, false, roots, 2, error) > 0) {
         cle_image_free(out);
         return CLE_NOT_PACKED;
     }

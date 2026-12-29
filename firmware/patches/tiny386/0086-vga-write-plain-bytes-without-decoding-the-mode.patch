@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0100
+Subject: [PATCH] vga: write plain bytes without decoding the mode
+
+A byte written to a planar mode went through the memory map, the write
+mode, the rotation, set/reset, the logical operation, the bit mask and
+the latch every time. Most programs write with none of these in use.
+Then the byte goes to the planes of the map mask as it is.
+
+find_plain() checks the registers once, when a program changes one of
+them, and keeps the planes, the mask and the size of the window.
+vga_mem_write(), which the word and dword writes use as well, writes
+there while they are valid. Every other state takes the way it took before.
+
+Verified by x86bart/tests/vga-writes.c: planes, latches and marks are
+equal to write_planes() for random registers and data.
+
+Gate: check-host.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -113,6 +113,8 @@
+ #define VGA_PIECES (0x200000 >> VGA_PIECE_SHIFT)
+ 
+ struct VGAState {
++    uint32_t *plain;
++    uint32_t plain_size, plain_mask;
+     uint8_t marks[VGA_PIECES];
+     bool redraw_whole;
+     uint32_t drawn_bands;
+@@ -226,6 +228,8 @@
+         s->redraw_whole = true;
+ }
+ 
++static void find_plain(VGAState *s);
++
+ static inline bool marked(const VGAState *s, uint32_t addr, uint32_t len)
+ {
+     for (uint32_t p = addr >> VGA_PIECE_SHIFT;
+@@ -1886,6 +1890,7 @@
+ 
+     if (graphic_mode != s->graphic_mode) {
+         s->graphic_mode = graphic_mode;
++        find_plain(s);
+         full_update = 1;
+         s->cursor_blink_time = get_uticks();
+         vga_clear_screen(s);
+@@ -2108,6 +2113,7 @@
+         break;
+     case 0x3c2:
+         s->msr = val & ~0x10;
++        find_plain(s);
+         break;
+     case 0x3c4:
+         s->sr_index = val & 7;
+@@ -2117,6 +2123,7 @@
+         printf("vga: write SR%x = 0x%02x\n", s->sr_index, val);
+ #endif
+         s->sr[s->sr_index] = val & sr_mask[s->sr_index];
++        find_plain(s);
+         break;
+     case 0x3c6:
+         s->dac_mask = val;
+@@ -2149,6 +2156,7 @@
+         if (s->gr_index == 0x06)
+             s->comp_ntsc = 0;
+         s->gr[s->gr_index] = val & gr_mask[s->gr_index];
++        find_plain(s);
+         break;
+     case 0x3b4:
+     case 0x3d4:
+@@ -2285,6 +2293,7 @@
+             break;
+         }
+         }
++        find_plain(s);
+     }
+ }
+ 
+@@ -2394,6 +2403,33 @@
+ 
+ //#define DEBUG_VGA_MEM
+ //#define TARGET_FMT_plx "%x"
++
++static void find_plain(VGAState *s)
++{
++    const uint32_t cells = s->vga_ram_size / 4, first = s->bank_offset;
++    s->plain_size = 0;
++    if (!(s->msr & MSR_RAM_ENABLE) ||
++        (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
++        (s->gr[VGA_GFX_MODE] & 0x13) ||
++        ((s->gr[VGA_GFX_MISC] >> 2) & 3) != 1 ||
++        s->gr[VGA_GFX_DATA_ROTATE] || s->gr[VGA_GFX_SR_ENABLE] ||
++        s->gr[VGA_GFX_BIT_MASK] != 0xff || s->graphic_mode == 1 ||
++        first >= cells)
++        return;
++    s->plain = (uint32_t *) s->vga_ram + first;
++    s->plain_mask = mask16[s->sr[VGA_SEQ_PLANE_WRITE]];
++    s->plain_size = cells - first < 0x10000 ? cells - first : 0x10000;
++}
++
++static inline void write_plain(VGAState *s, uint32_t addr, uint8_t val)
++{
++    uint32_t *cell = s->plain + addr;
++    const uint32_t mask = s->plain_mask;
++    *cell = (*cell & ~mask) | (val * 0x01010101u & mask);
++    s->marks[((addr + s->bank_offset) >> (VGA_PIECE_SHIFT - 2)) &
++             (VGA_PIECES - 1)] = 1;
++}
++
+ uint8_t *IRAM_ATTR vga_text_window(VGAState *s, uint32_t addr, uint32_t len,
+                                    int write)
+ {
+@@ -2740,7 +2776,10 @@
+ 
+ void IRAM_ATTR vga_mem_write(VGAState *s, uint32_t addr, uint8_t val)
+ {
+-    write_planes(s, addr, val, 1);
++    if (addr < s->plain_size)
++        write_plain(s, addr, val);
++    else
++        write_planes(s, addr, val, 1);
+ }
+ 
+ /* the same byte written to len addresses of a planar mode; false where the
+@@ -2861,6 +2900,7 @@
+     s->vbe_regs[VBE_DISPI_INDEX_VIDEO_MEMORY_64K] = s->vga_ram_size >> 16;
+ 
+     vga_initmode(s);
++    find_plain(s);
+     s->redraw_whole = true;
+     return s;
+ }

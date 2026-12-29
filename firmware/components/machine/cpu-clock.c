@@ -1,5 +1,9 @@
 #include "machine-internal.h"
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
 static MachineCpu* active_cpu;
 
 uint64_t cpu_clock(const MachineCpu* cpu) {
@@ -85,8 +89,23 @@ static void timer_deadline_changed(void* opaque) {
 	}
 }
 
+static uint32_t ticks_per_ms(uint64_t hz) {
+#ifdef MACHINE_TIME_FROM_STEPS
+	return (uint32_t)(hz / 1000);
+#else
+	(void)hz;
+#ifdef ESP_PLATFORM
+	return CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 1000U / (CATCH_UP_DIVISOR + 1) *
+		   CATCH_UP_DIVISOR;
+#else
+	return 0;
+#endif
+#endif
+}
+
 static void set_slice_clocks(MachineCpu* cpu, uint64_t hz) {
 	cpu->hz = hz;
+	cpu->timers.ticks_per_ms = ticks_per_ms(hz);
 	const uint64_t slice = hz * cpu->slice_us;
 	cpu->slice_clocks = slice / 1000000;
 	cpu->slice_remainder = slice % 1000000;
@@ -162,6 +181,7 @@ void cpu_run_slice(void* argument) {
 		machine->cpu.step_end = end;
 		machine->cpu.step_clock = machine->cpu.cycles;
 		machine->cpu.timers.start = (uint32_t)*machine->cpu.timers.counter;
+		machine->cpu.timers.held_ticks = 0;
 		update_cpu_clock_limit(&machine->cpu);
 #ifndef MACHINE_TIME_FROM_STEPS
 		const uint64_t began_us = machine_clock_us();

@@ -33,6 +33,7 @@
 #include "sdkconfig.h"
 #include "storage.h"
 #include "trace.h"
+#include "translation.h"
 
 #if CONFIG_ESP_HOSTED
 #include "bluetooth.h"
@@ -202,7 +203,7 @@ void esp386_app_main(void) {
 	const esp_vfs_fat_mount_config_t resources = {.max_files = 1};
 	report("Resources", esp_vfs_fat_spiflash_mount_ro("/resources", "resources",
 													  &resources));
-	const esp_err_t sound_result = sound_port_start();
+	const esp_err_t sound_result = sound_port_start(guest_finish_audio);
 	report("Sound", sound_result);
 	const esp_err_t storage = storage_device_start();
 	if (storage == ESP_OK) {
@@ -211,6 +212,11 @@ void esp386_app_main(void) {
 		service_console_printf("Storage: %s (%s)", storage_status(),
 							   esp_err_to_name(storage));
 	}
+#if CONFIG_ESP386_BART
+	if (storage == ESP_OK) {
+		translation_start();
+	}
+#endif
 	Bridge* network = ethernet_device_start(ethernet_started);
 #if CONFIG_ESP_HOSTED
 #if CONFIG_BT_ENABLED

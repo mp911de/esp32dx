@@ -1,0 +1,654 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 29 Dec 2026 10:00:00 +0100
+Subject: [PATCH] vga: keep the write registers in the window
+
+Translated code writes single points through the bit mask and the
+set/reset registers itself, and sets these registers too. What it needs
+for that is now in the window it already reads.
+
+Gate: check-host.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -115,8 +115,7 @@
+ 
+ struct VGAState {
+     VgaWindow window;
+-    uint32_t planar, masked, bits, set_mask, set_value;
+-    bool colors;
++    uint32_t planar;
+     bool redraw_whole;
+     uint32_t drawn_bands;
+     uint32_t shown_from, shown_to;
+@@ -138,10 +137,6 @@
+     uint8_t *vga_ram;
+     int vga_ram_size;
+     
+-    uint8_t sr_index;
+-    uint8_t sr[8];
+-    uint8_t gr_index;
+-    uint8_t gr[16];
+     uint8_t ar_index;
+     uint8_t ar[21];
+     int ar_flip_flop;
+@@ -830,7 +825,7 @@
+     }
+ 
+     /* graphic mode + memory map 1 */
+-    s->gr[VGA_GFX_MISC] = (s->gr[VGA_GFX_MISC] & ~0x0c) | 0x04 |
++    s->window.gr[VGA_GFX_MISC] = (s->window.gr[VGA_GFX_MISC] & ~0x0c) | 0x04 |
+         VGA_GR06_GRAPHICS_MODE;
+     s->cr[VGA_CRTC_MODE] |= 3; /* no CGA modes */
+     s->cr[VGA_CRTC_OFFSET] = s->vbe_line_offset >> 3;
+@@ -849,15 +844,15 @@
+ 
+     if (s->vbe_regs[VBE_DISPI_INDEX_BPP] == 4) {
+         shift_control = 0;
+-        s->sr/*_vbe*/[VGA_SEQ_CLOCK_MODE] &= ~8; /* no double line */
++        s->window.sr/*_vbe*/[VGA_SEQ_CLOCK_MODE] &= ~8; /* no double line */
+     } else {
+         shift_control = 2;
+         /* set chain 4 mode */
+-        s->sr/*_vbe*/[VGA_SEQ_MEMORY_MODE] |= VGA_SR04_CHN_4M;
++        s->window.sr/*_vbe*/[VGA_SEQ_MEMORY_MODE] |= VGA_SR04_CHN_4M;
+         /* activate all planes */
+-        s->sr/*_vbe*/[VGA_SEQ_PLANE_WRITE] |= VGA_SR02_ALL_PLANES;
++        s->window.sr/*_vbe*/[VGA_SEQ_PLANE_WRITE] |= VGA_SR02_ALL_PLANES;
+     }
+-    s->gr[VGA_GFX_MODE] = (s->gr[VGA_GFX_MODE] & ~0x60) |
++    s->window.gr[VGA_GFX_MODE] = (s->window.gr[VGA_GFX_MODE] & ~0x60) |
+         (shift_control << 5);
+     s->cr[VGA_CRTC_MAX_SCAN] &= ~0x9f; /* no double scan */
+     if (s->vbe_index != VBE_DISPI_INDEX_X_OFFSET &&
+@@ -873,7 +868,7 @@
+ 
+ static bool text_nine_dots(const VGAState *s)
+ {
+-    return !s->force_8dm && !(s->sr[1] & 0x01);
++    return !s->force_8dm && !(s->window.sr[1] & 0x01);
+ }
+ 
+ static TextCell text_cell(const VGAState *s, const uint32_t *palette,
+@@ -882,7 +877,7 @@
+     const uint32_t ch = ch_attr & 0xff;
+     const uint32_t attr = ch_attr >> 8;
+     const bool blink = s->ar[0x10] & 0x08;
+-    const uint32_t v = s->sr[0x3];
++    const uint32_t v = s->window.sr[0x3];
+     const uint32_t bank = attr & 8 ? ((v >> 5) & 1) | ((v >> 1) & 6)
+                                    : ((v >> 4) & 1) | ((v << 1) & 6);
+     TextCell cell = {
+@@ -900,7 +895,7 @@
+ 
+ bool vga_text_shown(const VGAState *s)
+ {
+-    return (s->ar_index & 0x20) && !(s->gr[0x06] & 1);
++    return (s->ar_index & 0x20) && !(s->window.gr[0x06] & 1);
+ }
+ 
+ void vga_text_palette(VGAState *s, uint32_t palette[16])
+@@ -1046,7 +1041,7 @@
+     if (preset >= cheight)
+         preset = 0;
+     height = (disp + preset + cheight - 1) / cheight;
+-    if (s->sr[0x01] & 0x08)
++    if (s->window.sr[0x01] & 0x08)
+         dw = 2;
+     width1 = width * cwidth * dw;
+     height1 = disp;
+@@ -1280,7 +1275,7 @@
+         ((s->cr[0x07] & 0x40) << 3);
+     h++;
+ 
+-    int shift_control = (s->gr[0x05] >> 5) & 3;
++    int shift_control = (s->window.gr[0x05] >> 5) & 3;
+     int double_scan = (s->cr[0x09] >> 7);
+     int multi_scan, multi_run;
+     if (!double_scan) {
+@@ -1313,7 +1308,7 @@
+     int bpp = 4;
+     if (shift_control == 0 || shift_control == 1) {
+         update_palette16(s, palette);
+-        if (s->sr[0x01] & 8) {
++        if (s->window.sr[0x01] & 8) {
+             /* half the dot clock: each pixel two dots wide, the picture
+                as wide as at the full clock, in mode 0Dh as in the CGA
+                modes */
+@@ -1931,7 +1926,7 @@
+     if (!(s->ar_index & 0x20)) {
+         /* blank */
+         graphic_mode = 0;
+-    } else if (s->gr[0x06] & 1) {
++    } else if (s->window.gr[0x06] & 1) {
+         /* graphic mode */
+         graphic_mode = 2;
+     } else {
+@@ -1972,7 +1967,7 @@
+ 
+ bool vga_offers(VGAState *s)
+ {
+-    return (s->ar_index & 0x20) && (s->gr[0x06] & 1) && !vbe_enabled(s);
++    return (s->ar_index & 0x20) && (s->window.gr[0x06] & 1) && !vbe_enabled(s);
+ }
+ 
+ #define TAKE(first, last) \
+@@ -1996,6 +1991,7 @@
+         s->graphic_mode = 2;
+         find_plain(s);
+     }
++    TAKE(window.gr_index, window.sr);
+     TAKE(force_8dm, vga_text_obj);
+     TAKE(vbe_index, vbe_line_offset);
+     picture->clear_due |= s->clear_due;
+@@ -2092,12 +2088,12 @@
+             val = s->st00;
+             break;
+         case 0x3c4:
+-            val = s->sr_index;
++            val = s->window.sr_index;
+             break;
+         case 0x3c5:
+-            val = s->sr[s->sr_index];
++            val = s->window.sr[s->window.sr_index];
+ #ifdef DEBUG_VGA_REG
+-            printf("vga: read SR%x = 0x%02x\n", s->sr_index, val);
++            printf("vga: read SR%x = 0x%02x\n", s->window.sr_index, val);
+ #endif
+             break;
+         case 0x3c6:
+@@ -2123,12 +2119,12 @@
+             val = s->msr;
+             break;
+         case 0x3ce:
+-            val = s->gr_index;
++            val = s->window.gr_index;
+             break;
+         case 0x3cf:
+-            val = s->gr[s->gr_index];
++            val = s->window.gr[s->window.gr_index];
+ #ifdef DEBUG_VGA_REG
+-            printf("vga: read GR%x = 0x%02x\n", s->gr_index, val);
++            printf("vga: read GR%x = 0x%02x\n", s->window.gr_index, val);
+ #endif
+             break;
+         case 0x3b4:
+@@ -2169,11 +2165,11 @@
+         return (s->ar_index & 0x1f) < sizeof(s->ar) &&
+             s->ar[s->ar_index & 0x1f] != val;
+     case 0x3c5:
+-        return (s->sr_index == 1 || s->sr_index == 3) &&
+-            s->sr[s->sr_index] != val;
++        return (s->window.sr_index == 1 || s->window.sr_index == 3) &&
++            s->window.sr[s->window.sr_index] != val;
+     case 0x3cf:
+-        return (s->gr_index == 5 && ((s->gr[5] ^ val) & 0x60)) ||
+-            (s->gr_index == 6 && (((s->gr[6] ^ val) & 1) || s->comp_ntsc));
++        return (s->window.gr_index == 5 && ((s->window.gr[5] ^ val) & 0x60)) ||
++            (s->window.gr_index == 6 && (((s->window.gr[6] ^ val) & 1) || s->comp_ntsc));
+     case 0x3b5:
+     case 0x3d5:
+         if (s->graphic_mode == 2 && (s->cr_index == 0x0c || s->cr_index == 0x0d))
+@@ -2195,13 +2191,13 @@
+ {
+     int index;
+ 
+-    if (addr == 0x3cf && s->gr_index == VGA_GFX_BIT_MASK) {
+-        s->gr[VGA_GFX_BIT_MASK] = val;
++    if (addr == 0x3cf && s->window.gr_index == VGA_GFX_BIT_MASK) {
++        s->window.gr[VGA_GFX_BIT_MASK] = val;
+         find_bits(s);
+         return;
+     }
+-    if (addr == 0x3c5 && s->sr_index == VGA_SEQ_PLANE_WRITE) {
+-        s->sr[VGA_SEQ_PLANE_WRITE] = val & sr_mask[VGA_SEQ_PLANE_WRITE];
++    if (addr == 0x3c5 && s->window.sr_index == VGA_SEQ_PLANE_WRITE) {
++        s->window.sr[VGA_SEQ_PLANE_WRITE] = val & sr_mask[VGA_SEQ_PLANE_WRITE];
+         find_mask(s);
+         return;
+     }
+@@ -2253,14 +2249,14 @@
+         find_plain(s);
+         break;
+     case 0x3c4:
+-        s->sr_index = val & 7;
++        s->window.sr_index = val & 7;
+         break;
+     case 0x3c5:
+ #ifdef DEBUG_VGA_REG
+-        printf("vga: write SR%x = 0x%02x\n", s->sr_index, val);
++        printf("vga: write SR%x = 0x%02x\n", s->window.sr_index, val);
+ #endif
+-        s->sr[s->sr_index] = val & sr_mask[s->sr_index];
+-        if (s->sr_index == VGA_SEQ_PLANE_WRITE)
++        s->window.sr[s->window.sr_index] = val & sr_mask[s->window.sr_index];
++        if (s->window.sr_index == VGA_SEQ_PLANE_WRITE)
+             find_mask(s);
+         else
+             find_plain(s);
+@@ -2287,16 +2283,16 @@
+         }
+         break;
+     case 0x3ce:
+-        s->gr_index = val & 0x0f;
++        s->window.gr_index = val & 0x0f;
+         break;
+     case 0x3cf:
+ #ifdef DEBUG_VGA_REG
+-        printf("vga: write GR%x = 0x%02x\n", s->gr_index, val);
++        printf("vga: write GR%x = 0x%02x\n", s->window.gr_index, val);
+ #endif
+-        if (s->gr_index == 0x06)
++        if (s->window.gr_index == 0x06)
+             s->comp_ntsc = 0;
+-        s->gr[s->gr_index] = val & gr_mask[s->gr_index];
+-        switch (s->gr_index) {
++        s->window.gr[s->window.gr_index] = val & gr_mask[s->window.gr_index];
++        switch (s->window.gr_index) {
+         case 0x00:
+         case 0x01:
+         case 0x03:
+@@ -2304,7 +2300,7 @@
+             find_writes(s);
+             break;
+         case 0x04:
+-            s->window.plane = s->gr[0x04];
++            s->window.plane = s->window.gr[0x04];
+             break;
+         case 0x05:
+         case 0x06:
+@@ -2564,35 +2560,37 @@
+ static void find_one(VGAState *s)
+ {
+     VgaWindow *w = &s->window;
+-    const uint32_t planes = s->sr[VGA_SEQ_PLANE_WRITE];
+-    w->one = planes && !(planes & (planes - 1)) ? w->size : 0;
++    const uint32_t planes = s->window.sr[VGA_SEQ_PLANE_WRITE];
++    w->single = planes && !(planes & (planes - 1)) ? 0xffffffff : 0;
++    w->one = w->size & w->single;
+     w->spot = w->cells + (planes >> 1) - (planes >> 3);
+ }
+ 
+ static void find_mask(VGAState *s)
+ {
+-    s->window.mask = mask16[s->sr[VGA_SEQ_PLANE_WRITE]];
++    s->window.mask = mask16[s->window.sr[VGA_SEQ_PLANE_WRITE]];
+     find_one(s);
+ }
+ 
+ static void find_bits(VGAState *s)
+ {
+     VgaWindow *w = &s->window;
+-    const uint32_t bits = s->gr[VGA_GFX_BIT_MASK] * 0x01010101u;
+-    const int mode = s->gr[VGA_GFX_MODE] & 3;
+-    s->bits = mode == 1 ? 0 : bits;
+-    w->size = mode || s->set_mask || bits != 0xffffffff ? 0 : s->masked;
++    w->bits = w->gr[VGA_GFX_BIT_MASK] * 0x01010101u & w->open_bits;
++    w->size = w->set_mask || w->bits != 0xffffffff ? 0 : w->plain;
+     w->size16 = w->size ? w->size - 1 : 0;
+     find_one(s);
+ }
+ 
+ static void find_writes(VGAState *s)
+ {
+-    const int mode = s->gr[VGA_GFX_MODE] & 3;
+-    s->set_mask = mask16[s->gr[VGA_GFX_SR_ENABLE]];
+-    s->set_value = mask16[s->gr[VGA_GFX_SR_VALUE]] & s->set_mask;
+-    s->colors = mode == 2;
+-    s->masked = mode == 1 || (mode != 3 && !s->gr[VGA_GFX_DATA_ROTATE]) ? s->planar : 0;
++    VgaWindow *w = &s->window;
++    const int mode = w->gr[VGA_GFX_MODE] & 3;
++    w->set_mask = mask16[w->gr[VGA_GFX_SR_ENABLE]];
++    w->set_value = mask16[w->gr[VGA_GFX_SR_VALUE]] & w->set_mask;
++    w->colors = mode == 2;
++    w->masked = mode == 1 || (mode != 3 && !w->gr[VGA_GFX_DATA_ROTATE]) ? s->planar : 0;
++    w->plain = mode ? 0 : w->masked;
++    w->open_bits = mode == 1 ? 0 : 0xffffffff;
+     find_bits(s);
+ }
+ 
+@@ -2601,14 +2599,14 @@
+     const uint32_t cells = s->vga_ram_size / 4;
+     VgaWindow *w = &s->window;
+     const bool planar = (s->msr & MSR_RAM_ENABLE) &&
+-        !(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) &&
+-        !(s->gr[VGA_GFX_MODE] & 0x10) &&
+-        ((s->gr[VGA_GFX_MISC] >> 2) & 3) == 1 && !s->bank_offset;
++        !(s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) &&
++        !(s->window.gr[VGA_GFX_MODE] & 0x10) &&
++        ((s->window.gr[VGA_GFX_MISC] >> 2) & 3) == 1 && !s->bank_offset;
+     const uint32_t size = planar ? cells < 0x10000 ? cells : 0x10000 : 0;
+     s->planar = s->graphic_mode == 1 ? 0 : size;
+     w->cells = (uint32_t) (uintptr_t) s->vga_ram;
+-    w->plane = s->gr[VGA_GFX_PLANE_READ];
+-    w->read = s->gr[VGA_GFX_MODE] & 0x08 ? 0 : size;
++    w->plane = s->window.gr[VGA_GFX_PLANE_READ];
++    w->read = s->window.gr[VGA_GFX_MODE] & 0x08 ? 0 : size;
+     w->read16 = w->read ? w->read - 1 : 0;
+     find_mask(s);
+     find_writes(s);
+@@ -2616,13 +2614,14 @@
+ 
+ static inline void write_masked(VGAState *s, uint32_t addr, uint8_t val)
+ {
++    VgaWindow *w = &s->window;
+     uint32_t *cell = (uint32_t *) s->vga_ram + addr;
+-    const uint32_t mask = s->window.mask, bits = s->bits;
+-    const uint32_t data = s->colors ? mask16[val & 0x0f] :
+-        (val * 0x01010101u & ~s->set_mask) | s->set_value;
++    const uint32_t mask = w->mask, bits = w->bits;
++    const uint32_t data = w->colors ? mask16[val & 0x0f] :
++        (val * 0x01010101u & ~w->set_mask) | w->set_value;
+     *cell = (*cell & ~mask) |
+-        (((data & bits) | (s->window.latch & ~bits)) & mask);
+-    s->window.marks[addr >> (VGA_PIECE_SHIFT - 2)] = 1;
++        (((data & bits) | (w->latch & ~bits)) & mask);
++    w->marks[addr >> (VGA_PIECE_SHIFT - 2)] = 1;
+ }
+ 
+ static inline void write_plain(VGAState *s, uint32_t addr, uint8_t val)
+@@ -2637,12 +2636,12 @@
+                                    int write)
+ {
+     if (!(s->msr & MSR_RAM_ENABLE) ||
+-        (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
+-        !(s->gr[VGA_GFX_MODE] & 0x10) || (s->gr[VGA_GFX_PLANE_READ] & 2) ||
+-        (write && (s->sr[VGA_SEQ_PLANE_WRITE] & 3) != 3) || s->vga_text_ops ||
++        (s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
++        !(s->window.gr[VGA_GFX_MODE] & 0x10) || (s->window.gr[VGA_GFX_PLANE_READ] & 2) ||
++        (write && (s->window.sr[VGA_SEQ_PLANE_WRITE] & 3) != 3) || s->vga_text_ops ||
+         ((addr | len) & 1))
+         return NULL;
+-    switch ((s->gr[VGA_GFX_MISC] >> 2) & 3) {
++    switch ((s->window.gr[VGA_GFX_MISC] >> 2) & 3) {
+     case 2:
+         addr -= 0x10000;
+         break;
+@@ -2668,7 +2667,7 @@
+     }
+     if (!(s->msr & MSR_RAM_ENABLE))
+         return;
+-    if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
++    if (!(s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
+         uint8_t *cell = vga_text_window(s, addr, 2, 1);
+         if (cell) {
+             *(uint16_t *) cell = val16;
+@@ -2686,7 +2685,7 @@
+     printf("vga: [0x" TARGET_FMT_plx "] = 0x%02x\n", addr, val);
+ #endif
+     /* convert to VGA memory offset */
+-    memory_map_mode = (s->gr[VGA_GFX_MISC] >> 2) & 3;
++    memory_map_mode = (s->window.gr[VGA_GFX_MISC] >> 2) & 3;
+     addr &= 0x1ffff;
+     switch(memory_map_mode) {
+     case 0:
+@@ -2712,7 +2711,7 @@
+     /* chain 4 mode : simplest access */
+     plane = addr & 3;
+     mask = (1 << plane);
+-    if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
++    if (s->window.sr[VGA_SEQ_PLANE_WRITE] & mask) {
+         * (uint16_t *) &(s->vga_ram[addr]) = val;
+         mark(s, addr, 2);
+     }
+@@ -2722,7 +2721,7 @@
+ {
+     if (!(s->msr & MSR_RAM_ENABLE))
+         return;
+-    if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
++    if (!(s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
+         vga_mem_write(s, addr, val);
+         vga_mem_write(s, addr + 1, val >> 8);
+         vga_mem_write(s, addr + 2, val >> 16);
+@@ -2736,7 +2735,7 @@
+     printf("vga: [0x" TARGET_FMT_plx "] = 0x%02x\n", addr, val);
+ #endif
+     /* convert to VGA memory offset */
+-    memory_map_mode = (s->gr[VGA_GFX_MISC] >> 2) & 3;
++    memory_map_mode = (s->window.gr[VGA_GFX_MISC] >> 2) & 3;
+     addr &= 0x1ffff;
+     switch(memory_map_mode) {
+     case 0:
+@@ -2762,7 +2761,7 @@
+     /* chain 4 mode : simplest access */
+     plane = addr & 3;
+     mask = (1 << plane);
+-    if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
++    if (s->window.sr[VGA_SEQ_PLANE_WRITE] & mask) {
+         * (uint32_t *) &(s->vga_ram[addr]) = val;
+         mark(s, addr, 4);
+     }
+@@ -2771,7 +2770,7 @@
+ static __attribute__((noinline)) bool write_planar_run(VGAState *s,
+     uint32_t addr, const uint8_t *buf, uint32_t len)
+ {
+-    if (s->gr[VGA_GFX_MODE] & 0x10)
++    if (s->window.gr[VGA_GFX_MODE] & 0x10)
+         return false;
+     if (addr < s->window.size && len <= s->window.size - addr) {
+         uint32_t *cell = (uint32_t *) s->vga_ram + addr;
+@@ -2790,7 +2789,7 @@
+ {
+     if (!(s->msr & MSR_RAM_ENABLE))
+         return true;    /* written to nothing */
+-    if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
++    if (!(s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
+         return write_planar_run(s, addr, buf, len);
+     }
+ 
+@@ -2800,7 +2799,7 @@
+     printf("vga: [0x" TARGET_FMT_plx "] = 0x%02x\n", addr, val);
+ #endif
+     /* convert to VGA memory offset */
+-    memory_map_mode = (s->gr[VGA_GFX_MISC] >> 2) & 3;
++    memory_map_mode = (s->window.gr[VGA_GFX_MISC] >> 2) & 3;
+     addr &= 0x1ffff;
+     switch(memory_map_mode) {
+     case 0:
+@@ -2826,7 +2825,7 @@
+     /* chain 4 mode : simplest access */
+     plane = addr & 3;
+     mask = (1 << plane);
+-    if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
++    if (s->window.sr[VGA_SEQ_PLANE_WRITE] & mask) {
+         memcpy(s->vga_ram + addr, buf, len);
+         mark(s, addr, len);
+         return true;
+@@ -2855,7 +2854,7 @@
+     printf("vga: [0x" TARGET_FMT_plx "] = 0x%02x\n", addr, val);
+ #endif
+     /* convert to VGA memory offset */
+-    memory_map_mode = (s->gr[VGA_GFX_MISC] >> 2) & 3;
++    memory_map_mode = (s->window.gr[VGA_GFX_MISC] >> 2) & 3;
+     addr &= 0x1ffff;
+     switch(memory_map_mode) {
+     case 0:
+@@ -2878,11 +2877,11 @@
+         break;
+     }
+ 
+-    if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
++    if (s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
+         /* chain 4 mode : simplest access */
+         plane = addr & 3;
+         mask = (1 << plane);
+-        if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
++        if (s->window.sr[VGA_SEQ_PLANE_WRITE] & mask) {
+             s->vga_ram[addr] = val;
+             mark(s, addr, 1);
+ #ifdef DEBUG_VGA_MEM
+@@ -2891,11 +2890,11 @@
+ //            s->plane_updated |= mask; /* only used to detect font change */
+ //            memory_region_set_dirty(&s->vram, addr, 1);
+         }
+-    } else if (s->gr[VGA_GFX_MODE] & 0x10) {
++    } else if (s->window.gr[VGA_GFX_MODE] & 0x10) {
+         /* odd/even mode (aka text mode mapping) */
+-        plane = (s->gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
++        plane = (s->window.gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
+         mask = (1 << plane);
+-        if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
++        if (s->window.sr[VGA_SEQ_PLANE_WRITE] & mask) {
+             addr = odd_even_address(addr, plane);
+             if (addr >= s->vga_ram_size) {
+                 return;
+@@ -2920,41 +2919,41 @@
+         }
+     } else {
+         /* standard VGA latched access */
+-        write_mode = s->gr[VGA_GFX_MODE] & 3;
++        write_mode = s->window.gr[VGA_GFX_MODE] & 3;
+         switch(write_mode) {
+         default:
+         case 0:
+             /* rotate */
+-            b = s->gr[VGA_GFX_DATA_ROTATE] & 7;
++            b = s->window.gr[VGA_GFX_DATA_ROTATE] & 7;
+             val = ((val >> b) | (val << (8 - b))) & 0xff;
+             val |= val << 8;
+             val |= val << 16;
+ 
+             /* apply set/reset mask */
+-            set_mask = mask16[s->gr[VGA_GFX_SR_ENABLE]];
++            set_mask = mask16[s->window.gr[VGA_GFX_SR_ENABLE]];
+             val = (val & ~set_mask) |
+-                (mask16[s->gr[VGA_GFX_SR_VALUE]] & set_mask);
+-            bit_mask = s->gr[VGA_GFX_BIT_MASK];
++                (mask16[s->window.gr[VGA_GFX_SR_VALUE]] & set_mask);
++            bit_mask = s->window.gr[VGA_GFX_BIT_MASK];
+             break;
+         case 1:
+             val = s->window.latch;
+             goto do_write;
+         case 2:
+             val = mask16[val & 0x0f];
+-            bit_mask = s->gr[VGA_GFX_BIT_MASK];
++            bit_mask = s->window.gr[VGA_GFX_BIT_MASK];
+             break;
+         case 3:
+             /* rotate */
+-            b = s->gr[VGA_GFX_DATA_ROTATE] & 7;
++            b = s->window.gr[VGA_GFX_DATA_ROTATE] & 7;
+             val = (val >> b) | (val << (8 - b));
+ 
+-            bit_mask = s->gr[VGA_GFX_BIT_MASK] & val;
+-            val = mask16[s->gr[VGA_GFX_SR_VALUE]];
++            bit_mask = s->window.gr[VGA_GFX_BIT_MASK] & val;
++            val = mask16[s->window.gr[VGA_GFX_SR_VALUE]];
+             break;
+         }
+ 
+         /* apply logical operation */
+-        func_select = s->gr[VGA_GFX_DATA_ROTATE] >> 3;
++        func_select = s->window.gr[VGA_GFX_DATA_ROTATE] >> 3;
+         switch(func_select) {
+         case 0:
+         default:
+@@ -2981,7 +2980,7 @@
+ 
+     do_write:
+         /* mask data according to sr[2] */
+-        mask = s->sr[VGA_SEQ_PLANE_WRITE];
++        mask = s->window.sr[VGA_SEQ_PLANE_WRITE];
+ //        s->plane_updated |= mask; /* only used to detect font change */
+         write_mask = mask16[mask];
+         if (addr * sizeof(uint32_t) >= s->vga_ram_size) {
+@@ -3004,7 +3003,7 @@
+ {
+     if (addr < s->window.size)
+         write_plain(s, addr, val);
+-    else if (addr < s->masked)
++    else if (addr < s->window.masked)
+         write_masked(s, addr, val);
+     else
+         write_planes(s, addr, val, 1);
+@@ -3014,9 +3013,9 @@
+    caller has to write each of them */
+ bool vga_mem_fill(VGAState *s, uint32_t addr, uint8_t val, uint32_t len)
+ {
+-    if (!len || (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
+-        (s->gr[VGA_GFX_MODE] & 0x10) ||
+-        ((s->gr[VGA_GFX_MISC] >> 2) & 3) != 1 ||
++    if (!len || (s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
++        (s->window.gr[VGA_GFX_MODE] & 0x10) ||
++        ((s->window.gr[VGA_GFX_MISC] >> 2) & 3) != 1 ||
+         addr >= 0x10000 || len > 0x10000 - addr ||
+         (addr + s->bank_offset + len) * 4 > s->vga_ram_size)
+         return false;
+@@ -3037,7 +3036,7 @@
+         return 0xff;
+ 
+     /* convert to VGA memory offset */
+-    memory_map_mode = (s->gr[VGA_GFX_MISC] >> 2) & 3;
++    memory_map_mode = (s->window.gr[VGA_GFX_MISC] >> 2) & 3;
+     addr &= 0x1ffff;
+     switch(memory_map_mode) {
+     case 0:
+@@ -3060,13 +3059,13 @@
+         break;
+     }
+ 
+-    if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
++    if (s->window.sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
+         /* chain 4 mode : simplest access */
+ //        assert(addr < s->vram_size);
+         ret = s->vga_ram[addr];
+-    } else if (s->gr[VGA_GFX_MODE] & 0x10) {
++    } else if (s->window.gr[VGA_GFX_MODE] & 0x10) {
+         /* odd/even mode (aka text mode mapping) */
+-        plane = (s->gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
++        plane = (s->window.gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
+         addr = odd_even_address(addr, plane);
+         if (addr >= s->vga_ram_size) { // s->vram_size) {
+             return 0xff;
+@@ -3079,14 +3078,14 @@
+         }
+         s->window.latch = ((uint32_t *)s->vga_ram)[addr];
+ 
+-        if (!(s->gr[VGA_GFX_MODE] & 0x08)) {
++        if (!(s->window.gr[VGA_GFX_MODE] & 0x08)) {
+             /* read mode 0 */
+-            plane = s->gr[VGA_GFX_PLANE_READ];
++            plane = s->window.gr[VGA_GFX_PLANE_READ];
+             ret = GET_PLANE(s->window.latch, plane);
+         } else {
+             /* read mode 1 */
+-            ret = (s->window.latch ^ mask16[s->gr[VGA_GFX_COMPARE_VALUE]]) &
+-                mask16[s->gr[VGA_GFX_COMPARE_MASK]];
++            ret = (s->window.latch ^ mask16[s->window.gr[VGA_GFX_COMPARE_VALUE]]) &
++                mask16[s->window.gr[VGA_GFX_COMPARE_MASK]];
+             ret |= ret >> 16;
+             ret |= ret >> 8;
+             ret = (~ret) & 0xff;
+@@ -3212,12 +3211,12 @@
+         s->ar[i] = actl[i];
+     s->ar[0x14] = 0;
+ 
+-    s->sr[0] = 0x3;
++    s->window.sr[0] = 0x3;
+     for (int i = 0; i < 4; i++)
+-        s->sr[i + 1] = sequ[i];
++        s->window.sr[i + 1] = sequ[i];
+ 
+     for (int i = 0; i <= 8; i++)
+-        s->gr[i] = grdc[i];
++        s->window.gr[i] = grdc[i];
+ 
+     for (int i = 0; i <= 0x18; i++)
+         s->cr[i] = crtc[i];
+diff --git a/vga.h b/vga.h
+--- a/vga.h
++++ b/vga.h
+@@ -18,7 +18,10 @@
+ typedef struct {
+     uint32_t size, size16, read, read16;
+     uint32_t cells, mask, plane, latch, one, spot;
+-    uint8_t marks[VGA_PIECES];
++    uint32_t masked, bits, set_mask, set_value, colors;
++    uint32_t plain, open_bits, single;
++    uint8_t gr_index, gr[16], sr_index, sr[8];
++    _Alignas(4) uint8_t marks[VGA_PIECES];
+ } VgaWindow;
+ VgaWindow *vga_window(VGAState *s);
+ 

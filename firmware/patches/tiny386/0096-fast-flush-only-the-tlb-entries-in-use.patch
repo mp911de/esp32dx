@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 29 Dec 2026 02:00:00 +0100
+Subject: [PATCH] fast: flush only the TLB entries in use
+
+ftlb_flush() wrote all 2048 entries on every change of CR0 or CR3. A DOS
+extender under a memory manager changes CR3 for every call into real
+mode, with fewer than 100 entries filled in between.
+
+ftlb_miss() is the only place that fills an entry. It now notes each
+entry it takes into use, up to 128, and ftlb_flush() clears the noted
+ones. When more were filled, and at the first flush, it clears all.
+
+Verified by x86bart/tests/enter.c: 1 to 2048 entries in use, all empty
+after a change of CR3, and an entry filled after a flush is empty after
+the next one.
+
+Gate: check-host.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -36,6 +36,9 @@
+ /* user pages and supervisor pages differ under paging: one TLB for CPL 3, one for CPL 0-2 */
+ static struct ftlb_entry ftlb_both[2][FTLB_N];
+ static struct ftlb_entry *ftlb = ftlb_both[0];
++#define FTLB_FILLED 128
++static u16 ftlb_filled[FTLB_FILLED];
++static unsigned ftlb_nfilled = FTLB_FILLED + 1;
+ static struct { uword page, delta; } fast_video[2][2];
+ #define FAST_VIDEO(write) (&fast_video[ftlb != ftlb_both[0]][!!(write)])
+ static uword ftlb_cr0 = -1, ftlb_cr3;
+@@ -52,9 +55,13 @@
+ 
+ static void ftlb_flush(CPUI386 *cpu)
+ {
+-	for (int k = 0; k < 2; k++)
+-		for (int i = 0; i < FTLB_N; i++)
+-			ftlb_both[k][i].rtag = ftlb_both[k][i].wtag = -1;
++	const bool all = ftlb_nfilled > FTLB_FILLED;
++	const unsigned n = all ? 2 * FTLB_N : ftlb_nfilled;
++	for (unsigned i = 0; i < n; i++) {
++		struct ftlb_entry *e = &ftlb_both[0][all ? i : ftlb_filled[i]];
++		e->rtag = e->wtag = -1;
++	}
++	ftlb_nfilled = 0;
+ 	for (int k = 0; k < 4; k++)
+ 		fast_video[k >> 1][k & 1].page = -1;
+ 	ftlb_cr0 = cpu->cr0 & FTLB_CR0;
+@@ -101,6 +108,8 @@
+ 	uintptr_t delta = (uintptr_t) host - (pg << 12);
+ 	if (e->delta != delta || e->rtag != pg)
+ 		e->wtag = -1;
++	if (e->rtag == (uword) -1 && ftlb_nfilled++ < FTLB_FILLED)
++		ftlb_filled[ftlb_nfilled - 1] = e - ftlb_both[0];
+ 	e->delta = delta;
+ 	e->rtag = pg;
+ 	if (write)

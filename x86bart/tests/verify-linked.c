@@ -14,37 +14,29 @@ static struct fixture *fixture_of(AotState *s)
     return (struct fixture *)s;
 }
 
-static int veto(AotState *s, u32 address, u32 size)
-{
-    struct fixture *f = fixture_of(s);
-    f->last_call = address == 0x240 && size == 2 && f->last_call == NO_CALL ? VETO_CALL : WRONG_CALL;
-    return 1;
-}
 
-static u32 unexpected_read(AotState *s, u32 address)
-{
-    fixture_of(s)->last_call = WRONG_CALL;
-    return 0xffff;
-}
-
-static u32 read_for_write(AotState *s, u32 address)
+static u64 modify(AotState *s, u32 address)
 {
     struct fixture *f = fixture_of(s);
     f->last_call = address == 0xc0240 && f->last_call == NO_CALL ? READ_CALL : WRONG_CALL;
-    s->fault = f->mode == READ_FAULT;
-    return 0xffff;
+    return AOT_RESULT(0xffff, f->mode == READ_FAULT ? AOT_INTERP : AOT_CONTINUE);
 }
 
-static void denied_store(AotState *s, u32 address, u32 value)
+static u32 write(AotState *s, u32 address, u32 value)
 {
     struct fixture *f = fixture_of(s);
-    f->last_call = address == 0xc0240 && !(u16)value && f->last_call == READ_CALL ? WRITE_CALL : WRONG_CALL;
-    s->fault = 1;
+    if (address == 0x240 && !(u16)value && f->last_call == NO_CALL) f->last_call = VETO_CALL;
+    else f->last_call = address == 0xc0240 && !(u16)value && f->last_call == READ_CALL ? WRITE_CALL : WRONG_CALL;
+    return AOT_INTERP;
 }
 
-__attribute__((retain)) const void *const endpoints[16] = {
-    [0] = veto, [3] = unexpected_read, [6] = read_for_write, [9] = denied_store
-};
+static u64 unexpected(AotState *s, u32 address)
+{
+    fixture_of(s)->last_call = WRONG_CALL;
+    return AOT_RESULT(0, AOT_INTERP);
+}
+
+__attribute__((retain)) const void *const endpoints[16] = {[1] = unexpected, [4] = modify, [7] = write};
 
 #define CHECK(test) do { if (!(test)) return #test; } while (0)
 
@@ -65,6 +57,8 @@ __attribute__((retain)) const char *verify(struct fixture *f, enum mode mode)
     f->mode = mode;
     f->last_call = NO_CALL;
     s->mem = f->ram;
+    s->ram_end = 0x9fffd;
+    s->store_from = mode == VETO ? 0x242 : 0;
     s->r[0] = 0xabcd0000;
     s->r[7] = 0x76543210;
     s->eip = 0x100;
@@ -73,18 +67,14 @@ __attribute__((retain)) const char *verify(struct fixture *f, enum mode mode)
     s->cc_op = OP_EFLAGS;
     s->cc_src = CF_;
     s->steps = 10;
-    s->code_lo = 0x241;
-    s->code_n = mode == VETO;
     u16 *word = (u16 *)(s->mem + 0x240);
     *word = 0xffff;
     u32 exit = fn[start.fn](s, start.label);
     CHECK(s->r[0] == 0xabcd1234);
     CHECK(s->steps == 4);
     CHECK(f->last_call == expected_call[mode]);
-    CHECK(s->extra == 0);
-    CHECK(s->fault == (mode >= READ_FAULT));
     if (mode != RAM) {
-        CHECK(exit == (mode == VETO ? AOT_INTERP : AOT_FAULT));
+        CHECK(exit == AOT_INTERP);
         CHECK(s->eip == 0x103 && *word == 0xffff);
         CHECK(s->cc_op == OP_EFLAGS && s->cc_src == CF_);
         return 0;

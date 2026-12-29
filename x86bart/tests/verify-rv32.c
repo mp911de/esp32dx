@@ -6,11 +6,23 @@
 static unsigned long long retired;
 #include "counted.h"
 
-int main(void)
+static int compact(const u8 *code, size_t size)
 {
+    u32 ram[8] = {0x12345678, 0x9abcdef1};
+    u32 regs[32] = {[1] = RV_END, [10] = RV_RAM};
+    const bool ended = bart_rv_call(code, size, RV_SLOT, regs, (u8 *)ram, sizeof ram);
+    if (ended && !regs[10]) return printf("Compact instructions agree with their wide forms\n") < 0;
+    fprintf(stderr, "check %u failed, ended=%d\n", regs[10], ended);
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    (void)argv;
     const size_t state_size = offsetof(AotState, rs) + sizeof(u32);
     u8 code[8192];
     size_t size = fread(code, 1, sizeof code, stdin);
+    if (argc > 1 && size && feof(stdin)) return compact(code, size);
     if (!size || size % 4 || !feof(stdin) || ferror(stdin)) return 2;
     const unsigned vectors = 2 * 65536;
     for (u32 vector = 0; vector < vectors; vector++) {

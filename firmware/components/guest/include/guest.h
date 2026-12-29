@@ -7,6 +7,9 @@
 #include "bridge.h"
 #include "framebuffer.h"
 #include "psram.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 enum {
 	GUEST_CANVAS_WIDTH = 1024,
@@ -16,7 +19,11 @@ enum {
 };
 
 #ifndef BUDGET_GUEST_MEMORY_MB
+#if CONFIG_ESP386_BART
+#define BUDGET_GUEST_MEMORY_MB 14
+#else
 #define BUDGET_GUEST_MEMORY_MB 16
+#endif
 #endif
 
 #define GUEST_CORE_BYTES (512U * 1024U)
@@ -53,4 +60,5 @@ typedef struct {
 
 const char* guest_start_error(void);
 bool guest_start(const GuestConfig* config);
+void guest_finish_audio(int16_t* stereo, size_t frames);
 const char* guest_save_floppy(void);

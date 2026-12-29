@@ -3,22 +3,31 @@
 #include <string.h>
 #include <stdint.h>
 #include <inttypes.h>
+#include "../../runtime/aot_system.h"
 #include "ir.h"
 #include "qgen.h"
 
 typedef struct {
     const IrBlock *ir;
-    uint32_t key, insn, last;
-    int entry, fn, label;
+    uint32_t key, insn;
+    int entry, fn, label, left;
 } Blk;
 
 static Blk *blk; static int nblk;
 static char tmark[IR_MAX_TEMPS]; static char ttype[IR_MAX_TEMPS];
 static IrAddressing addressing;
 static const uint8_t *const *code;
+static const Ir *whole;
 static char owner[IR_MAX_TEMPS], kept[IR_MAX_TEMPS];
 
 static uint32_t offset(uint32_t key) { return key & (addressing == IR_FLAT32 ? IR_FLAT32_OFFSET : 0xffff); }
+
+static const char *at(const Blk *b, uint32_t ip)
+{
+    static char r[16];
+    snprintf(r, sizeof r, "0x%x", ip);
+    return b->key >= IR_BUILT && !whole->segments ? "eip" : r;
+}
 
 static Blk *find(uint32_t k)
 {
@@ -71,6 +80,7 @@ static void jumpto(FILE *o, Blk *b, uint32_t k, bool moves)
     Blk *t = addressing == IR_MARKED && !moves ? NULL : find(k);
     if (!t) fprintf(o, "JUMP_OUT(0x%x);", offset(k));
     else if (t->fn != b->fn) fprintf(o, "CHAIN(0x%x, %d, %d);", offset(k), t->fn, t->label);
+    else if (k == IR_BUILT && t->key == b->key) fprintf(o, "if (steps <= 0) LEAVE(); goto L%08x;", k);
     else if (k <= b->key) fprintf(o, "BACK(0x%x, L%08x);", offset(k), k);
     else fprintf(o, "goto L%08x;", k);
 }
@@ -88,12 +98,15 @@ static int most_steps(const IrBlock *b)
     return steps;
 }
 
-static bool pushes_return(const Blk *b, const IrOp *p)
+bool qgen_pushes_return(const Ir *ir, int block, int op, const uint8_t *const *segment)
 {
-    const IrOp *end = &b->ir->op[b->ir->nop - 1];
-    bool onward = end->code == IR_OP_JUMP && end->args[0].value == b->ir->next;
-    return addressing == IR_FLAT32 && b->insn == b->last && (!onward || code[(b->key >> IR_FLAT32_SHIFT) - 1][b->insn] == NEAR_CALL) && p->args[1].kind == IR_ARG_CONST && p->args[1].value == offset(b->ir->next) &&
-           p->args[3].value == 32;
+    const IrBlock *b = &ir->block[block];
+    const IrOp *p = &b->op[op], *end = &b->op[b->nop - 1];
+    if (ir->addressing != IR_FLAT32 || p->code != IR_OP_STORE || p->args[1].kind != IR_ARG_CONST || p->args[1].value != ir_offset(ir, b->next) || p->args[3].value != 32) return false;
+    for (int i = op + 1; i < b->nop; i++) if (b->op[i].code == IR_OP_INSN) return false;
+    while (op && b->op[op].code != IR_OP_INSN) op--;
+    bool onward = end->code == IR_OP_JUMP && end->args[0].value == b->next;
+    return !onward || segment[ir_segment(ir, b->key) - 1][b->op[op].args[0].value] == NEAR_CALL;
 }
 
 static int base_of(const IrArg *a)
@@ -131,6 +144,12 @@ static void emit_segment_tracking(FILE *o, const IrOp *p)
         kept[d] = 1;
         return;
     }
+    if (c == IR_OP_ADD && from->kind == IR_ARG_TEMP && owner[from->value] && p->args[3].kind == IR_ARG_CONST) {
+        O("so%llu = so%llu + %s;\n", d, (unsigned long long)from->value, use_arg(&p->args[3]));
+        owner[d] = owner[from->value];
+        kept[d] = 1;
+        return;
+    }
     owner[d] = 0;
 }
 
@@ -144,7 +163,12 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     if (ir_has_segments(addressing)) emit_segment_tracking(o, p);
     static const struct { IrOpcode c; const char *s; } bin[] = { {IR_OP_ADD,"+"},{IR_OP_SUB,"-"},{IR_OP_MUL,"*"},{IR_OP_AND,"&"},{IR_OP_OR,"|"},{IR_OP_XOR,"^"} };
     for (int i = 0; i < 6; i++) if (c == bin[i].c) { O("%s = %s %s %s;\n", use_arg(&p->args[1]), use_arg(&p->args[2]), bin[i].s, use_arg(&p->args[3])); return; }
-    if (c == IR_OP_INSN) { b->insn = (uint32_t)p->args[0].value; O("FIP(0x%x, %llu);\n", b->insn, (unsigned long long)p->args[1].value); }
+    if (c == IR_OP_INSN) {
+        b->insn = (uint32_t)p->args[0].value;
+        O("FIP(%s, %llu);\n", at(b, b->insn), (unsigned long long)p->args[1].value);
+        O("LEFT(%d);\n", b->left);
+        b->left -= b->left > 0;
+    }
     else if (c == IR_OP_LABEL) O("X%08x_%llu: ;\n", b->key, (unsigned long long)p->args[0].value);
     else if (c == IR_OP_BR) O("goto X%08x_%llu;\n", b->key, (unsigned long long)p->args[0].value);
     else if (c == IR_OP_BRCOND) { const char *x = use_arg(&p->args[2]), *y = use_arg(&p->args[3]); O("if (%s) goto X%08x_%llu;\n", cond(&p->args[1], w, x, y), b->key, (unsigned long long)p->args[4].value); }
@@ -180,6 +204,8 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     else if (c == IR_OP_EXTRACT2) O("%s = (u32)((((u64)%s << 32) | %s) >> %d);\n", use_arg(&p->args[1]), use_arg(&p->args[3]), use_arg(&p->args[2]), (int)p->args[4].value);
     else if (c == IR_OP_CLZ) { const char *d = use_arg(&p->args[1]), *x = use_arg(&p->args[2]); O("%s = %s ? (u32)__builtin_clz(%s) : %s;\n", d, x, x, use_arg(&p->args[3])); }
     else if (c == IR_OP_CTZ) { const char *d = use_arg(&p->args[1]), *x = use_arg(&p->args[2]); O("%s = %s ? (u32)__builtin_ctz(%s) : %s;\n", d, x, x, use_arg(&p->args[3])); }
+    else if (c == IR_OP_GETENV && p->args[1].value == IR_IGNORED) O("%s = AOT_IGNORED;\n", use_arg(&p->args[0]));
+    else if (c == IR_OP_SETENV && p->args[0].value == IR_IGNORED) O("AOT_IGNORE(%s);\n", use_arg(&p->args[1]));
     else if (c == IR_OP_GETENV) O("%s = %s%s;\n", use_arg(&p->args[0]), (int)p->args[2].value == 16 ? "(u16)" : "", env(&p->args[1]));
     else if (c == IR_OP_SETENV) O("%s = %s;\n", env(&p->args[0]), use_arg(&p->args[1]));
     else if (c == IR_OP_LOAD) {
@@ -187,15 +213,32 @@ static void op(FILE *o, Blk *b, const IrOp *p)
         if (p->args[3].value & 1) O("%s = (%s)(%s)(s%d)LD%s%d(%s);\n", use_arg(&p->args[1]), T, S, sz, rw, sz, use_arg(&p->args[2]));
         else O("%s = LD%s%d(%s);\n", use_arg(&p->args[1]), rw, sz, use_arg(&p->args[2]));
     }
-    else if (c == IR_OP_STORE && pushes_return(b, p)) O("ST32(%s, AOT_EIP(%s));\n", use_arg(&p->args[2]), use_arg(&p->args[1]));
+    else if (c == IR_OP_PLACE) O("%s = %s;\n", use_arg(&p->args[1]), use_arg(&p->args[2]));
+    else if (c == IR_OP_PEEK) {
+        const int sz = 8 << p->args[4].value / 2;
+        O("%s = (u32)(%c%d)LD%d(%s + 0x%llx);\n", use_arg(&p->args[1]), p->args[4].value & 1 ? 's' : 'u', sz, sz, use_arg(&p->args[2]), (unsigned long long)p->args[3].value);
+    }
+    else if (c == IR_OP_FETCH_TO) {
+        const int sz = 8 << p->args[3].value / 2;
+        const unsigned long long at = p->args[2].value, next = at + sz / 8;
+        if (ir_has_segments(addressing)) O("SEG_NONE();\n");
+        if (addressing == IR_FLAT32) O("%s = s->rs + 0x%llx + (u32)(s%d)LD%d(s->rs + 0x%llx);\n", use_arg(&p->args[1]), next, sz, sz, at);
+        else O("%s = (u16)(0x%llx + (u32)(s%d)LD%d(cs_base + 0x%llx));\n", use_arg(&p->args[1]), next, sz, sz, at);
+    }
+    else if (c == IR_OP_FETCH) {
+        const int sz = 8 << p->args[3].value / 2;
+        if (ir_has_segments(addressing)) O("SEG_NONE();\n");
+        O("%s = (u32)(%c%d)LD%d(%s + 0x%llx);\n", use_arg(&p->args[1]), p->args[3].value & 1 ? 's' : 'u', sz, sz, addressing == IR_FLAT32 ? "s->rs" : "cs_base", (unsigned long long)p->args[2].value);
+    }
+    else if (c == IR_OP_STORE && qgen_pushes_return(whole, (int)(b - blk), (int)(p - b->ir->op), code)) O("ST32(%s, AOT_EIP(%s));\n", use_arg(&p->args[2]), use_arg(&p->args[1]));
     else if (c == IR_OP_STORE) O("ST%d(%s, %s);\n", (int)p->args[3].value, use_arg(&p->args[2]), use_arg(&p->args[1]));
     else if (c == IR_OP_FLAGS_ALL) O("%s = cc_all(%s, %s, %s, %s);\n", use_arg(&p->args[0]), use_arg(&p->args[1]), use_arg(&p->args[2]), use_arg(&p->args[3]), use_arg(&p->args[4]));
     else if (c == IR_OP_FLAGS_C) O("%s = cc_c(%s, %s, %s, %s);\n", use_arg(&p->args[0]), use_arg(&p->args[1]), use_arg(&p->args[2]), use_arg(&p->args[3]), use_arg(&p->args[4]));
     else if (c == IR_OP_READ_EFLAGS) O("%s = cc_all(cc_dst, cc_src, cc_src2, cc_op) | (s->df & 0x400) | (s->eflags & ~0x30000u);\n", use_arg(&p->args[0]));
     else if (c == IR_OP_DIV || c == IR_OP_IDIV) {
         const char *sg = m[0] == 'i' ? "i" : ""; char sz = "bwl"[p->args[0].value];
-        if (ir_has_segments(addressing)) O("if (rt_%sdiv%c_bad(eax, edx, %s)) goto smc;\n", sg, sz, use_arg(&p->args[1]));
-        else O("if (rt_%sdiv%c_bad(eax, edx, %s)) INTERP(0x%x);\n", sg, sz, use_arg(&p->args[1]), b->insn);
+        if (ir_has_segments(addressing)) O("if (rt_%sdiv%c_bad(eax, edx, %s)) goto interp;\n", sg, sz, use_arg(&p->args[1]));
+        else O("if (rt_%sdiv%c_bad(eax, edx, %s)) INTERP(%s);\n", sg, sz, use_arg(&p->args[1]), at(b, b->insn));
         O("{ u64 r = rt_%sdiv%c(eax, edx, %s); eax = (u32)r; edx = (u32)(r >> 32); }\n", sg, sz, use_arg(&p->args[1]));
     }
     else if (c == IR_OP_AAM || c == IR_OP_AAD) O("eax = rt_%s(eax, %s); cc_dst = eax & 0xff;\n", m, use_arg(&p->args[0]));
@@ -209,14 +252,20 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     }
     else if (c == IR_OP_LEAVE) O("LEAVE();\n");
     else if (c == IR_OP_JUMP) { fprintf(o, "    "); jumpto(o, b, (uint32_t)p->args[0].value, p->args[0].kind == IR_ARG_MOVING_KEY); fprintf(o, "\n"); }
-    else if (c == IR_OP_REP) { char sg[8]; ir_arg_text(&p->args[2], sg, sizeof sg); O("REP_%02X(%u, %s_base, %u, 0x%llx);\n", (unsigned)p->args[0].value, (unsigned)p->args[1].value, sg, (unsigned)p->args[3].value, (unsigned long long)p->args[4].value); }
+    else if (c == IR_OP_REP) { char sg[8]; ir_arg_text(&p->args[2], sg, sizeof sg); O("REP_SLOT(AOT_REPEAT(0x%02X, %u, %u, %u)%s, %s_base, 0x%llx);\n", (unsigned)p->args[0].value, (unsigned)p->args[1].value, (unsigned)p->args[2].value, (unsigned)p->args[3].value, ir_has_segments(addressing) ? " | AOT_REPEAT_CHECKED" : "", sg, (unsigned long long)p->args[4].value); }
     else if (c == IR_OP_NATIVE_IRET) O("NATIVE_IRET(0x%llx);\n", (unsigned long long)p->args[0].value);
     else if (c == IR_OP_NATIVE_INT) O("NATIVE_INT(0x%llx, 0x%llx, 0x%llx);\n", (unsigned long long)p->args[0].value, (unsigned long long)p->args[1].value, (unsigned long long)p->args[2].value);
     else if (c == IR_OP_NATIVE_POPF) O("NATIVE_POPF(0x%llx);\n", (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_SYSTEM && p->args[0].value == AOT_SYSTEM_CLI) O("SYSTEM_CLI();\n");
+    else if (c == IR_OP_SYSTEM) O("SYSTEM(0x%x, %s, %s, 0x%x);\n", (unsigned)p->args[0].value, use_arg(&p->args[1]), use_arg(&p->args[2]), (unsigned)p->args[3].value);
     else if (c == IR_OP_NATIVE_STI) O("NATIVE_STI(0x%llx);\n", (unsigned long long)p->args[0].value);
-    else if (c == IR_OP_COUNT) O("COUNT(%llu);\n", (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_PORT_READ || c == IR_OP_PORT_WRITE) O("PORT_%s(%u, %s, 0x%llx);\n", c == IR_OP_PORT_READ ? "READ" : "WRITE", (unsigned)p->args[0].value, use_arg(&p->args[1]), (unsigned long long)p->args[2].value);
+    else if (c == IR_OP_COUNT) { b->left = (int)p->args[0].value; O("COUNT(%d);\n", b->left); }
     else if (c == IR_OP_COVERS) return;
-    else if (c == IR_OP_INTERP) O("INTERP(0x%llx);\n", (unsigned long long)p->args[0].value);
+    else if (c == IR_OP_INTERP) {
+        if (p->args[0].value != b->insn) O("LEFT(%d);\n", b->left);
+        O("INTERP(%s);\n", at(b, (uint32_t)p->args[0].value));
+    }
     else abort();
 }
 
@@ -227,7 +276,6 @@ static void body(FILE *o, Blk *b)
     memset(tmark, 0, sizeof tmark);
     memset(owner, 0, sizeof owner);
     memset(kept, 0, sizeof kept);
-    for (int i = 0; i < b->ir->nop; i++) if (b->ir->op[i].code == IR_OP_INSN) b->last = (uint32_t)b->ir->op[i].args[0].value;
     for (int i = 0; i < b->ir->nop; i++) op(ops, b, &b->ir->op[i]);
     fclose(ops);
     if (b->ir->kind == IR_CODE)
@@ -332,7 +380,15 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
         ir_free(ir);
         return 1;
     }
+    const int bad = qgen_emit_ir(ir, outdir, quiet, segment);
+    ir_free(ir);
+    return bad;
+}
+
+int qgen_emit_ir(Ir *ir, const char *outdir, bool quiet, const uint8_t *const *segment)
+{
     code = segment;
+    whole = ir;
     nblk = ir->nblock;
     addressing = ir->addressing;
     blk = calloc(nblk + 1, sizeof *blk);
@@ -346,7 +402,6 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
         free(entry);
         free(first);
         free(blk);
-        ir_free(ir);
         return 1;
     }
     for (int i = 0; i < nblk; i++) { blk[i].fn = fn[i]; blk[i].entry = entry[i]; }
@@ -377,7 +432,10 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
         for (int j = first[i]; j < first[i + 1]; j++) {
             Blk *c = &blk[j];
             fprintf(o, "L%08x: {\n    \n", c->key);
-            if (c->ir->kind == IR_CODE) fprintf(o, "    COUNT(%d);\n", c->ir->icount);
+            c->left = c->ir->kind == IR_CODE ? (int)c->ir->icount : 0;
+            c->insn = ~0u;
+            if (c->left) fprintf(o, "    COUNT(%d);\n", c->left);
+            fprintf(o, "    LEFT(%d);\n", c->left);
             if (c->ir->kind == IR_CODE || !ir_has_segments(addressing)) fprintf(o, "    TAIL(0x%x, %u, %d);\n", offset(c->key), c->ir->next - c->key, most_steps(c->ir));
             body(o, c);
             fprintf(o, "}\n");
@@ -395,6 +453,5 @@ int qgen_emit(const char *path, const char *outdir, long base, bool quiet, const
     if (!quiet) printf("functions %d blocks %d instructions %d interpreted blocks %d entries %d\n", nf, nblk, insns, interp, entries);
     free(first);
     free(blk);
-    ir_free(ir);
     return 0;
 }

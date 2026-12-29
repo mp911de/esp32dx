@@ -10,7 +10,8 @@ enum {
 	SOUND_BLOCK = 128,
 	SOUND_CAPACITY = 6144,
 	SOUND_TARGET = 2560,
-	SOUND_FADE = 64
+	SOUND_FADE = 64,
+	SOUND_FINISH_BLOCKS = 2
 };
 
 typedef struct {
@@ -28,6 +29,8 @@ typedef struct {
 	int16_t frames[SOUND_CAPACITY][2];
 	size_t head;
 	size_t count;
+	size_t unfinished;
+	size_t abandoned;
 	int32_t level;
 	uint32_t fraction;
 	unsigned fade;
@@ -38,6 +41,8 @@ typedef struct {
 } Playback;
 
 void playback_enqueue(Playback* sound, const int16_t* stereo, size_t frames);
+bool playback_take_unfinished(Playback* sound, int16_t* stereo, size_t frames);
+void playback_finish(Playback* sound, const int16_t* stereo, size_t frames);
 void playback_render(Playback* sound, int16_t* stereo, size_t frames);
 void playback_downmix_mono(int16_t* stereo, size_t frames);
 bool playback_is_silent(const int16_t* stereo, size_t frames);

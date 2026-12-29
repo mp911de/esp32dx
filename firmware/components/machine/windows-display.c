@@ -47,7 +47,11 @@ static bool show(Call* call) {
 					 windows->width == (int)panel->width &&
 					 windows->height == (int)panel->height;
 	if (windows->width <= 0 || windows->height <= 0 ||
-		(windows->panel && is_8bpp(windows)) || !drawing_ended(framebuffer)) {
+		(windows->panel && is_8bpp(windows))) {
+		return false;
+	}
+	(void)framebuffer_withdraw(framebuffer);
+	if (!drawing_ended(framebuffer)) {
 		return false;
 	}
 	if (windows->panel) {

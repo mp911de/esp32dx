@@ -1,0 +1,11 @@
+segments 1 flat32
+block 00100000 code 00100010 2 1 1
+block 00100015 code 0010001c 3 1 1
+segments 1 flat32
+block 00100000 code 00100007 2 1 1
+block 00100007 code 00100008 1 1 1
+block 0010000a code 00100010 2 1 1
+block 0010000b code 0010000e 3 1 1
+block 0010000e code 0010000f 1 1 1
+segments 1 flat32
+block 00100000 code 0010000c 3 1 1

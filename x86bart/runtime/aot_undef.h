@@ -8,7 +8,7 @@
 #define AOT_SAVED 4096
 
 typedef struct { u32 at[2]; u16 value, mask; } AotSaved;
-typedef struct { u32 defines, undefines; u8 kind, shadow_length, o16; } AotEffect;
+typedef struct { u32 defines, undefines; u8 kind, shadow_length, o16, vector; } AotEffect;
 enum { AOT_PLAIN, AOT_PUSHF, AOT_INT, AOT_POPF, AOT_IRET };
 enum { AOT_RAN_ONE = 1, AOT_RAN_SHADOW_PAIR = 2 };
 
@@ -140,11 +140,20 @@ static AotEffect aot_decode_flag_effect(CPUI386 *cpu, u32 start)
 	else if (b == 0x9c) e.kind = AOT_PUSHF;
 	else if (b == 0x9d) e.kind = AOT_POPF;
 	else if (b == 0xcf) e.kind = AOT_IRET;
-	else if (b == 0xcc || b == 0xcd || b == 0xce) e.kind = AOT_INT;
+	else if (b == 0xcc || b == 0xcd || b == 0xce) {
+		e.kind = AOT_INT;
+		e.vector = b == 0xcd ? aot_code_byte(cpu, p) : b == 0xcc ? 3 : 4;
+	}
 	if (b == 0xfb) e.shadow_length = p - start;
 	else if (b == 0x17) e.shadow_length = p - start;
 	else if (b == 0x8e && (aot_code_byte(cpu, p) >> 3 & 7) == 2) e.shadow_length = p - start + aot_modrm_length(cpu, p, a16);
 	return e;
+}
+
+static bool aot_wide_gate(CPUI386 *cpu, u8 vector)
+{
+	OptAddr kind;
+	return cpu->cr0 & 1 && translate_laddr(cpu, &kind, 1, cpu->idt.base + vector * 8 + 5, 1, 0) && load8(cpu, &kind) & 8;
 }
 
 static AotSaved aot_stack_word(CPUI386 *cpu, u32 above)
@@ -197,24 +206,31 @@ static bool aot_reference_step(CPUI386 *cpu)
 	AotEffect e = aot_decode_flag_effect(cpu, 0), second = {0, 0, AOT_PLAIN, 0, 0};
 	bool shadow_pair = e.shadow_length;
 	if (shadow_pair) second = aot_decode_flag_effect(cpu, e.shadow_length);
+	const bool sti = shadow_pair && aot_code_byte(cpu, 0) == 0xfb, chain = shadow_pair && second.shadow_length;
+	AotEffect third = {0, 0, AOT_PLAIN, 0, 0};
+	if (chain) third = aot_decode_flag_effect(cpu, e.shadow_length + second.shadow_length);
+	if (third.kind != AOT_PLAIN) aot_replay_abort("flags pushed or popped behind two held instructions");
+	const AotEffect *loads = sti ? &second : &e;
 	u32 popped = 0;
-	if (!shadow_pair && (e.kind == AOT_POPF || e.kind == AOT_IRET))
-		popped = aot_saved_mask(aot_stack_word(cpu, e.kind == AOT_POPF ? 0 : e.o16 ? 4 : 8));
+	if ((!shadow_pair || sti) && (loads->kind == AOT_POPF || loads->kind == AOT_IRET))
+		popped = aot_saved_mask(aot_stack_word(cpu, loads->kind == AOT_POPF ? 0 : loads->o16 ? 4 : 8));
 	uword sp = cpu->gprx[4].r32;
 	u32 before = insns_interp;
 	bool ran = cpu_exec1(cpu, 1, cpu->cycle + 1000000);
 	u32 count = insns_interp - before;
 	if (!ran) return false;
-	if (count > (u32)(shadow_pair ? AOT_RAN_SHADOW_PAIR : AOT_RAN_ONE)) aot_replay_abort("one step ran several instructions");
-	if (count == AOT_RAN_SHADOW_PAIR) {
-		if (second.kind != AOT_PLAIN) aot_replay_abort("flags word saved or loaded in an interrupt shadow");
+	if (count > (u32)(shadow_pair ? AOT_RAN_SHADOW_PAIR : AOT_RAN_ONE) + chain) aot_replay_abort("one step ran several instructions");
+	if (count > AOT_RAN_SHADOW_PAIR) e = third;
+	else if (count == AOT_RAN_SHADOW_PAIR) {
+		if (!sti && (second.kind == AOT_POPF || second.kind == AOT_IRET)) popped = aot_saved_mask(aot_stack_word(cpu, second.o16 ? -2u : -4u));
+		if (!sti && second.kind == AOT_INT) sp = cpu->gprx[4].r32 + (cpu->cr0 & 1 ? 1 : 6);
 		e = second;
 	}
 	aot_undef = (aot_undef & ~(e.defines | e.undefines)) | e.undefines;
 	if (e.kind == AOT_POPF || e.kind == AOT_IRET) aot_undef = popped;
-	bool pushed = e.kind == AOT_PUSHF || (e.kind == AOT_INT && !(cpu->cr0 & 1) && ((sp - cpu->gprx[4].r32) & cpu->sp_mask) == 6);
+	bool pushed = e.kind == AOT_PUSHF || (e.kind == AOT_INT && (cpu->cr0 & 1 ? sp != cpu->gprx[4].r32 : ((sp - cpu->gprx[4].r32) & cpu->sp_mask) == 6));
 	if (pushed) {
-		AotSaved w = aot_stack_word(cpu, e.kind == AOT_INT ? 4 : 0);
+		AotSaved w = aot_stack_word(cpu, e.kind != AOT_INT ? 0 : aot_wide_gate(cpu, e.vector) ? 8 : 4);
 		w.mask = aot_undef;
 		aot_track_flags_word(w);
 	}

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from modules import RUNTIME, TOOLS, stale
+from modules import RUNTIME, stale
 from population import DATA, PROGRAMS
 
 HERE = Path(__file__).resolve().parent
@@ -29,15 +29,15 @@ def build_census_library(src, work):
     config = src / "aot_cfg.h"
     wrappers = work / "wrappers.c"
     if stale(hook, [header, Path(__file__)]):
-        text = header.read_text()
-        if text.count("#define AOT_REP_STORE(") != 1:
-            raise ValueError("review REP guard instrumentation")
         hook.write_text(
-            text.replace("#define AOT_REP_STORE(", "#define REAL_REP_STORE(")
+            header.read_text()
             + """
-int census_write(int, AotState *, int, u32, u32, u32, u32);
-#define aot_code_store(s,a,n) census_write(aot_code_store(s,a,n),s,0,a,0,1,n)
-#define AOT_REP_STORE(s,b,d,n,w) census_write(REAL_REP_STORE(s,b,d,n,w),s,1,b,d,n,w)
+u32 census_write(u32, AotState *, int, u32, u32, u32, u32);
+u32 census_repeat(u32, AotState *, u32);
+#define aot_write8(s,a,v) census_write(aot_write8(s,a,v),s,0,a,0,1,1)
+#define aot_write16(s,a,v) census_write(aot_write16(s,a,v),s,0,a,0,1,2)
+#define aot_write32(s,a,v) census_write(aot_write32(s,a,v),s,0,a,0,1,4)
+#define aot_repeat(s,op) census_repeat(aot_repeat(s,op),s,op)
 """
         )
     if stale(wrappers, [config, HERE / "census.c", Path(__file__)]):
@@ -131,13 +131,13 @@ def collect(folder, work):
         HERE / "population.py",
     ]
     if not (work / "log").exists() or stale(
-        result, [*deps, TOOLS / "seal.py", ROOT / "firmware/version.txt"]
+        result, [*deps, HERE.parent / "seal.py", ROOT / "firmware/version.txt"]
     ):
         with TemporaryDirectory(dir=work) as tmp:
             d = Path(tmp)
             (d / "modules").mkdir()
             (d / "modules/bm.bin").write_bytes(
-                runpy.run_path(str(TOOLS / "seal.py"))["seal"](module.read_bytes())
+                runpy.run_path(str(HERE.parent / "seal.py"))["seal"](module.read_bytes())
             )
             shutil.copyfile(lib, d / "modules/bm.bin.dylib")
             population = bytearray(1 << 20)

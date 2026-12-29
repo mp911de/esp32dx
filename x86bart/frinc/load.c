@@ -60,15 +60,17 @@ int export_loaded_image(const char *input, const char *image_path, const char *l
     return status;
 }
 
-int print_driver_entries(const char *input)
+int print_driver_entries(const char *input, bool mz)
 {
     size_t size;
     uint8_t *data = read_file(input, &size);
     if (!data) return fail(input, strerror(errno));
-    uint16_t roots[2];
+    enum { ENTRIES = 0x10000 / 18 * 2 + 2 };
+    uint32_t roots[ENTRIES];
     char error[CLE_ERROR];
-    int status = cle_read_driver_entries(data, size, roots, error) ? fail(input, error) : 0;
-    if (!status) printf("%x %x\n", roots[0], roots[1]);
+    const int count = cle_driver(data, size, mz, roots, ENTRIES, error);
+    const int status = count < 0 ? fail(input, error) : 0;
+    for (int i = 0; i < count; i++) printf("%x%c", roots[i], i + 1 < count ? ' ' : '\n');
     free(data);
     return status;
 }

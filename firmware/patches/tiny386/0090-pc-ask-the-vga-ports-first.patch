@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 17:00:00 +0100
+Subject: [PATCH] pc: ask the VGA ports first
+
+A game writes the VGA registers hundreds of times for each picture, and
+the switch compares every other device before it finds them. All ports
+from 3C0h to 3DFh belong to the VGA.
+
+Gate: check-host.sh
+---
+diff --git a/pc.c b/pc.c
+--- a/pc.c
++++ b/pc.c
+@@ -283,6 +283,8 @@
+ 		return piix3_bm_read(&pc->bm, addr - pc->bm.base, 1);
+ 	u8 val;
+ 
++	if ((unsigned) addr - 0x3c0 < 0x20)
++		return vga_ioport_read(pc->vga, addr);
+ 	switch(addr) {
+ 	case 0x20: case 0x21: case 0xa0: case 0xa1:
+ 		val = i8259_ioport_read(pc->pic, addr);
+@@ -504,6 +506,10 @@
+ 	PC *pc = begin_io(o);
+ 	if (bm_hit(pc, addr, 1)) {
+ 		piix3_bm_write(&pc->bm, addr - pc->bm.base, 1, val);
++		return;
++	}
++	if ((unsigned) addr - 0x3c0 < 0x20) {
++		vga_ioport_write(pc->vga, addr, val);
+ 		return;
+ 	}
+ 	switch(addr) {

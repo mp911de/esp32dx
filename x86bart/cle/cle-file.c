@@ -36,7 +36,7 @@ int cle_file_write(FILE *f, uint32_t origin, const uint8_t *image, uint32_t size
     put32(f, &crc, nentry);
     for (uint32_t i = 0; i < nsegment; i++) put32(f, &crc, segment[i]);
     put(f, &crc, image, size);
-    for (uint32_t i = 0; i < nfixup; i++) put32(f, &crc, fixup[i]);
+    for (size_t i = 0; i < (layout == CLE_LAYOUT_FLAT32 ? 2 : 1) * (size_t)nfixup; i++) put32(f, &crc, fixup[i]);
     for (size_t i = 0; i < (layout == CLE_LAYOUT_FLAT32 ? 2 : 1) * (size_t)nentry; i++) put32(f, &crc, entry[i]);
     put32(f, &crc, program_crc);
     put32(f, &crc, crc);
@@ -60,28 +60,29 @@ const char *cle_file_read(const uint8_t *data, size_t size, struct cle_file *out
             return "segment count is not valid";
         c.origin = 0;
     }
-    uint64_t entries = (c.layout == CLE_LAYOUT_FLAT32 ? 2 : 1) * (uint64_t)c.nentry;
-    uint64_t body = CLE_HEADER + (uint64_t)c.size + 4 * ((uint64_t)c.nsegment + c.nfixup + entries);
+    const unsigned each = c.layout == CLE_LAYOUT_FLAT32 ? 2 : 1;
+    uint64_t body = CLE_HEADER + (uint64_t)c.size + 4 * (c.nsegment + each * ((uint64_t)c.nfixup + c.nentry));
     if (c.nentry && body == end) return "made by an older clets without the program CRC, make it again";
     if (!c.nentry || body + 4 != end) return "sizes do not fit the file";
     c.segment = data + CLE_HEADER;
     if (c.layout != CLE_LAYOUT_REAL_MODE) {
         uint64_t sum = 0;
         for (uint32_t i = 0; i < c.nsegment; i++) {
-            uint32_t each = cle_u32(c.segment + 4 * i);
-            if (c.layout == CLE_LAYOUT_FLAT32 && each > CLE_FLAT32_SEGMENT) return "segment larger than 640 KiB";
-            if (c.layout == CLE_LAYOUT_SEGMENTS16 && each > 0x10000) return "segment larger than 64 KiB";
-            sum += each;
+            uint32_t bytes = cle_u32(c.segment + 4 * i);
+            if (c.layout == CLE_LAYOUT_FLAT32 && bytes > CLE_FLAT32_SEGMENT) return "segment larger than 640 KiB";
+            if (c.layout == CLE_LAYOUT_SEGMENTS16 && bytes > 0x10000) return "segment larger than 64 KiB";
+            sum += bytes;
         }
         if (!c.size || sum != c.size) return "segment sizes do not add up to the image";
     } else if (!c.size || c.origin > 0xffff || c.size > 0x100000) return "image does not fit real mode";
     c.image = c.segment + 4 * (size_t)c.nsegment;
     c.fixup = c.image + c.size;
-    c.entry = c.fixup + 4 * (size_t)c.nfixup;
+    c.entry = c.fixup + 4 * each * (size_t)c.nfixup;
     uint64_t from = 0;
     for (uint32_t i = 0; i < c.nfixup; i++) {
-        uint32_t at = cle_u32(c.fixup + 4 * i);
-        unsigned width = c.layout == CLE_LAYOUT_REAL_MODE ? 2 : 1;
+        uint32_t at = cle_u32(c.fixup + 4 * each * (size_t)i);
+        unsigned width = c.layout == CLE_LAYOUT_FLAT32 ? CLE_SITE_WIDTH(cle_u32(c.fixup + 8 * (size_t)i + 4)) : c.layout == CLE_LAYOUT_REAL_MODE ? 2 : 1;
+        if (!width || width > 4) return "fixup width is not valid";
         if (at < from || (uint64_t)at + width > c.size) return "fixup outside the image or out of order";
         from = (uint64_t)at + width;
     }

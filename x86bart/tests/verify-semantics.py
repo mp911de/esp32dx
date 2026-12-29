@@ -74,6 +74,14 @@ def discovery():
         for ip in sorted(offsets):
             if 0x20000000 + ip not in native:
                 raise SystemExit(f"{name} missing native block 2000:{ip:04x}")
+    pushed, stored = "680000681000c3".ljust(32, "0"), "c746fe0000c746fc1000c3".ljust(32, "0")
+    for name, code, fixup, found in (("pushed.exe", pushed + "1e1fcb", 1, True), ("stored.exe", stored + "1e1fcb", 3, True),
+                                     ("illegal.exe", pushed + "1e0ffff4", 1, False), ("endless.exe", pushed + "1e1febfc", 1, False)):
+        if ("block 20000010 code" in translate(name, mz(bytes.fromhex(code), fixup)).read_text()) != found:
+            raise SystemExit(f"{name}: the function behind a far pointer is {'not found' if found else 'taken for code'}")
+    inside = translate("inside.com", bytes.fromhex("680601 40 eb02 40c3 c3"))
+    if "block 20000106 " in inside.read_text():
+        raise SystemExit("inside.com: data inside a function is taken for another function")
     roots = translate("roots.com", b"\xc3" * 3, "proc 0 100\nentry 0 102\n")
     check_instruction_offsets(roots, 0x2000, [0x100, 0x102], 0x103)
     marked = translate("far.exe", fixtures["far.exe"])
@@ -126,6 +134,7 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     execute("movsd.com", bytes.fromhex("f366a5 ffe2"))
     execute("sar.com", bytes.fromhex("66d1f8 ffe2"))
     execute("es.com", fixtures["es.com"])
+    execute("patch.com", bytes.fromhex("39d8 7d06 2ec60602017e c3"))
     execute("wrap.exe", fixtures["wrap.exe"], "0xf000")
     print("QGen, fallback, relocation, starts, CALL/INT continuations, driver dispatch, loop reentry, SUB, "
-          "MOVSB restart, REP byte/word/dword guards, SAR, ES and PUSH passed")
+          "MOVSB restart, refused REP byte/word/dword, SAR, ES, patched jump and PUSH passed")

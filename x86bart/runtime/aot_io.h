@@ -1,4 +1,4 @@
-typedef struct { u32 addr, value, kind; } AotEvent;
+typedef struct { u32 addr, value, kind; bool intr; } AotEvent;
 static AotEvent *aot_events;
 static size_t aot_event_count, aot_capacity, aot_pos;
 static enum { AOT_IO_DIRECT, AOT_IO_RECORDING, AOT_IO_REPLAYING } aot_io_mode;
@@ -11,6 +11,7 @@ static u32 aot_record_or_replay_event(u32 addr, u32 value, u32 kind)
 		AotEvent e = aot_events[aot_pos++];
 		if (addr != e.addr || kind != e.kind || ((kind & 1) && value != e.value))
 			aot_replay_abort("ordered I/O differs");
+		aot_cpu->intr |= e.intr;
 		return e.value;
 	}
 	if (aot_event_count == aot_capacity) {
@@ -18,7 +19,7 @@ static u32 aot_record_or_replay_event(u32 addr, u32 value, u32 kind)
 		aot_events = (realloc)(aot_events, aot_capacity * sizeof(*aot_events));
 		if (!aot_events) aot_replay_abort("I/O log allocation");
 	}
-	aot_events[aot_event_count++] = (AotEvent){addr, value, kind};
+	aot_events[aot_event_count++] = (AotEvent){addr, value, kind, aot_cpu->intr};
 	return value;
 }
 
@@ -28,8 +29,8 @@ static u##bits traced_##bus##_read##bits(void *ctx, addr a) { \
 	return aot_record_or_replay_event(a, v, tag + bits); \
 } \
 static void traced_##bus##_write##bits(void *ctx, addr a, u##bits v) { \
-	aot_record_or_replay_event(a, v, tag + bits + 1); \
 	if (aot_io_mode == AOT_IO_RECORDING) aot_callbacks.bus##_write##bits(ctx, a, v); \
+	aot_record_or_replay_event(a, v, tag + bits + 1); \
 }
 AOT_IO(io, int, 0, 8)
 AOT_IO(io, int, 0, 16)

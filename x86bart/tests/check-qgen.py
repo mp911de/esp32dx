@@ -93,7 +93,7 @@ def load_with_frinc(args, data, suffix, work):
         if data[:2] == b"MZ":
             path = work / "inner"
             path.write_bytes(loaded)
-            status, lines = run_in_server(args.frinc, "driver", path)
+            status, lines = run_in_server(args.frinc, "driver", "--mz", path)
             if not status:
                 entries += [(0, int(x, 16)) for x in lines[0].split()]
         for at in fixups:
@@ -218,8 +218,8 @@ def check_edge_cases(args, work):
         _, marked = translated(args, work / f"prefix{index}", mz_program(bytes.fromhex(code) + bytes(8), 8), ".exe")
         count["prefix orders"] += 1
         text = marked.read_text()
-        if not re.search(r"^block 20000000 interp ", text, re.M) or "\n  rep " in text:
-            failures.append(f"prefixes {code}: not sent to the interpreter")
+        if re.findall(r"^  rep .*", text, re.M) != ["  rep 1a4 4 ds 1 0"]:
+            failures.append(f"prefixes {code}: not one MOVSD with 32-bit addresses")
     wraps = (("NOP at FFFF", 0xFFFF, "90"), ("POPF at FFFF", 0xFFFF, "9d"), ("XOR across FFFF", 0xFFFE, "31c0"))
     for index, (name, at, code) in enumerate(wraps):
         data = com_image((0x100, b"\xe9" + struct.pack("<H", at - 0x103)), (at, bytes.fromhex(code)))

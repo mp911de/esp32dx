@@ -78,8 +78,6 @@ Build the Bartfile of a Guest program from its CLE file and its
 Translation IR. The two files must belong together.
 
   -o FILE          write the Bartfile to FILE
-  -d DIR           write the Bartfile into the Disk image folder DIR,
-                   under bart/cache and the Guest path of the program
   -w DIR           working folder for the files in between,
                    default the current folder. It must exist.
   --backend=NAME   c (default, the cross compiler) or direct
@@ -88,6 +86,8 @@ Translation IR. The two files must belong together.
   -v               print each step, how long it took, and each file written
   --help           print this help
 ```
+
+The back end `direct` takes every kind of program: DOS programs, the DOS kernel, 16-bit protected mode and 32-bit programs. The CLE file tells the kind, so no option does. One Bartfile of a 32-bit program runs with and without paging. The loader looks at the paging bit when it enters the code.
 
 ## clets
 
@@ -103,15 +103,20 @@ Usage: clets [options] FILE
 
 Read a Guest program and write its CLE file.
 Unpacks LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE,
-EXEPACK and SLR. Reads the code segments of a Windows NE program
-and the 32-bit code objects of LE, W3, PMW1, the compressed LE
-of PMODE/W, and CauseWay 3P, compressed or not.
+EXEPACK, SLR and ProPack. Reads the code segments of a Windows NE
+program and the 32-bit code objects of LE, W3, PMW1, the compressed
+LE of PMODE/W, and CauseWay 3P, compressed or not.
 
   -o FILE          write the CLE file to FILE
-  --format KIND    take FILE as com, exe, kernel or le, whatever its name.
-                   A DOS kernel is read only with --format kernel.
+  --format KIND    take FILE as com, exe, driver, kernel, boot, le or rom,
+                   whatever its name.
+                   A driver is flat code that a program loads at offset 0.
+                   A DOS kernel is read only with --format kernel,
+                   IO.SYS only with --format boot.
                    A DOS program that also holds LE, W3, PMW1 or 3P is
                    read as a DOS program without --format le.
+  --member NAME    take the driver NAME out of a Dynamix resource file.
+                   NAME is CHUNK, or FILE:CHUNK in a RESOURCE volume.
   -v               print how long it took and the file written
   --help           print this help
 ```
@@ -136,6 +141,9 @@ Translate the code of a CLE file into Translation IR.
 
   -o FILE          write the Translation IR to FILE
   --starts LIST    start at the entries in LIST and not at those of the CLE file
+  --resident       translate a driver, a kernel, a ROM or a resident program:
+                   take the code between known code too, which runs only
+                   through pointers
   -v               print how long it took and the file written
   --help           print this help
 ```
@@ -218,14 +226,14 @@ Print what is in a CLE file or a Bartfile.
 
 | Part of this page | State |
 |---|---|
-| One parser, options in any position, `--help`, exit status 1, `-o` optional, `-v` with times | Built for `clets`, `qgen`, `lisa` and `frinc-dump`, in `cli/cli.c`. `qgen-emit` is not on this page and keeps its old command line. `frinc` uses the parser for a CLE file and a Translation IR, and keeps its old command lines for `tools/frinc.py` |
+| One parser, options in any position, `--help`, exit status 1, `-o` optional, `-v` with times | Built for `clets`, `qgen`, `lisa` and `frinc-dump`, in `cli/cli.c`. `qgen-emit` is not on this page and keeps its old command line. `frinc` uses the parser for a CLE file and a Translation IR, and keeps the old command lines `unlz`, `load`, `driver` and `members`, which the tests call through `tests/frinc.py` |
 | `clets` | Built |
 | `lisa` | Built, with the Tiers above. It also takes `--base SEGMENT`, which this page does not have. Without `--tier` it needs `-o` |
 | `lisa` writes a report | Built |
 | One Tier with every Pass that changes | Not built. The Tiers are applied one by one, or their Passes are named with `--passes` |
-| `frinc-dump` | Built for a CLE file. It cannot read a Bartfile |
+| `frinc-dump` | Built for a CLE file and a Bartfile |
 | `qgen` | Built |
 | CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Built. `clets` and `qgen` write them, and `frinc-dump` prints the first. `frinc` refuses a pair that does not match |
-| `frinc` builds the Bartfile | Built for a program with segments, which is a Windows NE program or an LE or W3 program. For the MS-DOS 6.22 kernel it writes the older module format. `-d` and the one-file form `frinc FILE` are not built. It refuses every other program |
-| `--backend=c` | Built for the programs in the row above |
-| `--backend=direct` | Not built |
+| `frinc` builds the Bartfile | Built. The one-file form `frinc FILE` is not built |
+| `--backend=c` | Built for every kind of program, and written as format 18. Functions that do not fit into the Bank stay with the interpreter, and `frinc` prints how many |
+| `--backend=direct` | Built for every kind of program, and written as format 18. `frinc-dump` prints the kind as `paragraph`, `selector` or `flat` |

@@ -6,14 +6,16 @@
 #include "file.h"
 #include "publish.h"
 
-static uint32_t entry[8], nentry, program_crc;
-static const char *input, *output, *format;
+enum { ENTRIES = 512 };
+static uint32_t entry[ENTRIES], nentry, program_crc;
+static const char *input, *output, *format, *member;
 static bool verbose;
 static double started;
 
 static const CliOption option[] = {
     { "-o", &output, NULL },
     { "--format", &format, NULL },
+    { "--member", &member, NULL },
     { "-v", NULL, &verbose },
     { 0 },
 };
@@ -22,15 +24,20 @@ static const Cli cli = {
     .usage = "clets [options] FILE",
     .help = "Read a Guest program and write its CLE file.\n"
             "Unpacks LZEXE, PKLITE, DIET, UPX, aPACK, WWPack, AINEXE, UCEXE,\n"
-            "EXEPACK and SLR. Reads the code segments of a Windows NE program\n"
-            "and the 32-bit code objects of LE, W3, PMW1, the compressed LE\n"
-            "of PMODE/W, and CauseWay 3P, compressed or not.\n"
+            "EXEPACK, SLR and ProPack. Reads the code segments of a Windows NE\n"
+            "program and the 32-bit code objects of LE, W3, PMW1, the compressed\n"
+            "LE of PMODE/W, and CauseWay 3P, compressed or not.\n"
             "\n"
             "  -o FILE          write the CLE file to FILE\n"
-            "  --format KIND    take FILE as com, exe, kernel or le, whatever its name.\n"
-            "                   A DOS kernel is read only with --format kernel.\n"
+            "  --format KIND    take FILE as com, exe, driver, kernel, boot, le or rom,\n"
+            "                   whatever its name.\n"
+            "                   A driver is flat code that a program loads at offset 0.\n"
+            "                   A DOS kernel is read only with --format kernel,\n"
+            "                   IO.SYS only with --format boot.\n"
             "                   A DOS program that also holds LE, W3, PMW1 or 3P is\n"
             "                   read as a DOS program without --format le.\n"
+            "  --member NAME    take the driver NAME out of a Dynamix resource file.\n"
+            "                   NAME is CHUNK, or FILE:CHUNK in a RESOURCE volume.\n"
             "  -v               print how long it took and the file written\n"
             "  --help           print this help\n",
     .option = option,
@@ -42,7 +49,16 @@ static void add_entry(uint32_t e)
 {
     for (uint32_t i = 0; i < nentry; i++)
         if (entry[i] == e) return;
-    entry[nentry++] = e;
+    if (nentry < ENTRIES) entry[nentry++] = e;
+}
+
+static bool add_driver_entries(const uint8_t *data, size_t size, bool mz)
+{
+    uint32_t root[ENTRIES];
+    char error[CLE_ERROR];
+    const int roots = cle_driver(data, size, mz, root, ENTRIES, error);
+    for (int i = 0; i < roots; i++) add_entry(root[i]);
+    return roots > 0;
 }
 
 static int ascending(const void *a, const void *b)
@@ -77,14 +93,14 @@ static int save_segments(const struct cle_segments *s)
 
 static int convert(int argc, char **argv)
 {
-    input = output = format = NULL;
+    input = output = format = member = NULL;
     verbose = false;
     nentry = 0;
     int status = cli_parse(&cli, argc, argv);
     if (status != CLI_CONTINUE) return status;
     started = cli_clock();
-    if (format && strcmp(format, "com") && strcmp(format, "exe") && strcmp(format, "kernel") && strcmp(format, "le"))
-        return cli_fail(&cli, input, "--format takes com, exe, kernel or le");
+    if (format && strcmp(format, "com") && strcmp(format, "exe") && strcmp(format, "driver") && strcmp(format, "kernel") && strcmp(format, "boot") && strcmp(format, "le") && strcmp(format, "rom"))
+        return cli_fail(&cli, input, "--format takes com, exe, driver, kernel, boot, le or rom");
     char name[FILENAME_MAX];
     if (!output) {
         if (!strcmp(input, "-")) return cli_fail(&cli, input, "standard input needs -o");
@@ -94,13 +110,27 @@ static int convert(int argc, char **argv)
     size_t size;
     uint8_t *data = strcmp(input, "-") ? read_file(input, &size) : read_stream(stdin, &size);
     if (!data) return cli_fail(&cli, input, "cannot read the input");
+    char error[CLE_ERROR], first[CLE_ERROR];
+    if (member && cle_dynamix(data, size, member, &data, &size, error)) return cli_fail(&cli, input, error);
     program_crc = cle_crc32(0, data, size);
+    if (member || (format && !strcmp(format, "driver"))) {
+        if (!size || size > 0x10000) return cli_fail(&cli, input, "a driver is 1..65536 bytes");
+        add_entry(0);
+        nentry += cle_flat(data, size, entry + 1, ENTRIES - 1);
+        return save(0, data, size, NULL, 0);
+    }
     if (format && !strcmp(format, "com")) {
         if (!size || size > 0xff00) return cli_fail(&cli, input, "a flat COM file is 1..65280 bytes");
         add_entry(0x100);
         return save(0x100, data, size, NULL, 0);
     }
-    char error[CLE_ERROR], first[CLE_ERROR];
+    if (format && (!strcmp(format, "rom") || !strcmp(format, "boot"))) {
+        size_t from;
+        const int roots = (*format == 'b' ? cle_boot : cle_rom)(data, size, &from, entry, ENTRIES, error);
+        if (roots < 0) return cli_fail(&cli, input, error);
+        nentry = (uint32_t)roots;
+        return save(0, data + from, size - from, NULL, 0);
+    }
     if (format && !strcmp(format, "kernel")) {
         uint16_t origin, start;
         if (cle_kernel(data, size, &origin, &start, error)) return cli_fail(&cli, input, error);
@@ -119,13 +149,7 @@ static int convert(int argc, char **argv)
     if (format && (size < 2 || memcmp(data, "MZ", 2))) return cli_fail(&cli, input, "expected an MZ file");
     const char *dot = strrchr(input, '.');
     unsigned base = !format && dot && !strcasecmp(dot, ".com") ? CLE_COM : 0;
-    uint16_t roots[2];
-
-    if (!cle_read_driver_entries(data, size, roots, error)) {
-        add_entry(roots[0]);
-        add_entry(roots[1]);
-        return save(0, data, size, NULL, 0);
-    }
+    if (!base && size <= 0x10000 && add_driver_entries(data, size, false)) return save(0, data, size, NULL, 0);
     enum attempt { STRICT, SHORT_FINAL_PAGE, DOS_PRIMARY, SHORT_DOS_PRIMARY, ATTEMPTS };
     static const unsigned flags[ATTEMPTS] = {
         [SHORT_FINAL_PAGE] = CLE_SHORT_FINAL_PAGE,
@@ -144,10 +168,7 @@ static int convert(int argc, char **argv)
                 if (m->fixup[k] < from || m->fixup[k] + 2ull > m->size)
                     return cli_fail(&cli, input, "fixups overlap or lie outside the image");
             add_entry((uint32_t)m->cs << 16 | m->ip);
-            if (program.mz && !cle_read_driver_entries(m->data, m->size, roots, error)) {
-                add_entry(roots[0]);
-                add_entry(roots[1]);
-            }
+            if (program.mz) add_driver_entries(m->data, m->size, true);
             return save(origin, m->data, m->size, m->fixup, m->nfixup);
         }
         if (attempt == STRICT) memcpy(first, error, sizeof first);

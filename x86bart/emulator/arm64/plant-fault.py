@@ -4,27 +4,22 @@ import sys
 import zlib
 from pathlib import Path
 
-CHECKED, FLAT, HEADER = 12, 72, 80
-LOAD_RESULT_ONE, RETURN = 0x4505, 0x8082
+CHECKED, HEADER, FLAT = 12, 80, 2
+GUEST_REGISTERS = (9, 18, 19, 20, 22, 23, 24)
 
 
-def next_ip_store(data, at):
-    if int.from_bytes(data[at : at + 2], "little") != LOAD_RESULT_ONE:
+def add_to_guest_register(data, at):
+    word = int.from_bytes(data[at : at + 4], "little")
+    register = word >> 7 & 31
+    if register not in GUEST_REGISTERS:
         return None
-    at += 2
-    found = []
-    while (word := int.from_bytes(data[at : at + 4], "little")) & 0xFFFF != RETURN:
-        if word & 0x707F == 0x2023:
-            if word & 0xFE000F80 == 0x02000000 and word >> 15 & 31 != 2:
-                found.append((at, word, word ^ 1 << 9))
-            at += 4
-        elif word & 0xE003 == 0xC000:
-            if word & 0x1C60 == 0x1000:
-                found.append((at, word, word ^ 1 << 6))
-            at += 2
-        else:
-            return None
-    return found[0] if len(found) == 1 else None
+    if word & 0x707F == 0x13 and word >> 15 & 31 == register:
+        amount, lowest = word >> 20, 20
+    elif word & 0xE003 == 1:
+        amount, lowest = word >> 7 & 32 | word >> 2 & 31, 2
+    else:
+        return None
+    return at, word, word ^ 1 << lowest + (amount == 1)
 
 
 def bank_offset(data):
@@ -41,9 +36,10 @@ def main():
             if module not in read:
                 read[module] = module.read_bytes()
             data = read[module]
-            store = next_ip_store(data, bank_offset(data) + int(offset, 16)) if data[FLAT] else None
-            if store:
-                places.append((module, *store))
+            flat = int.from_bytes(data[HEADER : HEADER + 4], "little") == FLAT
+            add = add_to_guest_register(data, bank_offset(data) + int(offset, 16)) if flat else None
+            if add:
+                places.append((module, *add))
     if not places:
         raise SystemExit("no executed LE place to break")
     module, at, word, wrong = places[len(places) // 2]

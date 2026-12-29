@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 13:00:00 +0100
+Subject: [PATCH] fast: remember the page of video memory
+
+The TLB of the fast interpreter holds RAM only. Every access to video
+memory missed it, walked tiny386's TLB in ftlb_miss() to learn that the
+page is not RAM, and walked it again in fast_mmio_addr() for the
+physical address.
+
+The page reached last is now kept for reads and for writes, apart for
+CPL 3 as in the TLB itself. ftlb_flush() drops it, so it lives as long
+as an entry for RAM: until a TLB clear, a change of CR0 or CR3, or
+another CPU. The access itself still goes through the memory callback,
+which looks at the VGA registers.
+
+Verified by x86bart/tests/enter.c: hits without a page walk, and
+remapped, removed and read-only pages are seen after the flush.
+
+Gate: check-host.sh
+---
+diff --git a/fast/fast.h b/fast/fast.h
+--- a/fast/fast.h
++++ b/fast/fast.h
+@@ -36,6 +36,8 @@
+ /* user pages and supervisor pages differ under paging: one TLB for CPL 3, one for CPL 0-2 */
+ static struct ftlb_entry ftlb_both[2][FTLB_N];
+ static struct ftlb_entry *ftlb = ftlb_both[0];
++static struct { uword page, delta; } fast_video[2][2];
++#define FAST_VIDEO(write) (&fast_video[ftlb != ftlb_both[0]][!!(write)])
+ static uword ftlb_cr0 = -1, ftlb_cr3;
+ static unsigned ftlb_gen;
+ static CPUI386 *ftlb_cpu;           /* the CPU and RAM it maps for (one TLB for all CPUs) */
+@@ -53,6 +55,8 @@
+ 	for (int k = 0; k < 2; k++)
+ 		for (int i = 0; i < FTLB_N; i++)
+ 			ftlb_both[k][i].rtag = ftlb_both[k][i].wtag = -1;
++	for (int k = 0; k < 4; k++)
++		fast_video[k >> 1][k & 1].page = -1;
+ 	ftlb_cr0 = cpu->cr0 & FTLB_CR0;
+ 	ftlb_cr3 = cpu->cr3;
+ 	ftlb_gen = tlb_gen;
+@@ -77,6 +81,8 @@
+ 	if ((lin & 0xfff) > 0x1000 - size)
+ 		return NULL;
+ 	uword pg = lin >> 12;
++	if (FAST_VIDEO(write)->page == pg)
++		return NULL;
+ 	struct ftlb_entry *e = &ftlb[pg & (FTLB_N - 1)];
+ 	uword paddr;
+ 	if (cpu->cr0 & CR0_PG) {
+@@ -107,9 +113,15 @@
+ {
+ 	if ((lin & 0xfff) > 0x1000 - size || !cpu->cb.iomem_read8)
+ 		return -1;
++	if (FAST_VIDEO(write)->page == lin >> 12)
++		return lin + FAST_VIDEO(write)->delta;
+ 	uword paddr = lin;
+ 	if ((cpu->cr0 & CR0_PG) && !translate_lpgno(cpu, write ? 2 : 1, lin >> 12, lin, cpu->cpl, &paddr))
+ 		return -1;
++	if (paddr >= 0xa0000 && paddr < 0xc0000) {
++		FAST_VIDEO(write)->page = lin >> 12;
++		FAST_VIDEO(write)->delta = paddr - lin;
++	}
+ 	return !direct_page(cpu, paddr) ? paddr : (uword) -1;
+ }
+ 

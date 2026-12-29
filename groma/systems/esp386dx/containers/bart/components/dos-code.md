@@ -7,9 +7,9 @@ groma:
   parent: bart
   code:
     - scanner: python
-      file: x86bart/tools/frinc.py
+      file: x86bart/tests/frinc.py
     - scanner: python
-      file: x86bart/tools/seal.py
+      file: x86bart/tests/seal.py
     - scanner: python
       file: x86bart/tools/dosblocks.py
 description: Python tools that the Gates use to load DOS programs and to write modules.

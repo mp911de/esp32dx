@@ -28,7 +28,18 @@ static char start_folder[1024];
 uint64_t insns_native __attribute__((weak));
 uint64_t insns_interp __attribute__((weak));
 unsigned long long bart_rv_retired __attribute__((weak));
-void bart_totals(unsigned long long* committed, unsigned long long* checked, unsigned long long* mismatches);
+void bart_totals(unsigned long long* checked, unsigned long long* mismatches);
+void bart_programs(void (*each)(const char* path, unsigned long long ran));
+
+static uint8_t* low_memory(size_t size) {
+	const uint32_t low = 0x20000000;
+	uint8_t* room = mmap(NULL, 0x100000000 + size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (room == MAP_FAILED) {
+		return NULL;
+	}
+	room += low - (uint32_t)(uintptr_t)room;
+	return mprotect(room, size, PROT_READ | PROT_WRITE) == 0 ? room : NULL;
+}
 
 void* bigmalloc(size_t size) {
 	const size_t start = arena_used;
@@ -210,6 +221,45 @@ void exchange_disc_close(ExchangeDisc* disc) { (void)disc; }
 void* storage_startup_checkpoint(void) { return NULL; }
 void storage_startup_rollback(void* checkpoint) { (void)checkpoint; }
 
+enum { DELAYED_STEP = 1000 };
+extern bool fast_replays;
+static FILE* step_ends;
+static bool replaying;
+static int delay;
+static uint32_t steps, steps_apart;
+static int64_t latest;
+
+static uint32_t replay_step(CPUI386* cpu, uint32_t wanted) {
+	const uint32_t from = *machine->cpu.timers.counter;
+	uint32_t ran = 0, before;
+	do {
+		before = ran;
+		cpui386_step(cpu, (int)(wanted - ran));
+		ran = *machine->cpu.timers.counter - from;
+	} while (ran < wanted && ran != before);
+	return ran;
+}
+
+void emulator_step(CPUI386* cpu, int clocks) {
+	steps++;
+	uint32_t ran = 0;
+	if (step_ends != NULL && replaying) {
+		const bool known = fread(&ran, sizeof(ran), 1, step_ends) == 1;
+		steps_apart += !known || replay_step(cpu, ran ? ran : (uint32_t)clocks) != ran;
+		return;
+	}
+	const uint32_t from = *machine->cpu.timers.counter;
+	cpui386_step(cpu, clocks + (steps == DELAYED_STEP ? delay : 0));
+	ran = *machine->cpu.timers.counter - from;
+	const int64_t late = (int64_t)(cpu_clock(&machine->cpu) - machine->cpu.step_end);
+	if (ran != 0 && late > latest) {
+		latest = late;
+	}
+	if (step_ends != NULL) {
+		fwrite(&ran, sizeof(ran), 1, step_ends);
+	}
+}
+
 static void ignore_redraw(void* context, int x, int y, int width, int height) {
 	(void)context;
 	(void)x;
@@ -219,7 +269,11 @@ static void ignore_redraw(void* context, int x, int y, int width, int height) {
 }
 
 static MachinePicture picture_shown(void) {
-	const FramebufferView view = machine_framebuffer(machine)->shown;
+	FramebufferView view = {0};
+	Framebuffer* framebuffer = machine_framebuffer(machine);
+	if (framebuffer_read_begin(framebuffer, &view)) {
+		framebuffer_read_end(framebuffer);
+	}
 	if (view.pixels == NULL) {
 		return machine_picture(machine);
 	}
@@ -613,6 +667,13 @@ static bool command(char* line) {
 	return !stopped;
 }
 
+static FILE* written;
+static void write_program(const char* path, unsigned long long ran) {
+	static const char* between = "";
+	fprintf(written, "%s\"%s\": %llu", between, strncmp(path, "./", 2) == 0 ? path + 2 : path, ran);
+	between = ", ";
+}
+
 static const char* option(int argc, char** argv, const char* name) {
 	for (int i = 6; i + 1 < argc; i += 2) {
 		if (strcmp(argv[i], name) == 0) {
@@ -646,11 +707,21 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (mode < 0 || argc < 6 || argc % 2 != 0) {
-		fprintf(stderr, "%s install|interpret|run|check BIOS VGABIOS DISK SCRIPT [--modules FOLDER] [--places FILE] [--floppy FILE] [--mt32 FILE] [--record FILE] [--report FILE] [--log debug]\n", argv[0]);
+		fprintf(stderr, "%s install|interpret|run|check BIOS VGABIOS DISK SCRIPT [--modules FOLDER] [--places FILE] [--steps FILE] [--pictures FOLDER] [--delay CLOCKS] [--floppy FILE] [--mt32 FILE] [--record FILE] [--report FILE] [--log debug]\n", argv[0]);
 		return 2;
 	}
 	const char* modules = option(argc, argv, "--modules");
 	const char* places = option(argc, argv, "--places");
+	const char* pictures = option(argc, argv, "--pictures");
+	const char* ends = option(argc, argv, "--steps");
+	const char* delayed = option(argc, argv, "--delay");
+	delay = delayed ? atoi(delayed) : 0;
+	fast_replays = replaying = ends != NULL && mode == INTERPRET;
+	step_ends = ends ? fopen(ends, replaying ? "rb" : "wb") : NULL;
+	if (ends != NULL && step_ends == NULL) {
+		perror(ends);
+		return 2;
+	}
 	record_path = option(argc, argv, "--record");
 	const char* synth = option(argc, argv, "--mt32");
 	if (synth != NULL && !start_mt32(synth)) {
@@ -684,7 +755,7 @@ int main(int argc, char** argv) {
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	writable_disk = mode == INSTALL ? disk : NULL;
-	arena = calloc(1, RAM + VRAM);
+	arena = low_memory(RAM + VRAM);
 	MachineConfig config = {.hardware = {.bios = path_from_start(argv[2]),
 										 .vga_bios = path_from_start(argv[3]),
 										 .floppy = path_from_start(option(argc, argv, "--floppy")),
@@ -693,7 +764,7 @@ int main(int argc, char** argv) {
 										 .width = SCREEN_WIDTH,
 										 .height = SCREEN_HEIGHT,
 										 .text_rows = 25,
-										 .cpu_gen = 4,
+										 .cpu_gen = 3,
 										 .fill_cmos = 1,
 										 .sound = SOUND_SBPRO},
 							.boot = {.disk = disk, .fpu = true},
@@ -717,22 +788,32 @@ int main(int argc, char** argv) {
 	struct timespec began, ended;
 	clock_gettime(CLOCK_MONOTONIC, &began);
 	bool ok = true;
+	int pictured = 0;
 	while (ok && fgets(line, sizeof(line), script) != NULL) {
 		line[strcspn(line, "\r\n")] = 0;
 		say("INFO", "script", "%s", line);
 		ok = command(line);
+		if (pictures != NULL) {
+			char name[4096];
+			snprintf(name, sizeof(name), "%s/%02d.ppm", path_from_start(pictures), pictured++);
+			ok &= shot(name);
+		}
 	}
 	clock_gettime(CLOCK_MONOTONIC, &ended);
 	if (!film_end()) {
 		say("ERROR", "emulator", "no recording %s", filmed);
 		ok = false;
 	}
-	unsigned long long committed = 0, checked = 0, mismatches = 0;
+	unsigned long long checked = 0, mismatches = 0;
 	if (translated) {
-		bart_totals(&committed, &checked, &mismatches);
+		bart_totals(&checked, &mismatches);
 	}
 	if (mode == RUN && insns_native == 0) {
 		say("ERROR", "emulator", "no translated instruction ran");
+		ok = false;
+	}
+	if (step_ends != NULL && ((replaying && (steps_apart != 0 || fgetc(step_ends) != EOF)) || fclose(step_ends) != 0)) {
+		say("ERROR", "emulator", "%u of %u CPU steps ended at another clock", steps_apart, steps);
 		ok = false;
 	}
 	if (mode == CHECK && (checked == 0 || mismatches != 0)) {
@@ -743,15 +824,19 @@ int main(int argc, char** argv) {
 	say("INFO", "emulator", "wall clock %.0fms guest clock %llums translated %llu instr interpreted %llu instr",
 		seconds * 1000, (unsigned long long)(machine_clock_us() / 1000), (unsigned long long)insns_native,
 		(unsigned long long)insns_interp);
-	FILE* written = report ? fopen(report, "w") : NULL;
+	written = report ? fopen(report, "w") : NULL;
 	if (written != NULL) {
 		fprintf(written,
 				"{\"mode\": \"%s\", \"ok\": %s, \"guest-ms\": %llu, \"clocks\": %llu, \"ram\": \"%08x\", \"video\": \"%08x\", "
-				"\"translated\": %llu, \"interpreted\": %llu, \"committed\": %llu, \"rv32\": %llu, \"checked\": %llu, "
-				"\"mismatches\": %llu, \"seconds\": %.2f}\n",
+				"\"translated\": %llu, \"interpreted\": %llu, \"rv32\": %llu, \"checked\": %llu, "
+				"\"mismatches\": %llu, \"steps\": %u, \"latest\": %lld, \"seconds\": %.2f, \"programs\": {",
 				argv[1], ok ? "true" : "false", (unsigned long long)(machine_clock_us() / 1000),
 				(unsigned long long)machine_clocks(machine), hash_bytes(arena, RAM), hash_bytes(arena + RAM, VRAM),
-				(unsigned long long)insns_native, (unsigned long long)insns_interp, committed, bart_rv_retired, checked, mismatches, seconds);
+				(unsigned long long)insns_native, (unsigned long long)insns_interp, bart_rv_retired, checked, mismatches, steps, (long long)latest, seconds);
+		if (translated) {
+			bart_programs(write_program);
+		}
+		fputs("}}\n", written);
 	}
 	if (report != NULL && (written == NULL || fclose(written) != 0)) {
 		say("ERROR", "emulator", "no report %s", report);

@@ -3,7 +3,7 @@ import struct
 import tempfile
 from pathlib import Path
 
-tools = Path(__file__).resolve().parents[1] / "tools"
+tools = Path(__file__).resolve().parent
 load = runpy.run_path(str(tools / "frinc.py"))["load"]
 
 

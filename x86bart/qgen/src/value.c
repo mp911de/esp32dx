@@ -1,3 +1,4 @@
+#include "../../runtime/aot_system.h"
 #include "value.h"
 
 static int join(int a, int b)
@@ -208,12 +209,23 @@ void state_step(State *s, const IrOp *op)
         s->env[a[0].value] = state_get(s, &a[1]);
         return;
     case IR_OP_GETENV: write_arg(s, &a[0], a[2].value == 8 ? value_mixed() : s->env[a[1].value]); return;
-    case IR_OP_NATIVE_STI: case IR_OP_NATIVE_INT: return;
+    case IR_OP_NATIVE_STI: case IR_OP_NATIVE_INT: case IR_OP_PORT_WRITE: return;
+    case IR_OP_PORT_READ: s->reg[IR_EAX] = value_mixed(); return;
+    case IR_OP_SYSTEM:
+        if (a[0].value <= IR_SEL5) {
+            s->env[a[0].value] = state_get(s, &a[1]);
+            s->reg[IR_ES_BASE + a[0].value] = value_new_base(s);
+        } else if (a[0].value == AOT_SYSTEM_CLI || a[0].value == AOT_SYSTEM_STI || a[0].value == AOT_SYSTEM_ROOM) return;
+        else if ((a[0].value & 0xf) == (AOT_SYSTEM_POPF & 0xf)) {
+            s->reg[IR_ESP] = value_sum(s->reg[IR_ESP], (Value){ .number = a[0].value & AOT_SYSTEM_WIDE ? 4 : 2 }, false);
+            s->env[IR_DF] = value_mixed();
+        } else s->code_segment_changed = true;
+        return;
     case IR_OP_NATIVE_POPF: s->env[IR_DF] = value_mixed(); return;
     case IR_OP_REP:
         s->reg[IR_ECX] = s->reg[IR_ESI] = s->reg[IR_EDI] = value_mixed();
-        if (a[0].value == 0xa4 || a[0].value == 0xaa) state_drop_cells(s, true);
-        if (a[0].value == 0xac) s->reg[IR_EAX] = value_mixed();
+        if ((a[0].value & 0xff) == 0xa4 || (a[0].value & 0xff) == 0xaa || (a[0].value & 0xff) == 0x6c) state_drop_cells(s, true);
+        if ((a[0].value & 0xff) == 0xac) s->reg[IR_EAX] = value_mixed();
         return;
     case IR_OP_MOV: write_arg(s, &a[1], state_get(s, &a[2])); return;
     case IR_OP_ADD: case IR_OP_SUB: write_arg(s, &a[1], value_sum(state_get(s, &a[2]), state_get(s, &a[3]), op->code == IR_OP_SUB)); return;

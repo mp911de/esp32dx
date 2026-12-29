@@ -10,6 +10,7 @@
 #include "service.h"
 #include "task-stacks.h"
 #include "text-stream.h"
+#include "translation.h"
 #ifdef ESP_PLATFORM
 #include "sdkconfig.h"
 #endif
@@ -43,6 +44,12 @@
 #define BUDGET_TRANSFER \
 	(SERVICE_TRANSFER_BYTES + STACK_SERVICE_TRANSFER + PSRAM_HEADER)
 
+#if CONFIG_ESP386_BART
+#define BUDGET_TRANSLATION (BART_ARENA_BYTES + PSRAM_HEADER)
+#else
+#define BUDGET_TRANSLATION 0U
+#endif
+
 #define BUDGET_FATFS_CONTEXT 3456U
 #define BUDGET_FATFS_WINDOW 512U
 #define BUDGET_FATFS_LOCKED (24U * 2176U)
@@ -75,7 +82,11 @@
 #define BUDGET_INTERNAL_BLOCK_HEADER 16U
 #define BUDGET_INTERNAL_BLOCKS 160U
 #define BUDGET_INTERNAL_LARGEST STACK_SERVICE_HTTP
+#if CONFIG_ESP386_BART
+#define BUDGET_INTERNAL_MARGIN (24U * 1024U)
+#else
 #define BUDGET_INTERNAL_MARGIN (32U * 1024U)
+#endif
 #ifdef BUDGET_RADIO_PRESENT
 #define BUDGET_RADIO (64U * 1024U)
 #define BUDGET_RADIO_STACKS                                            \
@@ -111,8 +122,9 @@
 	 BUDGET_USB + BUDGET_DRIVERS + BUDGET_EVENTS + BUDGET_RADIO +            \
 	 BUDGET_MT32 + BUDGET_MARGIN)
 
-#define BUDGET_FIXED                                                     \
-	((size_t)BUDGET_GUEST + BUDGET_CANVAS + BUDGET_SOUND + BUDGET_TEXT + \
-	 BUDGET_ARCHIVE + BUDGET_PREBOOT + BUDGET_TRANSFER + BUDGET_RESERVE)
+#define BUDGET_FIXED                                                          \
+	((size_t)BUDGET_GUEST + BUDGET_CANVAS + BUDGET_SOUND + BUDGET_TEXT +      \
+	 BUDGET_ARCHIVE + BUDGET_PREBOOT + BUDGET_TRANSFER + BUDGET_TRANSLATION + \
+	 BUDGET_RESERVE)
 
 void memory_budget_apply(void);

@@ -1,0 +1,18 @@
+#pragma once
+
+enum {
+	AOT_SYSTEM_SEGMENT = 0,
+	AOT_SYSTEM_CALL = 0x10,
+	AOT_SYSTEM_JUMP,
+	AOT_SYSTEM_RETURN,
+	AOT_SYSTEM_IRET,
+	AOT_SYSTEM_INT,
+	AOT_SYSTEM_POPF,
+	AOT_SYSTEM_CLI,
+	AOT_SYSTEM_STI,
+	AOT_SYSTEM_ROOM,
+	AOT_SYSTEM_WIDE = 0x40,
+	AOT_SYSTEM_ANY = 0x80,
+};
+
+#define AOT_ROOM(pushes, size, copies) ((pushes) | (size) << 8 | (copies) << 16)

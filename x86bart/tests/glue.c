@@ -1,0 +1,2321 @@
+#include <sys/mman.h>
+#include "clets-test.h"
+#include "fast/fast.c"
+#undef fast_exec
+
+enum { RAM = 0x200000, SIZE = 0xab, FLAT_SIZE = 0x148, BUILT_SIZE = 0xb5, PATCHES = 40, PAUSE = 20, REAL_VECTOR = 8, FLAT_VECTOR = 0x20, SLICE = 4000, LONGEST = 300, HELD = 3, AWAY = 3, ENTRIES = 5, STRING_CLOCKS = 18, FAR_CELL = 0x50300 };
+enum { DIRECTORY = 0x1000, PAGES = 0x2000, DESCRIPTORS = 0x3000, GATES = 0x3800, CODE = 0x28, DATA = 0x30, OWN_STACK = 0x38, ISR = 0xb2, POINTER = 0x140, POINTER_STACK = 0x11a, POINTER_DATA = 0x11e, SPLIT = 0x170, ASKED = 4096 };
+enum { SERVE_SIZE = 0x3f, SERVE_SEGMENT = 0x2000, BUILT_PLACE = 0x3000, FLAT_PLACE = 0x300c0, PLACES = 64, APART = 0x101, LONG = 100 * SLICE, BUILD_SIZE = 0xa6, PORTS_SIZE = 0xa6, SWITCH_SIZE = 0xf4, THIRD = 0xd8, MOVED_SIZE = 0x5a, MOVED_SEGMENT = 0x2222 };
+enum { WINDOWS_SIZE = 0x68, WINDOWS_ISR = 0x30, WINDOWS_CODE = 0x43, WINDOWS_DATA = 0x4b, SYSTEM_CODE = 0x50, SYSTEM_DATA = 0x58, TASK = 0x3c00, TASK_STACK = 0x5f000, USER_SELECTOR = 7 };
+
+static const u8 code_bytes[SIZE] = {
+	0x31, 0xc0, 0x8e, 0xc0, 0x26, 0xc7, 0x06, 0x20, 0x00, 0x92, 0x01, 0x26, 0x8c, 0x0e, 0x22, 0x00, 0x31, 0xdb, 0x31, 0xf6, 0xb9, 0x0c, 0x00, 0xfb,
+	0x51, 0xb9, 0x03, 0x00, 0x01, 0xcb, 0xe8, 0x29, 0x00, 0xe8, 0x40, 0x00, 0xe2, 0xf6, 0x2e, 0x88, 0x0e, 0x63, 0x01, 0x83, 0xc3, 0x03, 0x11, 0xde,
+	0xd1, 0xc6, 0x31, 0xf3, 0x83, 0xee, 0x07, 0xe8, 0x36, 0x00, 0x59, 0x49, 0x75, 0xda, 0x2e, 0x89, 0x1e, 0xa5, 0x01, 0x2e, 0x89, 0x36, 0xa7, 0x01,
+	0xeb, 0xfe, 0x53, 0xfa, 0x89, 0xd8, 0xf7, 0xe3, 0x01, 0xc6, 0x5b, 0xf7, 0xc6, 0x08, 0x00, 0x74, 0x05, 0x81, 0xf6, 0x34, 0x12, 0x43, 0xfb, 0x83,
+	0xc3, 0x11, 0xc3, 0x00, 0x51, 0xb9, 0x03, 0x00, 0xd1, 0xc3, 0x01, 0xce, 0xe2, 0xfa, 0x59, 0xc3, 0x2e, 0x8a, 0x16, 0x8d, 0x01, 0x80, 0xc2, 0x05,
+	0x2e, 0x88, 0x16, 0x8d, 0x01, 0x01, 0xde, 0x83, 0xf3, 0x55, 0xc1, 0xc3, 0x03, 0x01, 0xde, 0x81, 0xf3, 0xaa, 0x00, 0xc3, 0xba, 0x05, 0x00, 0x01,
+	0xd3, 0xc3, 0x50, 0x2e, 0xff, 0x06, 0xa3, 0x01, 0x2e, 0xa1, 0xa3, 0x01, 0x2e, 0x01, 0x06, 0xa9, 0x01, 0x58, 0xcf,
+};
+
+static const u8 built_bytes[BUILT_SIZE] = {
+	0x31, 0xc0, 0x8e, 0xc0, 0x26, 0xc7, 0x06, 0x20, 0x00, 0x97, 0x01, 0x26, 0x8c, 0x0e, 0x22, 0x00, 0xb8, 0x00, 0x20, 0x8e, 0xc0, 0xfb, 0xfc, 0xb9,
+	0x06, 0x00, 0x89, 0xcf, 0xbb, 0x34, 0x12, 0xb8, 0x03, 0x47, 0xab, 0x88, 0xc8, 0xaa, 0xb8, 0x81, 0xf2, 0xab, 0x89, 0xd8, 0xab, 0xc1, 0xcb, 0x03,
+	0xb0, 0x88, 0xaa, 0xb0, 0x87, 0xaa, 0x89, 0xc8, 0xab, 0xe2, 0xe4, 0xb0, 0xcb, 0xaa, 0xbb, 0xa5, 0x01, 0x89, 0xca, 0xb8, 0x05, 0x00, 0xb1, 0x0c,
+	0x83, 0xc6, 0x01, 0x51, 0x9a, 0x06, 0x00, 0x00, 0x20, 0x59, 0xe2, 0xf4, 0xeb, 0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x50, 0x2e, 0xa1, 0xa3, 0x01, 0x40, 0x2e, 0xa3, 0xa3, 0x01, 0x58, 0xcf, 0x00, 0x00, 0x11, 0x11, 0x11,
+	0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+};
+
+static const u8 flat_bytes[FLAT_SIZE] = {
+	0x31, 0xdb, 0x31, 0xf6, 0xb9, 0x0c, 0x00, 0x00, 0x00, 0x51, 0xb9, 0x03, 0x00, 0x00, 0x00, 0x01, 0xcb, 0xe8, 0x4b, 0x00, 0x00, 0x00, 0xe8, 0x61,
+	0x00, 0x00, 0x00, 0xe2, 0xf2, 0x88, 0x8d, 0x24, 0x01, 0x00, 0x00, 0x83, 0xc3, 0x03, 0x11, 0xde, 0xd1, 0xc6, 0x31, 0xf3, 0x83, 0xee, 0x07, 0xe8,
+	0x56, 0x00, 0x00, 0x00, 0x59, 0x49, 0x75, 0xd1, 0xe8, 0x1d, 0x00, 0x00, 0x00, 0x26, 0x89, 0x1d, 0x00, 0x03, 0x00, 0x00, 0x1e, 0x07, 0x03, 0xb5,
+	0x00, 0x03, 0x03, 0x00, 0x89, 0x9d, 0x34, 0x01, 0x00, 0x00, 0x89, 0xb5, 0x38, 0x01, 0x00, 0x00, 0xeb, 0xfe, 0x8e, 0x85, 0x1a, 0x01, 0x00, 0x00,
+	0xc3, 0x53, 0x89, 0xd8, 0xf7, 0xe3, 0x01, 0xc6, 0x5b, 0xf7, 0xc6, 0x08, 0x00, 0x00, 0x00, 0x74, 0x07, 0x81, 0xf6, 0x34, 0x12, 0x00, 0x00, 0x43,
+	0x83, 0xc3, 0x11, 0xc3, 0x51, 0xb9, 0x03, 0x00, 0x00, 0x00, 0xd1, 0xc3, 0x01, 0xce, 0xe2, 0xfa, 0x59, 0xc3, 0x8a, 0x95, 0xab, 0x00, 0x00, 0x00,
+	0x80, 0xc2, 0x05, 0x88, 0x95, 0xab, 0x00, 0x00, 0x00, 0x01, 0xde, 0x83, 0xf3, 0x55, 0xc1, 0xc3, 0x03, 0x01, 0xde, 0x81, 0xf3, 0xaa, 0x00, 0x00,
+	0x00, 0xc3, 0xba, 0x05, 0x00, 0x00, 0x00, 0x01, 0xd3, 0xc3, 0x50, 0x51, 0x1e, 0x06, 0x2e, 0x8b, 0x85, 0x1e, 0x01, 0x00, 0x00, 0x8e, 0xd8, 0x8e,
+	0xc0, 0x3e, 0x89, 0xa5, 0x2c, 0x01, 0x00, 0x00, 0x3e, 0x8c, 0x95, 0x30, 0x01, 0x00, 0x00, 0x3e, 0x0f, 0xb2, 0xa5, 0x16, 0x01, 0x00, 0x00, 0xb9,
+	0x14, 0x00, 0x00, 0x00, 0x51, 0xe8, 0x18, 0x00, 0x00, 0x00, 0x59, 0x49, 0x75, 0xf6, 0x3e, 0x0f, 0xb2, 0xa5, 0x2c, 0x01, 0x00, 0x00, 0x83, 0xa5,
+	0x2c, 0x01, 0x00, 0x00, 0x00, 0x07, 0x1f, 0x59, 0x58, 0xcf, 0x53, 0x3e, 0x8b, 0x85, 0x28, 0x01, 0x00, 0x00, 0x8b, 0x5c, 0x24, 0x08, 0x3e, 0x01,
+	0x9d, 0x28, 0x01, 0x00, 0x00, 0x3e, 0x01, 0x85, 0x3c, 0x01, 0x00, 0x00, 0x5b, 0xc3, 0x00, 0x02, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x30, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const u8 build_bytes[BUILD_SIZE] = {
+	0xb8, 0x00, 0x30, 0x8e, 0xc0, 0xe8, 0x21, 0x00, 0x31, 0xc0, 0x31, 0xdb, 0xfb, 0xba, 0x03, 0x00, 0x9a, 0x00, 0x00, 0x00, 0x30, 0xbd, 0x80, 0x01,
+	0xff, 0xd5, 0xe8, 0x63, 0x00, 0xc1, 0xc0, 0x03, 0x4a, 0x75, 0xed, 0x2e, 0xa3, 0xa4, 0x01, 0xeb, 0xfe, 0x31, 0xff, 0xb9, 0x06, 0x00, 0x26, 0xc7,
+	0x05, 0x05, 0x11, 0x26, 0xc6, 0x45, 0x02, 0x22, 0x83, 0xc7, 0x03, 0x83, 0xf9, 0x01, 0x75, 0x05, 0x26, 0xc6, 0x05, 0xcb, 0x47, 0xe2, 0xe7, 0xc3,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x51, 0xb9, 0x03, 0x00, 0x50, 0x53, 0x01, 0xc3, 0x11, 0xd8, 0x01, 0xd8, 0x11, 0xc3, 0xf7, 0xc3,
+	0x08, 0x00, 0x74, 0x04, 0x81, 0xf3, 0x34, 0x12, 0x5e, 0x01, 0xde, 0x11, 0xc6, 0x5d, 0x01, 0xeb, 0xe2, 0xe2, 0x59, 0xc3, 0x00, 0x00,
+};
+
+static const u8 serve_bytes[SERVE_SIZE] = {
+	0x50, 0x53, 0x56, 0x55, 0x2e, 0xa1, 0x3d, 0x01, 0x89, 0xc3, 0x83, 0xc0, 0x07, 0xe8, 0x09, 0x00, 0x2e, 0xa3, 0x3d, 0x01, 0x5d, 0x5e, 0x5b, 0x58,
+	0xcf, 0x51, 0xb9, 0x03, 0x00, 0x50, 0x53, 0x01, 0xc3, 0x11, 0xd8, 0x01, 0xd8, 0x11, 0xc3, 0xf7, 0xc3, 0x08, 0x00, 0x74, 0x04, 0x81, 0xf3, 0x34,
+	0x12, 0x5e, 0x01, 0xde, 0x11, 0xc6, 0x5d, 0x01, 0xeb, 0xe2, 0xe2, 0x59, 0xc3, 0x00, 0x00,
+};
+
+static const u8 ports_bytes[PORTS_SIZE] = {
+	0x31, 0xc0, 0x8e, 0xc0, 0x26, 0xc7, 0x06, 0x20, 0x00, 0x9a, 0x01, 0x26, 0x8c, 0x0e, 0x22, 0x00, 0xb8, 0x00, 0x20, 0x8e, 0xc0, 0xfc, 0x31, 0xc0,
+	0x31, 0xff, 0xb9, 0x00, 0x01, 0xf3, 0xab, 0x31, 0xdb, 0xfb, 0xb9, 0x04, 0x00, 0x51, 0xe8, 0x0a, 0x00, 0x59, 0xe2, 0xf9, 0x2e, 0x89, 0x1e, 0xa4,
+	0x01, 0xeb, 0xfe, 0xba, 0x00, 0x03, 0xbf, 0x10, 0x00, 0xb9, 0x05, 0x00, 0xf3, 0x6c, 0xb9, 0x07, 0x00, 0xbf, 0x21, 0x00, 0xf3, 0x6d, 0xb9, 0x06,
+	0x00, 0x66, 0xf3, 0x6d, 0x66, 0xb9, 0x05, 0x00, 0x00, 0x00, 0x66, 0xbf, 0x80, 0x00, 0x00, 0x00, 0x67, 0x66, 0xf3, 0x6d, 0xfd, 0xb9, 0x03, 0x00,
+	0xbf, 0x90, 0x00, 0xf3, 0x6d, 0xfc, 0x1e, 0x06, 0x1f, 0xbe, 0x10, 0x00, 0xb9, 0x30, 0x00, 0xf3, 0x6e, 0xb9, 0x09, 0x00, 0xbe, 0x21, 0x00, 0x26,
+	0xf3, 0x6f, 0xb9, 0x04, 0x00, 0x66, 0xf3, 0x6f, 0x66, 0xb9, 0x0c, 0x00, 0x00, 0x00, 0x66, 0xbe, 0x10, 0x00, 0x00, 0x00, 0x66, 0xbf, 0xa0, 0x00,
+	0x00, 0x00, 0x67, 0xf3, 0xa4, 0x1f, 0xed, 0x01, 0xc3, 0xc3, 0x50, 0x2e, 0xff, 0x06, 0xa2, 0x01, 0x58, 0xcf, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const u8 switch_bytes[SWITCH_SIZE] = {
+	0x31, 0xdb, 0x31, 0xf6, 0x31, 0xc0, 0xb9, 0x0c, 0x00, 0x00, 0x00, 0x89, 0xcf, 0x83, 0xe7, 0x03, 0x8b, 0x14, 0xbd, 0xc8, 0x00, 0x00, 0x00, 0xc6,
+	0x02, 0xc3, 0x51, 0xe8, 0x4d, 0x00, 0x00, 0x00, 0x59, 0x8b, 0x14, 0xbd, 0xc8, 0x00, 0x00, 0x00, 0xc6, 0x02, 0x40, 0x51, 0xe8, 0x3c, 0x00, 0x00,
+	0x00, 0x59, 0x8a, 0x85, 0xd8, 0x00, 0x00, 0x00, 0x24, 0x03, 0x04, 0x40, 0x8b, 0x14, 0xbd, 0xc8, 0x00, 0x00, 0x00, 0x88, 0x02, 0x51, 0xe8, 0x22,
+	0x00, 0x00, 0x00, 0x59, 0x8b, 0x14, 0xbd, 0xc8, 0x00, 0x00, 0x00, 0xc6, 0x02, 0x40, 0x89, 0x1d, 0x8e, 0x00, 0x00, 0x00, 0x49, 0x75, 0xac, 0x89,
+	0x9d, 0xdc, 0x00, 0x00, 0x00, 0x89, 0xb5, 0xe0, 0x00, 0x00, 0x00, 0xeb, 0xfe, 0x40, 0x01, 0xc3, 0xc1, 0xc3, 0x03, 0x01, 0xde, 0x40, 0x01, 0xc3,
+	0xc1, 0xc3, 0x03, 0x01, 0xde, 0x40, 0x01, 0xc3, 0xc1, 0xc3, 0x03, 0x01, 0xde, 0x40, 0x01, 0xc3, 0xc1, 0xc3, 0x03, 0x01, 0xde, 0xc3, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x50, 0xff, 0x85, 0xe4, 0x00, 0x00, 0x00, 0x8b, 0x85, 0xe4, 0x00, 0x00, 0x00, 0x01,
+	0x85, 0xe8, 0x00, 0x00, 0x00, 0x58, 0xcf, 0x00, 0x6d, 0x00, 0x00, 0x00, 0x75, 0x00, 0x00, 0x00, 0x7d, 0x00, 0x00, 0x00, 0x85, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xb2, 0x00, 0x00, 0x00,
+};
+
+static const u8 windows_bytes[WINDOWS_SIZE] = {
+	0x31, 0xdb, 0x31, 0xf6, 0xb9, 0x0c, 0x00, 0xfa, 0xb8, 0x11, 0x11, 0x01, 0xc3, 0xfb, 0xc1, 0xc3, 0x03, 0x01, 0xde, 0x51, 0xe8, 0x14, 0x00, 0x59,
+	0xfa, 0x31, 0xce, 0xfb, 0x01, 0xf3, 0x49, 0x75, 0xe6, 0x89, 0x1e, 0x60, 0x00, 0x89, 0x36, 0x62, 0x00, 0xeb, 0xfe, 0xfa, 0x11, 0xcb, 0xfb, 0xc3,
+	0x50, 0xff, 0x06, 0x64, 0x00, 0xa1, 0x64, 0x00, 0x01, 0x06, 0x66, 0x00, 0x58, 0xcf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const u8 moved_bytes[MOVED_SIZE] = {
+	0x31, 0xc0, 0x8e, 0xc0, 0x26, 0xc7, 0x06, 0x20, 0x00, 0x41, 0x00, 0x26, 0x8c, 0x0e, 0x22, 0x00, 0x31, 0xdb, 0x31, 0xf6, 0xb9, 0x0c, 0x00, 0xfb,
+	0xb8, 0x00, 0x00, 0x83, 0xc3, 0x11, 0x68, 0x00, 0x00, 0x5a, 0x01, 0xd6, 0x01, 0xc3, 0xc1, 0xc3, 0x03, 0x31, 0xde, 0xe8, 0x0e, 0x00, 0xe2, 0xe8,
+	0x2e, 0x89, 0x1e, 0x52, 0x00, 0x2e, 0x89, 0x36, 0x54, 0x00, 0xeb, 0xfe, 0x01, 0xce, 0x11, 0xf3, 0xc3, 0x50, 0x2e, 0xff, 0x06, 0x56, 0x00, 0x2e,
+	0xa1, 0x56, 0x00, 0x2e, 0x01, 0x06, 0x58, 0x00, 0x58, 0xcf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const u16 flat_site[] = {POINTER, POINTER + 4, 0}, switch_site[] = {0x13, 0x24, 0x3f, 0x4f, 0x58, 0xc8, 0xcc, 0xd0, 0xd4, 0xec, 0xf0, 0}, moved_site[] = {0x19, 0x1f, 0};
+
+static const u8 edge_bytes[0x24] = {
+	0x40, 0x90, 0x90, 0x85, 0xf6, 0x75, 0x0c, 0x66, 0xba, 0x00, 0x43, 0x90, 0x90, 0x66, 0xbf, 0x00, 0x03, 0x00,
+	0x00, 0x66, 0x2e, 0x89, 0x16, 0xff, 0x00, 0x66, 0x31, 0xfa, 0x46, 0x83, 0xfe, 0x40, 0x72, 0xde, 0xeb, 0xfe,
+};
+
+enum { TWO_OBJECTS = 4, TWO_CODE = 2, TWO_WORDS = 4, TWO_ROUNDS = 4 };
+
+static const u8 caller_bytes[] = {
+	0xb9, 0x28, 0x00, 0x00, 0x00, 0xa1, 0x00, 0x00, 0x00, 0x00, 0xe8, 0x11, 0x00, 0x00, 0x00, 0xa3,
+	0x00, 0x00, 0x00, 0x00, 0xba, 0x00, 0x00, 0x00, 0x00, 0xff, 0xd2, 0x49, 0x75, 0xe7, 0xeb, 0xfe,
+	0x01, 0xc8, 0x8d, 0x5c, 0x49, 0x07, 0xc3,
+};
+
+static const u8 called_bytes[] = {
+	0x03, 0x1d, 0x04, 0x00, 0x00, 0x00, 0xe8, 0x0d, 0x00, 0x00, 0x00, 0x89, 0x1d, 0x04, 0x00, 0x00,
+	0x00, 0x01, 0x1d, 0x08, 0x00, 0x00, 0x00, 0xc3, 0x81, 0xf3, 0x34, 0x12, 0x00, 0x00, 0xc1, 0xc3,
+	0x03, 0xc3,
+};
+
+enum { CROSS_ROUNDS = 40, CROSS_POINTER = 0x8d, CROSS_ADDS = 2, CROSS_VALUE = 0x300, CROSS_ENTRIES = 8 };
+
+static const u8 cross_bytes[] = {
+	0xb9, 0x28, 0x00, 0x2e, 0xff, 0x1e, 0x8d, 0x01, 0x01, 0xc8, 0x85, 0xd2, 0x0f, 0x84, 0x6f, 0x00, 0x60, 0x2e, 0x8e, 0x06, 0x8f, 0x01, 0xbf, 0x02,
+	0x01, 0xbe, 0x00, 0x03, 0xb9, 0x01, 0x00, 0x26, 0x8a, 0x05, 0xfe, 0xc0, 0x88, 0x04, 0x4a, 0x74, 0x18, 0x4a, 0x74, 0x1c, 0x4a, 0x74, 0x1d, 0x4a,
+	0x74, 0x1e, 0x4a, 0x74, 0x22, 0x4a, 0x74, 0x36, 0x4a, 0x74, 0x00, 0xfd, 0xf3, 0xa4, 0xfc, 0xeb, 0x3d, 0x26, 0xfe, 0x06, 0x02, 0x01, 0xeb, 0x36,
+	0xf3, 0xa4, 0xeb, 0x32, 0xf3, 0xaa, 0xeb, 0x2e, 0xba, 0x00, 0x03, 0xf3, 0x6c, 0xeb, 0x27, 0x26, 0x8a, 0x26, 0x03, 0x01, 0x8c, 0xd1, 0x89, 0xe5,
+	0x8c, 0xc3, 0x8e, 0xd3, 0xbc, 0x04, 0x01, 0x50, 0x8e, 0xd1, 0x89, 0xec, 0xeb, 0x10, 0x26, 0x66, 0xa1, 0xff, 0x00, 0x66, 0x05, 0x00, 0x00, 0x00,
+	0x01, 0x26, 0x66, 0xa3, 0xff, 0x00, 0x61, 0x2e, 0xff, 0x1e, 0x8d, 0x01, 0x31, 0xc3, 0xe2, 0x02, 0xeb, 0xfe, 0xe9, 0x76, 0xff, 0x00, 0x00, 0x00,
+	0x00,
+};
+
+static const u8 across_bytes[] = {0x83, 0xc3, 0x07, 0x56, 0x57, 0x89, 0xc6, 0x89, 0xdf, 0xe8, 0x03, 0x00, 0x5f, 0x5e, 0xcb, 0xc1, 0xc3, 0x03, 0x01, 0xd8, 0xc3};
+
+enum { SPREAD_FUNCTIONS = 8, SPREAD_ROUNDS = 40, SPREAD_TABLE = 0x40, SPREAD_FIRST = 0x80, SPREAD_APART = 128 };
+
+static u8 spread_bytes[SPREAD_FIRST + (SPREAD_FUNCTIONS - 1) * SPREAD_APART + 4] = {
+	0x85, 0xd2, 0x74, 3 * SPREAD_FUNCTIONS, [28] = 0xb9, SPREAD_ROUNDS, 0x00, 0x31, 0xdb, 0x2e, 0xff, 0x97, SPREAD_TABLE, 0x01,
+	0x83, 0xc3, 0x02, 0x83, 0xfb, 2 * SPREAD_FUNCTIONS, 0x75, 0xf3, 0x49, 0x75, 0xee, 0xeb, 0xfe,
+};
+
+enum { TIMER_EVENT = 200 };
+
+static const u8 timer_bytes[] = {0x90, 0x81, 0xc3, 0x34, 0x12, 0xba, 0x00, 0x03, 0xb0, 0x01, 0xed, 0xb9, 0x00, 0x10, 0xe2, 0xfe, 0xeb, 0xfe};
+
+static const u8 rotate_bytes[] = {0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xd3, 0xd3, 0x89, 0xde, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xd3, 0xdb, 0x89, 0xdf, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xc1, 0xd3, 0x03, 0x89, 0xdd, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xc0, 0xda, 0x02, 0x83, 0xc1, 0x01, 0xeb, 0xfe};
+static const u8 constant_bytes[] = {0x66, 0xb9, 0xf5, 0xb1, 0x65, 0x23, 0x66, 0xba, 0x4b, 0x59, 0xb7, 0x91, 0x29, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0x66, 0xb9, 0xdf, 0x6b, 0xf1, 0xd9, 0x66, 0xba, 0x31, 0x3f, 0x61, 0xcd, 0x01, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0x66, 0xb9, 0xc5, 0xbb, 0x87, 0xc3, 0x66, 0xba, 0xd1, 0xc5, 0x27, 0x11, 0x29, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0x66, 0xb9, 0x3d, 0x35, 0x4d, 0x41, 0x66, 0xba, 0x89, 0xeb, 0x2f, 0x1f, 0x01, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0xeb, 0xfe};
+
+enum { VIDEO_SIZE = 73, VIDEO_FINISH = 0x127, VIDEO_BYTES = 0x40000, VIDEO_OPS = 2000, VIDEO_SCRIPT = 0x2000, VIDEO_READS = 0x8000, VIDEO_ROUNDS = 750, VIDEO_OPENS = 16 };
+
+static const u8 video_bytes[VIDEO_SIZE] = {
+	0xb8, 0x00, 0xa0, 0x8e, 0xc0, 0xfc, 0x8b, 0x0c, 0x8b, 0x7c, 0x02, 0x89, 0xfa, 0x8b, 0x44, 0x04, 0x83, 0xc6, 0x06, 0xe3, 0x14, 0x49, 0x74, 0x14,
+	0x49, 0x74, 0x14, 0x49, 0x74, 0x16, 0x49, 0x74, 0x18, 0x49, 0x74, 0x18, 0x49, 0x74, 0x1d, 0xeb, 0xfe, 0xee, 0xeb, 0xda, 0xef, 0xeb, 0xd7, 0x26,
+	0x88, 0x05, 0xeb, 0xd2, 0x26, 0x89, 0x05, 0xeb, 0xcd, 0xaa, 0xeb, 0xca, 0x26, 0x8a, 0x05, 0x88, 0x07, 0x43, 0xeb, 0xc2, 0x26, 0x08, 0x05, 0xeb,
+	0xbd,
+};
+
+enum { HELD_SIZE = 0x1000, HELD_FINISH = 0x68, HELD_POINTER = 0x6c, HELD_HANDLER = 0x80, HELD_PAGE = 0x60000, HELD_TABLE = 0x61000, HELD_OTHER = 0x80000, HELD_LATER = 0x70000, HELD_DIRECTORY = 0x4000, HELD_PAGES = 0x6000, HELD_STEPS = 4000, HELD_WARM = 8, HELD_LONGEST = 200, HELD_PASSES = 360, HELD_MOST = 22000, HELD_OPEN_MOST = 18000, HELD_UP = 0xd0000, HELD_STORE = 0x3b, HELD_AWAY = 10, HELD_STOP = 0x1800, HELD_FAULT = 14, HELD_ALONE = 20, HELD_VIDEO = 1024 };
+
+static const u8 held_bytes[HELD_SIZE] = {
+	0xbe, 0x00, 0x00, 0x06, 0x00, 0xbb, 0x00, 0x10, 0x06, 0x00, 0x31, 0xc0, 0x31, 0xed, 0xba, 0x04, 0x00, 0x00, 0x00, 0xb9, 0x3c, 0x00, 0x00, 0x00,
+	0x03, 0x06, 0x0f, 0xb6, 0xf8, 0x03, 0x2c, 0xbb, 0xff, 0x46, 0x08, 0x49, 0x75, 0xf2, 0x0f, 0x20, 0xdf, 0x81, 0xf7, 0x00, 0x50, 0x00, 0x00, 0x0f,
+	0x22, 0xdf, 0x4a, 0x75, 0xde, 0xb9, 0x3c, 0x00, 0x00, 0x00, 0xbb, 0x80, 0x21, 0x00, 0x00, 0xbf, 0x67, 0x00, 0x07, 0x00, 0x03, 0x06, 0x89, 0x3b,
+	0x31, 0xc5, 0x49, 0x75, 0xf7, 0x0f, 0x20, 0xdf, 0x0f, 0x22, 0xdf, 0xb9, 0x3c, 0x00, 0x00, 0x00, 0xbf, 0x00, 0x00, 0x0a, 0x00, 0x03, 0x06, 0x88,
+	0x07, 0x47, 0x03, 0x6e, 0x04, 0x49, 0x75, 0xf5, 0xeb, 0xfe, [HELD_POINTER] = HELD_HANDLER, [HELD_HANDLER] = 0x57, 0x0f, 0x20, 0xdf, 0x81, 0xf7, 0x00, 0x50, 0x00, 0x00, 0x0f,
+	0x22, 0xdf, 0x5f, 0xcf,
+};
+
+enum { USER_SIZE = 0x558, USER_FINISH = 0x549, USER_MEMORY = 0x50000, USER_SYSTEM = 0x51, USER_FIXED, USER_GONE, USER_STUB = 0x54800, USER_SERVICE = 0x20, USER_FAULTS = 0x40, USER_LOG = 0x55000, USER_BYTES = 0x7000, USER_STEPS = 6000, USER_LONGEST = 200 };
+
+static const u8 user_bytes[USER_SIZE] = {
+	0xba, 0x03, 0x00, 0x00, 0x00, 0x52, 0xbe, 0x00, 0x00, 0x05, 0x00, 0x31, 0xc0, 0xb9, 0x14, 0x00, 0x00, 0x00, 0x03, 0x04, 0x8e, 0x89, 0x84, 0x8e,
+	0x00, 0x01, 0x00, 0x00, 0x49, 0x75, 0xf3, 0xcd, 0x30, 0x8d, 0x9d, 0x3b, 0x00, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00,
+	0x00, 0x00, 0xeb, 0x07, 0x8b, 0x0d, 0x08, 0x10, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x01, 0xc8, 0x8d, 0x9d, 0x5c, 0x00, 0x00,
+	0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x06, 0xa3, 0x0c, 0x10, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40,
+	0x05, 0x00, 0x8d, 0x9d, 0x7c, 0x00, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x07, 0x01, 0x05, 0x10,
+	0x10, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x9c, 0x00, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02,
+	0x00, 0x00, 0x00, 0xeb, 0x07, 0x8a, 0x0d, 0x03, 0x10, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0xbb, 0x00, 0x00, 0x00,
+	0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x06, 0xa3, 0x04, 0x20, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05,
+	0x00, 0x8d, 0x9d, 0xdb, 0x00, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x07, 0xff, 0x05, 0x08, 0x20,
+	0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x03, 0x05, 0x08, 0x20, 0x05, 0x00, 0x8d, 0x9d, 0x01, 0x01, 0x00, 0x00, 0x89, 0x25, 0x20,
+	0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x07, 0x8b, 0x0d, 0x04, 0x30, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d,
+	0x9d, 0x21, 0x01, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x07, 0x89, 0x0d, 0x08, 0x30, 0x05, 0x00,
+	0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x41, 0x01, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00,
+	0xeb, 0x07, 0x8b, 0x0d, 0xfe, 0x0f, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x61, 0x01, 0x00, 0x00, 0x89, 0x25, 0x20,
+	0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x07, 0x89, 0x0d, 0xfe, 0x0f, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d,
+	0x9d, 0x7c, 0x01, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x02, 0xfa, 0xc3, 0x8b, 0x25, 0x20, 0x40,
+	0x05, 0x00, 0x9c, 0x59, 0x89, 0x0d, 0x40, 0x00, 0x05, 0x00, 0x01, 0xc8, 0x8d, 0x9d, 0xa1, 0x01, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00,
+	0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x02, 0xfb, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x9c, 0x59, 0x01, 0xc8, 0x68, 0xd7, 0x3e, 0x00, 0x00,
+	0x9d, 0x9c, 0x59, 0x89, 0x0d, 0x44, 0x00, 0x05, 0x00, 0x6a, 0x02, 0x9d, 0x9c, 0x59, 0x89, 0x0d, 0x48, 0x00, 0x05, 0x00, 0x68, 0x02, 0x02, 0x00,
+	0x00, 0x9d, 0xfc, 0xba, 0xa4, 0x03, 0x00, 0x00, 0x8d, 0x9d, 0xe5, 0x01, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00,
+	0x00, 0xeb, 0x02, 0xec, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x00, 0x02, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8,
+	0x02, 0x00, 0x00, 0x00, 0xeb, 0x02, 0xee, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x1c, 0x02, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40,
+	0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0xe5, 0x60, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x39, 0x02, 0x00, 0x00,
+	0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x04, 0x66, 0xe7, 0x61, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0xbf,
+	0x00, 0x02, 0x05, 0x00, 0xb9, 0x05, 0x00, 0x00, 0x00, 0x8d, 0x9d, 0x5f, 0x02, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00,
+	0x00, 0x00, 0xeb, 0x03, 0xf3, 0x6d, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0xbe, 0x00, 0x02, 0x05, 0x00, 0xb9, 0x05, 0x00, 0x00, 0x00, 0x8d,
+	0x9d, 0x85, 0x02, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0xf3, 0x6e, 0xc3, 0x8b, 0x25, 0x20,
+	0x40, 0x05, 0x00, 0x8d, 0x9d, 0xa0, 0x02, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x02, 0xf4, 0xc3,
+	0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0xbd, 0x02, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb,
+	0x04, 0x0f, 0x20, 0xc1, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0xda, 0x02, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8,
+	0x02, 0x00, 0x00, 0x00, 0xeb, 0x04, 0x0f, 0x22, 0xd8, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0xf6, 0x02, 0x00, 0x00, 0x89, 0x25,
+	0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0x0f, 0x06, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x17, 0x03,
+	0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08, 0x0f, 0x01, 0x15, 0x00, 0x00, 0x05, 0x00, 0xc3, 0x8b,
+	0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x34, 0x03, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x04,
+	0x0f, 0x01, 0xf0, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x50, 0x03, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02,
+	0x00, 0x00, 0x00, 0xeb, 0x03, 0xcd, 0x31, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0xb9, 0x58, 0x00, 0x00, 0x00, 0x8d, 0x9d, 0x71, 0x03, 0x00,
+	0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0x8e, 0xd9, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d,
+	0x9d, 0x8d, 0x03, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0x8e, 0xc1, 0xc3, 0x8b, 0x25, 0x20,
+	0x40, 0x05, 0x00, 0x8d, 0x9d, 0xa9, 0x03, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0x8e, 0xd1,
+	0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0xbe, 0x00, 0x01, 0x05, 0x00, 0xbf, 0xf4, 0x0f, 0x05, 0x00, 0xb9, 0x08, 0x00, 0x00, 0x00, 0x8d, 0x9d,
+	0xd4, 0x03, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0xf3, 0xa5, 0xc3, 0x8b, 0x25, 0x20, 0x40,
+	0x05, 0x00, 0x01, 0xc8, 0xbf, 0xf6, 0x0f, 0x05, 0x00, 0xb9, 0x1e, 0x00, 0x00, 0x00, 0x8d, 0x9d, 0xfc, 0x03, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40,
+	0x05, 0x00, 0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0xf3, 0xaa, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x01, 0xf8, 0xbe, 0xf8, 0x0f, 0x05,
+	0x00, 0xbf, 0x00, 0x03, 0x05, 0x00, 0xb9, 0x06, 0x00, 0x00, 0x00, 0x8d, 0x9d, 0x29, 0x04, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8,
+	0x02, 0x00, 0x00, 0x00, 0xeb, 0x03, 0xf3, 0xa5, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x46, 0x04, 0x00, 0x00, 0x89, 0x25, 0x20,
+	0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x20, 0x10, 0x05, 0x00, 0x50, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x63, 0x04,
+	0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x20, 0x10, 0x05, 0x00, 0x59, 0x8b, 0x25, 0x20, 0x40, 0x05,
+	0x00, 0x8d, 0x9d, 0x80, 0x04, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x20, 0x10, 0x05, 0x00, 0x60,
+	0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0xa1, 0x04, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc,
+	0x20, 0x10, 0x05, 0x00, 0xe8, 0xaa, 0x00, 0x00, 0x00, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0xbe, 0x04, 0x00, 0x00, 0x89, 0x25, 0x20,
+	0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x20, 0x10, 0x05, 0x00, 0xc3, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0xdb, 0x04,
+	0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x20, 0x10, 0x05, 0x00, 0xcb, 0x8b, 0x25, 0x20, 0x40, 0x05,
+	0x00, 0x8d, 0x9d, 0xf8, 0x04, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x20, 0x10, 0x05, 0x00, 0xcf,
+	0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x8d, 0x9d, 0x15, 0x05, 0x00, 0x00, 0x89, 0x25, 0x20, 0x40, 0x05, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xbc,
+	0x20, 0x10, 0x05, 0x00, 0x9d, 0x8b, 0x25, 0x20, 0x40, 0x05, 0x00, 0x50, 0xe8, 0x2a, 0x00, 0x00, 0x00, 0x59, 0x01, 0xc8, 0x0e, 0xe8, 0x28, 0x00,
+	0x00, 0x00, 0x01, 0xc8, 0x9c, 0x0e, 0x8d, 0x8d, 0x36, 0x05, 0x00, 0x00, 0x51, 0xcf, 0x03, 0x05, 0x04, 0x40, 0x05, 0x00, 0xa3, 0x08, 0x40, 0x05,
+	0x00, 0x5a, 0x4a, 0x0f, 0x85, 0xbc, 0xfa, 0xff, 0xff, 0xeb, 0xfe, 0xc1, 0xc0, 0x03, 0x83, 0xc0, 0x07, 0xc3, 0x35, 0x34, 0x12, 0x00, 0x00, 0xcb,
+};
+
+static const u8 stub_bytes[] = {
+	0x50, 0x36, 0xff, 0x05, 0x10, 0x40, 0x05, 0x00, 0x36, 0xa1, 0x20, 0x10, 0x05, 0x00, 0x58, 0xcf, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x1e, 0x50, 0xb8, 0x58, 0x00, 0x00, 0x00, 0x8e, 0xd8, 0xa1, 0x00, 0x10, 0x05, 0x00, 0xff, 0x05,
+	0x00, 0x10, 0x05, 0x00, 0xff, 0x05, 0x08, 0x20, 0x05, 0x00, 0x58, 0x1f, 0xcf, 0x90, 0x90, 0x90, 0x6a, 0x0d, 0xe9, 0x79, 0x00, 0x00, 0x00, 0x90,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+	0x6a, 0x0e, 0xe9, 0x59, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x6a, 0x0b, 0xe9, 0x39, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x6a, 0x0c, 0xe9, 0x19, 0x00, 0x00, 0x00, 0x90,
+	0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+	0x50, 0x56, 0x1e, 0xb8, 0x58, 0x00, 0x00, 0x00, 0x8e, 0xd8, 0x8b, 0x35, 0x00, 0x50, 0x05, 0x00, 0xff, 0x05, 0x00, 0x50, 0x05, 0x00, 0xc1, 0xe6,
+	0x05, 0x81, 0xc6, 0x20, 0x50, 0x05, 0x00, 0x8b, 0x44, 0x24, 0x0c, 0x89, 0x06, 0x8b, 0x44, 0x24, 0x10, 0x89, 0x46, 0x04, 0x8b, 0x44, 0x24, 0x14,
+	0x89, 0x46, 0x08, 0x8b, 0x44, 0x24, 0x18, 0x89, 0x46, 0x0c, 0x8b, 0x44, 0x24, 0x1c, 0x83, 0xe0, 0xef, 0x89, 0x46, 0x10, 0x8b, 0x44, 0x24, 0x20,
+	0x89, 0x46, 0x14, 0x0f, 0x20, 0xd0, 0x89, 0x46, 0x18, 0x89, 0x4e, 0x1c, 0x89, 0x5c, 0x24, 0x14, 0x1f, 0x5e, 0x58, 0x83, 0xc4, 0x08, 0xcf,
+};
+
+static const struct Case {
+	const char *name, *file;
+	const u8* code;
+	u32 size, segment, base, ip, finish, changed, stack, held, away, entries;
+	bool flat, serve, paged, two, freed, windows, user;
+	const u16* site;
+	char* most;
+} edge = {"a store over the first byte of code", "edge.com", edge_bytes, sizeof edge_bytes, 0x1000, 0x10100, 0x100, 0x122, 0x24, 0xf0, 0, 0, 0, false},
+  cross = {"calls between two programs", "cross.com", cross_bytes, sizeof cross_bytes, 0x1000, 0x10100, 0x100, 0x188, 0, 0xff00, 0, 0, 0, false},
+  spread = {"a table of entries with more than one set", "spread.com", spread_bytes, sizeof spread_bytes, 0x1000, 0x10100, 0x100, 0x131, 0, 0xff00, 0, 0, 0, false},
+  timer = {"a port write that moves a timer", "timer.com", timer_bytes, sizeof timer_bytes, 0x1000, 0x10100, 0x100, 0x110, 10, 0xff00, 0, 0, 0, false},
+  rotate = {"rotates through a carry that XOR cleared", "rotate.com", rotate_bytes, sizeof rotate_bytes, 0x1000, 0x10100, 0x100, 0x153, 0, 0xff00, 0, 0, 0, false},
+  constant = {"a shared routine with many constants", "constant.com", constant_bytes, sizeof constant_bytes, 0x1000, 0x10100, 0x100, 0x14c, 0, 0xff00, 0, 0, 0, false},
+  video = {"writes to planar video memory", "video.com", video_bytes, VIDEO_SIZE, 0x1000, 0x10100, 0x100, VIDEO_FINISH, 0, 0xff00, 0, 0, 0, false},
+  holding = {"a loop that holds its pages", "held.386", held_bytes, HELD_SIZE, 0, 0x20000, 0x20000, 0x20000 + HELD_FINISH, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){HELD_POINTER, HELD_POINTER + 4, 0}, .most = "--most=8"},
+  faulting = {"faults at level 3", "user.386", user_bytes, USER_SIZE, 0, 0x20000, 0x20000, 0x20000 + USER_FINISH, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){0}, .user = true},
+  cases[] = {
+	{"paragraph", "glue.com", code_bytes, SIZE, 0x1000, 0x10100, 0x100, 0x148, 0x61, 0xff00, HELD, 0, ENTRIES, false},
+	{"high memory", "glue.com", code_bytes, SIZE, 0xfff0, 0x100000, 0x100, 0x148, 0x61, 0xff00, HELD, 0, ENTRIES, false},
+	{"upper memory", "glue.com", code_bytes, SIZE, 0xd000, 0xd0100, 0x100, 0x148, 0x61, 0xff00, HELD, 0, ENTRIES, false},
+	{"rebuilt code", "build.com", build_bytes, BUILD_SIZE, 0x1000, 0x10100, 0x100, 0x127, 0x96, 0xff00, HELD, 0, 4, false, .serve = true},
+	{"rebuilt code in upper memory", "build.com", build_bytes, BUILD_SIZE, 0xd000, 0xd0100, 0x100, 0x127, 0x96, 0xff00, HELD, 0, 4, false, .serve = true},
+	{"virtual 8086", "glue.com", code_bytes, SIZE, 0xd0e8, 0xd0f80, 0x100, 0x148, 0x61, 0xff00, HELD, 0, ENTRIES, false, .paged = true},
+	{"built code", "built.com", built_bytes, BUILT_SIZE, 0x1000, 0x10100, 0x100, 0x154, 0x4a, 0xff00, 5, 0, ENTRIES, false},
+	{"string ports", "ports.com", ports_bytes, PORTS_SIZE, 0x1000, 0x10100, 0x100, 0x131, 0x3a, 0xff00, HELD, 0, ENTRIES, false},
+	{"flat", "glue.386", flat_bytes, FLAT_SIZE, 0, 0x20000, 0x20000, 0x20058, 0xab, 0x40000, HELD, AWAY, ENTRIES, true, .site = flat_site},
+	{"flat at level 3", "glue.386", flat_bytes, FLAT_SIZE, 0, 0x20000, 0x20000, 0x20058, 0xab, 0x40000, HELD, AWAY, ENTRIES, true, .site = flat_site, .user = true},
+	{"two versions", "switch.386", switch_bytes, SWITCH_SIZE, 0, 0x20000, 0x20000, 0x2006b, THIRD, 0x40000, HELD, 0, ENTRIES, true, .site = switch_site},
+	{"moved code", "moved.exe", moved_bytes, MOVED_SIZE, 0x1000, 0x10000, 0, 0x3a, 0x1d, 0xff00, HELD, 0, ENTRIES, false, .site = moved_site},
+	{"16-bit protected mode", "windows.exe", windows_bytes, WINDOWS_SIZE, WINDOWS_CODE, 0x20000, 0, 0x29, 0x9, 0xff00, 8, AWAY, ENTRIES, .windows = true},
+	{"two code segments", "two.386", caller_bytes, sizeof caller_bytes, 0, 0x20000, 0x20000, 0x2001e, 0, 0x40000, .flat = true, .two = true},
+	{"a program in memory that another one gave back", "glue.com", code_bytes, SIZE, 0x1200, 0x12100, 0x100, 0x148, 0x61, 0xff00, HELD, 0, ENTRIES, .freed = true},
+}, *the;
+
+typedef struct {
+	u32 r[8], flags;
+	u8 program[FLAT_SIZE];
+	u32 instructions, interpreted, entries, delivered, raised;
+	int saved_ip;
+	bool finished;
+} Result;
+
+static u8 *memory;
+static CPUI386* cpu;
+static bool taken[0x10000];
+static int saved_ip;
+static u32 delivered, late_limit, latest;
+static u8 change;
+static u32 device;
+
+static int next_interrupt(void* pic) {
+	saved_ip = (int)cpu->next_ip;
+	delivered = (u32)cpu->cycle;
+	return the->flat || the->windows ? FLAT_VECTOR : REAL_VECTOR;
+}
+
+static u32 device_read(void) { return device = device * 1103515245 + 12345; }
+static void device_write(u32 v) { device = (device << 5 | device >> 27) ^ v; }
+static u8 device_read8(void* o, int port) { return device_read() >> 16; }
+static u16 device_read16(void* o, int port) { return device_read() >> 16; }
+static u32 device_read32(void* o, int port) { return device_read(); }
+static void device_write8(void* o, int port, u8 v) { device_write(v); }
+static void device_write16(void* o, int port, u16 v) { device_write(v); }
+static void device_write32(void* o, int port, u32 v) { device_write(v); }
+
+static int device_read_string(void* o, int port, u8* to, int size, int count) {
+	if (count > REAL_VECTOR) count = REAL_VECTOR;
+	for (int i = 0; i < count; i++) {
+		const u32 v = size == 4 ? device_read() : device_read() >> 16;
+		memcpy(to + i * size, &v, size);
+	}
+	return count;
+}
+
+static u8* reserve(void) {
+	u8* const room = mmap(NULL, 0x100000000 + PROGRAM_NEAR_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	u8* const from = (u8*)(((uintptr_t)room + 0xffffffff - PROGRAM_NEAR & ~0xffffffffull) + PROGRAM_NEAR);
+	if (room == MAP_FAILED || mprotect(from, PROGRAM_NEAR_BYTES, PROT_READ | PROT_WRITE)) fail("no memory");
+	return from;
+}
+
+static CPU_CB* new_cpu(void) {
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->pic_read_irq = next_interrupt;
+	cb->io_read8 = device_read8;
+	cb->io_read16 = device_read16;
+	cb->io_read32 = device_read32;
+	cb->io_write8 = device_write8;
+	cb->io_write16 = device_write16;
+	cb->io_write32 = device_write32;
+	cb->io_read_string = device_read_string;
+	cpui386_reset(cpu);
+	return cb;
+}
+
+static void find_programs(void) {
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+}
+
+static void limit_lateness(const char* translation) {
+	static struct {
+		u32 key, clocks, path, to[16], targets;
+	} block[256];
+	char line[512], kind[16];
+	u32 blocks = 0, to, longest = 0;
+	bool paged = false;
+	FILE* f = open_file(translation, "r");
+	while (fgets(line, sizeof line, f)) {
+		if (!strncmp(line, "segments ", 9)) paged = !strstr(line, " flat32\n");
+		if (sscanf(line, "block %x %15s", &to, kind) == 2) {
+			if (blocks == sizeof block / sizeof *block) fail("%s: too many blocks", translation);
+			memset(&block[blocks], 0, sizeof *block);
+			block[blocks++].key = to;
+			if (!strcmp(kind, "interp")) block[blocks - 1].clocks = LONG;
+		} else if (blocks && !strncmp(line, "  insn ", 7)) block[blocks - 1].clocks++;
+		else if (blocks && !strncmp(line, "  rep ", 6)) block[blocks - 1].clocks += STRING_CLOCKS;
+		else if (blocks && sscanf(line, " jump %x", &to) == 1) {
+			if (block[blocks - 1].targets == 16) fail("%s: too many jumps", translation);
+			block[blocks - 1].to[block[blocks - 1].targets++] = to;
+		}
+	}
+	fclose(f);
+	for (bool again = true; again && !paged;) {
+		again = false;
+		for (u32 i = 0; i < blocks; i++) {
+			u32 next = 0;
+			for (u32 t = 0; t < block[i].targets; t++)
+				for (u32 k = 0; k < blocks; k++) if (block[k].key == block[i].to[t] && block[k].key > block[i].key && block[k].path > next) next = block[k].path;
+			const u32 path = block[i].clocks >= LONG ? 0 : block[i].clocks + next;
+			again |= path != block[i].path;
+			block[i].path = path;
+			if (path > longest) longest = path;
+		}
+	}
+	if (longest + STRING_CLOCKS > late_limit) late_limit = longest + STRING_CLOCKS;
+}
+
+static void note_lateness(u32 raised, int wanted) {
+	if (raised - (u32)wanted > latest) latest = raised - (u32)wanted;
+}
+
+static void descriptor(int selector, u32 low, u32 high) {
+	AOT_M32(memory + DESCRIPTORS + selector) = low;
+	AOT_M32(memory + DESCRIPTORS + selector + 4) = high;
+}
+
+static void protect(void) {
+	AOT_M32(memory + DIRECTORY) = PAGES | 0x27;
+	for (u32 page = 0; page < 1024; page++) AOT_M32(memory + PAGES + page * 4) = page << 12 | 0x67;
+	descriptor(CODE, 0xffff, 0xcf9b00);
+	descriptor(DATA, 0xffff, 0xcf9300);
+	descriptor(OWN_STACK, 0x3ff, the->user ? 0x40f305 : 0x409305);
+	descriptor(WINDOWS_CODE & ~7, the->base << 16 | (WINDOWS_SIZE - 1), the->base >> 16 | 0xfb00);
+	descriptor(WINDOWS_DATA & ~7, the->base << 16 | 0xffff, the->base >> 16 | 0xf300);
+	if (the->user) {
+		descriptor(CODE, 0xffff, 0xcffb00);
+		descriptor(DATA, 0xffff, 0xcff300);
+		descriptor(SYSTEM_CODE, 0xffff, 0xcf9b00);
+		descriptor(SYSTEM_DATA, 0xffff, 0xcf9300);
+		AOT_M32(memory + TASK + 4) = TASK_STACK;
+		AOT_M32(memory + TASK + 8) = SYSTEM_DATA;
+		cpu->seg[SEG_TR] = (struct I386Segment){.base = TASK, .limit = 0x67, .flags = 0x8b};
+		cpu->seg[SEG_LDT] = (struct I386Segment){.base = DESCRIPTORS, .limit = 0x7ff, .flags = 0x82};
+	}
+	const u32 isr = the->windows ? WINDOWS_ISR : the->base + ISR;
+	AOT_M32(memory + GATES + FLAT_VECTOR * 8) = (the->windows ? WINDOWS_CODE : CODE) << 16 | (isr & 0xffff);
+	AOT_M32(memory + GATES + FLAT_VECTOR * 8 + 4) = (isr & 0xffff0000) | (the->windows ? 0x8600 : 0x8e00);
+	cpu->gdt.base = DESCRIPTORS;
+	cpu->idt.base = GATES;
+	cpu->gdt.limit = cpu->idt.limit = 0x7ff;
+	cpu->cr3 = DIRECTORY;
+	cpu->cr0 = CR0_PG | 1;
+	direct_bounds(cpu);
+	tlb_clear(cpu);
+}
+
+static void start(void) {
+	if (!the->flat) memset(memory, 0, 0x400);
+	if (the->serve) {
+		memcpy(memory + SERVE_SEGMENT * 16 + 0x100, serve_bytes, SERVE_SIZE);
+		AOT_M32(memory + REAL_VECTOR * 4) = SERVE_SEGMENT << 16 | 0x100;
+	}
+	if (the->paged) {
+		cpu->flags = VM | 0x3002;
+		cpu->cpl = 3;
+	}
+	device = 1;
+	const u32 at = the->base;
+	const u8 old = memory[at + the->changed];
+	memcpy(memory + at, the->code, the->size);
+	for (const u16* s = the->site; s && *s; s++) {
+		if (the->flat) AOT_M32(memory + at + *s) += at;
+		else AOT_M16(memory + at + *s) += s == the->site ? MOVED_SEGMENT : the->segment;
+	}
+	if (the->flat) AOT_M32(memory + FAR_CELL) = 0;
+	for (u32 i = 0; the->user && the->code == flat_bytes && i < 2; i++) memory[at + (i ? POINTER_DATA : POINTER_STACK)] |= USER_SELECTOR;
+	memory[at + the->changed] += change;
+	if (memory[at + the->changed] != old) bart_note_write(at + the->changed, 1);
+	memset(cpu->gprx, 0, sizeof cpu->gprx);
+	if (the->user) cpu->cpl = 3;
+	for (int i = 0; i < 6; i++) set_seg(cpu, i, the->windows && i != SEG_CS ? WINDOWS_DATA : !the->flat ? the->segment : (i == SEG_CS ? CODE : DATA) | (the->user ? USER_SELECTOR : 0));
+	cpu->gprx[4].r32 = the->stack;
+	cpu->gprx[5].r32 = the->flat ? at : 0;
+	cpu->flags = the->flat ? 2 | IF | (the->user ? 0x3000 : 0) : the->paged ? VM | 0x3002 : the->windows ? 0x3002 | IF : 2;
+	if (the->windows) cpu->cpl = 3;
+	cpu->cc.mask = 0;
+	cpu->intr = false;
+	cpu->next_ip = the->ip;
+	saved_ip = -1;
+}
+
+static Result run_program(int slice, int interrupt) {
+	Result r = {0};
+	start();
+	const unsigned long from = (unsigned long)cpu->cycle;
+	const u64 before = insns_interp;
+	const u32 calls = bart_calls;
+	int left = interrupt;
+	for (int i = 0; i < 1 << 16 && !r.finished; i++) {
+		const unsigned long at = (unsigned long)cpu->cycle;
+		cpui386_step(cpu, interrupt >= 0 && left > 0 && left < slice ? left : slice);
+		left -= (int)((unsigned long)cpu->cycle - at);
+		if (interrupt >= 0 && left <= 0 && saved_ip < 0 && !cpu->intr) {
+			r.raised = (u32)((unsigned long)cpu->cycle - from);
+			cpu->intr = true;
+		}
+		r.finished = cpu->next_ip == the->finish && (interrupt < 0 || saved_ip >= 0);
+	}
+	if (cpu->shutdown) fail("%s: the program stops at %x", the->name, cpu->ip);
+	refresh_flags(cpu);
+	for (int i = 0; i < 8; i++) r.r[i] = cpu->gprx[i].r32;
+	r.flags = cpu->flags;
+	memcpy(r.program, memory + the->base, the->size);
+	r.instructions = (u32)((unsigned long)cpu->cycle - from);
+	r.interpreted = (u32)(insns_interp - before);
+	r.entries = bart_calls - calls;
+	r.saved_ip = saved_ip;
+	if (saved_ip >= 0) r.delivered = delivered - (u32)from;
+	if (!programs && saved_ip >= 0) taken[saved_ip & 0xffff] = true;
+	return r;
+}
+
+static bool same(const Result* a, const Result* b) {
+	return a->finished && b->finished && !memcmp(a->r, b->r, sizeof a->r) && a->flags == b->flags && !memcmp(a->program, b->program, the->size);
+}
+
+static u32 due[2 * SLICE];
+
+static int compare(const char* name, const Result* want, bool interrupted, int cases, u32 most) {
+	int differ = 0, elsewhere = 0, worst = 0, moved = 0;
+	u32 interpreted = 0;
+	for (int n = 1; n <= cases; n++) {
+		const Result r = interrupted ? run_program(cases, n) : run_program(n, -1);
+		differ += !same(&r, want);
+		elsewhere += interrupted && !taken[r.saved_ip & 0xffff];
+		if (interrupted) note_lateness(r.raised, n);
+		if (interrupted && !change) moved += r.raised >= sizeof due / sizeof *due || r.delivered != due[r.raised];
+		if (r.interpreted > interpreted) worst = n, interpreted = r.interpreted;
+	}
+	const bool good = !differ && !elsewhere && !moved && interpreted <= most && latest <= late_limit;
+	printf("%s: %s, %d positions, %d differ, %d interrupts where the interpreter takes none, %d at another clock, at most %u of %u clocks late, at most %u interpreted at position %d\n",
+		   name, good ? "ok" : "wrong", cases, differ, elsewhere, moved, latest, late_limit, interpreted, worst);
+	return !good;
+}
+
+static Result run_patched(int patch) {
+	change = (u8)patch;
+	const Result r = run_program(SLICE, -1);
+	change = 0;
+	return r;
+}
+
+static int restore(const Result* want, int patches) {
+	int differ = 0;
+	for (int i = 1; i <= patches; i++) {
+		const Result r = run_patched(i);
+		differ += !same(&r, &want[i]);
+	}
+	Result r;
+	for (int i = 0; i < PAUSE; i++) r = run_patched(0);
+	const bool good = !differ && same(&r, want) && r.interpreted <= the->away;
+	printf("%d patches, then the original bytes: %s, %d differ, %u interpreted\n", patches, good ? "ok" : "wrong", differ, r.interpreted);
+	return !good;
+}
+
+static int proven_once(u32 ip, u32 first, u32 inside, u32 last) {
+	u32 bank, function, asked = 0;
+	run_program(SLICE, -1);
+	start();
+	cpu->next_ip = ip;
+	if (!program_owns(cpu) || !bartfile_dos_entry(&program->file, program_key(the->segment, cpu->next_ip), &bank, &function)) fail("no function at %x", cpu->next_ip);
+	program_ready(cpu, function, cpu->next_ip);
+	const u32 from = the->base + first, code = the->base + inside, to = the->base + last;
+	for (int i = 0; i < SLICE / 10; i++) {
+		const u32 before = bart_checks;
+		memory[from] = memory[to] = (u8)i;
+		bart_note_write(from, 1);
+		bart_note_write(to, 1);
+		if (!program_ready(cpu, function, cpu->next_ip)) fail("the function is refused after its operand changed");
+		if (i > HELD) asked += bart_checks - before;
+	}
+	memory[code] ^= 1;
+	bart_note_write(from, 1);
+	bart_note_write(code, 1);
+	bart_note_write(to, 1);
+	const bool stale = program_ready(cpu, function, cpu->next_ip), good = !asked && !stale;
+	memory[code] ^= 1;
+	bart_note_write(code, 1);
+	printf("two bytes %u apart rewritten %d times: %s, %u proofs, changed code between them is %s\n", to - from, SLICE / 10, good ? "ok" : "wrong", asked, stale ? "accepted" : "refused");
+	return !good;
+}
+
+static void release_all(void) {
+	for (ProgramSlot* s = program_slot; s < program_slot + PROGRAM_SLOTS; s++) program_release(s);
+}
+
+static u32 run_long(u32 cycles, int interrupt) {
+	u32 interpreted = 0;
+	for (const u32 from = (u32)cpu->cycle; (u32)cpu->cycle - from < cycles;) interpreted += run_program(SLICE, interrupt).interpreted;
+	return interpreted;
+}
+
+static int without_room(bool busy) {
+	static DosProgram other[PROGRAM_SLOTS];
+	const char *const name = busy ? "room when the others ran more" : "room when one of the others ran less";
+	release_all();
+	for (int i = 0; i < PROGRAM_SLOTS; i++) {
+		other[i] = (DosProgram){.path = "other", .lately = i == HELD && !busy ? 1 : 1u << 31};
+		program_slot[i].owner = &other[i];
+	}
+	const u32 before = run_long(busy ? PROGRAM_WAIT + LONG : LONG, -1);
+	u32 left = 0;
+	for (int i = 0; i < PROGRAM_SLOTS; i++) left += program_slot[i].owner == &other[i];
+	const u32 after = run_program(SLICE, -1).interpreted;
+	const bool good = busy ? left == PROGRAM_SLOTS && after == SLICE : left == PROGRAM_SLOTS - 1 && program_slot[HELD].owner != &other[HELD] && after <= the->away;
+	printf("%s: %s, %u of %d others stay, %u interpreted before, %u after\n", name, good ? "ok" : "wrong", left, PROGRAM_SLOTS, before, after);
+	release_all();
+	return !good;
+}
+
+static int beside_copies(void) {
+	enum { RESIDENTS = 13, COPIES = 4 };
+	static DosProgram other[RESIDENTS];
+	release_all();
+	for (int i = 0; i < RESIDENTS + COPIES && i < PROGRAM_SLOTS; i++) {
+		other[i % RESIDENTS] = (DosProgram){.path = "other"};
+		program_slot[i].owner = &other[i % RESIDENTS];
+		if (i >= RESIDENTS) program_slot[i].first_slot = &program_slot[i - RESIDENTS];
+	}
+	run_long(PROGRAM_WAIT + LONG, -1);
+	const u32 after = run_program(SLICE, -1).interpreted;
+	u32 left = 0;
+	for (int i = 0; i < RESIDENTS; i++) left += program_slot[i].owner == &other[i] && !program_slot[i].first_slot;
+	const bool good = left == RESIDENTS && after <= the->away;
+	printf("a program beside %d others and %d copies of them: %s, %u stay, %u interpreted\n", RESIDENTS, COPIES, good ? "ok" : "wrong", left, after);
+	release_all();
+	return !good;
+}
+
+static int asked_without_room(void) {
+	enum { STRANGERS = 20, TURNS = 32 };
+	static DosProgram other[PROGRAM_SLOTS];
+	DosProgram *mine = programs, *stranger = calloc(1, sizeof(DosProgram) + STRANGERS * sizeof(ProgramSign));
+	release_all();
+	for (int i = 0; i < PROGRAM_SLOTS; i++) {
+		other[i] = (DosProgram){.path = "other", .lately = 1u << 31};
+		program_slot[i].owner = &other[i];
+	}
+	stranger->kind = mine->kind;
+	stranger->base = mine->base;
+	stranger->size = mine->size;
+	stranger->nsign = STRANGERS;
+	for (int i = 0; i < STRANGERS; i++) stranger->sign[i] = mine->sign[0], stranger->sign[i].crc += 1 + i;
+	stranger->next = mine;
+	programs = stranger;
+	program_ask_again();
+	start();
+	u32 owned = 0;
+	const u32 before = bart_checks;
+	for (int i = 0; i < TURNS; i++) {
+		owned += program_owns(cpu);
+		cpu->cycle += PROGRAM_WAIT + 1;
+	}
+	const u32 checks = bart_checks - before, most = STRANGERS + mine->nsign + 2 * TURNS;
+	programs = mine;
+	free(stranger);
+	release_all();
+	program_ask_again();
+	const bool good = !owned && checks <= most;
+	printf("a program without room asked %d times: %s, %u checks, at most %u\n", TURNS, good ? "ok" : "wrong", checks, most);
+	return !good;
+}
+
+static int yielded(void) {
+	static DosProgram other[PROGRAM_SLOTS];
+	DosProgram* c = programs;
+	while (!strstr(c->path, "glue")) c = c->next;
+	release_all();
+	for (int i = 0; i < PROGRAM_SLOTS; i++) program_slot[i].owner = &other[i];
+	c->owed = LONG;
+	const u32 before = run_long(PROGRAM_WAIT + LONG, -1), after = run_program(SLICE, -1).interpreted;
+	const bool good = before >= LONG && after <= the->away;
+	printf("a program that yielded comes back when that pays: %s, %u interpreted before for a price of %d, %u after\n", good ? "ok" : "wrong", before, LONG, after);
+	release_all();
+	return !good;
+}
+
+static int more_than_fits(void) {
+	DosProgram *const all = programs, *small = all, *large = all->next;
+	if (strstr(small->path, "glue")) small = all->next, large = all;
+	DosProgram *const last = small->next;
+	const u32 room = small->room;
+	release_all();
+	large->next = NULL;
+	programs = large;
+	run_long(LONG, 100);
+	const u32 alone = run_long(LONG, 100);
+	release_all();
+	small->room = program_limit() - ARENA_FROM - small->code;
+	small->next = NULL;
+	programs = small;
+	program_ask_again();
+	run_long(LONG, 100);
+	const bool held = small->slot;
+	large->next = small;
+	programs = large;
+	program_ask_again();
+	run_long(PROGRAM_WAIT + LONG, 100);
+	const u32 both = run_long(LONG, 100);
+	const bool good = held && !small->slot && large->slot && both <= alone + alone / 8;
+	printf("a program is added that does not fit beside the first: %s, %u interpreted with one, %u with both, the first was %s\n", good ? "ok" : "wrong", alone, both, held ? "loaded" : "not loaded");
+	small->room = room;
+	programs = all;
+	small->next = last;
+	large->next = all == large ? small : NULL;
+	release_all();
+	return !good;
+}
+
+static int gaps_of_two(void) {
+	ProgramGap before[PROGRAM_GAPS];
+	int wrong = 0;
+	for (int round = 0; round < 3; round++) {
+		for (int k = 0; k < 2 * PROGRAM_STORES; k++) wrong += program_patches(cpu, program_slot[k & 1].origin + program_slot[k & 1].file.high, 1);
+		if (round) wrong += memcmp(before, program_gap, sizeof before) != 0;
+		memcpy(before, program_gap, sizeof before);
+	}
+	printf("stores beside the code of two programs in turn: %s\n", wrong ? "wrong, asked again" : "ok, asked once");
+	return !!wrong;
+}
+
+static int while_loading(const Result* want) {
+	for (ProgramSlot* s = program_slot; s < program_slot + PROGRAM_SLOTS; s++) program_release(s);
+	program_read_cycles = 24;
+	u32 bytes = 0, ran = 0, differ = 0, stopped = 0;
+	for (int i = 0; i < SLICE && !stopped; i++) {
+		const Result r = run_program(SLICE, -1);
+		differ += !same(&r, want);
+		stopped = r.interpreted < r.instructions;
+		if (!stopped) ran += r.instructions;
+		if (program_loading) bytes = program_loading->file.rooms;
+		if (i == HELD) for (ProgramSlot* s = program_slot; s < program_slot + PROGRAM_SLOTS; s++) program_release(s);
+	}
+	program_read_cycles = 0;
+	const Result after = run_program(SLICE, -1);
+	const bool good = !differ && stopped && bytes && ran >= bytes && after.interpreted <= the->away;
+	printf("a program is read from the card: %s, %d differ, %u instructions run meanwhile, %u interpreted after\n", good ? "ok" : "wrong", differ, ran, after.interpreted);
+	return !good;
+}
+
+static void unread(void) {
+	for (u32 page = 0xc0; page < 1024; page++) memory[PAGES + page * 4] &= ~0x20;
+	tlb_clear(cpu);
+}
+
+static int pages_read_later(void) {
+	u32 bank, function, ready = 0;
+	unread();
+	const u32 first = run_program(SLICE, -1).interpreted, second = run_program(SLICE, -1).interpreted;
+	unread();
+	start();
+	cpu->next_ip = SPLIT;
+	ftlb_check(cpu);
+	if (!program_owns(cpu) || !bartfile_dos_entry(&program->file, program_key(the->segment, SPLIT), &bank, &function)) fail("no function at %x", SPLIT);
+	const u32 before = bart_checks;
+	for (int i = 0; i < ASKED; i++) ready += program_ready(cpu, function, SPLIT);
+	const u32 reads = bart_checks - before;
+	const bool good = first && !second && !ready && reads <= ASKED / 8;
+	printf("pages read later: %s, %u then %u interpreted, %u reads for %d entries while a page is unread\n", good ? "ok" : "wrong", first, second, reads, ASKED);
+	return !good;
+}
+
+static bool asked(u32 segment) {
+	set_seg(cpu, SEG_CS, segment);
+	cpu->next_ip = the->ip;
+	cpu->cycle += PAUSE * REAL_VECTOR;
+	return program_owns(cpu);
+}
+
+static int asked_once(void) {
+	u32 signs = 0, owned = 0;
+	for (const DosProgram* c = programs; c; c = c->next) signs += c->nsign;
+	start();
+	for (u32 i = 0; i < PLACES; i++) memcpy(memory + ((BUILT_PLACE + i * APART) << 4) + the->ip, memory + (BUILT_PLACE << 4), LONGEST / 10);
+	const u32 before = bart_checks;
+	for (int round = 0; round < SLICE / 10; round++)
+		for (u32 i = 0; i < PLACES; i++) owned += asked(BUILT_PLACE + i * APART);
+	const u32 checks = bart_checks - before;
+	const u32 last = BUILT_PLACE + (PLACES - 1) * APART;
+	memcpy(memory + (last << 4) + the->ip, the->code, the->size);
+	const bool found = asked(last), good = !owned && checks <= PLACES * signs && found;
+	memset(memory + (last << 4) + the->ip, 0, the->size);
+	printf("built code in %d paragraphs entered %d times each: %s, %u checks for %u signatures, a program loaded there is %s\n", PLACES, SLICE / 10, good ? "ok" : "wrong", checks, signs, found ? "found" : "not found");
+	return !good;
+}
+
+static int apart_rows(void) {
+	u32 bank, function, held = 0;
+	start();
+	ftlb_check(cpu);
+	if (!program_owns(cpu)) fail("%s is not recognised", the->name);
+	program_table();
+	for (u32 i = 0; i < PLACES; i++) program_know(BUILT_PLACE + i * APART, the->ip, 0, i);
+	for (u32 i = 0; i < PLACES; i++) held += program_entry(BUILT_PLACE + i * APART, the->ip, &bank, &function) && function == i;
+	program_unlearn(program);
+	printf("built code in %d paragraphs at one offset: %s, %u remembered\n", PLACES, held >= PLACES / 2 ? "ok" : "wrong", held);
+	return held < PLACES / 2;
+}
+
+static int busiest_rows(void) {
+	static DosProgram owner[4];
+	static ProgramSlot slot[4];
+	ProgramSlot *const was = program;
+	int lost = 0;
+	memset(program_rows, 0, sizeof program_rows);
+	for (int i = 0; i < 4; i++) {
+		owner[i].ran = i ? i : 1000;
+		slot[i].owner = &owner[i];
+	}
+	for (int n = 0; n < 64; n++) {
+		program = slot + n % 4;
+		lost += !(n % 4) && n && !program_knows();
+		program_table();
+	}
+	memset(program_rows, 0, sizeof program_rows);
+	program = was;
+	printf("remembered entries of the busiest of four programs: %s, lost %d times\n", lost ? "wrong" : "ok", lost);
+	return lost != 0;
+}
+
+static u32 operand(void) { return the->base + (the->flat ? 0xab : 0x8d); }
+
+static bool kept(u32 a) { return program_word[BARTFILE_PATCHED / 4 + (a & (BARTFILE_PATCHES - 1))] == a; }
+
+static bool keep(u32 a) {
+	start();
+	ftlb_check(cpu);
+	if (!program_owns(cpu)) fail("%s is not recognised", the->name);
+	program_patched_words(cpu, program_word + BARTFILE_PATCHED / 4);
+	for (int i = 0; i < PROGRAM_STORES; i++) program_learn(cpu, a, 1);
+	return kept(a);
+}
+
+static int patched_operand(const Result* want) {
+	Result r = run_program(SLICE, -1);
+	const u32 changed = bart_changed, checks = bart_checks;
+	const bool before = kept(operand());
+	r = run_program(SLICE, -1);
+	const bool good = before && kept(operand()) && same(&r, want) && r.interpreted <= the->away && bart_changed == changed && bart_checks == checks;
+	printf("patched operand: %s, address %s, %u interpreted, %u functions read again\n", good ? "ok" : "wrong", before ? "kept" : "not kept", r.interpreted, bart_checks - checks);
+	return !good;
+}
+
+static int addresses_are_shared(void) {
+	const u32 a = the->base + 0x8000;
+	const bool before = keep(a);
+	const ProgramSlot* const from = program;
+	ProgramSlot* other = NULL;
+	for (ProgramSlot* s = program_slot; s < program_slot + PROGRAM_SLOTS; s++) if (s != from && s->patched && s->file.dos.kind == BARTFILE_PARAGRAPH) other = s;
+	if (the->flat || !other) return 0;
+	program = other;
+	program_patched_words(cpu, program_word + BARTFILE_PATCHED / 4);
+	const bool stays = kept(a);
+	program_unpatch(a & ~4095u, (a | 4095) + 1);
+	const bool dropped = !kept(a), good = before && stays && dropped;
+	printf("addresses of two programs: %s, kept %d, stays %d, dropped with its page %d\n", good ? "ok" : "wrong", before, stays, dropped);
+	return !good;
+}
+
+static bool walk_covers(CPUI386* cpu, ProgramPlace* place, u32 from, u32 to, const u8* bytes) {
+	(void)cpu, (void)bytes;
+	for (u32 f = place->function; f < place->function + place->functions; f++) if (program->first[f] && program_covers(f, from, to)) return true;
+	return false;
+}
+
+static int code_is_remembered(void) {
+	u32 asked = 0, walks = 0, wrong = 0, covered = 0;
+	run_program(SLICE, -1);
+	start();
+	ftlb_check(cpu);
+	if (!program_owns(cpu)) fail("%s is not recognised", the->name);
+	for (u32 n = 1; n <= 4; n *= 2)
+		for (u32 a = the->base - 64; a < the->base + the->size + 64; a++) {
+			walks += !program_gap_of(a, a + n);
+			const bool code = program_covered(cpu, a, a + n);
+			const u32 end = a + n, edge = (a | 4095) + 1;
+			wrong += code != (program_visit(cpu, a, edge < end ? edge : end, walk_covers) || (edge < end && program_visit(cpu, edge, end, walk_covers)));
+			covered += code;
+			asked++;
+		}
+	for (u32 page = 0; page < 0x400; page++) {
+		u32 homes = 0;
+		for (const ProgramSlot* s = program_slot; s < program_slot + PROGRAM_SLOTS; s++)
+			for (u32 k = 0; s->place && k < s->file.head.nsegment; k++)
+				for (u32 i = 0; i < s->place[k].size / 4096 + 2; i++) homes += s->frame[s->place[k].frame + i] == page;
+		wrong += program_homes_of(page)->n != homes;
+	}
+	const bool good = !wrong && covered && covered < asked && walks <= asked / 8;
+	printf("code at an address: %s, %u addresses, %u in code, %u wrong, %u walks\n", good ? "ok" : "wrong", asked, covered, wrong, walks);
+	return !good;
+}
+
+static int address_becomes_code(const Result* want, const Result* patched) {
+	const struct Case *const here = the;
+	struct Case there = *here;
+	there.base += 0x800;
+	if (here->flat) there.ip += 0x800, there.finish += 0x800;
+	else there.segment += 0x80;
+	const u32 loaded = there.base + 0x61, own = here->base + here->changed + 0x10;
+	const bool before = keep(loaded);
+	the = &there;
+	bool placed = false;
+	for (int i = 0; i < 64 && !placed; i++) placed = run_program(SLICE, -1).finished && program->lo == there.base;
+	const bool dropped = !kept(loaded);
+	const bool refused = !keep(loaded);
+	the = here;
+	run_patched(1);
+	keep(own);
+	program_clear();
+	memset(program_gap, 0, sizeof program_gap);
+	const bool lost = keep(own);
+	Result r = run_program(SLICE, -1);
+	const bool read = program_visit(cpu, own, own + 1, walk_covers), accepted = kept(own) != read && (read || here->flat) && same(&r, want);
+	r = run_patched(1);
+	const bool good = before && placed && dropped && refused && lost && accepted && same(&r, patched);
+	printf("address becomes code: %s, kept %d, loaded %d, dropped %d, refused %d, kept while no function there is read %d, dropped when accepted %d\n", good ? "ok" : "wrong", before, placed, dropped, refused, lost, accepted);
+	run_program(SLICE, -1);
+	return !good;
+}
+
+static int built_bytes_kept(const Result* want, u32 from) {
+	int differ = 0, held = 0;
+	for (u32 a = from; a < from + BARTFILE_PATCHES; a++) held += keep(a);
+	for (int i = 0; i < 4; i++) {
+		const Result r = run_program(SLICE, -1);
+		differ += !same(&r, want) || r.interpreted > the->away;
+	}
+	const bool good = held && !differ;
+	printf("addresses in built code: %s, %d kept, %d differ\n", good ? "ok" : "wrong", held, differ);
+	return !good;
+}
+
+static bool asked_at(u32 segment, u32 ip, u32* checks) {
+	const u32 before = bart_checks;
+	set_seg(cpu, SEG_CS, segment);
+	cpu->next_ip = ip;
+	cpu->cycle += PAUSE;
+	const bool owned = program_owns(cpu);
+	*checks += bart_checks - before;
+	return owned;
+}
+
+static bool asked_inside(u32* checks) {
+	return asked_at(the->flat ? CODE | (the->user ? USER_SELECTOR : 0) : the->segment + 1, the->ip + 1, checks);
+}
+
+static u32 asked_outside(void) {
+	u32 checks = 0;
+	for (u32 i = 0; i < PLACES; i++) {
+		const u32 segment = the->flat ? CODE | (the->user ? USER_SELECTOR : 0) : BUILT_PLACE + i * APART, ip = the->flat ? FLAT_PLACE + i : the->ip;
+		if (asked_at(segment, ip, &checks)) fail("a program is found at %x:%x", segment, ip);
+	}
+	return checks;
+}
+
+static int asked_where_it_loads(void) {
+	u32 first = 0, loaded = 0, gone = 0;
+	release_all();
+	start();
+	const u32 asked = asked_outside();
+	asked_inside(&first);
+	for (int i = 0; i < HELD; i++) run_program(SLICE, -1);
+	const u32 after_load = asked_outside();
+	const bool inside = asked_inside(&loaded) || loaded;
+	release_all();
+	const u32 after_unload = asked_outside();
+	asked_inside(&gone);
+	const bool good = asked && first && !after_load && inside && !after_unload && gone;
+	printf("a program comes and goes: %s, %u checks at %d other places before, %u after it came, %u after it went, its own place is asked again %d %d\n", good ? "ok" : "wrong", asked, PLACES, after_load, after_unload, inside, gone > 0);
+	return !good;
+}
+
+static int asked_while_it_loads(void) {
+	u32 checks = 0;
+	release_all();
+	program_read_cycles = 24;
+	for (int i = 0; i < SLICE && !program_loading; i++) run_program(SLICE, -1);
+	for (u32 i = 1; i <= REAL_VECTOR; i++) asked_at(the->segment + i, the->ip, &checks);
+	const bool good = program_loading && !checks;
+	program_read_cycles = 0;
+	printf("a program's paragraphs while it is read from the card: %s, %u checks\n", good ? "ok" : "wrong", checks);
+	return !good;
+}
+
+static void write_flat(void) {
+	u8 records[LONGEST];
+	u32 bytes = 0;
+	for (const u16* s = the->site; *s; s++, bytes += 7) memcpy(records + bytes, (const u8[]){7, 0, *s & 255, *s >> 8, 1, the->code[*s], the->code[*s + 1]}, 7);
+	const LeStart start = {
+		.header =
+			{
+				.signature = {'L', 'E'},
+				.cpu = 3,
+				.pages = 1,
+				.start_and_stack = {1, 0, 1, the->size},
+				.page_size = 4096,
+				.last_page_size = the->size,
+				.object_table_at = offsetof(LeStart, object),
+				.objects = 1,
+				.page_map_at = offsetof(LeStart, page_map),
+				.fixup_pages_at = offsetof(LeStart, fixup_page),
+				.fixup_records_at = sizeof start,
+				.pages_at = sizeof start + bytes,
+			},
+		.object = {.size = the->size, .flags = LE_READABLE | LE_EXECUTABLE | LE_32BIT, .first_page = 1, .pages = 1},
+		.page_map = {0, 0, 1, 0},
+		.fixup_page = {0, bytes},
+	};
+	add_bytes(the->file, &start, sizeof start);
+	add_bytes(the->file, records, bytes);
+	add_bytes(the->file, the->code, the->size);
+}
+
+static void write_windows(void) {
+	const NeStart start = {
+		.stub = {.signature = {'M', 'Z'}, .ne_header_at = sizeof(NeStub)},
+		.header =
+			{
+				.signature = {'N', 'E'},
+				.entry_table_at = sizeof(NeHeader) + sizeof(NeSegment),
+				.entry_table_size = 9,
+				.segments = 1,
+				.segment_table_at = sizeof(NeHeader),
+				.sector_shift = 4,
+			},
+		.segment = {.sector = sizeof start >> 4, .size = WINDOWS_SIZE, .memory = WINDOWS_SIZE},
+		.entry_table = {2, 1, 1, 0, 0, 1, WINDOWS_ISR, 0, 0},
+	};
+	add_bytes(the->file, &start, sizeof start);
+	add_bytes(the->file, the->code, the->size);
+}
+
+static void write_moved(void) {
+	const u16 header[24] = {0x5a4d, 48 + the->size, 1, 2, 3, 0, 0xffff, 0, the->stack, 0, 0, 0, 28, 0, the->site[0], 0, the->site[1], 0};
+	add_bytes(the->file, header, sizeof header);
+	add_bytes(the->file, the->code, the->size);
+}
+
+static int arrives_by_jump(const Result* want) {
+	const u32 from = 0x58000;
+	run_program(SLICE, -1);
+	start();
+	memory[from] = 0xe9;
+	AOT_M32(memory + from + 1) = the->ip - from - 5;
+	cpu->next_ip = from;
+	const u64 before = insns_interp;
+	const u32 calls = bart_calls;
+	cpui386_step(cpu, SLICE);
+	const u32 interpreted = (u32)(insns_interp - before);
+	const bool good = bart_calls != calls && cpu->next_ip == the->finish && !memcmp(memory + the->base, want->program, the->size) && interpreted <= the->away + 1;
+	printf("%s, reached by a near jump: %s, %u interpreted\n", the->name, good ? "ok" : "wrong", interpreted);
+	return !good;
+}
+
+static int other_base(void) {
+	static u8 data[1 << 20];
+	BartfileHeader h;
+	BartfileDos dos;
+	FILE* f = fopen("glue.bart", "r+b");
+	const size_t size = f ? fread(data, 1, sizeof data, f) : 0, at = sizeof h + sizeof dos, added = size + sizeof(BartfileRow);
+	if (size < at || added > sizeof data) fail("cannot read glue.bart");
+	memmove(data + at + sizeof(BartfileRow), data + at, size - at);
+	memset(data + at, 0, sizeof(BartfileRow));
+	memcpy(&h, data, sizeof h);
+	memcpy(&dos, data + sizeof h, sizeof dos);
+	h.nsegment++;
+	h.size = (u32)added;
+	dos.base = 0;
+	memcpy(data + sizeof h, &dos, sizeof dos);
+	memcpy(data, &h, sizeof h);
+	h.crc = cle_crc32(0, data + BARTFILE_CRC_START, added - BARTFILE_CRC_START);
+	memcpy(data, &h, sizeof h);
+	rewind(f);
+	if (fwrite(data, 1, added, f) != added || fclose(f)) fail("cannot write glue.bart");
+	program_scan();
+	printf("a Bartfile whose segments start at 0: %s\n", programs ? "wrong, taken" : "ok, refused");
+	return programs != NULL;
+}
+
+static int check(char** argv) {
+	char cle[32];
+	enter_work();
+	snprintf(cle, sizeof cle, "%s.cle", the->file);
+	const bool moved = the->site && !the->flat, whole = !the->site || the->code == flat_bytes;
+	if (the->flat) write_flat();
+	else if (moved) write_moved();
+	else if (the->windows) write_windows();
+	else add_bytes(the->file, the->code, the->size);
+	run(0, the->flat ? (char*[]){argv[1], "--format", "le", (char*)the->file, NULL} : (char*[]){argv[1], (char*)the->file, NULL});
+	run(0, the->serve || moved ? (char*[]){argv[2], "--resident", cle, "-o", "p.ir", NULL} : (char*[]){argv[2], cle, "-o", "p.ir", NULL});
+	limit_lateness("p.ir");
+	new_cpu();
+	if (the->flat || the->paged || the->windows) protect();
+	const int length = run_program(1, -1).instructions;
+	const int at = the->paged ? -1 : 100;
+	const Result plain = run_program(SLICE, -1), interrupted = run_program(SLICE, at);
+	for (int n = 1; !the->paged && n <= length + (int)late_limit; n++) {
+		const Result r = run_program(length, n);
+		if (r.raised < sizeof due / sizeof *due) due[r.raised] = r.delivered;
+	}
+	change = 1;
+	const Result interrupted_patch = run_program(SLICE, at);
+	change = 0;
+	static Result want[PATCHES + 1];
+	for (int i = 0; i <= PATCHES; i++) want[i] = run_patched(i);
+	if (programs || !same(&plain, &plain)) fail("the interpreter does not finish");
+	run(0, (char*[]){argv[3], "--backend=direct", cle, "p.ir", "-o", "glue.bart", NULL});
+	if (the->serve) {
+		add_bytes("serve.com", serve_bytes, SERVE_SIZE);
+		run(0, (char*[]){argv[1], "serve.com", NULL});
+		run(0, (char*[]){argv[2], "serve.com.cle", "-o", "p.ir", NULL});
+		run(0, (char*[]){argv[3], "--backend=direct", "serve.com.cle", "p.ir", "-o", "serve.bart", NULL});
+		limit_lateness("p.ir");
+	}
+	find_programs();
+	for (int i = 0; i < 64 && !(the->flat || the->windows ? bart_calls > 0 : program_active != NULL); i++) run_program(SLICE, -1);
+	if (!(the->flat || the->windows ? bart_calls > 0 : program_active != NULL)) fail("glue.bart is not recognised");
+	const Result native = run_program(SLICE, -1);
+	printf("%s: %d instructions, interpreter %u interpreted, translated %u interpreted, %u entries\n", the->name, length, plain.interpreted, native.interpreted, native.entries);
+	if (native.entries > the->entries) printf("wrong, at most %u entries expected\n", the->entries);
+	int bad = (native.entries > the->entries) + restore(want, 1) + restore(want, PATCHES) + compare("steps run out", &plain, false, LONGEST, the->windows ? (u32)length : the->away);
+	if (the->code == ports_bytes || the->windows || !whole) {
+		bad += compare("interrupt", &interrupted, true, length, the->held + the->away);
+		return bad + (the->windows && other_base()) != 0;
+	}
+	bad += while_loading(&plain);
+	if (the->paged) return bad + pages_read_later() + without_room(true) + without_room(false) + beside_copies() + yielded() != 0;
+	bad += compare("interrupt", &interrupted, true, length, the->held + the->away);
+	if (the->base < 0xa0000 && (the->flat || the->code == code_bytes)) bad += patched_operand(&plain) + address_becomes_code(&plain, &want[1]) + addresses_are_shared() + code_is_remembered();
+	if (the->base < 0xa0000 && !the->flat && the->code != code_bytes) bad += built_bytes_kept(&plain, the->serve ? 0x30000 : 0x20000);
+	change = 1;
+	bad += compare("interrupt in a patched program", &interrupted_patch, true, length, the->serve ? (u32)length : the->size);
+	change = 0;
+	if (the->code == code_bytes) bad += proven_once(SPLIT, 0x63, 0x85, 0x8d);
+	if (the->flat) bad += proven_once(the->base + ISR, 0xab, ISR + 1, POINTER + 7);
+	if (the->serve) bad += asked_once() + apart_rows() + busiest_rows() + more_than_fits();
+	if (the->flat && whole) bad += arrives_by_jump(&plain);
+	bad += asked_where_it_loads();
+	if (!the->flat) bad += asked_while_it_loads();
+	if (the->serve) bad += gaps_of_two();
+	if (the->code == code_bytes) bad += asked_without_room();
+	bad += without_room(true) + without_room(false) + beside_copies() + yielded();
+	return bad + (the->flat && other_base()) != 0;
+}
+
+static int store_at_the_edge(char** argv) {
+	the = &edge;
+	enter_work();
+	add_bytes(the->file, the->code, the->size);
+	run(0, (char*[]){argv[1], (char*)the->file, NULL});
+	run(0, (char*[]){argv[2], "edge.com.cle", "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--backend=direct", "edge.com.cle", "p.ir", "-o", "edge.bart", NULL});
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cpui386_reset(cpu);
+	const Result plain = run_program(SLICE, -1);
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	u32 differ = 0, native = 0, inside = 0;
+	for (int i = 0; i < 64; i++) {
+		const Result r = run_program(SLICE, -1);
+		differ += !same(&r, &plain);
+		native += r.interpreted < r.instructions;
+		inside += r.entries && program_word[BARTFILE_STORE_TO / 4] == the->base - 3;
+	}
+	const bool good = !differ && native && inside;
+	printf("%s: %s, %u of 64 runs differ, %u ran translated code, %u with the code at the end of the free RAM\n", the->name, good ? "ok" : "wrong", differ, native, inside);
+	return !good;
+}
+
+static u32 cross_wrong(const char* what, u32 segment, u8 add, u8 rewrites, int slice, u32 most) {
+	const u32 at = segment * 16 + 0x100;
+	u8 now[sizeof across_bytes];
+	u16 ax = 0, bx = 0;
+	start();
+	memcpy(now, across_bytes, sizeof now);
+	now[CROSS_ADDS] = add;
+	if (memcmp(memory + at, now, sizeof now)) {
+		memcpy(memory + at, now, sizeof now);
+		bart_note_write(at, sizeof now);
+	}
+	AOT_M32(memory + the->base + CROSS_POINTER) = segment << 16 | 0x100;
+	cpu->gprx[2].r32 = rewrites;
+	for (int cx = CROSS_ROUNDS; cx; cx--)
+		for (int k = 0; k < 2; k++) {
+			bx += add;
+			bx = (u16)(bx << 3 | bx >> 13);
+			ax += bx;
+			if (k) bx ^= ax;
+			else ax += cx, add += rewrites != 0;
+		}
+	const u32 calls = bart_calls;
+	const u64 before = insns_interp;
+	for (int i = 0; i < 1 << 16 && cpu->next_ip != the->finish; i++) cpui386_step(cpu, slice);
+	const u32 entries = bart_calls - calls, interpreted = (u32)(insns_interp - before);
+	const bool good = cpu->next_ip == the->finish && cpu->gprx[0].r16 == ax && cpu->gprx[3].r16 == bx && entries <= most && (most == ~0u || !interpreted);
+	if (!good) printf("%s, %s, slice %d: wrong, ax %x bx %x, expected %x %x, %u entries, %u interpreted\n", the->name, what, slice, cpu->gprx[0].r16, cpu->gprx[3].r16, ax, bx, entries, interpreted);
+	return !good;
+}
+
+static u8 cross_read(void* o, int port) { return memory[the->base - 0x100 + CROSS_VALUE]; }
+
+static int cross_read_string(void* o, int port, u8* to, int size, int count) {
+	memset(to, cross_read(o, port), size * count);
+	return count;
+}
+
+static int check_cross(char** argv) {
+	static const char* const store[] = {"one instruction", "REP MOVS", "REP STOS", "REP INS", "PUSH", "a store over a page end", "REP MOVS down"};
+	enum { SECOND = 0x2000, THIRD = 0x3000, WARM = 64 };
+	the = &cross;
+	enter_work();
+	add_bytes("cross.com", cross_bytes, sizeof cross_bytes);
+	add_bytes("across.com", across_bytes, sizeof across_bytes);
+	for (int i = 0; i < 2; i++) {
+		char* const name = i ? "across" : "cross";
+		char com[32], cle[32], bart[32];
+		snprintf(com, sizeof com, "%s.com", name);
+		snprintf(cle, sizeof cle, "%s.com.cle", name);
+		snprintf(bart, sizeof bart, "%s.bart", name);
+		run(0, (char*[]){argv[1], com, NULL});
+		run(0, (char*[]){argv[2], i ? "--resident" : cle, i ? cle : "-o", i ? "-o" : "p.ir", i ? "p.ir" : NULL, NULL});
+		run(0, (char*[]){argv[3], "--backend=direct", cle, "p.ir", "-o", bart, NULL});
+	}
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->io_read8 = cross_read;
+	cb->io_read_string = cross_read_string;
+	cpui386_reset(cpu);
+	u32 bad = cross_wrong("interpreted", SECOND, 7, false, SLICE, ~0u) + cross_wrong("interpreted with rewrites", SECOND, 7, true, SLICE, ~0u);
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	for (int i = 0; i < WARM; i++) bad += cross_wrong("first runs", SECOND, 7, false, SLICE, ~0u);
+	bad += cross_wrong("linked", SECOND, 7, false, SLICE, CROSS_ENTRIES);
+	for (int slice = 1; slice <= LONGEST; slice++) bad += cross_wrong("steps run out", SECOND, 7, false, slice, ~0u);
+	bad += cross_wrong("changed from outside", SECOND, 9, false, SLICE, ~0u);
+	for (int i = 0; i < WARM; i++) bad += cross_wrong("rewritten by the caller", SECOND, 7, true, SLICE, ~0u);
+	for (int i = 0; i < 64 * WARM; i++) bad += cross_wrong("original again", SECOND, 7, false, SLICE, ~0u);
+	bad += cross_wrong("linked again", SECOND, 7, false, SLICE, CROSS_ENTRIES);
+	for (ProgramSlot* p = program_slot; p < program_slot + PROGRAM_SLOTS; p++) if (p->owner && p->rs != the->segment) program_release(p);
+	for (int i = 0; i < WARM; i++) bad += cross_wrong("unloaded", SECOND, 7, false, SLICE, ~0u);
+	bad += cross_wrong("linked after it was unloaded", SECOND, 7, false, SLICE, CROSS_ENTRIES);
+	for (int i = 0; i < WARM; i++) bad += cross_wrong("moved", THIRD, 7, false, SLICE, ~0u);
+	bad += cross_wrong("linked after it moved", THIRD, 7, false, SLICE, CROSS_ENTRIES);
+	for (int i = 0; i < WARM; i++) bad += cross_wrong("other code at the old place", SECOND, 11, false, SLICE, ~0u);
+	for (u32 i = 0; i < 2 * sizeof store / sizeof *store; i++) {
+		const u32 kind = 1 + i / 2, segment = kind == 6 ? 0x4ff0 + (i & 1) * 0x1000 : 0x6000 + i * 0x100;
+		char name[64];
+		for (int k = 0; k < WARM; k++) bad += cross_wrong("moved again", segment, 7, false, SLICE, ~0u);
+		bad += cross_wrong("linked at a new place", segment, 7, false, SLICE, CROSS_ENTRIES);
+		snprintf(name, sizeof name, "rewritten while linked, %s", store[kind - 1]);
+		bad += cross_wrong(name, segment, 7, kind, SLICE, ~0u);
+	}
+	printf("%s: %s, %u wrong\n", the->name, bad ? "wrong" : "ok", bad);
+	return bad != 0;
+}
+
+static int window(void) {
+	enum { BELOW = 0x20000, ABOVE = 0x50000, WORD = BARTFILE_STORE_TO / 4 };
+	static DosProgram owner;
+	static u16 first[] = {1 + (BELOW >> 4), 1 + (ABOVE >> 4)}, last[] = {(BELOW >> 4) + 1, (ABOVE >> 4) + 1};
+	ProgramSlot* const slot = &program_slot[0];
+	AotState* const s = (AotState*)program_word;
+	int bad = 0;
+	*slot = (ProgramSlot){.owner = &owner, .first = first, .last = last};
+	slot->file.head.nfunction = 2;
+	s->ram_end = 0xa0000 - 3;
+	s->base[SEG_SS] = 0x30000;
+	s->r[4] = 0x100;
+	program_room_known = false;
+	program_store_window(s);
+	for (u32 size = 1; size <= 4; size *= 2)
+		for (u32 at = ABOVE - 4; at < ABOVE; at++)
+			if (at < program_word[WORD] && at + size > ABOVE) printf("a store of %u bytes at %x goes into code at %x\n", size, at, ABOVE), bad++;
+	program_slot[1] = (ProgramSlot){.owner = &owner, .place = &(ProgramPlace){.size = 4096, .placed = true}, .frame = (u32[]){0x28, 0}};
+	program_slot[1].file.head.nsegment = 1;
+	program_slot[1].file.dos.kind = BARTFILE_FLAT;
+	const u32 alone = s->store_from;
+	program_room_known = false;
+	program_store_window(s);
+	if (s->store_from != 0x29000) printf("stores in place from %x beside flat code at 28000\n", s->store_from), bad++;
+	program_slot[1] = (ProgramSlot){0};
+	s->store_from = alone;
+	if (s->store_from != BELOW + 0x20 || program_word[WORD] <= 0x40000) printf("stores in place from %x to %x\n", s->store_from, program_word[WORD]), bad++;
+	return bad;
+}
+
+static const u32 two_place[TWO_OBJECTS] = {0x20000, 0x30000, 0x41000, 0x52000};
+
+static const struct {
+	u8 from, at, to, offset;
+} two_fixup[] = {{0, 0x06, 2, 0}, {0, 0x10, 2, 0}, {0, 0x15, 1, 0}, {1, 0x02, 3, 4}, {1, 0x0d, 3, 4}, {1, 0x13, 3, 8}, {2, 0x0c, 0, 0}};
+
+enum { TWO_FIXUPS = sizeof two_fixup / sizeof *two_fixup };
+
+static void write_two(void) {
+	static u8 page[TWO_OBJECTS - 1][4096];
+	struct {
+		LeHeader header;
+		LeObject object[TWO_OBJECTS];
+		u8 page_map[TWO_OBJECTS][4];
+		u32 fixup_page[TWO_OBJECTS + 1];
+		u8 record[TWO_FIXUPS][7], end;
+	} start = {
+		.header =
+			{
+				.signature = {'L', 'E'},
+				.cpu = 3,
+				.pages = TWO_OBJECTS,
+				.start_and_stack = {1, 0, 3, TWO_WORDS * 4},
+				.page_size = sizeof *page,
+				.last_page_size = TWO_WORDS * 4,
+				.object_table_at = offsetof(typeof(start), object),
+				.objects = TWO_OBJECTS,
+				.page_map_at = offsetof(typeof(start), page_map),
+				.fixup_pages_at = offsetof(typeof(start), fixup_page),
+				.fixup_records_at = offsetof(typeof(start), record),
+				.pages_at = sizeof start,
+			},
+		.page_map = {{0, 0, 1, 0}, {0, 0, 2, 0}, {0, 0, 3, 0}, {0, 0, 4, 0}},
+	};
+	for (u32 i = 0; i < TWO_OBJECTS; i++) {
+		const bool code = i < TWO_CODE;
+		start.object[i] = (LeObject){.size = !code ? TWO_WORDS * 4 : i ? sizeof called_bytes : sizeof caller_bytes,
+									 .base = (i + 1) << 16,
+									 .flags = LE_READABLE | LE_32BIT | (code ? LE_EXECUTABLE : LE_WRITABLE),
+									 .first_page = i + 1,
+									 .pages = 1};
+	}
+	for (u32 i = 0; i < TWO_FIXUPS; i++) {
+		const u8 record[] = {7, 0, two_fixup[i].at, 0, two_fixup[i].to + 1, two_fixup[i].offset, 0};
+		memcpy(start.record[i], record, sizeof record);
+		for (u32 k = two_fixup[i].from + 1; k <= TWO_OBJECTS; k++) start.fixup_page[k] += sizeof record;
+	}
+	memcpy(page[0], caller_bytes, sizeof caller_bytes);
+	memcpy(page[1], called_bytes, sizeof called_bytes);
+	add_bytes(the->file, &start, sizeof start);
+	add_bytes(the->file, page, sizeof page);
+	add_bytes(the->file, (const u8[TWO_WORDS * 4]){0}, TWO_WORDS * 4);
+}
+
+static Result run_two(int slice) {
+	start();
+	memcpy(memory + two_place[1], called_bytes, sizeof called_bytes);
+	for (u32 i = TWO_CODE; i < TWO_OBJECTS; i++) memset(memory + two_place[i], 0, TWO_WORDS * 4);
+	for (u32 i = 0; i < TWO_FIXUPS; i++) AOT_M32(memory + two_place[two_fixup[i].from] + two_fixup[i].at) = two_place[two_fixup[i].to] + two_fixup[i].offset;
+	const u64 before = insns_interp;
+	Result r = {0};
+	for (int i = 0; i < SLICE && !r.finished; i++) {
+		cpui386_step(cpu, slice);
+		r.finished = cpu->next_ip == the->finish;
+	}
+	refresh_flags(cpu);
+	for (int i = 0; i < 8; i++) r.r[i] = cpu->gprx[i].r32;
+	r.flags = cpu->flags;
+	for (u32 i = TWO_CODE; i < TWO_OBJECTS; i++) memcpy(r.program + (i - TWO_CODE) * TWO_WORDS * 4, memory + two_place[i], TWO_WORDS * 4);
+	r.interpreted = (u32)(insns_interp - before);
+	return r;
+}
+
+static int check_two(char** argv) {
+	enter_work();
+	write_two();
+	run(0, (char*[]){argv[1], "--format", "le", (char*)the->file, NULL});
+	run(0, (char*[]){argv[2], "two.386.cle", "-o", "p.ir", NULL});
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->pic_read_irq = next_interrupt;
+	cpui386_reset(cpu);
+	protect();
+	const Result want = run_two(SLICE);
+	run(0, (char*[]){argv[3], "--backend=direct", "two.386.cle", "p.ir", "-o", "two.bart", NULL});
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	int differ = 0;
+	for (int slice = 1; slice <= LONGEST; slice++)
+		for (int i = 0; i < TWO_ROUNDS; i++) {
+			const Result r = run_two(slice);
+			differ += !r.finished || memcmp(r.r, want.r, sizeof r.r) || r.flags != want.flags || memcmp(r.program, want.program, 2 * TWO_WORDS * 4);
+		}
+	const u32 interpreted = run_two(SLICE).interpreted;
+	const bool good = want.finished && !differ && interpreted <= AWAY;
+	printf("two code segments entered in turn: %s, %d of %d runs differ, %u interpreted\n", good ? "ok" : "wrong", differ, LONGEST * TWO_ROUNDS, interpreted);
+	return !good;
+}
+
+enum { SHORT_PARTS = 8, SHORT_FIRST = 0x20, SHORT_FAR = 0x2000, SHORT_SIZE = SHORT_FAR + 12, SHORT_SEGMENT = 0x1000 };
+
+static u8 shrinking_bytes[SHORT_SIZE];
+
+static void write_shrinking(void) {
+	u8* const code = shrinking_bytes;
+	for (u32 i = 0; i <= SHORT_PARTS; i++) {
+		const u32 at = i < SHORT_PARTS ? SHORT_FIRST + 16 * i : SHORT_FAR, away = at - 3 * (i + 1);
+		memcpy(code + 3 * i, (const u8[]){0xe8, (u8)away, (u8)(away >> 8)}, 3);
+		memcpy(code + at, (const u8[]){0xb8, (u8)i, 0x10, 0x05, 0x34, 0x12, 0x35, 0x21, 0x43, 0x01, 0xc3, 0xc3}, 12);
+	}
+	memcpy(code + 3 * (SHORT_PARTS + 1), (const u8[]){0xeb, 0x100 - 3 * (SHORT_PARTS + 1) - 2}, 2);
+	add_bytes("short.com", code, SHORT_SIZE);
+}
+
+static int check_freed(char** argv) {
+	enter_work();
+	add_bytes(the->file, the->code, the->size);
+	write_shrinking();
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->pic_read_irq = next_interrupt;
+	cpui386_reset(cpu);
+	const Result want = run_program(SLICE, -1);
+	for (int i = 0; i < 2; i++) {
+		char* const name = i ? "short" : "glue";
+		char com[16], cle[16], ir[16], bart[16];
+		snprintf(com, sizeof com, "%s.com", name);
+		snprintf(cle, sizeof cle, "%s.cle", name);
+		snprintf(ir, sizeof ir, "%s.ir", name);
+		snprintf(bart, sizeof bart, "%s.bart", name);
+		run(0, (char*[]){argv[1], com, "-o", cle, NULL});
+		run(0, (char*[]){argv[2], cle, "-o", ir, NULL});
+		run(0, (char*[]){argv[3], "--backend=direct", cle, ir, "-o", bart, NULL});
+	}
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	memset(memory + the->base, 0, the->size);
+	memcpy(memory + (SHORT_SEGMENT << 4) + the->ip, shrinking_bytes, SHORT_SIZE);
+	for (int i = 0; i < 6; i++) set_seg(cpu, i, SHORT_SEGMENT);
+	cpu->gprx[4].r32 = the->stack;
+	cpu->next_ip = the->ip;
+	for (int i = 0; i < HELD; i++) cpui386_step(cpu, SLICE);
+	const bool first = program_owns(cpu) && strstr(program->owner->path, "short");
+	const u32 before = program_places;
+	for (int i = 0; i < HELD; i++) run_program(SLICE, -1);
+	const Result r = run_program(SLICE, -1);
+	u32 checks = 0, second = 0;
+	const u32 came = program_places - before;
+	for (u32 i = 0; i < REAL_VECTOR; i++) second += asked_at(the->segment - i, the->ip + 16 * i, &checks) && strstr(program->owner->path, "glue");
+	const bool back = asked_at(SHORT_SEGMENT, the->ip, &checks) && strstr(program->owner->path, "short");
+	const u32 kept_places = program_places;
+	const bool other = asked_at(SHORT_SEGMENT, SHORT_SIZE + the->ip + 4, &checks) && strstr(program->owner->path, "glue");
+	const u32 moved = program_places - kept_places;
+	printf("a paragraph goes from one program to the other: %s, links end %u times when a program comes, %u times when the paragraph moves\n", came && back && other && moved ? "ok" : "wrong", came, moved);
+	const bool good = first && same(&r, &want) && r.interpreted <= HELD && second == REAL_VECTOR && came && back && other && moved;
+	printf("%s: %s, the other one %s found, %u of %u instructions interpreted, %u of %d paragraphs are its own\n", the->name, good ? "ok" : "wrong", first ? "was" : "was not", r.interpreted, r.instructions, second, REAL_VECTOR);
+	return !good;
+}
+
+enum { HALF_SITE = 16, HALF_WARM = 4000, HALF_CODE = 0x500, HALF_PARK = 0x404, HALF_EDGE = 0x5000, HALF_BASE = 0x30000, HALF_TASK = 0x51000, HALF_STACK = 0x51ff0, HALF_STOP = 0x51800, HALF_FILL = 0x3c, HALF_REACH = 44, HALF_STEPS = 40, HALF_LEAD = 8, HALF_SEGMENT = 0x40, HALF_PLACE = 0x20000 };
+
+static const struct {
+	const char* name;
+	u8 size, code[5];
+	u16 undefined;
+	bool moves, interpreted;
+} half_site[] = {
+	{"PUSHA", 1, {0x60}}, {"PUSHAD", 2, {0x66, 0x60}}, {"POPA", 1, {0x61}}, {"POPAD", 2, {0x66, 0x61}},
+	{"ENTER 4,0", 4, {0xc8, 4, 0, 0}}, {"ENTER 4,1", 4, {0xc8, 4, 0, 1}}, {"ENTER 4,3", 4, {0xc8, 4, 0, 3}}, {"ENTER 4,3 wide", 5, {0x66, 0xc8, 4, 0, 3}},
+	{"LEAVE", 1, {0xc9}}, {"LEAVE wide", 2, {0x66, 0xc9}}, {"PUSHF", 1, {0x9c}}, {"PUSHFD", 2, {0x66, 0x9c}}, {"POPF", 1, {0x9d}, .moves = true},
+	{"PUSH m16", 2, {0xff, 0x37}}, {"PUSH m32", 3, {0x66, 0xff, 0x37}}, {"POP m16", 2, {0x8f, 0x07}}, {"POP m32", 3, {0x66, 0x8f, 0x07}}, {"POP [SP]", 5, {0x67, 0x36, 0x8f, 0x04, 0x24}}, {"PUSH [SP]", 5, {0x67, 0x36, 0xff, 0x34, 0x24}},
+	{"CALL m16", 2, {0xff, 0x17}, .moves = true}, {"CALL far m", 2, {0xff, 0x1f}, .moves = true}, {"JMP far m", 2, {0xff, 0x2f}, .moves = true}, {"RET", 1, {0xc3}, .moves = true}, {"RETF", 1, {0xcb}, .moves = true}, {"RETF wide", 2, {0x66, 0xcb}, .moves = true}, {"IRET", 1, {0xcf}, .moves = true},
+	{"LDS", 2, {0xc5, 0x07}, .moves = true}, {"LES", 2, {0xc4, 0x07}, .moves = true}, {"POP ES", 1, {0x07}, .moves = true},
+	{"XCHG", 2, {0x87, 0x07}}, {"XCHG m32", 3, {0x66, 0x87, 0x07}}, {"XADD", 3, {0x0f, 0xc1, 0x07}, .interpreted = true}, {"CMPXCHG", 3, {0x0f, 0xb1, 0x0f}}, {"ADC m,r", 2, {0x11, 0x07}}, {"SBB m,r", 2, {0x19, 0x07}}, {"INC m", 2, {0xff, 0x07}}, {"NEG m", 2, {0xf7, 0x1f}},
+	{"RCL m,1", 2, {0xd1, 0x17}}, {"RCR m,1", 2, {0xd1, 0x1f}}, {"RCL m,5", 3, {0xc1, 0x17, 5}, OF}, {"RCR m,5", 3, {0xc1, 0x1f, 5}, OF}, {"RCL m,CL", 2, {0xd3, 0x17}, OF}, {"RCL m32,5", 4, {0x66, 0xc1, 0x17, 5}, OF}, {"SHL m,CL", 2, {0xd3, 0x27}, OF},
+	{"SHLD m,r,5", 4, {0x0f, 0xa4, 0x07, 5}, OF}, {"SHRD m,r,CL", 3, {0x0f, 0xad, 0x07}, OF}, {"BTS m,5", 4, {0x0f, 0xba, 0x2f, 5}, OF | SF | PF}, {"MUL m", 2, {0xf7, 0x27}, SF | ZF | PF},
+	{"MOVSW", 1, {0xa5}}, {"MOVSD", 2, {0x66, 0xa5}}, {"CMPSW", 1, {0xa7}}, {"LODSW", 1, {0xad}}, {"STOSW", 1, {0xab}}, {"SCASW", 1, {0xaf}},
+};
+
+enum { HALF_SITES = sizeof half_site / sizeof *half_site };
+_Static_assert(HALF_SITES * HALF_SITE <= HALF_PARK, "sites");
+
+static void half_program(u8* code) {
+	static const u8 lead[HALF_LEAD] = {0x42, 0x4a, 0x42, 0x4a, 0x42, 0x4a, 0x01, 0xc8}, stay[] = {0xeb, 0xfe};
+	memset(code, HALF_PARK & 255, HALF_CODE);
+	for (u32 i = 0; i < HALF_SITES; i++) {
+		u8* const at = code + i * HALF_SITE;
+		memcpy(at, lead, sizeof lead);
+		memcpy(at + sizeof lead, half_site[i].code, half_site[i].size);
+		memcpy(at + sizeof lead + half_site[i].size, stay, sizeof stay);
+	}
+	memcpy(code + HALF_PARK, stay, sizeof stay);
+}
+
+static void write_half(void) {
+	u8 code[HALF_CODE], entries[2 + 3 * HALF_SITES + 1] = {HALF_SITES, 1};
+	const NeStart start = {
+		.stub = {.signature = {'M', 'Z'}, .ne_header_at = sizeof(NeStub)},
+		.header = {.signature = {'N', 'E'}, .entry_table_at = sizeof start + HALF_CODE - sizeof(NeStub), .entry_table_size = sizeof entries, .segments = 1, .segment_table_at = sizeof(NeHeader), .sector_shift = 4},
+		.segment = {.sector = sizeof start >> 4, .size = HALF_CODE, .memory = HALF_CODE},
+	};
+	for (u32 i = 0; i < HALF_SITES; i++) {
+		entries[2 + 3 * i] = 1;
+		entries[3 + 3 * i] = (u8)(i * HALF_SITE);
+		entries[4 + 3 * i] = (u8)(i * HALF_SITE >> 8);
+	}
+	half_program(code);
+	add_bytes("half.exe", &start, sizeof start);
+	add_bytes("half.exe", code, sizeof code);
+	add_bytes("half.exe", entries, sizeof entries);
+}
+
+typedef struct {
+	u32 r[8], flags, ip, cs, cr2, interpreted;
+	u8 data[2 * 4096], stack[64];
+} Half;
+
+static void run_half(u32 site, int below, int absent, bool over, int steps, Half* h) {
+	over &= !half_site[site].moves;
+	const u32 data = HALF_BASE + HALF_EDGE - 4096;
+	const u32 at = over ? HALF_PARK + 12 : HALF_EDGE;
+	static u8 image[sizeof h->data];
+	half_program(image);
+	if (memcmp(memory + HALF_PLACE, image, sizeof image)) {
+		memcpy(memory + HALF_PLACE, image, sizeof image);
+		bart_note_write(HALF_PLACE, sizeof image);
+	}
+	descriptor(HALF_SEGMENT, HALF_PLACE << 16 | (HALF_CODE - 1), HALF_PLACE >> 16 | 0xfb00);
+	descriptor(HALF_SEGMENT + 8, (over ? HALF_PLACE : HALF_BASE) << 16 | 0xffff, (over ? HALF_PLACE : HALF_BASE) >> 16 | 0xf300);
+	for (u32 i = 0; i < sizeof h->data; i++) memory[data + i] = half_site[site].moves ? (u8)HALF_PARK : (u8)(i * 37 + (i >> 5) + HALF_FILL);
+	memset(memory + HALF_STACK - sizeof h->stack, 0, sizeof h->stack);
+	bart_note_write(data, sizeof h->data);
+	for (int side = -1; side <= 1; side += 2) {
+		const u32 page = side < 0 ? data : data + 4096;
+		AOT_M32(memory + PAGES + (page >> 12) * 4) = page | (absent == side ? 0x66 : 0x67);
+	}
+	tlb_clear(cpu);
+	cpu->cpl = 3;
+	for (int i = 0; i < 6; i++) set_seg(cpu, i, (i == SEG_CS ? HALF_SEGMENT : HALF_SEGMENT + 8) | 3);
+	for (u32 i = 0; i < 8; i++) cpu->gprx[i].r32 = 0x9e3779b9u * (i + 1);
+	cpu->gprx[0].r32 *= (u32)below * 2 + 1;
+	cpu->gprx[1].r32 = 0x7b039007;
+	cpu->gprx[3].r32 = 0x10000 | (at + below);
+	for (int i = 4; i < 8; i++) cpu->gprx[i].r32 = at + below;
+	if (half_site[site].size < 3 && (half_site[site].code[half_site[site].size - 1] & 0xf5) == 0xa5) cpu->gprx[6].r32 = at - 64;
+	cpu->flags = 0x202;
+	cpu->cc.mask = 0;
+	cpu->cr2 = 0;
+	cpu->next_ip = site * HALF_SITE;
+	const u64 before = insns_interp;
+	cpui386_step(cpu, steps);
+	h->interpreted = (u32)(insns_interp - before);
+	if (cpu->shutdown) fail("%s: the program stops at %x", half_site[site].name, cpu->ip);
+	refresh_flags(cpu);
+	for (int i = 0; i < 8; i++) h->r[i] = cpu->gprx[i].r32;
+	h->flags = cpu->flags & ~(AF | half_site[site].undefined);
+	h->ip = cpu->next_ip;
+	h->cs = cpu->seg[SEG_CS].sel;
+	h->cr2 = cpu->cr2;
+	memcpy(h->data, memory + (over ? HALF_PLACE & ~4095 : data), sizeof h->data);
+	memcpy(h->stack, memory + HALF_STACK - sizeof h->stack, sizeof h->stack);
+	AOT_M32(memory + HALF_STACK - 8) = 0;
+}
+
+static u32 half_differs(const Half* a, const Half* b, u16 undefined) {
+	enum { FLAGS_SLOT = sizeof a->stack - 12 };
+	Half x = *a, y = *b;
+	AOT_M32(x.stack + FLAGS_SLOT) &= ~(AF | undefined);
+	AOT_M32(y.stack + FLAGS_SLOT) &= ~(AF | undefined);
+	return memcmp(x.r, y.r, offsetof(Half, interpreted)) || memcmp(x.data, y.data, sizeof x.data + sizeof x.stack);
+}
+
+static bool past_the_end(u32* limited) {
+	enum { ROUNDS = 1000, BODY = 4, PAST = HALF_CODE + 0x20 };
+	static const u8 body[] = {0x40, 0x43, 0x47, 0xeb, 0xfb};
+	bool good = true;
+	for (u32 from = 0; from < 2; from++) {
+		run_half(0, 0, 0, false, HALF_WARM, &(Half){0});
+		memcpy(memory + HALF_PLACE + PAST, body, sizeof body);
+		memcpy(memory + HALF_PLACE + HALF_PARK, (const u8[]){0xe9, (PAST - HALF_PARK - 3) & 255, (PAST - HALF_PARK - 3) >> 8}, 3);
+		bart_note_write(HALF_PLACE, 2 * HALF_CODE);
+		descriptor(HALF_SEGMENT, HALF_PLACE << 16 | (2 * HALF_CODE - 1), HALF_PLACE >> 16 | 0xfb00);
+		set_seg(cpu, SEG_CS, HALF_SEGMENT | 3);
+		cpu->next_ip = from ? HALF_PARK : PAST;
+		cpu->gprx[0].r32 = cpu->gprx[3].r32 = cpu->gprx[7].r32 = 0;
+		alarm(20);
+		cpui386_step(cpu, ROUNDS * BODY + from);
+		alarm(0);
+		good &= cpu->gprx[0].r32 == ROUNDS && cpu->gprx[3].r32 == ROUNDS && cpu->gprx[7].r32 == ROUNDS && cpu->next_ip == PAST;
+	}
+	run_half(0, 0, 0, false, HALF_WARM, &(Half){0});
+	descriptor(HALF_SEGMENT, HALF_PLACE << 16 | (HALF_CODE - 1), HALF_PLACE >> 16 | 0xfb00);
+	set_seg(cpu, SEG_CS, HALF_SEGMENT | 3);
+	cpu->next_ip = 0x9090;
+	alarm(20);
+	cpui386_step(cpu, HALF_STEPS);
+	alarm(0);
+	*limited = cpu->next_ip ^ cpu->seg[SEG_CS].sel << 16;
+	return good;
+}
+
+static int check_half(char** argv) {
+	static const struct Case half = {"an instruction that cannot finish", "half.exe", .flat = true};
+	enum { ABSENT = 3, SPAN = 2 * HALF_REACH + 1 };
+	static Half want[HALF_SITES][ABSENT + 1][SPAN], got;
+	the = &half;
+	enter_work();
+	write_half();
+	run(0, (char*[]){argv[1], "half.exe", NULL});
+	run(0, (char*[]){argv[2], "half.exe.cle", "-o", "p.ir", NULL});
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->pic_read_irq = next_interrupt;
+	cpui386_reset(cpu);
+	protect();
+	memcpy(memory + HALF_STOP, (const u8[]){0xeb, 0xfe}, 2);
+	for (u32 no = 10; no < 15; no++) {
+		AOT_M32(memory + GATES + no * 8) = CODE << 16 | (HALF_STOP & 0xffff);
+		AOT_M32(memory + GATES + no * 8 + 4) = (HALF_STOP & 0xffff0000) | 0x8e00;
+	}
+	AOT_M32(memory + HALF_TASK + 4) = HALF_STACK;
+	AOT_M32(memory + HALF_TASK + 8) = DATA;
+	cpu->seg[SEG_TR].base = HALF_TASK;
+	cpu->seg[SEG_TR].limit = 0x67;
+	cpu->seg[SEG_TR].flags = 0x8b;
+	for (u32 i = 0; i < HALF_SITES; i++)
+		for (int absent = -1; absent <= 2; absent++)
+			for (int at = 0; at < SPAN; at++) run_half(i, at - HALF_REACH, absent == 2 ? 0 : absent, absent == 2, HALF_STEPS, &want[i][absent + 1][at]);
+	u32 limited, now;
+	bool goes = past_the_end(&limited);
+	run(0, (char*[]){argv[3], "--backend=direct", "half.exe.cle", "p.ir", "-o", "half.bart", NULL});
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	int bad = 0;
+	for (int checked = 0; checked < 2; checked++) {
+		ne_check = checked;
+		for (u32 i = 0; i < HALF_SITES; i++) {
+			u32 differ = 0, interpreted = 0;
+			const unsigned long long before = ne_mismatch;
+			for (int k = 0; k < 4; k++) run_half(i, 0, 0, false, HALF_WARM, &got);
+			for (int absent = -1; absent <= 2; absent++)
+				for (int at = 0; at < SPAN; at++) {
+					run_half(i, at - HALF_REACH, absent == 2 ? 0 : absent, absent == 2, HALF_STEPS, &got);
+					differ += half_differs(&got, &want[i][absent + 1][at], half_site[i].undefined);
+					if (!absent) interpreted += got.interpreted != 0;
+				}
+			const u32 stopped = (u32)(ne_mismatch - before);
+			if (!differ && !stopped && (checked || half_site[i].moves || half_site[i].interpreted == (interpreted == SPAN))) continue;
+			printf("%s: wrong, %u of %u runs differ, %u leaves with another state, %u runs with interpreted code\n", half_site[i].name, differ, (ABSENT + 1) * SPAN, stopped, interpreted);
+			bad++;
+		}
+	}
+	ne_check = false;
+	fflush(stdout);
+	goes &= past_the_end(&now) && now == limited;
+	printf("code past the end of its segment: %s\n", goes ? "ok" : "wrong");
+	bad += !goes;
+	printf("%s: %s, %d instructions, %d wrong\n", half.name, bad ? "wrong" : "ok", HALF_SITES, bad);
+	return bad != 0;
+}
+
+typedef struct {
+	u32 r[8], flags, ip, cs, shutdown, memory, interpreted;
+} Reached;
+
+enum { REACH_MEMORY = 0x10000, REACH_SEGMENT = 0x1000, REACH_IP = 0x100, REACH_SIZE = 0x100, REACH_WARM = 4000, REACH_STEPS = 30, REACH_LATE = 16, REACH_LOW = 4, REACH_TOP = 0x180, REACH_FREE = 0xff00 };
+
+static u32 run_reach(u32 sp, int steps, const u8* code, Reached* r) {
+	u8* const at = memory + REACH_SEGMENT * 16;
+	memset(at, 0, REACH_IP);
+	memset(at + REACH_IP + REACH_SIZE, 0, REACH_MEMORY - REACH_IP - REACH_SIZE);
+	if (memcmp(at + REACH_IP, code, REACH_SIZE)) {
+		memcpy(at + REACH_IP, code, REACH_SIZE);
+		bart_note_write(REACH_SEGMENT * 16, REACH_MEMORY);
+	}
+	for (u32 no = 0; no < 32; no++) AOT_M32(memory + no * 4) = REACH_SEGMENT << 16 | 0x148;
+	for (int i = 0; i < 6; i++) set_seg(cpu, i, REACH_SEGMENT);
+	for (u32 i = 0; i < 8; i++) cpu->gprx[i].r32 = 0x9e3779b9u * (i + 1);
+	cpu->gprx[4].r32 = sp;
+	cpu->flags = 2;
+	cpu->cc.mask = 0;
+	cpu->next_ip = REACH_IP;
+	const u64 before = insns_interp;
+	const unsigned long from = (unsigned long)cpu->cycle;
+	cpui386_step(cpu, steps);
+	refresh_flags(cpu);
+	*r = (Reached){.flags = cpu->flags & ~AF, .ip = cpu->next_ip, .cs = cpu->seg[SEG_CS].sel, .shutdown = cpu->shutdown};
+	for (int i = 0; i < 8; i++) r->r[i] = cpu->gprx[i].r32;
+	r->memory = cle_crc32(0, at, REACH_MEMORY);
+	r->interpreted = (u32)(insns_interp - before);
+	if (cpu->shutdown) cpui386_reset(cpu);
+	return (u32)((unsigned long)cpu->cycle - from);
+}
+
+static int check_far(char** argv) {
+	static const u8 lead[] = {0x42, 0x4a, 0x42, 0x4a, 0x42, 0x4a, 0x01, 0xc8}, stay[] = {0xeb, 0xfe};
+	static const struct Case far = {"a far call whose stack reaches translated code", "far.com"};
+	static Reached want[REACH_TOP][REACH_LATE], got;
+	u8 code[REACH_SIZE] = {0};
+	the = &far;
+	enter_work();
+	memcpy(code, lead, sizeof lead);
+	memcpy(code + 0x08, (const u8[]){0x9a, 0x40, 0x01, REACH_SEGMENT & 255, REACH_SEGMENT >> 8, 0xe8, 0x50, 0, 0xeb, 0x2e}, 10);
+	memcpy(code + 0x40, lead, sizeof lead);
+	memcpy(code + 0x48, stay, sizeof stay);
+	memcpy(code + 0x60, lead, sizeof lead);
+	memcpy(code + 0x68, (const u8[]){0xb8, 0x34, 0x12, 0xc3}, 4);
+	add_bytes("far.com", code, sizeof code);
+	run(0, (char*[]){argv[1], "far.com", "-o", "p.cle", NULL});
+	run(0, (char*[]){argv[2], "p.cle", "-o", "p.ir", NULL});
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->pic_read_irq = next_interrupt;
+	cpui386_reset(cpu);
+	for (u32 sp = REACH_LOW; sp < REACH_TOP; sp++)
+		for (int late = 0; late < REACH_LATE; late++) run_reach(sp, REACH_STEPS + late, code, &want[sp][late]);
+	if (bart_calls) fail("the reference runs translated");
+	run(0, (char*[]){argv[3], "--backend=direct", "p.cle", "p.ir", "-o", "far.bart", NULL});
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	u32 differ = 0, left = 0, first = 0, native = 0;
+	for (u32 sp = REACH_LOW; sp < REACH_TOP; sp++) {
+		for (int i = 0; i < 2; i++) run_reach(REACH_FREE, REACH_WARM, code, &got);
+		native += !got.interpreted;
+		const u32 late = run_reach(sp, REACH_STEPS, code, &got) - REACH_STEPS;
+		left += got.interpreted != 0;
+		if ((late >= REACH_LATE || memcmp(&got, &want[sp][late], offsetof(Reached, interpreted))) && !differ++) first = sp;
+	}
+	const bool good = native == REACH_TOP - REACH_LOW && left && !differ;
+	printf("%s: %s, %u of %d stacks differ, first %x, %u with interpreted code\n", far.name, good ? "ok" : "wrong", differ, REACH_TOP - REACH_LOW, first, left);
+	return !good;
+}
+
+static int check_spread(char** argv) {
+	enum { WARM = 64 };
+	the = &spread;
+	for (int i = 0; i < SPREAD_FUNCTIONS; i++) {
+		const int at = SPREAD_FIRST + i * SPREAD_APART, next = 4 + 3 * i + 3;
+		const u8 body[] = {0x05, 1 << i, 0x00, 0xc3}, call[] = {0xe8, (u8)(at - next), (at - next) >> 8}, word[] = {(u8)at, (at + 0x100) >> 8};
+		memcpy(spread_bytes + at, body, sizeof body);
+		memcpy(spread_bytes + next - 3, call, sizeof call);
+		memcpy(spread_bytes + SPREAD_TABLE + 2 * i, word, sizeof word);
+	}
+	enter_work();
+	add_bytes(the->file, the->code, the->size);
+	run(0, (char*[]){argv[1], "spread.com", NULL});
+	run(0, (char*[]){argv[2], "spread.com.cle", "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--backend=direct", "spread.com.cle", "p.ir", "-o", "spread.bart", NULL});
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cpui386_reset(cpu);
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	u32 bad = 0, entries = 0;
+	for (int i = 0; i < WARM; i++) {
+		start();
+		cpu->gprx[2].r32 = 0;
+		const u32 calls = bart_calls;
+		for (int k = 0; k < 1 << 12 && cpu->next_ip != the->finish; k++) cpui386_step(cpu, SLICE);
+		entries = bart_calls - calls;
+		bad += cpu->next_ip != the->finish || cpu->gprx[0].r16 != ((1 << SPREAD_FUNCTIONS) - 1) * SPREAD_ROUNDS;
+	}
+	const u32 sets = program && program->owner ? program->file.sets : 0;
+	bad += sets < SPREAD_FUNCTIONS || entries > CROSS_ENTRIES;
+	printf("%s: %s, %u wrong, %u sets, %u entries for %u calls\n", the->name, bad ? "wrong" : "ok", bad, sets, entries, SPREAD_FUNCTIONS * SPREAD_ROUNDS);
+	return bad != 0;
+}
+
+static int check_once(char** argv, const struct Case* once) {
+	char cle[32];
+	the = once;
+	enter_work();
+	add_bytes(the->file, the->code, the->size);
+	snprintf(cle, sizeof cle, "%s.cle", the->file);
+	run(0, (char*[]){argv[1], (char*)the->file, NULL});
+	run(0, (char*[]){argv[2], cle, "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--backend=direct", cle, "p.ir", "-o", "once.bart", NULL});
+	new_cpu();
+	const Result want = run_program(SLICE, -1);
+	find_programs();
+	Result r = want;
+	for (int i = 0; i < HELD && r.interpreted; i++) r = run_program(want.instructions, -1);
+	const bool good = !r.interpreted && same(&r, &want);
+	printf("%s: %s, %u of %u interpreted, BX %04x DX %04x SI %04x DI %04x BP %04x, the interpreter alone %04x %04x %04x %04x %04x\n", the->name, good ? "ok" : "wrong", r.interpreted, want.interpreted,
+		   r.r[3] & 0xffff, r.r[2] & 0xffff, r.r[6] & 0xffff, r.r[7] & 0xffff, r.r[5] & 0xffff, want.r[3] & 0xffff, want.r[2] & 0xffff, want.r[6] & 0xffff, want.r[7] & 0xffff, want.r[5] & 0xffff);
+	return !good;
+}
+
+static u32 timer_due;
+
+static void move_timer(void* o, int port, u8 v) {
+	timer_due = (u32)cpu->cycle + TIMER_EVENT;
+	cpui386_reschedule(cpu, TIMER_EVENT);
+}
+
+static u32 step_with_timer(void) {
+	start();
+	const u32 from = (u32)cpu->cycle;
+	timer_due = from + SLICE;
+	cpui386_step(cpu, SLICE);
+	if ((s32)(timer_due - (u32)cpu->cycle) > 0) cpui386_step(cpu, (int)(timer_due - (u32)cpu->cycle));
+	return (u32)cpu->cycle - from;
+}
+
+static int check_timer(char** argv) {
+	enum { WARM = 64 };
+	the = &timer;
+	enter_work();
+	add_bytes(the->file, the->code, the->size);
+	run(0, (char*[]){argv[1], "timer.com", NULL});
+	run(0, (char*[]){argv[2], "timer.com.cle", "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--backend=direct", "timer.com.cle", "p.ir", "-o", "timer.bart", NULL});
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->io_read16 = device_read16;
+	cb->io_write8 = move_timer;
+	cpui386_reset(cpu);
+	change = 1;
+	const u32 want = step_with_timer();
+	change = 0;
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	const u32 calls = bart_calls;
+	for (int i = 0; i < 1 << 16 && bart_calls < calls + WARM; i++) step_with_timer();
+	const bool native = bart_calls >= calls + WARM;
+	change = 1;
+	const u32 single = bart_single, got = step_with_timer();
+	change = 0;
+	const bool good = native && bart_single > single && want < SLICE && got == want;
+	printf("%s: %s, the timer is served after %u clocks, %u with the interpreter alone\n", the->name, good ? "ok" : "wrong", got, want);
+	return !good;
+}
+
+enum { OUT_BYTE, OUT_WORD, STORE_BYTE, STORE_WORD, STORE_STRING, LOAD_BYTE, MODIFY };
+
+typedef struct {
+	u16 kind, at, value;
+} VideoOp;
+
+extern void *probe_window, *probe_vga;
+extern void (*probe_port_write)(void* vga, u32 port, u32 value);
+void device_port_write(VGAState* vga, u32 port, u32 value);
+
+static struct {
+	u32 ports, bytes, words, reads;
+} called, wanted;
+
+static VGAState *shown, *reference;
+static u32 served[4][4][2];
+
+u32 get_uticks(void) { return 0; }
+
+static void video_port(void* vga, u32 port, u32 value) {
+	called.ports += port >> 1 == BARTFILE_GRAPHICS_PORT >> 1 || port >> 1 == BARTFILE_SEQUENCER_PORT >> 1;
+	device_port_write(vga, port, value);
+}
+
+static void video_out(void* context, int port, u8 value) { video_port(shown, port, value); }
+
+static void video_out_word(void* context, int port, u16 value) {
+	video_port(shown, port, value & 0xff);
+	video_port(shown, port + 1, value >> 8);
+}
+
+static u8 video_read(void* context, uword at) {
+	called.reads++;
+	return vga_mem_read(shown, at - 0xa0000);
+}
+
+static void video_byte(void* context, uword at, u8 value) {
+	called.bytes++;
+	vga_mem_write(shown, at - 0xa0000, value);
+}
+
+static void video_word(void* context, uword at, u16 value) {
+	called.words++;
+	for (int i = 0; i < 2; i++) vga_mem_write(shown, at + i - 0xa0000, value >> 8 * i);
+}
+
+static u32 video_state = 0x2545f491;
+
+static u32 video_pick(u32 count) {
+	u32 state = video_state;
+	state ^= state << 13;
+	state ^= state >> 17;
+	video_state = state ^= state << 5;
+	return (state >> 3) % count;
+}
+
+static void refer_port(u32 port, u32 value, u32 calls) {
+	VgaWindow* const w = vga_window(reference);
+	const u32 index = w->gr_index;
+	if (port == BARTFILE_GRAPHICS_PORT + 1) wanted.ports += index > 1 && index != BARTFILE_GRAPHICS_BITS ? calls : 0;
+	if (port == BARTFILE_SEQUENCER_PORT + 1) wanted.ports += w->sr_index != BARTFILE_SEQUENCER_MASK ? calls : 0;
+	device_port_write(reference, port, value & 0xff);
+}
+
+static void refer_write(u32 at, u8 value) {
+	VgaWindow* const w = vga_window(reference);
+	const VgaWindow was = *w;
+	served[w->gr[5] & 3][w->gr[3] >> 3 & 3][at < was.masked || at < was.size]++;
+	w->size = w->masked = 0;
+	vga_mem_write(reference, at, value);
+	w->size = was.size;
+	w->masked = was.masked;
+}
+
+static u8 refer_read(u32 at) {
+	wanted.reads += at >= vga_window(reference)->read;
+	return vga_mem_read(reference, at);
+}
+
+static void refer(const VideoOp* op, u8** out) {
+	const VgaWindow* const w = vga_window(reference);
+	switch (op->kind) {
+		case OUT_WORD:
+			refer_port(op->at, op->value, 0);
+			refer_port(op->at + 1, op->value >> 8, 2);
+			break;
+		case OUT_BYTE:
+			refer_port(op->at, op->value, 1);
+			break;
+		case STORE_WORD:
+			wanted.words += op->at >= w->size16;
+			refer_write(op->at, op->value);
+			refer_write(op->at + 1, op->value >> 8);
+			break;
+		case LOAD_BYTE:
+			*(*out)++ = refer_read(op->at);
+			break;
+		default:
+			wanted.bytes += op->at >= w->size && op->at >= w->masked;
+			refer_write(op->at, op->kind == MODIFY ? refer_read(op->at) | (u8)op->value : op->value);
+	}
+}
+
+static VideoOp video_op(void) {
+	const u32 what = video_pick(16);
+	const u16 port = BARTFILE_GRAPHICS_PORT - (what == 6 ? 10 : 0);
+	if (what > 6) {
+		const u16 place = video_pick(8) ? 0x1000 + video_pick(64) : video_pick(0x10000);
+		return (VideoOp){STORE_BYTE + (what > 11 ? 0 : what - 7), place == 0xffff ? 0 : place, video_pick(0x10000)};
+	}
+	const u32 index = what == 6 ? video_pick(8) ? 2 : video_pick(2) ? 4 : video_pick(8) : video_pick(3) ? (u32[]){0, 1, 8}[video_pick(3)] : video_pick(16);
+	u32 value = video_pick(256);
+	if (what == 6 && index == 4) value = video_pick(16) ? 6 : video_pick(16);
+	else if (index == 1 && video_pick(2)) value = 0;
+	else if (index == 8 && !video_pick(3)) value = 0xff;
+	else if (what < 6 && index == 3) value = video_pick(3) ? 0 : video_pick(4) << 3 | video_pick(3);
+	else if (what < 6 && index == 5) value = video_pick(4) | (video_pick(4) ? 0 : 8) | (video_pick(32) ? 0 : 0x10);
+	else if (what < 6 && index == 6) value = video_pick(16) ? 5 : video_pick(16);
+	if (what & 1) return (VideoOp){OUT_WORD, port, index | value << 8 | video_pick(16) << 4};
+	return video_pick(2) ? (VideoOp){OUT_BYTE, port, index | video_pick(16) << 4} : (VideoOp){OUT_BYTE, port + 1, value};
+}
+
+static VGAState* video_card(u8* bytes) {
+	static GuestClock clock;
+	static const u16 set[][2] = {{0x3c2, 0x63}, {0x3c4, 0x0604}, {0x3c4, 0x0f02}, {0x3ce, 0x0005}, {0x3ce, 0x0506}, {0x3ce, 0xff08}};
+	VGAState* const vga = vga_init((char*)bytes, VIDEO_BYTES, calloc(1, 1 << 20), 800, 480, &clock, NULL, NULL);
+	device_port_write(vga, 0x3c2, 0x63);
+	for (u32 i = 1; i < sizeof set / sizeof *set; i++) {
+		device_port_write(vga, set[i][0], set[i][1] & 0xff);
+		device_port_write(vga, set[i][0] + 1, set[i][1] >> 8);
+	}
+	return vga;
+}
+
+static bool video_same(const u8* bytes, const u8* other, const u8* reads, u32 count) {
+	VgaWindow *const a = vga_window(shown), *const b = vga_window(reference);
+	const u32 from = offsetof(VgaWindow, masked);
+	return !memcmp(bytes, other, VIDEO_BYTES) && !memcmp(memory + the->segment * 16 + VIDEO_READS, reads, count) && !memcmp(a, b, offsetof(VgaWindow, cells)) &&
+		   a->mask == b->mask && a->plane == b->plane && a->latch == b->latch && a->one == b->one && a->spot - a->cells == b->spot - b->cells &&
+		   !memcmp((u8*)a + from, (u8*)b + from, sizeof *a - from);
+}
+
+static int check_video(char** argv, u32 seed) {
+	video_state = seed;
+	the = &video;
+	enter_work();
+	add_bytes(the->file, the->code, the->size);
+	run(0, (char*[]){argv[1], "video.com", NULL});
+	run(0, (char*[]){argv[2], "video.com.cle", "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--backend=direct", "video.com.cle", "p.ir", "-o", "video.bart", NULL});
+	u8 *const bytes = memory + RAM, *const other = calloc(1, VIDEO_BYTES);
+	static u8 reads[VIDEO_OPS];
+	shown = video_card(bytes);
+	reference = video_card(other);
+	probe_vga = shown;
+	probe_window = vga_window(shown);
+	probe_port_write = video_port;
+	CPU_CB* cb;
+	cpu = cpui386_new(3, (char*)memory, RAM, &cb);
+	cb->io_write8 = video_out;
+	cb->io_write16 = video_out_word;
+	cb->iomem_read8 = video_read;
+	cb->iomem_write8 = video_byte;
+	cb->iomem_write16 = video_word;
+	cpui386_reset(cpu);
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	u32 bad = 0, slow = 0, stay = 0;
+	for (int round = 0; round < VIDEO_ROUNDS && !bad; round++) {
+		VideoOp* const script = (VideoOp*)(memory + the->segment * 16 + VIDEO_SCRIPT);
+		start();
+		memset(vga_window(shown)->marks, 0, VGA_PIECES);
+		memset(vga_window(reference)->marks, 0, VGA_PIECES);
+		memset(&called, 0, sizeof called);
+		memset(&wanted, 0, sizeof wanted);
+		u8* out = reads;
+		for (int i = 0; i < VIDEO_OPS; i++) {
+			script[i] = video_op();
+			refer(script + i, &out);
+		}
+		script[VIDEO_OPS] = (VideoOp){MODIFY + 1};
+		cpu->gprx[6].r32 = VIDEO_SCRIPT;
+		cpu->gprx[3].r32 = VIDEO_READS;
+		for (int i = 0; i < 1 << 12 && cpu->next_ip != the->finish; i++) cpui386_step(cpu, 1 << 16);
+		bad += cpu->next_ip != the->finish || !video_same(bytes, other, reads, (u32)(out - reads));
+		if (round < HELD) continue;
+		slow += called.ports > wanted.ports + 2 * VIDEO_OPENS || called.bytes != wanted.bytes || called.words != wanted.words || called.reads != wanted.reads;
+		stay += called.bytes + called.words + called.reads + called.ports;
+	}
+	for (int mode = 0; mode < 4; mode++)
+		for (int function = 0; function < 4; function++)
+			printf("write mode %d, function %d: %u bytes in the Bank, %u in C\n", mode, function, served[mode][function][1], served[mode][function][0]), bad += !(served[mode][function][0] + served[mode][function][1]);
+	printf("%s: %s, %u rounds wrong, %u with more calls than the C path needs, %u calls\n", the->name, bad || slow ? "wrong" : "ok", bad, slow, stay);
+	return bad || slow;
+}
+
+typedef struct {
+	u32 r[8], flags, memory, entry, cr2, cr3, frame[4], delivered;
+	u32 raised, instructions, interpreted;
+	u64 built;
+} Pages;
+
+static const struct Gone {
+	const char *name;
+	u32 table, page;
+} gone[] = {
+	{"a loaded page that an interrupt takes away", HELD_PAGES, HELD_PAGE >> 12},
+	{"a stored page that an interrupt takes away", HELD_PAGES, PAGES >> 12},
+	{"a loaded page that is not present", PAGES, HELD_PAGE >> 12},
+	{"a stored page that is not present", PAGES, PAGES >> 12},
+}, *absent;
+
+static u8 held_video[HELD_VIDEO], held_open[HELD_SIZE];
+static u32 held_up;
+
+static u8 held_read(void* context, uword at) { return held_video[at & (HELD_VIDEO - 1)]; }
+static void held_byte(void* context, uword at, u8 value) { held_video[at & (HELD_VIDEO - 1)] = value; }
+static void held_word(void* context, uword at, u16 value) { AOT_M16(held_video + (at & (HELD_VIDEO - 2))) = value; }
+static void held_long(void* context, uword at, u32 value) { AOT_M32(held_video + (at & (HELD_VIDEO - 4))) = value; }
+
+static Pages run_held(int slice, int interrupt) {
+	const u32 part[] = {HELD_PAGE + held_up, HELD_TABLE + held_up, HELD_LATER, HELD_OTHER};
+	start();
+	memset(held_video, 0, sizeof held_video);
+	for (u32 i = 0; i < 4; i++)
+		for (u32 at = 0; at < 1024; at += 4) AOT_M32(memory + part[i] + at) = (at + 1) * 0x9e3779b9u * (i + 1);
+	for (u32 page = 0; page < 1024; page++) AOT_M32(memory + PAGES + page * 4) = AOT_M32(memory + HELD_PAGES + page * 4) = page << 12 | 0x67;
+	AOT_M32(memory + HELD_PAGES + (HELD_PAGE >> 12) * 4) = HELD_OTHER | 0x67;
+	AOT_M32(memory + DIRECTORY) = PAGES | 0x67;
+	AOT_M32(memory + HELD_DIRECTORY) = HELD_PAGES | 0x67;
+	if (absent) AOT_M32(memory + absent->table + absent->page * 4) = 0;
+	cpu->cr2 = 0;
+	cpu->stop = CPU_RUNNING;
+	cpu->cr3 = DIRECTORY;
+	tlb_clear(cpu);
+	const unsigned long from = (unsigned long)cpu->cycle;
+	const u64 before = insns_interp, built = bart_rv_retired;
+	Pages r = {0};
+	bool finished = false;
+	for (int i = 0; i < 2 * HELD_STEPS && !finished; i++) {
+		const int left = interrupt - (int)((unsigned long)cpu->cycle - from);
+		if (interrupt >= 0 && left <= 0 && saved_ip < 0) {
+			r.raised = (u32)((unsigned long)cpu->cycle - from);
+			cpu->intr = true;
+		}
+		cpui386_step(cpu, left > 0 && left < slice ? left : slice);
+		finished = cpu->stop == CPU_HALTED || (cpu->next_ip == the->finish && (interrupt < 0 || saved_ip >= 0));
+	}
+	if (cpu->shutdown || !finished) fail("%s: the program stops at %x", the->name, cpu->ip);
+	if (cpu->stop == CPU_HALTED) memcpy(r.frame, memory + cpu->gprx[4].r32, sizeof r.frame);
+	r.frame[3] &= ~AF;
+	r.entry = AOT_M32(memory + PAGES + (HELD_PAGE >> 12) * 4);
+	r.cr2 = cpu->cr2;
+	r.cr3 = cpu->cr3;
+	refresh_flags(cpu);
+	for (int i = 0; i < 8; i++) r.r[i] = cpu->gprx[i].r32;
+	r.flags = cpu->flags & ~AF;
+	r.memory = cle_crc32(cle_crc32(cle_crc32(cle_crc32(0, memory + HELD_PAGE + held_up, 1024), memory + HELD_LATER, 1024), memory + HELD_OTHER, 1024), held_video, sizeof held_video);
+	r.instructions = (u32)((unsigned long)cpu->cycle - from);
+	r.interpreted = (u32)(insns_interp - before);
+	if (saved_ip >= 0) r.delivered = delivered - (u32)from;
+	r.built = bart_rv_retired - built;
+	return r;
+}
+
+static int check_gone(void) {
+	static Pages want[sizeof gone / sizeof *gone][HELD_STEPS + 1];
+	static bool ready;
+	int bad = 0;
+	for (absent = gone; absent < gone + sizeof gone / sizeof *gone; absent++) {
+		Pages *const by = want[absent - gone];
+		int slices = 0, interrupts = 0, faults = 0, places = 0, last = 0;
+		u32 most = 0, seen[HELD_SIZE] = {0};
+		for (int at = 0; at < HELD_STEPS; at++) {
+			const Pages r = run_held(HELD_STEPS, at ? at : -1);
+			if (!ready) by[r.raised] = r;
+			else interrupts += !by[r.raised].instructions || memcmp(&r, &by[r.raised], offsetof(Pages, raised)) != 0;
+			if (at && !r.raised) break;
+			last = at;
+			if (at && ready) note_lateness(r.raised, at);
+			if (!r.cr2) continue;
+			faults++;
+			places += !seen[r.frame[1] - the->base]++;
+			if (r.interpreted > most) most = r.interpreted;
+		}
+		for (int slice = 1; ready && slice <= HELD_LONGEST; slice++) {
+			const Pages r = run_held(slice, -1);
+			slices += memcmp(&r, by, offsetof(Pages, raised)) != 0;
+		}
+		if (!ready) continue;
+		const bool right = !slices && !interrupts && faults && places && most <= HELD_ALONE && latest <= late_limit;
+		printf("%s: %s, %d of %d slices differ, %d of %d interrupts differ, %d faults at %d places, at most %u of %u clocks late, at most %u interpreted\n", absent->name, right ? "ok" : "wrong", slices, HELD_LONGEST, interrupts, last, faults, places, latest, late_limit, most);
+		bad += !right;
+	}
+	absent = NULL;
+	ready = true;
+	return bad;
+}
+
+static void translate_flat(char** argv) {
+	char cle[32];
+	snprintf(cle, sizeof cle, "%s.cle", the->file);
+	write_flat();
+	run(0, (char*[]){argv[1], "--format", "le", (char*)the->file, NULL});
+	run(0, (char*[]){argv[2], cle, "-o", "p.ir", NULL});
+	limit_lateness("p.ir");
+	run(0, (char*[]){argv[3], "--backend=direct", cle, "p.ir", "-o", "glue.bart", the->most, NULL});
+	find_programs();
+}
+
+static void prepare_held(void) {
+	CPU_CB* const cb = new_cpu();
+	cb->iomem_read8 = held_read;
+	cb->iomem_write8 = held_byte;
+	cb->iomem_write16 = held_word;
+	cb->iomem_write32 = held_long;
+	protect();
+	const u32 handler = the->base + HELD_HANDLER;
+	AOT_M32(memory + GATES + FLAT_VECTOR * 8) = CODE << 16 | (handler & 0xffff);
+	AOT_M32(memory + GATES + FLAT_VECTOR * 8 + 4) = (handler & 0xffff0000) | 0x8e00;
+	AOT_M32(memory + GATES + HELD_FAULT * 8) = CODE << 16 | HELD_STOP;
+	AOT_M32(memory + GATES + HELD_FAULT * 8 + 4) = 0x8e00;
+	memory[HELD_STOP] = 0xf4;
+}
+
+static int check_held(char** argv, bool open) {
+	static Pages want[HELD_STEPS];
+	static struct Case with_open;
+	the = &holding;
+	if (open) {
+		held_up = HELD_UP;
+		memcpy(held_open, held_bytes, HELD_SIZE);
+		AOT_M32(held_open + 1) += HELD_UP;
+		AOT_M32(held_open + 6) += HELD_UP;
+		AOT_M32(held_open + HELD_STORE) = HELD_PAGE + HELD_UP + 512;
+		with_open = holding;
+		with_open.name = "a loop in the open range";
+		with_open.code = held_open;
+		the = &with_open;
+	}
+	enter_work();
+	prepare_held();
+	if (open) cpu->cr0 = 1;
+	const Pages plain = run_held(1, -1);
+	if (!open) check_gone();
+	int last = 0, other = 0;
+	for (u32 at = 0; at < HELD_STEPS; at++) {
+		const Pages r = run_held(HELD_STEPS, (int)at);
+		if (r.raised >= plain.instructions - HELD_WARM) break;
+		want[r.raised] = r;
+		last = (int)r.raised;
+		other += r.memory != plain.memory || memcmp(r.r, plain.r, sizeof r.r);
+	}
+	if (bart_calls) fail("the reference runs translated");
+	translate_flat(argv);
+	Pages now;
+	for (int i = 0; i < 64 && !bart_calls; i++) run_held(HELD_STEPS, -1);
+	for (int i = 0; i < HELD_WARM; i++) now = run_held((int)plain.instructions, -1);
+	int slices = 0, interrupts = 0, unknown = 0;
+	for (int slice = 1; slice <= HELD_LONGEST; slice++) {
+		const Pages r = run_held(slice, -1);
+		slices += memcmp(&r, &plain, offsetof(Pages, raised)) != 0;
+	}
+	for (int at = 1; at < last; at++) {
+		const Pages r = run_held(HELD_STEPS, at);
+		note_lateness(r.raised, at);
+		if (r.raised > (u32)last) continue;
+		unknown += !want[r.raised].instructions;
+		interrupts += memcmp(&r, &want[r.raised], offsetof(Pages, raised)) != 0;
+	}
+	const bool right = !memcmp(&now, &plain, offsetof(Pages, raised)) && !slices && !interrupts && !unknown && last && (other || open) && latest <= late_limit;
+	printf("%s, stopped anywhere: %s, %d of %d slices differ, %d of %d interrupts differ, %d unknown, %d of them change the result, at most %u of %u clocks late, %u interpreted\n", the->name, right ? "ok" : "wrong", slices, HELD_LONGEST, interrupts, last, unknown, other, latest, late_limit, now.interpreted);
+	const bool short_enough = now.built <= (open ? HELD_OPEN_MOST : HELD_MOST) && now.interpreted <= HELD_AWAY;
+	printf("%s: %s, %llu RISC-V instructions for %d passes\n", the->name, short_enough ? "ok" : "wrong", now.built, HELD_PASSES);
+	return !right || !short_enough || (!open && check_gone());
+}
+
+
+static u32 fault_clocks;
+
+static Pages run_user(int slice, int interrupt, u32 level) {
+	static const u8 vector[] = {13, 14, 11, 12};
+	memset(memory + USER_MEMORY, 0, USER_BYTES);
+	for (u32 at = 0; at < 1024; at += 4)
+		for (u32 page = 0; page < 5; page++) AOT_M32(memory + USER_MEMORY + (page << 12) + at) = (at + 1) * 0x9e3779b9u * (page + 1);
+	AOT_M32(memory + USER_MEMORY + 0x4010) = 0;
+	memcpy(memory + USER_STUB, stub_bytes, sizeof stub_bytes);
+	protect();
+	start();
+	cpu->flags = 2 | IF | level << 12;
+	AOT_M32(memory + PAGES + USER_SYSTEM * 4) &= ~4u;
+	AOT_M32(memory + PAGES + USER_FIXED * 4) &= ~2u;
+	AOT_M32(memory + PAGES + USER_GONE * 4) = 0;
+	for (u32 page = USER_MEMORY >> 12; page < (USER_MEMORY >> 12) + 5; page++) AOT_M32(memory + PAGES + page * 4) &= ~0x60u;
+	for (int i = 0; i < 6; i++) {
+		const u32 no = i < 4 ? vector[i] : i < 5 ? FLAT_VECTOR : 0x30, to = USER_STUB + (i < 4 ? USER_FAULTS + i * 32 : i < 5 ? 0 : USER_SERVICE);
+		AOT_M32(memory + GATES + no * 8) = SYSTEM_CODE << 16 | (to & 0xffff);
+		AOT_M32(memory + GATES + no * 8 + 4) = (to & 0xffff0000) | (i < 5 ? 0x8e00 : 0xee00);
+	}
+	AOT_M32(memory + GATES + 0x31 * 8) = SYSTEM_CODE << 16 | (USER_STUB & 0xffff);
+	AOT_M32(memory + GATES + 0x31 * 8 + 4) = (USER_STUB & 0xffff0000) | 0x8e00;
+	cpu->cr2 = 0;
+	const unsigned long from = (unsigned long)cpu->cycle;
+	const u64 before = insns_interp;
+	Pages r = {0};
+	bool finished = false;
+	u32 faults = 0;
+	fault_clocks = 0;
+	for (int i = 0; i < 2 * USER_STEPS && !finished; i++) {
+		const int left = interrupt - (int)((unsigned long)cpu->cycle - from);
+		if (interrupt >= 0 && left <= 0 && saved_ip < 0 && !cpu->intr) {
+			r.raised = (u32)((unsigned long)cpu->cycle - from);
+			cpu->intr = true;
+		}
+		cpui386_step(cpu, left > 0 && left < slice ? left : slice);
+		if (faults != AOT_M32(memory + USER_LOG)) {
+			const u32 clock = (u32)((unsigned long)cpu->cycle - from);
+			faults = AOT_M32(memory + USER_LOG);
+			fault_clocks = cle_crc32(fault_clocks, &clock, sizeof clock);
+		}
+		finished = cpu->next_ip == the->finish && (interrupt < 0 || saved_ip >= 0);
+	}
+	if (cpu->shutdown || !finished) fail("%s: the program stops at %x", the->name, cpu->ip);
+	r.cr2 = cpu->cr2;
+	r.cr3 = cpu->cpl;
+	r.entry = cle_crc32(0, memory + PAGES + (USER_MEMORY >> 12) * 4, 5 * 4);
+	r.frame[0] = AOT_M32(memory + USER_LOG);
+	r.frame[1] = device;
+	refresh_flags(cpu);
+	for (int i = 0; i < 8; i++) r.r[i] = cpu->gprx[i].r32;
+	r.flags = cpu->flags & ~AF;
+	r.memory = cle_crc32(0, memory + USER_MEMORY, USER_BYTES);
+	r.instructions = (u32)((unsigned long)cpu->cycle - from);
+	r.interpreted = (u32)(insns_interp - before);
+	if (saved_ip >= 0) r.delivered = delivered - (u32)from;
+	return r;
+}
+
+static int check_user(char** argv, u32 level) {
+	static Pages want[USER_STEPS];
+	the = &faulting;
+	enter_work();
+	new_cpu();
+	const Pages plain = run_user(1, -1, level);
+	const u32 clocks = fault_clocks;
+	int last = 0;
+	for (u32 at = 0; at < USER_STEPS; at++) {
+		const Pages r = run_user(USER_STEPS, (int)at, level);
+		if (r.raised >= plain.instructions - 1) break;
+		want[r.raised] = r;
+		last = (int)r.raised;
+	}
+	if (bart_calls) fail("the reference runs translated");
+	translate_flat(argv);
+	Pages now;
+	for (int i = 0; i < 64 && !bart_calls; i++) run_user(USER_STEPS, -1, level);
+	if (!bart_calls) fail("user.bart is not recognised");
+	for (int i = 0; i < HELD_WARM; i++) now = run_user((int)plain.instructions, -1, level);
+	int slices = 0, interrupts = 0, unknown = 0;
+	for (int slice = 1; slice <= USER_LONGEST; slice++) {
+		const Pages r = run_user(slice, -1, level);
+		slices += memcmp(&r, &plain, offsetof(Pages, raised)) != 0;
+	}
+	for (int at = 1; at < last; at++) {
+		const Pages r = run_user(USER_STEPS, at, level);
+		note_lateness(r.raised, at);
+		if (r.raised > (u32)last) continue;
+		unknown += !want[r.raised].instructions;
+		interrupts += memcmp(&r, &want[r.raised], offsetof(Pages, raised)) != 0;
+	}
+	run_user(1, -1, level);
+	const bool same_clocks = fault_clocks == clocks;
+	const bool right = !memcmp(&now, &plain, offsetof(Pages, raised)) && same_clocks && !slices && !interrupts && !unknown && last && now.interpreted < plain.interpreted && latest <= late_limit;
+	printf("%s with I/O level %u: %s, %u faults, their clocks %s, %d of %d slices differ, %d of %d interrupts differ, %d unknown, at most %u of %u clocks late, %u of %u interpreted\n", the->name, level, right ? "ok" : "wrong", plain.frame[0], same_clocks ? "the same" : "differ", slices, USER_LONGEST, interrupts, last, unknown, latest, late_limit, now.interpreted, plain.interpreted);
+	return !right;
+}
+
+int main(int argc, char** argv) {
+	if (argc != 4) fail("Usage: glue CLETS QGEN FRINC");
+	enum { CASES = sizeof cases / sizeof *cases };
+	pid_t child[CASES + 14];
+	memory = reserve();
+	int bad = window();
+	*program_slot = (ProgramSlot){0};
+	program_room_known = false;
+	fflush(stdout);
+	for (int i = 0; i < CASES; i++) {
+		the = cases + i;
+		if (!(child[i] = fork())) exit(the->two ? check_two(argv) : the->freed ? check_freed(argv) : check(argv));
+	}
+	if (!(child[CASES] = fork())) exit(store_at_the_edge(argv));
+	if (!(child[CASES + 1] = fork())) exit(check_half(argv));
+	if (!(child[CASES + 2] = fork())) exit(check_far(argv));
+	if (!(child[CASES + 3] = fork())) exit(check_cross(argv));
+	if (!(child[CASES + 4] = fork())) exit(check_spread(argv));
+	if (!(child[CASES + 5] = fork())) exit(check_video(argv, 0x2545f491));
+	if (!(child[CASES + 6] = fork())) exit(check_held(argv, false));
+	if (!(child[CASES + 7] = fork())) exit(check_held(argv, true));
+	if (!(child[CASES + 8] = fork())) exit(check_timer(argv));
+	if (!(child[CASES + 9] = fork())) exit(check_user(argv, 0));
+	if (!(child[CASES + 10] = fork())) exit(check_user(argv, 3));
+	if (!(child[CASES + 11] = fork())) exit(check_video(argv, 0x9e3779b9));
+	if (!(child[CASES + 12] = fork())) exit(check_once(argv, &rotate));
+	if (!(child[CASES + 13] = fork())) exit(check_once(argv, &constant));
+	for (int i = 0, status; i <= CASES + 13; i++) {
+		if (child[i] < 0 || waitpid(child[i], &status, 0) != child[i]) fail("cannot run a case");
+		bad |= status;
+	}
+	return bad != 0;
+}

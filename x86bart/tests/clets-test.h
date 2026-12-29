@@ -108,7 +108,7 @@ _Static_assert(sizeof(NeStub) == 64 && sizeof(NeHeader) == 64 &&
 			   "NE layout");
 
 enum { NE_HAS_RELOCATIONS = 0x100, NE_IS_DATA = 1, NE_SELECTOR = 2 };
-enum { LE_READABLE = 1, LE_EXECUTABLE = 4, LE_32BIT = 0x2000 };
+enum { LE_READABLE = 1, LE_WRITABLE = 2, LE_EXECUTABLE = 4, LE_32BIT = 0x2000 };
 enum { LE_OFFSET16 = 5, LE_OFFSET32 = 7 };
 
 static char work[1024];

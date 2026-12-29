@@ -7,6 +7,8 @@ int qgen_emit(const char *ir, const char *outdir, long base, bool quiet, const u
 struct CPUState;
 struct Ir;
 
+int qgen_emit_ir(struct Ir *ir, const char *outdir, bool quiet, const uint8_t *const *segment);
+
 enum { CALLS = 1, ENDS = 2 };
 enum { UNKNOWN = 1, RETURNED = 2 };
 
@@ -26,15 +28,16 @@ void qgen_ends(const struct Ir *ir, const uint8_t *calls, uint8_t *open, void (*
 void qgen_vectors(const struct Ir *ir, const uint8_t *calls, uint8_t *open, void (*start)(uint32_t key));
 
 int qgen_layout(const struct Ir *ir, int *fn, uint8_t *entry, int *first);
+bool qgen_pushes_return(const struct Ir *ir, int block, int op, const uint8_t *const *segment);
 
 typedef struct {
     const uint8_t *memory;
     size_t size;
     uint32_t lo, hi, base;
-    const uint32_t *fixup, *start;
+    const uint32_t *fixup, *site, *start;
     const uint8_t *proc;
     size_t nfixup, nstart;
-    bool from_all_blocks;
+    bool from_all_blocks, resident;
     enum QgenMode mode;
 } QgenProgram;
 

@@ -129,15 +129,17 @@ Today QEMU optimizes the TCG operations and GCC optimizes the generated C.
 
 ==== Generated files and runtime interface
 
-For the DOS kernel `frinc` writes these files into its working folder.
+`frinc --backend=c` writes these files into its working folder.
 
 [cols="1,3",options="header"]
 |===
 |File |Contents
 
-|`aot_kernel.c`, `aot_gen0.c` to `aot_gen15.c` |Functions `u32 aot_fN(AotState *s, u32 entry)`.
-|`aot_tab.c` |`aot_hash[]` from `cs << 16 \| ip` to function and label, `aot_fn[]`, `aot_range[]`, the code ranges of each function, `aot_segs[]`, `aot_reloc[]` and `aot_image[]`, the expected program bytes.
-|`aot_cfg.h` |`AOT_LO`, `AOT_HI`, `AOT_FUNCS`, `AOT_RANGES`, `AOT_ENTRIES`, the hash size and the signature function.
+|`aot_gen0.c` to `aot_gen15.c` |Functions `u32 aot_fN(AotState *s, u32 entry)`.
+|`aot_cfg.h` |The address range, the number of functions and entries, the kind of address and the declarations of the functions.
+|`divide.c` |The 32-bit divisions.
+|`tiles.S` |The start of the Bank, a tile for each entry and the code at the border.
+|`frinc.ld`, `frinc_bind.S` |The linker script and the calls into the runtime.
 |===
 
 The generated C uses the macros and functions in `runtime/aot_gen.h` and `runtime/aot_rt.c`.
@@ -152,12 +154,13 @@ The generated C uses the macros and functions in `runtime/aot_gen.h` and `runtim
 |`LD8/16/32`, `LD_FOR_UPDATE8/16/32`, `ST8/16/32` |Read or write guest memory. Use `LD_FOR_UPDATE` when a write to the same address follows the read.
 |`INTERP(ip)` |Return to tiny386 to run the instruction at `ip`.
 |`LEAVE()`, `JUMP_OUT(ip)`, `CHAIN(ip, f, l)` |Return to the dispatcher, jump to a known instruction address or continue in another translated function.
-|`REP_A4` to `REP_AE` |Run repeated string operations through `aot_movs`, `aot_stos`, `aot_lods` and `aot_scan`.
-|`NATIVE_INT`, `NATIVE_IRET`, `NATIVE_IRET_AT`, `NATIVE_POPF`, `NATIVE_STI` |Run real-mode interrupt instructions directly when possible. Otherwise call `INTERP`.
+|`REP_SLOT` |Run repeated string operations through `aot_repeat`.
+|`PORT_READ`, `PORT_WRITE` |Run port instructions through `aot_port_read` and `aot_port_write`.
+|`NATIVE_INT`, `NATIVE_IRET`, `NATIVE_POPF`, `NATIVE_STI` |Run real-mode interrupt instructions directly when possible. Otherwise call `INTERP`.
 |`cc_all`, `cc_c`, `rt_*` |Compute flags on demand and handle division, binary-coded decimal arithmetic and rotation through the carry flag.
 |===
 
-Each translated function returns `AOT_LEAVE`, `AOT_CHAIN`, `AOT_INTERP`, `AOT_STOP` or `AOT_FAULT`.
+Each translated function returns `AOT_LEAVE`, `AOT_CHAIN` or `AOT_INTERP`. In a Bank it returns `AOT_CONTINUE` in place of `AOT_CHAIN`.
 
 ==== Tools and versions
 

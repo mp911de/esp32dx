@@ -35,6 +35,7 @@ enum {
 };
 
 typedef void FramebufferListener(void* context);
+typedef void FramebufferPainter(void* context);
 
 typedef struct {
 	uint16_t* origin;
@@ -91,6 +92,9 @@ typedef struct Framebuffer {
 	uint32_t bands[FRAMEBUFFER_BANDS];
 	FramebufferListener* listener;
 	void* listener_context;
+	atomic_uint offer;
+	FramebufferPainter* painter;
+	void* painter_context;
 } Framebuffer;
 
 uint32_t framebuffer_bands_of(int top, int bottom);
@@ -98,6 +102,12 @@ void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 					  size_t stride);
 void framebuffer_listen(Framebuffer* framebuffer, FramebufferListener* listener,
 						void* context);
+void framebuffer_paint_with(Framebuffer* framebuffer,
+							FramebufferPainter* painter, void* context);
+bool framebuffer_painting(const Framebuffer* framebuffer);
+bool framebuffer_withdraw(Framebuffer* framebuffer);
+bool framebuffer_settle(Framebuffer* framebuffer);
+void framebuffer_offer(Framebuffer* framebuffer);
 bool framebuffer_draw_begin(Framebuffer* framebuffer);
 bool framebuffer_drawing(const Framebuffer* framebuffer);
 void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,

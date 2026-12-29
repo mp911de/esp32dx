@@ -9,6 +9,36 @@ void video_retrace(void* opaque) {
 	machine->video.redraw_pending = true;
 }
 
+static void publish_framebuffer(Machine* machine, MachinePicture shown) {
+	framebuffer_draw_end_vga(machine->video.framebuffer, shown.x, shown.y,
+							 shown.width, shown.height, shown.graphics,
+							 vga_drawn_bands(machine->pc->vga));
+}
+
+static void paint_offered(void* context) {
+	Machine* machine = context;
+	PC* pc = machine->pc;
+	vga_paint(pc->vga, pc->redraw, pc->redraw_data);
+}
+
+static void publish_painted(Machine* machine) {
+	PC* pc = machine->pc;
+	if (vga_spoiled(pc->vga)) {
+		const uint64_t drawing = machine_clock_us();
+		if (vga_offers(pc->vga)) {
+			vga_take(pc->vga, false);
+			vga_paint(pc->vga, pc->redraw, pc->redraw_data);
+		} else {
+			vga_refresh(pc->vga, pc->redraw, pc->redraw_data, true);
+		}
+		machine->video.offered = machine_picture(machine);
+#ifndef MACHINE_TIME_FROM_STEPS
+		cpu_stood_still(&machine->cpu, drawing);
+#endif
+	}
+	publish_framebuffer(machine, machine->video.offered);
+}
+
 void video_init(Machine* machine, const MachineConfig* config,
 				uint16_t* pixels) {
 	machine->video.width = config->hardware.width;
@@ -19,22 +49,20 @@ void video_init(Machine* machine, const MachineConfig* config,
 		framebuffer_init(machine->video.framebuffer, pixels,
 						 (size_t)machine->video.width);
 	}
+	framebuffer_paint_with(machine->video.framebuffer, paint_offered, machine);
 }
 
 bool machine_redraw_pending(const Machine* machine) {
 	return machine->video.redraw_pending;
 }
 
-static void publish_framebuffer(Machine* machine) {
-	const MachinePicture shown = machine_picture(machine);
-	framebuffer_draw_end_vga(machine->video.framebuffer, shown.x, shown.y,
-							 shown.width, shown.height, shown.graphics,
-							 vga_drawn_bands(machine->pc->vga));
-}
-
 bool machine_draw(Machine* machine) {
 	if (windows_display_shown(machine)) {
 		return windows_display_publish(machine);
+	}
+	if (framebuffer_settle(machine->video.framebuffer)) {
+		publish_painted(machine);
+		return true;
 	}
 #ifndef MACHINE_TIME_FROM_STEPS
 	if (cpu_is_far_behind(&machine->cpu)) {
@@ -44,7 +72,8 @@ bool machine_draw(Machine* machine) {
 	const uint64_t drawing = machine_clock_us();
 	if (!machine->video.redraw_pending ||
 		drawing - machine->video.drawn_us <
-			atomic_load(&machine->video.framebuffer->interval_us)) {
+			atomic_load(&machine->video.framebuffer->interval_us) ||
+		framebuffer_painting(machine->video.framebuffer)) {
 		return false;
 	}
 	PC* pc = machine->pc;
@@ -52,16 +81,28 @@ bool machine_draw(Machine* machine) {
 		machine->video.redraw_pending = false;
 		return false;
 	}
-	if (!framebuffer_draw_begin(machine->video.framebuffer)) {
+	const bool offered = vga_offers(pc->vga);
+	if (!(offered ? framebuffer_withdraw(machine->video.framebuffer)
+				  : framebuffer_draw_begin(machine->video.framebuffer))) {
 		return false;
 	}
 	machine->video.drawn_us = drawing;
-	vga_refresh(pc->vga, pc->redraw, pc->redraw_data, pc->full_update != 0);
+	if (offered) {
+		vga_take(pc->vga, pc->full_update != 0);
+	} else {
+		vga_refresh(pc->vga, pc->redraw, pc->redraw_data, pc->full_update != 0);
+	}
 	if (pc->full_update == 2) {
 		pc->full_update = 0;
 	}
 	machine->video.redraw_pending = false;
-	publish_framebuffer(machine);
+	const MachinePicture shown = machine_picture(machine);
+	if (offered) {
+		machine->video.offered = shown;
+		framebuffer_offer(machine->video.framebuffer);
+		return true;
+	}
+	publish_framebuffer(machine, shown);
 #ifndef MACHINE_TIME_FROM_STEPS
 	cpu_stood_still(&machine->cpu, drawing);
 #endif

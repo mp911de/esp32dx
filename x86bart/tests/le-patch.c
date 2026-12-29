@@ -12,10 +12,12 @@ enum {
 	REAL = 0x7800,
 	BASE = 0x8fb0,
 	PATCHED = 0x0e,
+	ACROSS = 0x48,
 	FAR = 0x60,
 	CALLED = 0x70,
 	TARGET = 0x74,
 	STEPS = 100,
+	ACROSS_PAGE = 0x9000,
 };
 
 static const u8 driver[TARGET + 4] = {
@@ -23,7 +25,10 @@ static const u8 driver[TARGET + 4] = {
 	0,    0,    0xb9, 2,    0,       0,
 	0,    0xbb, 0x22, 0x22, 0x22,    0x22,
 	0xc7, 0x06, 0x33, 0x33, 0x33,    0x33,
-	0x49, 0x75, 0xf2, 0xeb, 0xfe,    [FAR] = 0xbb,
+	0x49, 0x75, 0xf2, 0x83, 0xfa,    2,
+	0x74, ACROSS - 0x20,    0xeb,    0xfe,
+	[ACROSS] = 0xbb, 0x55, 0x55,     0x55,    0x55,
+	0xbb, 0x66, 0x66, 0x66, 0x66,    0xeb, 0xfe, [FAR] = 0xbb,
 	0x44, 0x44, 0x44, 0x44, 0xe8,    CALLED - FAR - 10,
 	0,    0,    0,    0xeb, 0xfe,    [CALLED] = 0xc3,
 };
@@ -33,12 +38,19 @@ static const u8 user[] = {0xeb,      0xfe, 0x8b, 0x1d, 0,
 						  DATA >> 8, 0,    0,    0xeb, 0xfe};
 static const u8 real[] = {0xc7, 0x05, 0x55, 0x55, 0xeb, 0xfe};
 
-static u8 memory[RAM], interpreted[RAM];
+enum { GAP_SEGMENT = 0xd0ee, GAP_LOOP = 0x10b, GAP_FROM = 0x10f, GAP_TO = 0x120, GAP_END = 0x126, GAP_SUM = 940, HANDLER = 0x600 };
+
+static const u8 gap[GAP_END - 0xfe] = {
+	0x31, 0xc0, 0x31, 0xd2, 0x31, 0xf6, 0x31, 0xff, 0xb9, 0x28, 0x00,
+	0x01, 0xcb, 0xeb, GAP_TO - GAP_FROM,
+	[GAP_TO - 0x100] = 0x83, 0xc3, 0x03, 0x49, 0x75, 0xe5, 0xeb, 0xfe,
+};
+
+static u8 memory[RAM];
 static CPUI386* cpu;
 
 enum paging { PAGING_OFF, PAGING_ON };
 enum ring { RING_0 = 0, RING_3 = 3 };
-enum engine { INTERPRETED, TRANSLATED };
 
 static void write_driver(void) {
 	const LeStart start = {
@@ -68,13 +80,6 @@ static void write_driver(void) {
 	add_bytes("driver.386", driver, sizeof driver);
 }
 
-static void check_loading(void) {
-	ne_scan();
-	if (ne_mode != NE_ON) {
-		fail("driver.bart does not load");
-	}
-}
-
 static void set_segments(enum paging paging, enum ring ring) {
 	const bool on = paging == PAGING_ON;
 	cpu->cpl = ring;
@@ -90,6 +95,7 @@ static void set_segments(enum paging paging, enum ring ring) {
 		seg_bounds(cpu, i);
 	}
 	direct_bounds(cpu);
+	seg_changes++;
 }
 
 static void set_paging(enum paging paging) {
@@ -147,11 +153,15 @@ static void interrupt_ring_3(void) {
 	}
 }
 
-static void run_ring_3(void) {
-	for (u32 page = STACK >> 12; page <= (BASE + sizeof driver) >> 12; page++) {
+static void open_to_ring_3(u32 last) {
+	for (u32 page = STACK >> 12; page <= last >> 12; page++) {
 		AOT_M32(memory + TABLE + page * 4) |= 4;
 	}
 	tlb_clear(cpu);
+}
+
+static void run_ring_3(void) {
+	open_to_ring_3(BASE + sizeof driver);
 	set_segments(PAGING_ON, RING_3);
 	run_at(BASE);
 }
@@ -162,9 +172,45 @@ static void supervisor_page_from_ring_3(void) {
 	cpu->gprx[3].r32 = 0;
 	cpu->next_ip = BASE;
 	if (aot_exec(cpu, STEPS) || cpu->excno != EX_PF || cpu->cr2 != BASE) {
-		fail("ring 3 runs a supervisor page without a page fault");
+		cpu->gprx[3].r32 = ~0u;
 	}
 }
+
+static void run_across(void) {
+	for (int i = 0; i < 3; i++) {
+		cpu->gprx[2].r32 = 2;
+		run_at(BASE);
+	}
+}
+
+static void fault_across(void) {
+	cpu->gprx[2].r32 = 2;
+	cpu->gprx[3].r32 = 0;
+	cpu->next_ip = BASE;
+	if (aot_exec(cpu, STEPS) || cpu->excno != EX_PF || cpu->cr2 != ACROSS_PAGE) {
+		cpu->gprx[3].r32 = ~0u;
+	}
+}
+
+static void run_into_supervisor_page(void) {
+	open_to_ring_3(BASE);
+	run_across();
+	set_segments(PAGING_ON, RING_3);
+	fault_across();
+}
+
+static void lose_page(u32 entry) {
+	open_to_ring_3(ACROSS_PAGE);
+	set_segments(PAGING_ON, RING_3);
+	run_across();
+	AOT_M32(memory + TABLE + (ACROSS_PAGE >> 12) * 4) = entry;
+	tlb_clear(cpu);
+	fault_across();
+}
+
+static void page_becomes_supervisor(void) { lose_page(ACROSS_PAGE | 3); }
+
+static void page_goes(void) { lose_page(0); }
 
 static const struct {
 	const char* name;
@@ -180,9 +226,17 @@ static const struct {
 	{"interrupt from ring 3", interrupt_ring_3, 0x22222222},
 	{"user page from ring 3", run_ring_3, 0x22222222},
 	{"supervisor page from ring 3", supervisor_page_from_ring_3, 0},
+	{"function that runs on into a supervisor page", run_into_supervisor_page, 0x55555555},
+	{"page that becomes a supervisor page", page_becomes_supervisor, 0x55555555},
+	{"page that goes", page_goes, 0x55555555},
 };
 
-static void reset_guest(enum engine engine) {
+static struct {
+	u32 ebx;
+	u8 memory[RAM];
+} interpreted[sizeof checks / sizeof *checks];
+
+static void reset_guest(void) {
 	memset(memory, 0, sizeof memory);
 	AOT_M32(memory + DIRECTORY) = TABLE | 7;
 	for (u32 page = 0; page < 1024; page++) {
@@ -194,29 +248,47 @@ static void reset_guest(enum engine engine) {
 	memcpy(memory + STUB, stub, sizeof stub);
 	memcpy(memory + REAL, real, sizeof real);
 	cpui386_reset(cpu);
+	atomic_store(&bart_pending, false);
 	cpu->cr3 = DIRECTORY;
 	set_paging(PAGING_ON);
 	memset(cpu->gprx, 0, sizeof cpu->gprx);
 	cpu->gprx[2].r32 = 1;
 	cpu->gprx[4].r32 = STACK;
 	cpu->gprx[6].r32 = DATA;
-	ne_epoch++;
-	ne_forget();
-	ne_mode = engine == TRANSLATED ? NE_ON : NE_PAUSED;
+	cpu->cycle += PROGRAM_AGAIN;
+	bart_note_write(0, RAM);
+	aot_code_check_epoch++;
+}
+
+static void interpret(int i) {
+	reset_guest();
+	checks[i].run();
+	interpreted[i].ebx = cpu->gprx[3].r32;
+	memcpy(interpreted[i].memory, memory, RAM);
+}
+
+static void load(void) {
+	program_read_cycles = 0;
+	program_scan();
+	for (int i = 0; i < 64 && !bart_calls; i++) {
+		reset_guest();
+		patch_itself();
+	}
+	if (!bart_calls) {
+		fail("driver.bart does not load");
+	}
 }
 
 static int check(int i) {
-	reset_guest(INTERPRETED);
-	checks[i].run();
-	const u32 want = cpu->gprx[3].r32;
-	memcpy(interpreted, memory, sizeof memory);
-	reset_guest(TRANSLATED);
+	const u32 want = interpreted[i].ebx;
+	const u8* const kept = interpreted[i].memory;
+	reset_guest();
 	const uint64_t before = insns_native;
 	checks[i].run();
 	const u32 ebx = cpu->gprx[3].r32;
 	const u32 translated = insns_native - before;
 	u32 at = 0;
-	while (at < RAM && memory[at] == interpreted[at]) {
+	while (at < RAM && memory[at] == kept[at]) {
 		at++;
 	}
 	const bool good =
@@ -225,10 +297,68 @@ static int check(int i) {
 		   good ? "ok" : "wrong", ebx, want, translated);
 	if (at < RAM) {
 		printf(", RAM differs at %x: %02x, interpreted %02x", at, memory[at],
-			   interpreted[at]);
+			   kept[at]);
 	}
 	putchar('\n');
 	return !good;
+}
+
+static u32 run_gap(u32 flags) {
+	const uint64_t before = insns_native;
+	set_segments(PAGING_OFF, RING_0);
+	for (int i = 0; i < 6; i++) set_seg(cpu, i, GAP_SEGMENT);
+	cpu->gprx[3].r32 = 0;
+	cpu->gprx[4].r32 = 0x800;
+	cpu->flags = 2 | flags;
+	cpu->cc.mask = 0;
+	cpu->next_ip = 0x100;
+	for (int i = 0; i < 1000 && cpu->next_ip != GAP_END; i++) cpui386_step(cpu, STEPS);
+	cpu->flags = 2;
+	if (cpu->next_ip != GAP_END || cpu->gprx[3].r16 != GAP_SUM) fail("the loop with a gap ends at %x with BX %x", cpu->next_ip, cpu->gprx[3].r16);
+	return insns_native - before;
+}
+
+static bool gap_ready(void) {
+	u32 bank, function;
+	cpu->next_ip = GAP_LOOP;
+	if (!program_owns(cpu) || !bartfile_dos_entry(&program->file, program_key(GAP_SEGMENT, GAP_LOOP), &bank, &function)) fail("gap.bart has no loop");
+	return program_ready(cpu, function, GAP_LOOP);
+}
+
+static int check_gap(void) {
+	const u32 base = GAP_SEGMENT * 16;
+	int bad = 0;
+	reset_guest();
+	set_paging(PAGING_OFF);
+	memcpy(memory + base + 0x100, gap, sizeof gap);
+	AOT_M32(memory + 4) = HANDLER;
+	memory[HANDLER] = 0xcf;
+	bart_note_write(0, RAM);
+	for (int i = 0; i < 64 && !run_gap(0); i++) cpu->cycle += PROGRAM_AGAIN;
+	if (!run_gap(0)) fail("gap.bart does not run");
+	for (u32 at = GAP_LOOP; at < GAP_END; at++) {
+		const bool code = at < GAP_FROM || at >= GAP_TO;
+		aot_cpu = cpu;
+		if (!gap_ready() || aot_patches(cpu, base + at, 1) != code || aot_code_repeat(1, base, at, 1, 1) != code) printf("joined function: a store to byte %x %s\n", at, code ? "is missed" : "is refused beside its code"), bad++;
+		memory[base + at] ^= 1;
+		bart_note_write(base + at, 1);
+		if (!code) program_clear();
+		const bool ready = gap_ready();
+		memory[base + at] ^= 1;
+		bart_note_write(base + at, 1);
+		if (ready != code && gap_ready()) continue;
+		printf("joined function: changed byte %x %s\n", at, code ? "is missed" : "is not its code, but it turns stale");
+		bad++;
+	}
+	const u32 page = (base + GAP_TO) & ~4095u;
+	cpui386_set_rom_hole(cpu, page, page + 4096);
+	const bool hole = gap_ready();
+	cpui386_set_rom_hole(cpu, 0, 0);
+	if (hole || !gap_ready()) printf("a ROM hole in the second range: %s\n", hole ? "is missed" : "stays after it is gone"), bad++;
+	const u32 stepped = run_gap(TF);
+	if (stepped) printf("a single step runs %u translated instructions\n", stepped), bad++;
+	printf("joined function: %s, %d wrong\n", bad ? "wrong" : "ok", bad);
+	return bad;
 }
 
 int main(int argc, char** argv) {
@@ -236,17 +366,30 @@ int main(int argc, char** argv) {
 		fail("Usage: le-patch CLETS QGEN LISA FRINC");
 	}
 	enter_work();
+	cpu = cpui386_new(3, (char*)memory, RAM, NULL);
+	const int count = sizeof checks / sizeof *checks;
+	for (int i = 0; i < count; i++) {
+		interpret(i);
+	}
+	if (insns_native) {
+		fail("the reference runs translated");
+	}
 	write_driver();
 	run(0, (char*[]){argv[1], "--format", "le", "driver.386", NULL});
 	run(0, (char*[]){argv[2], "driver.386.cle", "-o", "p.ir", NULL});
 	run(0, (char*[]){argv[3], "--tier", "none", "p.ir", "-o", "t.ir", NULL});
-	run(0, (char*[]){argv[4], "driver.386.cle", "t.ir", "-o", "driver.bart",
+	run(0, (char*[]){argv[4], "--backend=direct", "driver.386.cle", "t.ir", "-o", "driver.bart",
 					 NULL});
-	cpu = cpui386_new(3, (char*)memory, RAM, NULL);
-	check_loading();
+	add_bytes("gap.com", gap, sizeof gap);
+	run(0, (char*[]){argv[1], "gap.com", NULL});
+	run(0, (char*[]){argv[2], "gap.com.cle", "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--tier", "loops", "p.ir", "-o", "t.ir", NULL});
+	run(0, (char*[]){argv[4], "--backend=direct", "gap.com.cle", "t.ir", "-o", "gap.bart", NULL});
+	load();
 	int bad = 0;
-	for (int i = 0; i < sizeof checks / sizeof *checks; i++) {
+	for (int i = 0; i < count; i++) {
 		bad += check(i);
 	}
+	bad += check_gap();
 	return bad != 0;
 }

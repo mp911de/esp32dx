@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 22:00:00 +0100
+Subject: [PATCH] vga: see changes only where the picture is
+
+A game with several pages writes the hidden ones all the time. Each such
+write made the picture count as changed, so an unchanged picture was
+drawn and shown again. A graphics picture has changed when the memory it
+reads has changed or when a register asks for a whole redraw.
+
+Gate: check-host.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -114,6 +114,7 @@
+     uint32_t planar, masked, bits, set_mask, set_value;
+     bool redraw_whole;
+     uint32_t drawn_bands;
++    uint32_t shown_from, shown_to;
+     FBDevice *fb_dev;
+     int graphic_mode;
+     uint32_t cursor_blink_time;
+@@ -1519,6 +1520,7 @@
+ #else
+     const bool whole = full_update || s->redraw_whole;
+ #endif
++    uint32_t shown_from = UINT32_MAX, shown_to = 0;
+     for (int y = visible; whole && y < h; y++)
+         memset(fb_dev->fb_data + (BPP / 8) * (y * fb_dev->width) + i0, 0,
+                (BPP / 8) * w);
+@@ -1548,6 +1550,11 @@
+                    (BPP / 8) * w);
+ #endif
+             x0 = w;
++        } else {
++            if (addr < shown_from)
++                shown_from = addr;
++            if (addr + line_bytes > shown_to)
++                shown_to = addr + line_bytes;
+         }
+ 
+         const bool unchanged = !whole && x0 == 0 && !marked(s, addr, line_bytes);
+@@ -1820,6 +1827,8 @@
+     /* every line of the screen is now what s->seen says, or not */
+     s->seen_valid = fast;
+ #endif
++    s->shown_from = shown_from;
++    s->shown_to = shown_to;
+     redraw_func(opaque, 0, 0, fb_dev->width, fb_dev->height);
+ }
+ 
+@@ -1856,7 +1865,14 @@
+ 
+ bool vga_changed(const VGAState *s)
+ {
+-    return s->redraw_whole || memchr(s->window.marks, 1, sizeof(s->window.marks)) ||
++    uint32_t from = 0, pieces = VGA_PIECES;
++    if (s->graphic_mode == 2) {
++        from = s->shown_from >> VGA_PIECE_SHIFT;
++        pieces = s->shown_from < s->shown_to ?
++            ((s->shown_to - 1) >> VGA_PIECE_SHIFT) + 1 - from : 0;
++    }
++    return s->redraw_whole ||
++        (pieces && memchr(s->window.marks + from, 1, pieces)) ||
+         (s->graphic_mode == 1 && after_eq(get_uticks(), s->cursor_blink_time));
+ }
+ 

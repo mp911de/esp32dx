@@ -60,6 +60,7 @@ static int remove_packer(struct cle_program *program, enum layer *layer, char er
     else if ((result = cle_unpack_apack(in->data, in->size, !mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_APACK;
     else if (plain && (result = cle_unpack_exepack(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_EXEPACK;
     else if (plain && (result = cle_unpack_slr(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_SLR;
+    else if (plain && (result = cle_unpack_propack(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_PROPACK;
     else {
         *layer = LAYER_DONE;
         return 0;
@@ -196,15 +197,21 @@ int cle_place(struct cle_program *program, uint16_t segment, struct cle_start *o
     return 0;
 }
 
-int cle_read_driver_entries(const uint8_t *data, size_t size, uint16_t roots[2], char error[CLE_ERROR])
+int cle_driver(const uint8_t *data, size_t size, bool mz, uint32_t *entry, uint32_t most, char error[CLE_ERROR])
 {
-    if (size < 18 || size > 65536 || memcmp(data, "\xff\xff\xff\xff", 4))
-        return cle_fail(error, "expected a single flat DOS device header");
-    for (int i = 0; i < 2; i++) {
-        roots[i] = (uint16_t)cle_u16(data + 6 + 2 * i);
-        if (roots[i] < 10 || roots[i] >= size) return cle_fail(error, "DOS driver entry outside the image");
+    enum { HEADER = 18, LAST = 0xffff };
+    uint32_t n = 0;
+    for (unsigned at = 0, next;; at = next) {
+        if (at + HEADER > size) return cle_fail(error, "expected a DOS device header");
+        next = cle_u16(data + at);
+        if (next == LAST ? !mz && cle_u16(data + at + 2) != LAST : next < at + HEADER) return cle_fail(error, "expected a DOS device header");
+        for (unsigned i = 0; i < 2; i++) {
+            const unsigned root = cle_u16(data + at + 6 + 2 * i);
+            if (root < 10 || root >= size) return cle_fail(error, "DOS driver entry outside the image");
+            if (n < most) entry[n++] = root;
+        }
+        if (next == LAST) return (int)n;
     }
-    return 0;
 }
 
 int cle_kernel(const uint8_t *data, size_t size, uint16_t *origin, uint16_t *entry, char error[CLE_ERROR])
@@ -248,4 +255,154 @@ int cle_next_member(const uint8_t *data, size_t size, size_t from, struct cle_me
     for (size_t at = from; at + 2 <= size; at++)
         if (member_at(data, size, at, out)) return 1;
     return 0;
+}
+
+enum { BOOT_SEGMENTS = 16, FAR_CALL = 0x9a, FAR_JUMP = 0xea, INDIRECT = 0xff, FAR_CALL_AT = 0x1e, FAR_JUMP_AT = 0x2e, CS_PREFIX = 0x2e };
+
+struct boot {
+    const uint8_t *data;
+    size_t size;
+    unsigned base, nsegment, segment[BOOT_SEGMENTS];
+    uint32_t *entry, n, most;
+};
+
+static unsigned boot_segment_at(const struct boot *b, size_t at)
+{
+    unsigned best = 0;
+    for (unsigned i = 0; i < b->nsegment; i++)
+        if (b->segment[i] * 16u <= at && b->segment[i] > best) best = b->segment[i];
+    return best;
+}
+
+static bool boot_known(const struct boot *b, unsigned segment)
+{
+    for (unsigned i = 0; i < b->nsegment; i++)
+        if (b->segment[i] == segment) return true;
+    return false;
+}
+
+static void boot_entry(struct boot *b, unsigned segment, unsigned offset)
+{
+    const uint32_t e = (uint32_t)segment << 16 | offset;
+    if (segment * 16u + offset >= b->size) return;
+    for (uint32_t i = 0; i < b->n; i++)
+        if (b->entry[i] == e) return;
+    if (b->n < b->most) b->entry[b->n++] = e;
+}
+
+static bool boot_segment(struct boot *b, unsigned linked)
+{
+    const unsigned segment = linked - b->base;
+    if (linked < b->base || segment * 16u >= b->size || boot_known(b, segment) || b->nsegment == BOOT_SEGMENTS) return false;
+    b->segment[b->nsegment++] = segment;
+    return true;
+}
+
+static bool boot_find_segment(struct boot *b)
+{
+    const uint8_t *d = b->data;
+    for (size_t at = 0; at + 5 <= b->size; at++) {
+        if (d[at] == 0xb8 && d[at + 3] == 0x8e && (d[at + 4] == 0xd8 || d[at + 4] == 0xc0 || d[at + 4] == 0xd0) && boot_segment(b, cle_u16(d + at + 1))) return true;
+        if (d[at] != CS_PREFIX || d[at + 1] != INDIRECT || (d[at + 2] != FAR_CALL_AT && d[at + 2] != FAR_JUMP_AT)) continue;
+        const size_t cell = boot_segment_at(b, at) * 16u + cle_u16(d + at + 3);
+        if (cell + 4 <= b->size && cle_u16(d + cell) && boot_segment(b, cle_u16(d + cell + 2))) return true;
+    }
+    return false;
+}
+
+static void boot_pointer(struct boot *b, size_t at)
+{
+    if (at + 4 > b->size) return;
+    const unsigned linked = cle_u16(b->data + at + 2);
+    if (linked >= b->base && boot_known(b, linked - b->base) && cle_u16(b->data + at)) boot_entry(b, linked - b->base, cle_u16(b->data + at));
+}
+
+static bool boot_header(const struct boot *b, size_t at)
+{
+    enum { HEADER = 18 };
+    return at + HEADER <= b->size && cle_u16(b->data + at + 2) == b->base && cle_u16(b->data + at) > at &&
+           cle_u16(b->data + at + 6) >= HEADER && cle_u16(b->data + at + 8) >= HEADER;
+}
+
+static unsigned boot_end(const struct boot *b, unsigned segment)
+{
+    size_t end = b->size;
+    for (unsigned i = 0; i < b->nsegment; i++)
+        if (b->segment[i] > segment && b->segment[i] * 16u < end) end = b->segment[i] * 16u;
+    return (unsigned)(end - segment * 16u < 0x10000 ? end - segment * 16u : 0x10000);
+}
+
+static void boot_stub(struct boot *b, unsigned segment, unsigned stub)
+{
+    enum { CALL = 0xe8, SIZE = 5 };
+    const uint8_t *d = b->data + segment * 16u;
+    const unsigned end = boot_end(b, segment);
+    if (stub + SIZE > end || d[stub] != CALL) return;
+    const unsigned target = (stub + 3 + cle_u16(d + stub + 1)) & 0xffff;
+    for (unsigned at = 0; at + SIZE <= end; at++)
+        if (d[at] == CALL && ((at + 3 + cle_u16(d + at + 1)) & 0xffff) == target) boot_entry(b, segment, at);
+}
+
+static unsigned boot_table(const struct boot *b, unsigned segment, unsigned stub)
+{
+    enum { MOST = 64 };
+    const uint8_t *d = b->data + segment * 16u;
+    const unsigned end = boot_end(b, segment), at = cle_u16(b->data + stub + 3), count = at < end ? d[at] : 0;
+    if (!count || count > MOST || at + 1 + 2 * count > end) return 0;
+    for (unsigned i = 0; i < count; i++)
+        if (!cle_u16(d + at + 1 + 2 * i) || cle_u16(d + at + 1 + 2 * i) >= end) return 0;
+    return count;
+}
+
+static void boot_tables(struct boot *b, const uint16_t *stub, unsigned nstub)
+{
+    for (unsigned k = 0; k < b->nsegment; k++) {
+        const uint8_t *d = b->data + b->segment[k] * 16u;
+        unsigned good = 0;
+        while (good < nstub && boot_table(b, b->segment[k], stub[good])) good++;
+        for (unsigned i = 0; good == nstub && i < nstub; i++)
+            for (unsigned j = 0; j < boot_table(b, b->segment[k], stub[i]); j++) boot_entry(b, b->segment[k], cle_u16(d + cle_u16(b->data + stub[i] + 3) + 1 + 2 * j));
+    }
+}
+
+int cle_boot(const uint8_t *data, size_t size, size_t *from, uint32_t *entry, uint32_t most, char error[CLE_ERROR])
+{
+    enum { HEADER = 10, STUBS = 32 };
+    uint16_t stub[STUBS];
+    unsigned nstub = 0;
+    size_t at = 3;
+    if (size < HEADER || data[0] != 0xe9) return cle_fail(error, "expected a DOS boot file: a loader, then an image that starts with a near and a far jump");
+    for (; at + HEADER <= size; at++)
+        if (data[at] == 0xe9 && data[at + 5] == FAR_JUMP && 3u + cle_u16(data + at + 1) < size - at && cle_u16(data + at + 8) && cle_u16(data + at + 6) < size - at) break;
+    if (at + HEADER > size) return cle_fail(error, "expected a DOS boot file: a loader, then an image that starts with a near and a far jump");
+    struct boot b = { .data = data + at, .size = size - at, .base = cle_u16(data + at + 8), .nsegment = 1, .entry = entry, .most = most };
+    const uint8_t *d = b.data;
+    boot_entry(&b, 0, 0);
+    while (boot_find_segment(&b)) ;
+    for (size_t i = 0; i + 5 <= b.size; i++) {
+        const unsigned segment = boot_segment_at(&b, i);
+        if (d[i] == FAR_CALL || d[i] == FAR_JUMP) boot_pointer(&b, i + 1);
+        if (d[i] == INDIRECT && (d[i + 1] == FAR_CALL_AT || d[i + 1] == FAR_JUMP_AT))
+            for (unsigned k = 0; k < b.nsegment; k++)
+                if (!i || d[i - 1] != CS_PREFIX || b.segment[k] == segment) boot_pointer(&b, b.segment[k] * 16u + cle_u16(d + i + 2));
+        if (i + 10 <= b.size && d[i] == 0xc7 && d[i + 1] == 0x06 && d[i + 6] == 0x8c && d[i + 7] == 0x0e && cle_u16(d + i + 8) == cle_u16(d + i + 2) + 2u)
+            boot_entry(&b, segment, cle_u16(d + i + 4));
+        if (boot_header(&b, i) && boot_header(&b, cle_u16(d + i)))
+            for (size_t h = i; boot_header(&b, h); h = cle_u16(d + h)) {
+                const unsigned run = cle_u16(d + h + 8);
+                for (unsigned k = 6; k <= 8; k += 2) boot_entry(&b, 0, cle_u16(d + h + k));
+                boot_stub(&b, 0, run);
+                unsigned k = 0;
+                while (k < nstub && stub[k] != run) k++;
+                if (k == nstub && nstub < STUBS && run + 5 <= b.size && d[run] == 0xe8) stub[nstub++] = (uint16_t)run;
+            }
+        if (i + 18 <= b.size && d[i] == 0xeb && d[i + 1] == 0x10 && d[i + 6] == 0x4b && d[i + 7] == 0x42 && d[i + 9] == 0xeb) {
+            boot_entry(&b, segment, (unsigned)i - segment * 16u);
+            boot_stub(&b, segment, (unsigned)i - segment * 16u + 18);
+        }
+    }
+    if (nstub) boot_tables(&b, stub, nstub);
+    qsort(entry, b.n, sizeof *entry, ascending);
+    *from = at;
+    return (int)b.n;
 }

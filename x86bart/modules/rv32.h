@@ -14,7 +14,7 @@ enum {
 	RV_LB, RV_LH, RV_LW, RV_LBU, RV_LHU, RV_SB, RV_SH, RV_SW,
 	RV_ADDI, RV_SLLI, RV_SLTI, RV_SLTIU, RV_XORI, RV_SRLI, RV_SRAI, RV_ORI, RV_ANDI,
 	RV_ADD, RV_SUB, RV_SLL, RV_SLT, RV_SLTU, RV_XOR, RV_SRL, RV_SRA, RV_OR, RV_AND,
-	RV_MUL, RV_MULH, RV_MULHSU, RV_MULHU, RV_DIV, RV_DIVU, RV_REM, RV_REMU
+	RV_MUL, RV_MULH, RV_MULHSU, RV_MULHU, RV_DIV, RV_DIVU, RV_REM, RV_REMU, RV_JT, RV_JVT
 };
 enum { RV_SLOT = 0x4a000000, RV_RAM = 0x30000000 };
 #define RV_END 0xdead0000u
@@ -32,8 +32,9 @@ typedef struct BartRv {
 	const u8* payload;
 	u32 size;
 	RvOp* ops;
-	RvArea area[4];
+	RvArea area[8 + 2 * 24];
 	unsigned areas;
+	u32 jvt;
 	u32 x[32];
 	void* context;
 	bool allow_misaligned;
@@ -71,6 +72,9 @@ static RvOp rv_wide(u32 v) {
 			o.op = ops[fn];
 			break;
 		}
+		case 0x73:
+			o.op = fn == 1 && !o.rd && v >> 20 == 0x17 ? RV_JVT : RV_BAD;
+			break;
 		case 0x23:
 			o.op = fn > 2 ? RV_BAD : RV_SB + fn;
 			o.imm = sign_extend(v >> 25 << 5 | (v >> 7 & 31), 12);
@@ -148,8 +152,41 @@ static RvOp rv_narrow(u32 v) {
 			if (kind < 2) {
 				o.imm &= 31;
 			}
+			if (kind == 3 && (v & 0x1000)) {
+				const u32 low = v >> 5 & 3, form = v >> 2 & 7;
+				if (low == 2) {
+					o.op = RV_MUL;
+				} else if (low == 3 && form == 0) {
+					o.op = RV_ANDI;
+					o.imm = 255;
+				} else if (low == 3 && form == 5) {
+					o.op = RV_XORI;
+					o.imm = ~0u;
+				}
+			}
 			break;
 		}
+		case 4: {
+			const u32 form = v >> 10 & 7, b1 = v >> 5 & 1, b0 = v >> 6 & 1;
+			if (form == 0) {
+				o = (RvOp){RV_LBU, p2, p1, 0, 2, 1, b1 << 1 | b0};
+			} else if (form == 1) {
+				o = (RvOp){b0 ? RV_LH : RV_LHU, p2, p1, 0, 2, 1, b1 << 1};
+			} else if (form == 2) {
+				o = (RvOp){RV_SB, 0, p1, p2, 2, 1, b1 << 1 | b0};
+			} else if (form == 3 && !b0) {
+				o = (RvOp){RV_SH, 0, p1, p2, 2, 1, b1 << 1};
+			} else {
+				o.op = RV_BAD;
+			}
+			break;
+		}
+		case 21:
+			if ((v >> 10 & 7) == 0) {
+				const u32 index = v >> 2 & 255;
+				o = (RvOp){RV_JT, index >= 32, 0, 0, 2, 1, index * 4};
+			}
+			break;
 		case 14:
 		case 15:
 			o = (RvOp){fn == 6 ? RV_BEQ : RV_BNE, 0, p1, 0, 2, 1,
@@ -232,6 +269,13 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 			case RV_LUI: to = imm; break;
 			case RV_AUIPC: to = pc + imm; break;
 			case RV_JAL: to = next; next = pc + imm; break;
+			case RV_JT: {
+				const u8* p = rv_at(m, m->jvt + imm, 4, false);
+				if (!p) goto out;
+				to = next;
+				memcpy(&next, p, 4);
+				break;
+			}
 			case RV_JALR: to = next; next = (a + imm) & ~1u; break;
 			case RV_BEQ: rd = 0; if (a == b) next = pc + imm; break;
 			case RV_BNE: rd = 0; if (a != b) next = pc + imm; break;
@@ -260,6 +304,7 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 				memcpy(&to, p, 4);
 				break;
 			}
+			case RV_JVT: rd = 0; if (a & 63) goto out; m->jvt = a; break;
 			case RV_SB:
 			case RV_SH:
 			case RV_SW: {

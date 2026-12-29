@@ -1,7 +1,9 @@
 #include <string.h>
 
+#include "fm.h"
 #include "machine-internal.h"
 #include "pcm.h"
+#include "sb16.h"
 #ifdef MACHINE_OPTICAL
 #include "cdda.h"
 #endif
@@ -127,6 +129,13 @@ uint64_t machine_missing_audio_frames(const Machine* machine) {
 	return machine->audio.missing_frames;
 }
 
+static void add(int16_t* sample, int level) {
+	const int sum = *sample + level;
+	*sample = (int16_t)(sum > INT16_MAX   ? INT16_MAX
+						: sum < INT16_MIN ? INT16_MIN
+										  : sum);
+}
+
 void machine_mix_audio(Machine* machine, int16_t* stereo, unsigned int frames) {
 	MachineAudio* audio = &machine->audio;
 	memset(stereo, 0, (size_t)frames * 4);
@@ -151,11 +160,7 @@ void machine_mix_audio(Machine* machine, int16_t* stereo, unsigned int frames) {
 			if (!level) {
 				continue;
 			}
-			int16_t* sample = &stereo[frame * 2 + channel];
-			const int sum = *sample + level;
-			*sample = (int16_t)(sum > INT16_MAX   ? INT16_MAX
-								: sum < INT16_MIN ? INT16_MIN
-												  : sum);
+			add(&stereo[frame * 2 + channel], level);
 		}
 	}
 #ifdef MACHINE_OPTICAL
@@ -164,4 +169,17 @@ void machine_mix_audio(Machine* machine, int16_t* stereo, unsigned int frames) {
 #ifdef ESP386_MT32
 	mt32_mix(stereo, frames);
 #endif
+}
+
+void machine_mix_synthesizers(const Machine* machine, int16_t* stereo,
+							  unsigned int frames) {
+	const uint16_t* gain = sb16_midi_gain(machine->pc->sb16);
+	int16_t mono[TINY386_MIXER_FRAMES];
+	for (unsigned int done = 0; done < frames; done += TINY386_MIXER_FRAMES) {
+		fm_render(machine->pc->adlib, mono, TINY386_MIXER_FRAMES);
+		for (unsigned int i = 0; i < TINY386_MIXER_FRAMES * 2; i++) {
+			add(&stereo[done * 2 + i],
+				sb16_at_volume(mono[i / 2], gain[i & 1]));
+		}
+	}
 }

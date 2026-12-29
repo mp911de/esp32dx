@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 22:10:00 +0100
+Subject: [PATCH] vga: take a picture and paint it later
+
+The conversion of a graphics picture to RGB565 ran on the Guest's core.
+vga_take keeps the registers, the palette and the changed pieces of a
+picture. vga_paint converts it afterwards, on the core of the reader.
+Text and VBE modes are drawn as before.
+
+Gate: check-host.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -28,6 +28,7 @@
+ #include <string.h>
+ #include <inttypes.h>
+ #include <assert.h>
++#include <stddef.h>
+ 
+ #include "vga.h"
+ #include "pci.h"
+@@ -115,6 +116,8 @@
+     bool redraw_whole;
+     uint32_t drawn_bands;
+     uint32_t shown_from, shown_to;
++    VGAState *picture;
++    bool taken, full;
+     FBDevice *fb_dev;
+     int graphic_mode;
+     uint32_t cursor_blink_time;
+@@ -1863,28 +1866,39 @@
+     s->drawn_data = opaque;
+ }
+ 
++static uint32_t shown_pieces(const VGAState *s, uint32_t *from)
++{
++    *from = s->shown_from >> VGA_PIECE_SHIFT;
++    return s->shown_from < s->shown_to ?
++        ((s->shown_to - 1) >> VGA_PIECE_SHIFT) + 1 - *from : 0;
++}
++
+ bool vga_changed(const VGAState *s)
+ {
+     uint32_t from = 0, pieces = VGA_PIECES;
+-    if (s->graphic_mode == 2) {
+-        from = s->shown_from >> VGA_PIECE_SHIFT;
+-        pieces = s->shown_from < s->shown_to ?
+-            ((s->shown_to - 1) >> VGA_PIECE_SHIFT) + 1 - from : 0;
+-    }
++    if (s->graphic_mode == 2)
++        pieces = shown_pieces(s->taken ? s->picture : s, &from);
+     return s->redraw_whole ||
+         (pieces && memchr(s->window.marks + from, 1, pieces)) ||
+         (s->graphic_mode == 1 && after_eq(get_uticks(), s->cursor_blink_time));
+ }
+ 
+-uint32_t vga_drawn_bands(const VGAState *s)
++uint32_t vga_drawn_bands(VGAState *s)
+ {
+-    return s->drawn_bands;
++    VGAState *drawn = s->taken ? s->picture : s;
++    const uint32_t bands = drawn->drawn_bands;
++    drawn->drawn_bands = 0;
++    return bands;
+ }
+ 
+ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update)
+ {
+     int graphic_mode;
++    if (s->taken) {
++        s->taken = false;
++        s->graphic_mode = -1;
++    }
+     if (s->clear_due) {
+         s->clear_due = false;
+         vga_clear_screen(s);
+@@ -1919,9 +1933,79 @@
+     if (s->graphic_mode == 0 || full_update || s->redraw_whole)
+         s->drawn_bands = UINT32_MAX;
+     memset(s->window.marks, 0, sizeof(s->window.marks));
++    s->redraw_whole = false;
++    if (s->drawn)
++        s->drawn(s->drawn_data);
++}
++
++bool vga_spoiled(const VGAState *s)
++{
++    uint32_t from;
++    const uint32_t pieces = shown_pieces(s->picture, &from);
++    return pieces && memchr(s->window.marks + from, 1, pieces);
++}
++
++bool vga_offers(VGAState *s)
++{
++    return (s->ar_index & 0x20) && (s->gr[0x06] & 1) && !vbe_enabled(s);
++}
++
++#define TAKE(first, last) \
++    memcpy((char *) picture + offsetof(VGAState, first), \
++           (const char *) s + offsetof(VGAState, first), \
++           offsetof(VGAState, last) + sizeof(s->last) - \
++           offsetof(VGAState, first))
++
++void vga_take(VGAState *s, int full_update)
++{
++    VGAState *picture = s->picture;
++    if (!s->taken) {
++        s->taken = true;
++        picture->fb_dev = s->fb_dev;
++        picture->graphic_mode = 2;
++        picture->last_gw = -1;
++        picture->clear_due = true;
++        full_update = 1;
++    }
++    if (s->graphic_mode != 2) {
++        s->graphic_mode = 2;
++        find_plain(s);
++    }
++    TAKE(force_8dm, vga_text_obj);
++    TAKE(vbe_index, vbe_line_offset);
++    picture->clear_due |= s->clear_due;
++    s->clear_due = false;
++    if (full_update || s->redraw_whole) {
++        picture->redraw_whole = true;
++        picture->full |= full_update != 0;
++        memset(s->window.marks, 0, sizeof(s->window.marks));
++    } else {
++        uint32_t from;
++        const uint32_t pieces = shown_pieces(picture, &from);
++        for (uint32_t p = from; p < from + pieces; p++) {
++            picture->window.marks[p] |= s->window.marks[p];
++            s->window.marks[p] = 0;
++        }
++    }
+     s->redraw_whole = false;
+     if (s->drawn)
+         s->drawn(s->drawn_data);
++}
++
++void vga_paint(VGAState *s, SimpleFBDrawFunc *redraw_func, void *opaque)
++{
++    VGAState *picture = s->picture;
++    uint32_t from;
++    const uint32_t pieces = shown_pieces(picture, &from);
++    if (picture->clear_due) {
++        picture->clear_due = false;
++        vga_clear_screen(picture);
++    }
++    vga_graphic_refresh(picture, redraw_func, opaque, picture->full);
++    if (picture->full || picture->redraw_whole)
++        picture->drawn_bands = UINT32_MAX;
++    memset(picture->window.marks + from, 0, pieces);
++    picture->redraw_whole = picture->full = false;
+ }
+ 
+ /* force some bits to zero */
+@@ -2974,6 +3058,8 @@
+ 
+     s = pcmalloc(sizeof(*s));
+     memset(s, 0, sizeof(*s));
++    s->picture = pcmalloc(sizeof(*s));
++    memset(s->picture, 0, sizeof(*s));
+     FBDevice *fb_dev = pcmalloc(sizeof(FBDevice));
+     s->fb_dev = fb_dev;
+     memset(s->fb_dev, 0, sizeof(FBDevice));
+diff --git a/vga.h b/vga.h
+--- a/vga.h
++++ b/vga.h
+@@ -40,9 +40,13 @@
+ void vga_set_drawn(VGAState *s, void (*drawn)(void *), void *opaque);
+ bool vga_changed(const VGAState *s);
+ #define VGA_BAND_LINES 16
+-uint32_t vga_drawn_bands(const VGAState *s);
++uint32_t vga_drawn_bands(VGAState *s);
+ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update);
++bool vga_spoiled(const VGAState *s);
++bool vga_offers(VGAState *s);
++void vga_take(VGAState *s, int full_update);
++void vga_paint(VGAState *s, SimpleFBDrawFunc *redraw_func, void *opaque);
+ 
+ void vga_ioport_write(VGAState *s, uint32_t addr, uint32_t val);
+ uint32_t vga_ioport_read(VGAState *s, uint32_t addr);

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0100
+Subject: [PATCH] vga: copy runs to planar memory
+
+vga_mem_write_string() took runs in chain-4 mode only. A REP MOVS to a
+planar mode made one callback for every element. The function now writes
+the whole run in planar modes as well, straight to the planes while the
+registers allow it and byte by byte through vga_mem_write() otherwise.
+Odd/even modes still refuse.
+
+Verified by x86bart/tests/vga-writes.c.
+
+Gate: check-host.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -2557,7 +2557,25 @@
+     if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
+         * (uint32_t *) &(s->vga_ram[addr]) = val;
+         mark(s, addr, 4);
++    }
++}
++
++static __attribute__((noinline)) bool write_planar_run(VGAState *s,
++    uint32_t addr, const uint8_t *buf, uint32_t len)
++{
++    if (s->gr[VGA_GFX_MODE] & 0x10)
++        return false;
++    if (addr < s->plain_size && len <= s->plain_size - addr) {
++        uint32_t *cell = s->plain + addr;
++        const uint32_t mask = s->plain_mask;
++        for (uint32_t i = 0; i < len; i++)
++            cell[i] = (cell[i] & ~mask) | (buf[i] * 0x01010101u & mask);
++        mark_pieces(s, (addr + s->bank_offset) * 4, len * 4);
++        return true;
+     }
++    for (uint32_t i = 0; i < len; i++)
++        vga_mem_write(s, addr + i, buf[i]);
++    return true;
+ }
+ 
+ bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len)
+@@ -2565,7 +2583,7 @@
+     if (!(s->msr & MSR_RAM_ENABLE))
+         return true;    /* written to nothing */
+     if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
+-        return false;
++        return write_planar_run(s, addr, buf, len);
+     }
+ 
+     int memory_map_mode, plane, mask;

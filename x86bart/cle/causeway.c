@@ -175,7 +175,8 @@ static bool is_code(const uint8_t* segment) {
 static const char* add_code(const uint8_t* image, uint32_t length,
 							const uint8_t* segment, const uint32_t* reloc,
 							uint32_t nreloc, struct cle_segments* out) {
-	uint32_t base = cle_u32(segment), size = span(segment);
+	uint32_t base = cle_u32(segment), size = span(segment), targets = 0,
+			 own_target = 0, image_target = 0;
 	if (!size || size > CLE_FLAT32_SEGMENT || size > UINT32_MAX - out->size) {
 		return "unsupported CauseWay segment span";
 	}
@@ -197,9 +198,19 @@ static const char* add_code(const uint8_t* image, uint32_t length,
 		if (width > size - (at - base)) {
 			return "CauseWay fixup outside its segment";
 		}
-		for (uint32_t b = 0; b < width; b++) {
-			out->fixup[out->nfixup++] = out->size + at - base + b;
+		uint8_t* place = grown + out->size + (at - base);
+		uint32_t value = width == 4 ? cle_u32(place) : 0;
+		bool own = width == 4 && value >= base && value - base < size;
+		uint32_t* known = own ? &own_target : &image_target;
+		uint32_t* record = &out->fixup[2 * (size_t)out->nfixup++];
+		if (!*known) {
+			*known = ++targets;
 		}
+		for (uint32_t b = 0; own && b < width; b++) {
+			place[b] = (uint8_t)((value - base) >> 8 * b);
+		}
+		record[0] = out->size + at - base;
+		record[1] = CLE_SITE(width, false, *known - 1);
 	}
 	out->segment[out->nsegment++] = size;
 	out->size += size;
@@ -227,7 +238,7 @@ static const char* add_program(const uint8_t* header, const uint8_t* segment,
 	uint32_t length = cle_u32(header + 6), nreloc = cle_u32(header + 16),
 			 count = cle_u16(header + 14), start = cle_u16(header + 24);
 	out->segment = calloc((size_t)count + 1, sizeof *out->segment);
-	out->fixup = calloc((size_t)nreloc + 1, 4 * sizeof *out->fixup);
+	out->fixup = calloc((size_t)nreloc + 1, 2 * sizeof *out->fixup);
 	out->entry = calloc((size_t)nreloc + 1, 2 * sizeof *out->entry);
 	if (!out->segment || !out->fixup || !out->entry) {
 		return memory;

@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Mon, 28 Dec 2026 22:50:00 +0100
+Subject: [PATCH] vga: take the start address at the retrace
+
+A picture used the start address as it was at that moment, so it could
+show a page before the retrace that a real card waits for, or half of a
+new address. The address now counts from the retrace on, also when the
+event for that retrace runs late.
+
+Gate: check-host.sh
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -132,6 +132,7 @@
+     void *drawn_data;
+     uint64_t retrace_at;
+     int force_8dm;
++    uint32_t start;
+ 
+     uint8_t *vga_ram;
+     int vga_ram_size;
+@@ -1289,7 +1290,7 @@
+     }
+     multi_run = multi_scan;
+ 
+-    uint32_t start_addr = s->cr[0x0d] | (s->cr[0x0c] << 8);
++    uint32_t start_addr = s->start;
+     const bool word_mode = !vbe_enabled(s) && shift_control < 2 &&
+         !(s->cr[0x17] & 0x40) && !(s->cr[0x14] & 0x40);
+     const int unit_shift = word_mode ? 3 : 2;
+@@ -1838,12 +1839,23 @@
+     redraw_func(opaque, 0, 0, fb_dev->width, fb_dev->height);
+ }
+ 
++static void latch_start(VGAState *s)
++{
++    const uint32_t start = s->cr[0x0d] | (s->cr[0x0c] << 8);
++    if (start == s->start)
++        return;
++    s->start = start;
++    if (s->graphic_mode == 2)
++        s->redraw_whole = true;
++}
++
+ static uint64_t since_retrace(VGAState *s)
+ {
+     const uint64_t since = clock_now(s->timer.clock) - s->retrace_at;
+     if (since < RETRACE_PERIOD_NS)
+         return since;
+     s->retrace_at += since - since % RETRACE_PERIOD_NS;
++    latch_start(s);
+     return since % RETRACE_PERIOD_NS;
+ }
+ 
+@@ -2162,6 +2174,8 @@
+             (s->gr_index == 6 && (((s->gr[6] ^ val) & 1) || s->comp_ntsc));
+     case 0x3b5:
+     case 0x3d5:
++        if (s->graphic_mode == 2 && (s->cr_index == 0x0c || s->cr_index == 0x0d))
++            return false;
+         return s->cr[s->cr_index] != val &&
+             s->cr_index != 0x0a && s->cr_index != 0x0b &&
+             s->cr_index != 0x0e && s->cr_index != 0x0f;
+@@ -2306,9 +2320,12 @@
+         case 0x01: /* horizontal display end */
+         case 0x07:
+         case 0x09:
++        case 0x12: /* vertical display end */
++            s->cr[s->cr_index] = val;
++            break;
+         case 0x0c:
+         case 0x0d:
+-        case 0x12: /* vertical display end */
++            since_retrace(s);
+             s->cr[s->cr_index] = val;
+             break;
+         case 0x0a:

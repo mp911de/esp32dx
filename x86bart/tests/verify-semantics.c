@@ -5,53 +5,50 @@
 static u8 memory[0x110000];
 static unsigned calls, address, value;
 
-void aot_st8(AotState *s, u32 addr, u32 v)
+u32 aot_write8(AotState *s, u32 addr, u32 v)
 {
     calls++;
     address = addr;
     value = (u8)v;
+    return AOT_CONTINUE;
 }
 
-u32 aot_ld8(AotState *s, u32 addr) { s->fault = 1; return 0; }
-u32 aot_ld16(AotState *s, u32 addr) { s->fault = 1; return 0; }
-void aot_st16(AotState *s, u32 addr, u32 v) { s->fault = 1; }
-int aot_code_store(AotState *s, u32 addr, u32 size) { return 1; }
+u64 aot_read8(AotState *s, u32 addr) { return AOT_RESULT(0, AOT_INTERP); }
+u64 aot_read16(AotState *s, u32 addr) { return AOT_RESULT(0, AOT_INTERP); }
+u32 aot_write16(AotState *s, u32 addr, u32 v) { return AOT_INTERP; }
 
 #if defined(CASE_REP) || defined(CASE_MOVSW) || defined(CASE_MOVSD)
 static unsigned completed, fault_after;
 static enum { GUARD_ONLY, COPY_INTERRUPTED, COPY_RESUMED } phase;
+static u32 refused_op, seen_op;
 
-int aot_invalidate_if_range_hits_code(AotState *s, u32 addr, u32 size) { return 1; }
-
-u32 aot_movs(AotState *s, u32 sb, u32 si, u32 eb, u32 di, u32 n, u32 size)
+u32 aot_repeat(AotState *s, u32 op)
 {
     if (phase == GUARD_ONLY) {
-        fprintf(stderr, "REP attempted copy across protected byte %x DI=%x count=%u size=%u\n",
-                s->code_lo, di, n, size);
-        exit(1);
+        seen_op = op;
+        return AOT_INTERP;
     }
     int step = s->df * (int)completed;
-    if (size != 1 || n != 4 - completed || sb + si != 0x10000u + (u16)(0xfffc + step) ||
-        eb + di != 0x30000u + (u16)step) {
-        fprintf(stderr, "MOVSB after %u transfers src=%x dst=%x count=%u size=%u\n",
-                completed, sb + si, eb + di, n, size);
+    if (op != AOT_REPEAT(0xa4, 1, 3, 1) || lo16(s->r[1]) != 4 - completed || s->base[3] != 0x10000 || s->base[0] != 0x30000 ||
+        lo16(s->r[6]) != (u16)(0xfffc + step) || lo16(s->r[7]) != (u16)step) {
+        fprintf(stderr, "MOVSB after %u transfers op=%x base=%x:%x SI=%x DI=%x CX=%x\n",
+                completed, op, s->base[3], s->base[0], s->r[6], s->r[7], s->r[1]);
         exit(1);
     }
-    if (phase == COPY_INTERRUPTED) {
-        s->fault = 1;
-        s->done = completed = fault_after;
-        return completed;
-    }
-    completed += n;
-    return n;
+    u32 now = fault_after - completed;
+    completed = fault_after;
+    s->r[1] -= now;
+    s->r[6] = (s->r[6] & ~65535u) | lo16(s->r[6] + s->df * now);
+    s->r[7] = (s->r[7] & ~65535u) | lo16(s->r[7] + s->df * now);
+    s->steps -= fault_after == 4;
+    return fault_after < 4 ? AOT_INTERP : AOT_CONTINUE;
 }
 #endif
 
 int main(void)
 {
-    bool irq = false;
     AotState s = {.r = {7, 0, 0x1234, 2, 0x200}, .eip = 0x100, .steps = 100,
-                  .df = 1, .irq = &irq, .mem = memory};
+                  .df = 1, .ram_end = 0x9fffd, .mem = memory};
 #if defined(CASE_WRAP)
     s.eip = 0;
     s.base[1] = 0xf0000;
@@ -70,6 +67,18 @@ int main(void)
     fprintf(stderr, "ES reload expected one b8010=41 MMIO store, no RAM write. "
             "exit=%u ES=%x calls=%u addr=%x value=%x RAM=%x\n",
             exit, s.sel[0], calls, address, value, memory[0xb8010]);
+#elif defined(CASE_PATCH)
+    static const struct { u8 jump; unsigned ip; } cases[] = {{0x7d, 0x10a}, {0x7e, 0x104}, {0x74, 0x102}};
+    memory[0x103] = 6;
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        AotState t = s;
+        memory[0x102] = cases[i].jump;
+        aot_f0(&t, 0);
+        if (t.eip == cases[i].ip) continue;
+        fprintf(stderr, "Jump patched to %x IP=%x/%x\n", cases[i].jump, t.eip, cases[i].ip);
+        return 1;
+    }
+    return 0;
 #elif defined(CASE_SAR)
     s.r[0] = 0x80000000;
     unsigned exit = aot_f0(&s, 0);
@@ -99,30 +108,24 @@ int main(void)
     return 0;
 #elif defined(CASE_REP) || defined(CASE_MOVSW) || defined(CASE_MOVSD)
     s.base[0] = 0x30000;
-    s.code_n = 1;
 #if defined(CASE_REP)
+    refused_op = AOT_REPEAT(0xa4, 1, 3, 1);
+#elif defined(CASE_MOVSW)
+    refused_op = AOT_REPEAT(0xa4, 2, 3, 1);
+#else
+    refused_op = AOT_REPEAT(0xa4, 4, 3, 1);
+#endif
     s.r[1] = 4;
     s.r[7] = 0xfffe;
-    s.code_lo = 0x30001;
-#elif defined(CASE_MOVSW)
-    s.r[1] = 2;
-    s.r[7] = 1;
-    s.df = -1;
-    s.code_lo = 0x40000;
-#else
-    s.r[1] = 0x4000;
-    s.code_lo = 0x30004;
-#endif
     AotState guarded = s;
     unsigned status = aot_f0(&guarded, 0);
-    if (status != AOT_INTERP || guarded.eip != s.eip || guarded.r[1] != s.r[1] ||
+    if (status != AOT_INTERP || seen_op != refused_op || guarded.eip != s.eip || guarded.r[1] != s.r[1] ||
         guarded.r[6] != s.r[6] || guarded.r[7] != s.r[7]) {
-        fprintf(stderr, "REP guard at %x exit=%u IP=%x CX=%x SI=%x DI=%x\n",
-                s.code_lo, status, guarded.eip, guarded.r[1], guarded.r[6], guarded.r[7]);
+        fprintf(stderr, "REP refused op=%x/%x exit=%u IP=%x CX=%x SI=%x DI=%x\n",
+                seen_op, refused_op, status, guarded.eip, guarded.r[1], guarded.r[6], guarded.r[7]);
         return 1;
     }
 #if defined(CASE_REP)
-    s.code_lo = 0x30004;
     s.r[1] = 0x12340004;
     s.r[6] = 0x4321fffc;
     s.r[7] = 0x67890000;
@@ -134,18 +137,16 @@ int main(void)
             AotState t = s;
             t.df = df;
             completed = 0;
-            fault_after = partial;
             for (phase = COPY_INTERRUPTED; phase <= COPY_RESUMED; phase++) {
                 unsigned moved = phase == COPY_RESUMED ? 4 : partial;
-                t.fault = 0;
+                fault_after = moved;
                 unsigned exit = aot_f0(&t, 0);
                 int step = df * (int)moved;
                 u32 si = 0x43210000u | (u16)(0xfffc + step), di = 0x67890000u | (u16)step;
-                if (exit != (phase == COPY_RESUMED ? AOT_CHAIN : AOT_FAULT) ||
-                    t.fault != (phase == COPY_INTERRUPTED) ||
+                if (exit != (phase == COPY_RESUMED ? AOT_CHAIN : AOT_INTERP) ||
                     t.eip != (phase == COPY_RESUMED ? 0x102 : 0x100) || t.r[1] != s.r[1] - moved ||
                     t.r[6] != si || t.r[7] != di || completed != moved ||
-                    t.df != df || t.cc_op != s.cc_op || t.cc_src != s.cc_src) {
+                    t.df != df || t.steps != s.steps - (phase == COPY_RESUMED) || t.cc_op != s.cc_op || t.cc_src != s.cc_src) {
                     fprintf(stderr, "MOVSB DF=%d partial=%u resume=%d exit=%u IP=%x CX=%x/%x SI=%x/%x DI=%x/%x\n",
                             df, partial, phase == COPY_RESUMED, exit, t.eip, t.r[1], s.r[1] - moved, t.r[6], si, t.r[7], di);
                     return 1;

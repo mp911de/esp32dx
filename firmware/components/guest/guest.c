@@ -156,16 +156,22 @@ static int receive_frame(void* context, const uint8_t* frame, size_t size,
 	return guest_port_receive(context, frame, size, time_us);
 }
 
+void guest_finish_audio(int16_t* stereo, size_t frames) {
+	machine_mix_synthesizers(guest.machine, stereo, frames);
+	service_sound_write(stereo, frames);
+#if CONFIG_ESP386_AUDIO_RECORDING
+	sound_capture_write(stereo, frames);
+#endif
+}
+
 static void distribute_audio(void) {
 	static int16_t block[MACHINE_SOUND_FRAMES * 2];
 	while (machine_claim_guest_audio_block(guest.machine)) {
 		machine_mix_audio(guest.machine, block, MACHINE_SOUND_FRAMES);
-		service_sound_write(block, MACHINE_SOUND_FRAMES);
-#if CONFIG_ESP386_AUDIO_RECORDING
-		sound_capture_write(block, MACHINE_SOUND_FRAMES);
-#endif
 		if (sound_sink != NULL) {
 			sound_sink(block, MACHINE_SOUND_FRAMES);
+		} else {
+			guest_finish_audio(block, MACHINE_SOUND_FRAMES);
 		}
 	}
 }

@@ -9,7 +9,7 @@ if [[ $# == 1 && $1 == rep ]]; then
     touch "$work/aot_cfg.h"
     cbmc -I"$work" -Iruntime tests/formal-rep.c --unwind 2 --unwinding-assertions \
         --verbosity 4 --trace --compact-trace > "$work/proof" || { cat "$work/proof" >&2; exit 1; }
-    grep '^\[main.assertion.*aot_rep_overlaps.*SUCCESS' "$work/proof"
+    grep '^\[main.assertion.*base + offset + byte - from < bytes.*SUCCESS' "$work/proof"
     grep '^VERIFICATION SUCCESSFUL' "$work/proof"
     exit 0
 fi

@@ -37,6 +37,8 @@ static bool can_join_op(const IrBlock* block, int at) {
 		case IR_OP_NATIVE_INT:
 		case IR_OP_NATIVE_POPF:
 		case IR_OP_NATIVE_STI:
+		case IR_OP_PORT_READ:
+		case IR_OP_PORT_WRITE:
 		case IR_OP_INTERP:
 		case IR_OP_COUNT:
 		case IR_OP_COVERS:

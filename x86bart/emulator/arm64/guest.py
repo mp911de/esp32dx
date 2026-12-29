@@ -12,6 +12,7 @@ from enum import Enum
 from pathlib import Path
 
 import fat_disk_image
+import overrun
 
 BART = Path(__file__).resolve().parents[2]
 BUILD = BART.parent / "firmware/build/emulator"
@@ -19,10 +20,13 @@ BUILD = BART.parent / "firmware/build/emulator"
 DISK = 67092480
 TOOLCHAIN = max((Path.home() / ".espressif/tools/riscv32-esp-elf").glob("*/*/bin"))
 JOBS = os.cpu_count()
-TRANSLATORS = [*sorted((BART / "runtime").glob("*.[ch]")), BART / "modules/abi.h", BART.parent / "firmware/version.txt"]
+TRANSLATORS = [*sorted((BART / "runtime").glob("*.[ch]")), BART / "modules/abi.h", BART.parent / "firmware/version.txt", Path(overrun.__file__)]
 SUITE = BART.parent / "firmware/build/bart-verify/mac"
 CLETS, QGEN, LISA, FRINC = (SUITE / name for name in (
     "frinc/cle/clets", "_deps/qemu-src/build/qgen", "lisa/lisa", "frinc/frinc"))
+
+BACK_END = "direct"
+INTERPRETER_CLOCKS = overrun.STRING_CLOCKS
 
 
 class Translation(Enum):
@@ -61,14 +65,16 @@ def kept(folder, key, make):
 class Product:
     def __init__(self, build, name):
         self.build, self.name, self.folder = build, name, build / "software" / name
-        self.base, self.script, self.steps = None, None, []
+        self.base, self.script, self.program, self.steps = None, None, None, []
         for kind, *rest in map(str.split, filter(None, (self.folder / "emulator.txt").read_text().splitlines())):
             if kind == "base":
                 self.base = Product(build, rest[0])
             elif kind in ("run", "check"):
-                self.script, self.drivers = self.folder / rest[0], kind == "check"
+                self.script = self.folder / rest[0]
             else:
                 self.steps.append([kind, *rest])
+                if kind == "install":
+                    self.program = Path(rest[1]).name
         used = []
         for kind, name, *rest in self.steps:
             if kind == "floppy":
@@ -107,7 +113,7 @@ class Product:
                 raise SystemExit(f"{self.name} left no {rest[0]}\n{done.stdout[-2000:]}")
 
     def modules(self):
-        return modules(self.build, self.layer(), digest(str(TOOLCHAIN), *TRANSLATORS, *(tool for tool in (CLETS, QGEN, LISA, FRINC) if tool.exists())))
+        return modules(self.build, self.layer(), digest(BACK_END, str(TOOLCHAIN), *TRANSLATORS, *(tool for tool in (CLETS, QGEN, LISA, FRINC) if tool.exists())))
 
     def play(self, mode, *options, name=None):
         given = "--report" in options
@@ -147,7 +153,7 @@ def translation_jobs(disk):
         if required or is_dos4g(data) or is_pmodew(data) or is_causeway(data):
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC, "le"], required))
         elif name == "MSDOS.SYS":
-            found.append(("msdos.sys", "bhma.bin", data, [CLETS, QGEN, LISA, FRINC, "kernel"], True))
+            found.append(("msdos.sys", "kernel.bart", data, [CLETS, QGEN, LISA, FRINC, "kernel"], True))
         elif is_ne(data):
             found.append((name.lower(), f"{Path(name).name}.bart", data, [CLETS, QGEN, LISA, FRINC], False))
     return found
@@ -168,6 +174,11 @@ def is_causeway(data):
 def is_ne(data):
     header = int.from_bytes(data[60:64], "little")
     return data[:2] == b"MZ" and data[header:header + 2] == b"NE"
+
+
+def is_flat(bartfile):
+    data = bartfile.read_bytes()[:84]
+    return int.from_bytes(data[80:84], "little") == 2
 
 
 def is_pmodew(data):
@@ -191,8 +202,9 @@ def translate(folder, data, tools, label, required):
     program.write_bytes(data)
     (folder / "work").mkdir()
     state, reason = Translation.BUILDING, ""
-    for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, cle, "-o", ir], [lisa, "--tier", "loops" if kind == ["kernel"] else "none", ir, "-o", tier],
-                 [frinc, "-j", "2", "-w", folder / "work", cle, tier, "-o", folder / "b.bin"]):
+    kernel = kind == ["kernel"]
+    for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, *(["--resident"] if kernel else []), cle, "-o", ir], [lisa, "--tier", "none", ir, "-o", tier],
+                 [frinc, f"--backend={BACK_END}", *(["--most=1"] if kernel else []), "-j", "2", "-w", folder / "work", cle, tier, "-o", folder / "b.bin"]):
         done = subprocess.run(step, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode and required:
             raise SystemExit(f"{label}: {step[0].name} failed with {done.returncode}\n{done.stdout[-2000:]}")
@@ -201,6 +213,7 @@ def translate(folder, data, tools, label, required):
             break
     if state is Translation.BUILDING:
         state = Translation.TRANSLATED
+        (folder / "overrun").write_text(str(overrun.longest(tier)))
     for name in (program, cle, ir, tier, folder / "t.report.txt"):
         name.unlink(missing_ok=True)
     shutil.rmtree(folder / "work", ignore_errors=True)

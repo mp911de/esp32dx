@@ -95,12 +95,13 @@ runtime = ["cmake", "-S", tests.parent / "emulator/arm64", "-B", build / "runtim
            f"-DEMULATOR_SOFTWARE={build / 'no-software'}"]
 if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all"],
             lisa, ["cmake", "--build", build / "lisa", "--target", "lisa-cli"],
-            runtime, ["cmake", "--build", build / "runtime", "--target", "le-patch"]):
+            runtime, ["cmake", "--build", build / "runtime", "--target", "le-patch", "glue", "late"]):
     sys.exit(1)
 gate("corpus", 5, [*python, tests / "check-corpus.py", *(["--focused"] if focused else [])],
      [*python, tests / "check-pklite.py"])
 gate("runtime", 5, [*python, tests / "check-runtime.py"])
 gate("formal", 5, ["bash", tests / "formal.sh"])
+gate("formal-rep", 5, ["bash", tests / "formal.sh", "rep"])
 for name in ("reader", "semantics", "host", "rv32", "linked"):
     gate(name, 5, [*python, tests / f"verify-{name}.py", build])
 
@@ -112,9 +113,11 @@ if args.ratios:
 else:
     record("Private ratios excluded. Supply --ratios INPUTS to check them.")
 gate("segments", 5, *([build / f"frinc/cle/{check}", build / "frinc/cle/clets", qemu / "build/qgen", tests / f"{check}.ir"]
-                      for check in ("qgen-ne", "qgen-le")))
+                      for check in ("qgen-ne", "qgen-le", "qgen-flat", "qgen-dos")))
 gate("le-patch", 5, [build / "runtime/le-patch", build / "frinc/cle/clets", qemu / "build/qgen", build / "lisa/lisa",
                      build / "frinc/frinc"])
+gate("glue", 5, [build / "runtime/glue", build / "frinc/cle/clets", qemu / "build/qgen", build / "frinc/frinc"])
+gate("late", 5, [*python, tests / "check-late.py", build, "2000"])
 if focused:
     record("Excluded by focused scope: translate-real-programs.")
 else:

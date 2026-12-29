@@ -7,57 +7,29 @@ groma:
   parent: p4-firmware
   code:
     - scanner: c
+      file: x86bart/modules/dos-bartfile.h
+    - scanner: c
       file: x86bart/modules/map.h
-    - scanner: c
-      file: x86bart/modules/le-format.h
-    - scanner: c
-      file: x86bart/modules/driver-guard.h
-      symbol: bart_cpu_allows_driver
-    - scanner: c
-      file: x86bart/modules/full-frame.h
     - scanner: c
       file: x86bart/modules/le-guard.h
     - scanner: c
-      file: x86bart/modules/envelope.h
-    - scanner: c
       file: x86bart/modules/rv32.h
-    - scanner: c
-      file: x86bart/modules/ne-index.h
     - scanner: c
       file: x86bart/modules/module.h
     - scanner: c
-      file: x86bart/modules/dos-bank.h
-    - scanner: c
-      file: x86bart/modules/kernel-memory.h
-    - scanner: c
-      file: x86bart/modules/catalog.h
-    - scanner: c
       file: x86bart/modules/abi.h
-    - scanner: c
-      file: x86bart/modules/le-host.h
-      symbol: bart_le_load
-    - scanner: c
-      file: x86bart/modules/scaler.h
-      symbol: bart_moves
-    - scanner: c
-      file: x86bart/modules/boot-guard.h
-    - scanner: c
-      file: x86bart/modules/full-step.h
     - scanner: c
       file: x86bart/modules/ne-guard.h
     - scanner: c
       file: x86bart/modules/hma.h
-    - scanner: c
-      file: x86bart/modules/full-format.h
-      symbol: bart_full_valid
 description: Recognises, checks and binds translated code for the runtime. The Device firmware does not contain it yet.
 ---
 
-The files it loads today are the modules that x86bart/frinc/kernel.c writes. ADR 0010 names the Bartfile, written by FRINC, as their successor.
+It loads one kind of file, the Bartfile of ADR 0010, written by FRINC.
 
 ## Relationships
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [x86bart/modules/catalog.h](../../../../../../x86bart/modules/catalog.h) | [firmware/components/storage/storage-idf.c](../../../../../../firmware/components/storage/storage-idf.c) | Searches card | Mounted SD filesystem |
-| [x86bart/modules/catalog.h](../../../../../../x86bart/modules/catalog.h) | [x86bart/runtime/aot_run.h](../../../../../../x86bart/runtime/aot_run.h) | Binds a compatible module | BART |
+| [x86bart/modules/dos-bartfile.h](../../../../../../x86bart/modules/dos-bartfile.h) | [firmware/components/storage/storage-idf.c](../../../../../../firmware/components/storage/storage-idf.c) | Searches card | Mounted SD filesystem |
+| [x86bart/modules/dos-bartfile.h](../../../../../../x86bart/modules/dos-bartfile.h) | [x86bart/runtime/aot_run.h](../../../../../../x86bart/runtime/aot_run.h) | Binds a Bartfile | BART |

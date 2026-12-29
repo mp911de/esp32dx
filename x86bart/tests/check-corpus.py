@@ -46,7 +46,7 @@ def check_mz(data):
 
 class Corpus(unittest.TestCase):
     def test_file_backed_mz_members(self):
-        embedded = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["members"]
+        embedded = runpy.run_path(str(ROOT / "x86bart/tests/frinc.py"))["members"]
         member = bytearray(36)
         member[:2] = b"MZ"
         struct.pack_into("<4H", member, 2, 36, 1, 1, 2)
@@ -71,7 +71,7 @@ class Corpus(unittest.TestCase):
         )
 
     def test_exepack_runs_and_fixups(self):
-        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        load = runpy.run_path(str(ROOT / "x86bart/tests/frinc.py"))["load"]
         prefix = b"abc"
         stream = prefix + b"X\x1a\x00\xb1yz!\x03\x00\xb2"
         stub = bytearray(0x100 + 34)
@@ -137,6 +137,29 @@ class Corpus(unittest.TestCase):
             self.assertEqual(run("-", "--format", "com", stdin=bytes(0xFF01)), (1, b""))
             self.assertEqual(run(t / "a.com", "--format", "bin"), (1, b""))
 
+    def test_clets_entries_of_drivers_and_roms(self):
+        clets = Path(os.environ["FRINC"]).parent / "cle/clets"
+
+        def entries(data, *options):
+            done = subprocess.run([clets, "-", "-o", "-", *options], input=data, capture_output=True)
+            if done.returncode:
+                return None
+            size, fixups, count = struct.unpack_from("<3I", done.stdout, 4)
+            at = 16 + size + 4 * fixups
+            return [offset for offset, _ in struct.iter_unpack("<2H", done.stdout[at:at + 4 * count])]
+
+        chain = struct.pack("<2H3H", 18, 0, 0, 40, 41) + bytes(8) + struct.pack("<2H3H", 0xFFFF, 0, 0, 42, 43) + bytes(8) + b"\xcb" * 12
+        header = struct.pack("<14H", 0x5A4D, 32 + len(chain), 1, 0, 2, 0, 0xFFFF, 0, 0, 0, 40, 0, 0, 0) + bytes(4)
+        self.assertEqual(entries(header + chain, "--format", "exe"), [40, 41, 42, 43])
+        option = b"\x55\xaa\x02\xcb".ljust(1024, b"\0")
+        self.assertEqual(entries(option, "--format", "rom"), [3])
+        system = bytearray(0x20000)
+        system[-16] = 0xEA
+        found = entries(bytes(system), "--format", "rom")
+        self.assertIn(0xFFF0, found)
+        self.assertIn(0xF065, found)
+        self.assertIsNone(entries(bytes(0x20000), "--format", "rom"))
+
     def test_failed_clets_publish(self):
         clets = Path(os.environ["FRINC"]).parent / "cle/clets"
 
@@ -157,7 +180,7 @@ class Corpus(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"previous")
 
     def test_rejected_mz_keeps_notes(self):
-        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        load = runpy.run_path(str(ROOT / "x86bart/tests/frinc.py"))["load"]
         note = "MZ final page short by 432 bytes, translating through EOF\n"
         for ip, options, message in (
             (0, {"dos_primary": True}, "expected an MZ DOS primary with an NE, LE or W3 header"),
@@ -175,14 +198,14 @@ class Corpus(unittest.TestCase):
             self.assertEqual(notes.getvalue(), note)
 
     def test_uppercase_com(self):
-        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        load = runpy.run_path(str(ROOT / "x86bart/tests/frinc.py"))["load"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "DEMO.COM"
             path.write_bytes(b"\xc3")
             self.assertEqual(load(path, path.parent), (b"\xc3", 0x20100, (0x2000, 0x100), []))
 
     def test_wrapped_mz_entry(self):
-        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        load = runpy.run_path(str(ROOT / "x86bart/tests/frinc.py"))["load"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "entry.exe"
             data = bytearray(35)
@@ -196,7 +219,7 @@ class Corpus(unittest.TestCase):
             self.assertEqual(image, data[32:])
 
     def test_primary_mz_overlay(self):
-        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        load = runpy.run_path(str(ROOT / "x86bart/tests/frinc.py"))["load"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "primary.exe"
             data = bytearray(80)
@@ -211,7 +234,7 @@ class Corpus(unittest.TestCase):
                     load(path, path.parent)
 
     def test_short_final_page(self):
-        load = runpy.run_path(str(ROOT / "x86bart/tools/frinc.py"))["load"]
+        load = runpy.run_path(str(ROOT / "x86bart/tests/frinc.py"))["load"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "short.exe"
             data = bytearray(48)

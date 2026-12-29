@@ -18,12 +18,10 @@ groma:
       file: x86bart/runtime/aot_rt.c
     - scanner: c
       file: x86bart/runtime/aot_verify.h
-    - scanner: c
-      file: x86bart/runtime/kernel-gen.h
 description: Checks guest code and dispatches eligible translations with interpreter fallback.
 ---
 
-aot_run.h includes catalog.h, where the loader binding functions live. The normal P4 image has no such integration.
+aot_run.h includes dos-bartfile.h, which finds, checks and binds the Bartfiles. The normal P4 image has no such integration.
 
 ## Relationships
 

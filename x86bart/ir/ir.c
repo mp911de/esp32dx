@@ -1,6 +1,7 @@
 #include "ir.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,15 +82,25 @@ const IrForm ir_forms[IR_OPS] = {
 	{IR_OP_NATIVE_INT, "native_int", "xxx", IR_MAY_FAULT, -1, 0x0},
 	{IR_OP_NATIVE_POPF, "native_popf", "x", IR_MAY_FAULT, -1, 0x0},
 	{IR_OP_NATIVE_STI, "native_sti", "x", IR_MAY_FAULT, -1, 0x0},
+	{IR_OP_SYSTEM, "system", "xvvx", IR_MAY_FAULT, -1, 0x6},
+	{IR_OP_PORT_READ, "port_read", "nvx", IR_MAY_FAULT, -1, 0x2},
+	{IR_OP_PORT_WRITE, "port_write", "nvx", IR_MAY_FAULT, -1, 0x2},
 	{IR_OP_INTERP, "interp", "x", IR_MAY_FAULT, -1, 0x0},
+	{IR_OP_FETCH, "fetch", "wdxm", IR_MAY_FAULT | IR_NAMED_WRITES | IR_SIZED, 1,
+	 0x0},
+	{IR_OP_FETCH_TO, "fetch_to", "wdxm",
+	 IR_MAY_FAULT | IR_NAMED_WRITES | IR_SIZED, 1, 0x0},
+	{IR_OP_PLACE, "place", "wdv", IR_NAMED_WRITES | IR_SIZED, 1, 0x4},
+	{IR_OP_PEEK, "peek", "wdvxm", IR_NAMED_WRITES | IR_SIZED, 1, 0x4},
 	{IR_OP_COVERS, "covers", "KK", IR_ANNOTATION, -1, 0x0},
 	{IR_OP_COUNT, "count", "u", IR_STEPS, -1, 0x0},
 };
 
 static const char* const registers[IR_REGS] = {
-	"eax",     "ecx",     "edx",     "ebx",     "esp",     "ebp",   "esi",
-	"edi",     "eip",     "cc_dst",  "cc_src",  "cc_src2", "cc_op", "es_base",
-	"cs_base", "ss_base", "ds_base", "fs_base", "gs_base"};
+	"eax",     "ecx",     "edx",     "ebx",     "esp",     "ebp",
+	"esi",     "edi",     "eip",     "cc_dst",  "cc_src",  "cc_src2",
+	"cc_op",   "es_base", "cs_base", "ss_base", "ds_base", "fs_base",
+	"gs_base", "object0", "object1", "object2", "object3"};
 static const char* const fields[IR_FIELDS] = {
 	"sel0", "sel1", "sel2", "sel3", "sel4", "sel5", "eflags", "df", "ignored"};
 static const char* const conditions[IR_CONDS] = {
@@ -471,8 +482,10 @@ static bool covers_ok(const Ir* ir, const IrBlock* block) {
 		uint32_t key = (uint32_t)op->args[0].value;
 		uint32_t next = (uint32_t)op->args[1].value;
 		if (op->code == IR_OP_COVERS &&
-			(ir_has_segments(ir->addressing) || key >> 16 != next >> 16 ||
-			 key >= next || LIN(key) < ir->lo || LIN(next) > ir->hi)) {
+			((ir_has_segments(ir->addressing) && ir->addressing != IR_FLAT32) ||
+			 ir_segment(ir, key) != ir_segment(ir, next) || key >= next ||
+			 (ir->addressing != IR_FLAT32 &&
+			  (LIN(key) < ir->lo || LIN(next) > ir->hi)))) {
 			return false;
 		}
 	}
@@ -487,7 +500,7 @@ bool ir_validate(const Ir* ir, char* error, size_t size) {
 	for (int i = 0; i < ir->nblock; i++) {
 		const IrBlock* block = &ir->block[i];
 		char where[96], detail[160];
-		(void)snprintf(where, sizeof where, "block %08x", block->key);
+		(void)snprintf(where, sizeof where, "block %08" PRIx32, block->key);
 		if (i && ir->block[i - 1].key >= block->key) {
 			return fail(error, size, where, "out of order or repeated");
 		}
@@ -496,7 +509,8 @@ bool ir_validate(const Ir* ir, char* error, size_t size) {
 		if (segmented && (!segment || segment > ir->segments)) {
 			return fail(error, size, where, "outside the segments");
 		}
-		if (at < ir->lo || at >= ir->hi) {
+		if ((at < ir->lo || at >= ir->hi) &&
+			(ir->segments || block->key != IR_BUILT)) {
 			return fail(error, size, where, "outside the range");
 		}
 		if (!validate_block(block, ir->addressing, detail, sizeof detail)) {
@@ -643,10 +657,10 @@ static bool parse(Ir* ir, char* at, char* error, size_t size) {
 	}
 	ir->has_cle = line && !strncmp(line, "cle ", 4);
 	if (ir->has_cle) {
-		if (sscanf(line, "cle %x", &ir->cle_crc) != 1) {
+		if (sscanf(line, "cle %" SCNx32, &ir->cle_crc) != 1) {
 			return fail(error, size, "bad cle line", line);
 		}
-		(void)snprintf(expect, sizeof expect, "cle %08x", ir->cle_crc);
+		(void)snprintf(expect, sizeof expect, "cle %08" PRIx32, ir->cle_crc);
 		if (strcmp(line, expect)) {
 			return fail(error, size, "bad cle line", line);
 		}
@@ -670,10 +684,12 @@ static bool parse(Ir* ir, char* at, char* error, size_t size) {
 		}
 		line = next_line(&at);
 	}
-	if (!line || sscanf(line, "range %x %x", &ir->lo, &ir->hi) != 2) {
+	if (!line ||
+		sscanf(line, "range %" SCNx32 " %" SCNx32, &ir->lo, &ir->hi) != 2) {
 		return fail(error, size, "bad range line", line);
 	}
-	(void)snprintf(expect, sizeof expect, "range %x %x", ir->lo, ir->hi);
+	(void)snprintf(expect, sizeof expect, "range %" PRIx32 " %" PRIx32, ir->lo,
+				   ir->hi);
 	if (strcmp(line, expect)) {
 		return fail(error, size, "bad range line", line);
 	}
@@ -785,20 +801,21 @@ bool ir_print(const Ir* ir, FILE* f) {
 		(void)fputs(IR_HEADER "\n", f);
 	}
 	if (ir->has_cle) {
-		(void)fprintf(f, "cle %08x\n", ir->cle_crc);
+		(void)fprintf(f, "cle %08" PRIx32 "\n", ir->cle_crc);
 	}
 	if (ir_has_segments(ir->addressing)) {
 		(void)fprintf(f, "segments %u%s\n", ir->segments,
 					  ir->addressing == IR_FLAT32 ? " flat32" : "");
 	}
-	(void)fprintf(f, "range %x %x\nreloc_exits %u\n", ir->lo, ir->hi,
-				  ir->reloc_exits);
+	(void)fprintf(f, "range %" PRIx32 " %" PRIx32 "\nreloc_exits %u\n", ir->lo,
+				  ir->hi, ir->reloc_exits);
 	for (int i = 0; i < ir->nblock; i++) {
 		const IrBlock* block = &ir->block[i];
 		at = flush_if_full(f, text, at);
-		at += snprintf(at, LINE, "block %08x %s %08x %u %d %d\n", block->key,
-					   kinds[block->kind], block->next, block->icount,
-					   block->proc, block->seed);
+		at += snprintf(at, LINE,
+					   "block %08" PRIx32 " %s %08" PRIx32 " %u %d %d\n",
+					   block->key, kinds[block->kind], block->next,
+					   block->icount, block->proc, block->seed);
 		for (int j = 0; j < block->nop; j++) {
 			const IrOp* op = &block->op[j];
 			at = flush_if_full(f, text, at);

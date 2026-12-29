@@ -14,6 +14,7 @@
 static const char* const tag = "sound";
 static Playback sound;
 static SemaphoreHandle_t lock;
+static SoundFinish* finish_block;
 
 void sound_queue_audio(const int16_t* stereo, size_t frames) {
 	xSemaphoreTake(lock, portMAX_DELAY);
@@ -21,10 +22,26 @@ void sound_queue_audio(const int16_t* stereo, size_t frames) {
 	xSemaphoreGive(lock);
 }
 
+static void finish_blocks(int16_t* block) {
+	for (int i = 0; i < SOUND_FINISH_BLOCKS; i++) {
+		xSemaphoreTake(lock, portMAX_DELAY);
+		const bool taken = playback_take_unfinished(&sound, block, SOUND_BLOCK);
+		xSemaphoreGive(lock);
+		if (!taken) {
+			return;
+		}
+		finish_block(block, SOUND_BLOCK);
+		xSemaphoreTake(lock, portMAX_DELAY);
+		playback_finish(&sound, block, SOUND_BLOCK);
+		xSemaphoreGive(lock);
+	}
+}
+
 static void play_audio(void* context) {
 	(void)context;
 	int16_t block[SOUND_BLOCK * 2];
 	for (;;) {
+		finish_blocks(block);
 		xSemaphoreTake(lock, portMAX_DELAY);
 		playback_render(&sound, block, SOUND_BLOCK);
 		xSemaphoreGive(lock);
@@ -37,7 +54,8 @@ static void play_audio(void* context) {
 	}
 }
 
-esp_err_t sound_port_start(void) {
+esp_err_t sound_port_start(SoundFinish* finish) {
+	finish_block = finish;
 	feedback_load();
 	lock = xSemaphoreCreateMutex();
 	if (lock == NULL) {

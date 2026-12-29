@@ -112,7 +112,7 @@ diff --git a/i386.c b/i386.c
 +		if ((memls.addr1 | memld.addr1) % (BIT / 8)) { \
 +			if (rep_straddles(memls.addr1, BIT / 8) || rep_straddles(memld.addr1, BIT / 8)) { \
 +				ldsistdi(BIT, ABIT) \
-+				COUNT_STEPS(4); \
++				COUNT_STEPS(iteration + rep_split_clocks(cpu, memls.addr1, memld.addr1, BIT / 8)); \
 +				REP_ADVANCE(ABIT); \
 +				cx = lreg ## ABIT(1); \
 +				continue; \

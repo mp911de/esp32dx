@@ -1,1 +1,1 @@
-aot_code_store, aot_invalidate_if_range_hits_code, aot_ld8, aot_ld16, aot_ld32, aot_load_for_update8, aot_load_for_update16, aot_load_for_update32, aot_st8, aot_st16, aot_st32, aot_lods, aot_movs, aot_scan, aot_stos
+aot_read8, aot_read16, aot_read32, aot_modify8, aot_modify16, aot_modify32, aot_write8, aot_write16, aot_write32, aot_repeat, aot_port_read, aot_port_write, aot_set_flags, aot_interrupt, aot_system

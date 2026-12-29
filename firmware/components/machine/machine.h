@@ -99,6 +99,8 @@ enum { MACHINE_SOUND_FRAMES = 128 };
 
 uint64_t machine_missing_audio_frames(const Machine* machine);
 void machine_mix_audio(Machine* machine, int16_t* stereo, unsigned int frames);
+void machine_mix_synthesizers(const Machine* machine, int16_t* stereo,
+							  unsigned int frames);
 bool machine_claim_guest_audio_block(Machine* machine);
 bool machine_claim_audio_block(uint64_t* produced_frames, uint64_t elapsed_us);
 void machine_key(Machine* machine, int down, int code);

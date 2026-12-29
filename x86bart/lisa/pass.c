@@ -121,7 +121,9 @@ const IrArg ir_regs[IR_REGS] = {
 	{IR_CC_OP, IR_ARG_REG, 0},   {IR_ES_BASE, IR_ARG_REG, 0},
 	{IR_CS_BASE, IR_ARG_REG, 0}, {IR_SS_BASE, IR_ARG_REG, 0},
 	{IR_DS_BASE, IR_ARG_REG, 0}, {IR_FS_BASE, IR_ARG_REG, 0},
-	{IR_GS_BASE, IR_ARG_REG, 0}};
+	{IR_GS_BASE, IR_ARG_REG, 0}, {IR_OBJECT0, IR_ARG_REG, 0},
+	{IR_OBJECT1, IR_ARG_REG, 0}, {IR_OBJECT2, IR_ARG_REG, 0},
+	{IR_OBJECT3, IR_ARG_REG, 0}};
 
 bool arg_is(const IrArg* a, IrArg b) {
 	return a && a->kind == b.kind && a->value == b.value;

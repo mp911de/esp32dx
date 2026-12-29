@@ -21,4 +21,11 @@ config ESP386_SOUND_SB16
 
 endchoice
 
+config ESP386_BART
+	bool "Run Translations"
+	default n
+	help
+		Load the Translations of Guest programs from bart/cache on the SD card
+		and run them in place of the interpreter.
+
 endmenu

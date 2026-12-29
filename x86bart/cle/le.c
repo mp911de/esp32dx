@@ -405,6 +405,7 @@ static const char* add_object(const struct module* m, const uint8_t* object,
 	uint8_t* image = NULL;
 	const char* why = NULL;
 	bool code = is_code(object);
+	uint32_t target_of[256] = {0}, targets = 0;
 	if (code) {
 		uint8_t* grown = size <= UINT32_MAX - out->size
 							 ? realloc(out->image, (size_t)out->size + size)
@@ -423,13 +424,19 @@ static const char* add_object(const struct module* m, const uint8_t* object,
 	for (uint32_t i = 0; cle_stage(why) == CLE_RUNNING && i < nsite; i++) {
 		const uint8_t* target =
 			m->object + LE_OBJECT * (size_t)(site[i].object - 1);
-		for (uint32_t b = 0;
-			 cle_stage(why) == CLE_RUNNING && code && b < site[i].width; b++) {
-			if (!grow(&out->fixup, out->nfixup, sizeof *out->fixup)) {
-				why = memory;
-			} else {
-				out->fixup[out->nfixup++] =
-					out->size + (uint32_t)site[i].offset + b;
+		if (code && !grow(&out->fixup, out->nfixup, 2 * sizeof *out->fixup)) {
+			why = memory;
+		} else if (code) {
+			uint32_t* known = &target_of[site[i].object];
+			uint32_t* record = &out->fixup[2 * (size_t)out->nfixup++];
+			if (!*known) {
+				*known = ++targets;
+			}
+			record[0] = out->size + (uint32_t)site[i].offset;
+			record[1] =
+				CLE_SITE(site[i].width, site[i].relative, *known - 1);
+			for (uint32_t b = 0; !site[i].relative && b < site[i].width; b++) {
+				image[site[i].offset + b] = (uint8_t)(site[i].addend >> 8 * b);
 			}
 		}
 		if (cle_stage(why) == CLE_FAILED || site[i].width != 4 ||
