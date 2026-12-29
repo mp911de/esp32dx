@@ -95,7 +95,7 @@ runtime = ["cmake", "-S", tests.parent / "emulator/arm64", "-B", build / "runtim
            f"-DEMULATOR_SOFTWARE={build / 'no-software'}"]
 if not gate("build", 65, configure, ["cmake", "--build", build, "--target", "all"],
             lisa, ["cmake", "--build", build / "lisa", "--target", "lisa-cli"],
-            runtime, ["cmake", "--build", build / "runtime", "--target", "le-patch", "glue", "late"]):
+            runtime, ["cmake", "--build", build / "runtime", "--target", "le-patch", "glue", "late", "random-programs"]):
     sys.exit(1)
 gate("corpus", 5, [*python, tests / "check-corpus.py", *(["--focused"] if focused else [])],
      [*python, tests / "check-pklite.py"])
@@ -118,6 +118,8 @@ gate("le-patch", 5, [build / "runtime/le-patch", build / "frinc/cle/clets", qemu
                      build / "frinc/frinc"])
 gate("glue", 5, [build / "runtime/glue", build / "frinc/cle/clets", qemu / "build/qgen", build / "frinc/frinc"])
 gate("late", 5, [*python, tests / "check-late.py", build, "2000"])
+gate("random", 5, [*python, tests / "check-random.py", build, "30"])
+record(next((line for line in (logs / "random.log").read_text().splitlines() if line.startswith("seed ")), "No seed."))
 if focused:
     record("Excluded by focused scope: translate-real-programs.")
 else:
