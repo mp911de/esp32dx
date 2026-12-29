@@ -155,6 +155,9 @@ tools/idf-run.sh cmake --preset p4pc -B build/p4pc+radio+trace
 tools/idf-run.sh cmake --build build/p4pc+radio+trace --target flash-device
 ----
 
+To build with a local checkout of munt, add `-DESP386_SOURCE_munt=/path/to/munt` to the first command.
+The folder is used as it is, without checksum and patches, until a configure run with `-U ESP386_SOURCE_munt`.
+
 When more than one board is on USB, name the port of the board that you flash.
 
 [source,sh]

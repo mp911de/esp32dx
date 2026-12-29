@@ -170,9 +170,9 @@
 		"gates": []
 	},
 	"munt": {
-		"url": "https://codeload.github.com/munt/munt/tar.gz/f5b968c4faf180c7e687346a4e0ad426eee5f2af",
-		"file": "munt-f5b968c4faf180c7e687346a4e0ad426eee5f2af.tar.gz",
-		"sha256": "f5bc415d6d34bee640fda61f563745e867b227ff91984eda30d1426d60926b21",
+		"url": "https://codeload.github.com/mp911de/munt/tar.gz/e5c3017be92bfe113f2a4527b3aa217ea674dc10",
+		"file": "munt-e5c3017be92bfe113f2a4527b3aa217ea674dc10.tar.gz",
+		"sha256": "dfd2372f1ef9aa82f2ab8e15bb4375893c8f7a34f329eaae1861e2f75b589ae9",
 		"license": "LGPL-2.1-or-later"
 	},
 	"miniz": {
