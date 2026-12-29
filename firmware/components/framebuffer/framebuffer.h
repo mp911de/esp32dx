@@ -63,6 +63,7 @@ typedef struct {
 	uint16_t* to;
 	unsigned int width;
 	unsigned int height;
+	uint32_t bands;
 	unsigned int shown_width;
 	unsigned int shown_height;
 } FramebufferIndexed;
@@ -92,6 +93,7 @@ typedef struct Framebuffer {
 	void* listener_context;
 } Framebuffer;
 
+uint32_t framebuffer_bands_of(int top, int bottom);
 void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 					  size_t stride);
 void framebuffer_listen(Framebuffer* framebuffer, FramebufferListener* listener,

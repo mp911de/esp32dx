@@ -124,6 +124,30 @@ static Cut cut(unsigned int start, unsigned int length, unsigned int margin,
 	return (Cut){from, to < size ? to : size};
 }
 
+bool display_area(const DisplayPlacement* placement, const DisplayRect* area,
+				  DisplayPart* part) {
+	const bool turned = placement->rotation != DISPLAY_ROTATION_0;
+	const bool clockwise = placement->rotation == DISPLAY_ROTATION_90;
+	const unsigned int across = turned ? placement->height : placement->width;
+	const unsigned int down = turned ? placement->width : placement->height;
+	if (area->width == 0 || area->height == 0) {
+		return false;
+	}
+	const unsigned int x = area->x * placement->scale_x / 16U;
+	const unsigned int y = area->y * placement->scale_y / 16U;
+	const unsigned int width = area->width * placement->scale_x / 16U;
+	const unsigned int height = area->height * placement->scale_y / 16U;
+	*part =
+		(DisplayPart){.picture = *area,
+					  .x = placement->x + (!turned     ? x
+										   : clockwise ? down - y - height
+													   : y),
+					  .y = placement->y + (!turned     ? y
+										   : clockwise ? x
+													   : across - x - width)};
+	return true;
+}
+
 bool display_part(const DisplayPlacement* placement,
 				  const DisplayRect* uncovered, DisplayPart* part) {
 	const DisplaySize picture = placement->picture;
@@ -149,22 +173,7 @@ bool display_part(const DisplayPlacement* placement,
 		area = (DisplayRect){columns.from, rows.from, columns.to - columns.from,
 							 rows.to - rows.from};
 	}
-	if (area.width == 0 || area.height == 0) {
-		return false;
-	}
-	const unsigned int x = area.x * placement->scale_x / 16U;
-	const unsigned int y = area.y * placement->scale_y / 16U;
-	const unsigned int width = area.width * placement->scale_x / 16U;
-	const unsigned int height = area.height * placement->scale_y / 16U;
-	*part =
-		(DisplayPart){.picture = area,
-					  .x = placement->x + (!turned     ? x
-										   : clockwise ? down - y - height
-													   : y),
-					  .y = placement->y + (!turned     ? y
-										   : clockwise ? x
-													   : across - x - width)};
-	return true;
+	return display_area(placement, &area, part);
 }
 
 bool display_half_steps(const DisplayPlacement* placement) {

@@ -111,16 +111,20 @@ static bool resize_nns(const DisplayPlacement* placement,
 static esp_err_t scale_rotate(const DisplayPlacement* placement,
 							  const uint16_t* rows, unsigned int left,
 							  size_t stride, bool clear,
-							  const DisplayRect* uncovered, uint16_t* frame) {
+							  const DisplayRect* uncovered,
+							  const DisplayRect* changed, uint16_t* frame) {
 	const DisplaySize output = placement->output;
 	const size_t frame_bytes =
 		(size_t)output.width * output.height * sizeof(*frame);
 	unsigned int wide = 1;
 	unsigned int high = 1;
 	DisplayPart part;
-	if (display_part(placement, uncovered, &part)) {
-		if (placement->nns_x * placement->nns_y > 1U &&
-			resize_nns(placement, &part.picture, rows + left, stride)) {
+	if (changed != NULL ? display_area(placement, changed, &part)
+						: display_part(placement, uncovered, &part)) {
+		const bool resizes =
+			placement->nns_x * placement->nns_y > 1U &&
+			resize_nns(placement, &part.picture, rows + left, stride);
+		if (resizes) {
 			wide = placement->nns_x;
 			high = placement->nns_y;
 			rows = resized;
@@ -224,7 +228,8 @@ esp_err_t display_ppa_render(const Framebuffer* source,
 							 const FramebufferView* view,
 							 const DisplayPlacement* placement, bool clear,
 							 bool overdrawn, const DisplayRect* uncovered,
-							 bool hidden, uint16_t* frame) {
+							 const DisplayRect* changed, bool hidden,
+							 uint16_t* frame) {
 	const unsigned int left =
 		(unsigned int)((size_t)(view->pixels - source->canvas) % view->stride);
 	if (hidden && repeats(placement)) {
@@ -250,7 +255,7 @@ esp_err_t display_ppa_render(const Framebuffer* source,
 	path = "PPA";
 	enlarge_forget(frame);
 	return scale_rotate(placement, view->pixels - left, left, view->stride,
-						clear, uncovered, frame);
+						clear, uncovered, changed, frame);
 }
 
 esp_err_t display_ppa_open(const DisplayOutput* screen) {

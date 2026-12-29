@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 29 Dec 2026 20:10:00 +0100
+Subject: [PATCH] vga: tell which bands of a text screen were drawn
+
+The text refresh draws only changed characters but reported the whole
+screen. Record the bands of the rows that it drew.
+
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -1235,6 +1235,10 @@
+                 memcpy(s->tmpbuf, s->tmpbuf + (k - KLINE) * stride, yt * stride);
+         }
+ #undef KLINE
++#endif
++#if !defined(SCALE_3_2) && !defined(SCALE_2_1) && !defined(SWAPXY)
++        for (int y = top + first; cx_max >= cx_min && y < top + last; y++)
++            s->drawn_bands |= 1u << (y < 31 * VGA_BAND_LINES ? y / VGA_BAND_LINES : 31);
+ #endif
+ //        if (cx_max >= cx_min) {
+ //            redraw_func(opaque,
+@@ -1250,6 +1254,8 @@
+     stride = (cxend - cxbegin) * cwidth * (BPP / 8);
+     }
+ #endif
++    if (full_update)
++        s->drawn_bands = UINT32_MAX;
+     redraw_func(opaque, 0, 0, fb_dev->width, fb_dev->height);
+ }
+ 
+@@ -1893,7 +1899,7 @@
+     } else if (s->graphic_mode == 1) {
+         vga_text_refresh(s, redraw_func, opaque, full_update);
+     }
+-    if (s->graphic_mode != 2 || full_update || s->redraw_whole)
++    if (s->graphic_mode == 0 || full_update || s->redraw_whole)
+         s->drawn_bands = UINT32_MAX;
+     memset(s->marks, 0, sizeof(s->marks));
+     s->redraw_whole = false;

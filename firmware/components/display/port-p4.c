@@ -194,6 +194,7 @@ typedef struct {
 	uint32_t picture;
 	uint32_t controls;
 	ControlKind bar;
+	const uint16_t* pixels;
 } DrawnFrame;
 
 static bool bar_covers(ControlKind bar, ControlKind drawn) {
@@ -244,6 +245,21 @@ static bool bar_inside(ControlKind bar, const DisplayPlacement* placement) {
 		}
 	}
 	return true;
+}
+
+static DisplayRect changed_rows(const FramebufferView* view, uint32_t drawn) {
+	unsigned int top = FRAMEBUFFER_BANDS;
+	unsigned int end = 0;
+	for (unsigned int i = 0; i < FRAMEBUFFER_BANDS; i++) {
+		if ((int32_t)(view->bands[i] - drawn) > 0) {
+			top = top < i ? top : i;
+			end = i + 1U;
+		}
+	}
+	top = (top > 0 ? top - 1U : 0) * FRAMEBUFFER_BAND_LINES;
+	end = (end + 1U) * FRAMEBUFFER_BAND_LINES;
+	end = end < view->height ? end : view->height;
+	return (DisplayRect){0, top, view->width, top < end ? end - top : 0};
 }
 
 static size_t panel_pixel(unsigned int x, unsigned int y) {
@@ -351,8 +367,15 @@ static void present_frames(void* context) {
 		const bool placed =
 			step == DISPLAY_RENDER &&
 			memcmp(&before.placement, &placement, sizeof(placement)) == 0;
-		const bool keep_picture = placed && before.picture == view.number &&
-								  bar_covers(controls.kind, before.bar);
+		const bool part =
+			placed && before.bar == CONTROL_HIDDEN &&
+			before.pixels == view.pixels && before.picture != 0 &&
+			view.height <= FRAMEBUFFER_BANDS * FRAMEBUFFER_BAND_LINES;
+		const DisplayRect rows =
+			part ? changed_rows(&view, before.picture) : (DisplayRect){0};
+		const bool keep_picture = (part && rows.height == 0) ||
+								  (placed && before.picture == view.number &&
+								   bar_covers(controls.kind, before.bar));
 		esp_err_t result = ESP_OK;
 		if (keep_picture) {
 			result = ESP_OK;
@@ -365,7 +388,8 @@ static void present_frames(void* context) {
 			const bool clear = !placed || !bar_inside(before.bar, &placement);
 			result = display_ppa_render(
 				source, &view, &placement, clear, before.bar != CONTROL_HIDDEN,
-				uncover ? &bar : NULL, back != front, screen.frames[back]);
+				uncover ? &bar : NULL, part ? &rows : NULL, back != front,
+				screen.frames[back]);
 			if (display_ppa_pending()) {
 				ESP_LOGE(tag, "%s paused: DMA still reading the canvas",
 						 screen.name);
@@ -401,7 +425,8 @@ static void present_frames(void* context) {
 		*drawn = (DrawnFrame){.placement = placement,
 							  .picture = view.number,
 							  .controls = controls_seen,
-							  .bar = controls.kind};
+							  .bar = controls.kind,
+							  .pixels = view.pixels};
 		atomic_store(&shown_picture,
 					 placement.picture.width << 16 | placement.picture.height);
 		front = back;

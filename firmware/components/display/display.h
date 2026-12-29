@@ -60,6 +60,8 @@ bool display_place(DisplaySize picture, DisplaySize output,
 				   DisplayRotation rotation, DisplayPlacement* placement);
 bool display_part(const DisplayPlacement* placement,
 				  const DisplayRect* uncovered, DisplayPart* part);
+bool display_area(const DisplayPlacement* placement, const DisplayRect* area,
+				  DisplayPart* part);
 bool display_half_steps(const DisplayPlacement* placement);
 bool display_keeps_edges(const FramebufferView* view,
 						 const DisplayPlacement* placement);

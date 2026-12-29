@@ -238,8 +238,8 @@ bool palette_finish(Framebuffer* framebuffer, unsigned int timeout_ms) {
 		convert_by_cpu();
 	}
 	atomic_store(&converting, false);
-	framebuffer_draw_end(framebuffer, 0, 0, (int)picture.shown_width,
-						 (int)picture.shown_height);
+	framebuffer_draw_end_vga(framebuffer, 0, 0, (int)picture.shown_width,
+							 (int)picture.shown_height, false, picture.bands);
 	return true;
 }
 

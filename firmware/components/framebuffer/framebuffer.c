@@ -2,6 +2,17 @@
 
 enum { DRAWING = 1 << 30, PENDING = 1 << 29, READERS = PENDING - 1 };
 
+uint32_t framebuffer_bands_of(int top, int bottom) {
+	uint32_t bands = 0;
+	for (int i = 0; i < FRAMEBUFFER_BANDS; i++) {
+		if (top < (i + 1) * FRAMEBUFFER_BAND_LINES &&
+			bottom > i * FRAMEBUFFER_BAND_LINES) {
+			bands |= 1U << i;
+		}
+	}
+	return bands;
+}
+
 void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 					  size_t stride) {
 	framebuffer->canvas = canvas;

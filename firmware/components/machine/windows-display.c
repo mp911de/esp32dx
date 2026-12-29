@@ -340,6 +340,7 @@ static bool convert(const Machine* machine, Rect change) {
 			  change.left,
 		.width = (unsigned int)(change.right - change.left),
 		.height = (unsigned int)(change.bottom - change.top),
+		.bands = framebuffer_bands_of(change.top, change.bottom),
 		.shown_width = (unsigned int)windows->width,
 		.shown_height = (unsigned int)windows->height};
 	return framebuffer->convert(framebuffer, &picture);
@@ -382,6 +383,8 @@ bool windows_display_publish(Machine* machine) {
 		return true;
 	}
 	render(machine, change);
-	framebuffer_draw_end(framebuffer, 0, 0, windows->width, windows->height);
+	framebuffer_draw_end_vga(framebuffer, 0, 0, windows->width, windows->height,
+							 false,
+							 framebuffer_bands_of(change.top, change.bottom));
 	return true;
 }
