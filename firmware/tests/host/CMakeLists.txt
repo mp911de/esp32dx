@@ -38,6 +38,11 @@ add_test(NAME input-queue COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${C
         --test-command "${CMAKE_CTEST_COMMAND}" --no-tests=error --output-on-failure)
 set_tests_properties(input-queue PROPERTIES LABELS firmware TIMEOUT 60)
 
+add_test(NAME framebuffer COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test "${CMAKE_CURRENT_LIST_DIR}/framebuffer" "${CMAKE_CURRENT_BINARY_DIR}/framebuffer"
+        --build-generator "${CMAKE_GENERATOR}" --build-noclean
+        --test-command "${CMAKE_CTEST_COMMAND}" --no-tests=error --output-on-failure)
+set_tests_properties(framebuffer PROPERTIES LABELS firmware TIMEOUT 60)
+
 add_test(NAME edx.unit COMMAND python3 -B -m unittest discover -s tests
         WORKING_DIRECTORY "${FIRMWARE}/../edx")
 set_tests_properties(firmware.includes docs.paths guard.unit hook-stop.unit edx.unit PROPERTIES TIMEOUT 10)

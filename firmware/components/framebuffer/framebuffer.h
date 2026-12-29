@@ -104,6 +104,7 @@ void framebuffer_listen(Framebuffer* framebuffer, FramebufferListener* listener,
 						void* context);
 void framebuffer_paint_with(Framebuffer* framebuffer,
 							FramebufferPainter* painter, void* context);
+bool framebuffer_watched(const Framebuffer* framebuffer);
 bool framebuffer_painting(const Framebuffer* framebuffer);
 bool framebuffer_withdraw(Framebuffer* framebuffer);
 bool framebuffer_settle(Framebuffer* framebuffer);
@@ -115,6 +116,7 @@ void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
 							  int height, bool graphics, uint32_t bands);
 bool framebuffer_read_begin(Framebuffer* framebuffer, FramebufferView* view);
+bool framebuffer_peek_begin(Framebuffer* framebuffer, FramebufferView* view);
 void framebuffer_read_end(Framebuffer* framebuffer);
 void framebuffer_panel_ask(Framebuffer* framebuffer);
 void framebuffer_panel_release(Framebuffer* framebuffer);

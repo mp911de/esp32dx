@@ -268,6 +268,8 @@ static void ignore_redraw(void* context, int x, int y, int width, int height) {
 	(void)height;
 }
 
+static void picture_offered(void* context) { (void)context; }
+
 static MachinePicture picture_shown(void) {
 	FramebufferView view = {0};
 	Framebuffer* framebuffer = machine_framebuffer(machine);
@@ -774,6 +776,7 @@ int main(int argc, char** argv) {
 		say("ERROR", "emulator", "no machine");
 		return 2;
 	}
+	framebuffer_listen(machine_framebuffer(machine), picture_offered, NULL);
 	char line[1024];
 	bool script_controls_recording = false;
 	while (fgets(line, sizeof(line), script) != NULL) {

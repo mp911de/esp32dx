@@ -30,7 +30,7 @@ static size_t status(void* context, char* json, size_t capacity) {
 
 static bool frame_acquire(void* context, ServiceFrame* frame) {
 	FramebufferView view;
-	if (context == NULL || !framebuffer_read_begin(context, &view)) {
+	if (context == NULL || !framebuffer_peek_begin(context, &view)) {
 		return false;
 	}
 	*frame = (ServiceFrame){view.pixels, (int)view.width, (int)view.height,

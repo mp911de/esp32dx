@@ -81,7 +81,8 @@ bool machine_draw(Machine* machine) {
 		machine->video.redraw_pending = false;
 		return false;
 	}
-	const bool offered = vga_offers(pc->vga);
+	const bool offered =
+		framebuffer_watched(machine->video.framebuffer) && vga_offers(pc->vga);
 	if (!(offered ? framebuffer_withdraw(machine->video.framebuffer)
 				  : framebuffer_draw_begin(machine->video.framebuffer))) {
 		return false;

@@ -88,7 +88,7 @@ static void faults(void* context) {
 static bool frame_acquire(void* context, ServiceFrame* frame) {
 	(void)context;
 	FramebufferView view;
-	if (!framebuffer_read_begin(machine_framebuffer(guest.machine), &view)) {
+	if (!framebuffer_peek_begin(machine_framebuffer(guest.machine), &view)) {
 		return false;
 	}
 	*frame = view.pixels != NULL ? (ServiceFrame){.rgb565 = view.pixels,

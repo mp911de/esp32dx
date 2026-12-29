@@ -30,7 +30,7 @@ static const PictureMood* mood(void) {
 
 	FramebufferView view;
 	if (calls++ % SAMPLE_EVERY == 0 && source != NULL &&
-		framebuffer_read_begin(source, &view)) {
+		framebuffer_peek_begin(source, &view)) {
 		if (view.number != sampled) {
 			picture_mood(&view, &colours);
 			sampled = view.number;

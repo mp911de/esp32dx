@@ -50,6 +50,10 @@ void framebuffer_paint_with(Framebuffer* framebuffer,
 	framebuffer->painter = painter;
 }
 
+bool framebuffer_watched(const Framebuffer* framebuffer) {
+	return framebuffer->listener != NULL;
+}
+
 bool framebuffer_painting(const Framebuffer* framebuffer) {
 	return atomic_load(&framebuffer->offer) == PAINTING;
 }
@@ -156,6 +160,10 @@ void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
 
 bool framebuffer_read_begin(Framebuffer* framebuffer, FramebufferView* view) {
 	paint_offer(framebuffer);
+	return framebuffer_peek_begin(framebuffer, view);
+}
+
+bool framebuffer_peek_begin(Framebuffer* framebuffer, FramebufferView* view) {
 	unsigned int lease =
 		atomic_load_explicit(&framebuffer->lease, memory_order_relaxed);
 	do {
