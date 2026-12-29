@@ -113,6 +113,9 @@ Choose the preset by the hardware you have.
 
 |`p4pc+radio-s3-flash`
 |The Device with the Seeed XIAO ESP32S3 as Radio module, for Wi-Fi.
+
+|`p4pc+radio+mt32-flash`
+|The Device with the Radio module and a Roland MT-32 synthesizer. The Guest has 15 MB of RAM instead of 16 MB.
 |===
 
 To build without a board, drop `-flash` from the preset name.
@@ -130,6 +133,9 @@ The name of the build folder chooses the features.
 
 |`+radio-s3`
 |Support for the Seeed XIAO ESP32S3 as Radio module, instead of `+radio`.
+
+|`+mt32`
+|A Roland MT-32 synthesizer at port `0x330`. The build needs `MT32_CONTROL.ROM` and `MT32_PCM.ROM` in `software/mt32`. The Guest has 15 MB of RAM instead of 16 MB.
 
 |`+trace`
 |Timing events for the link:docs/logicanalyzer.md[logic analyzer].

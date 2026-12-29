@@ -7,10 +7,6 @@
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
 #include "machine.h"
-#ifdef ROMS_MT32
-#include "esp_log.h"
-#include "mt32.h"
-#endif
 #include "service.h"
 
 typedef struct {
@@ -35,30 +31,27 @@ static bool read_rom(const char* file, void* destination, size_t length) {
 		   esp_rom_crc32_le(0, destination, length) == rom->header.crc;
 }
 
-static bool load(const char* label, const char* magic, Rom* rom,
-				 Problem* problem) {
-	const char* name = rom == &bios ? "SeaBIOS" : "VGA BIOS";
+static bool map_image(const char* label, const char* magic, const char* name,
+					  Rom* rom, RomImage* image, Problem* problem) {
 	const esp_partition_t* part = esp_partition_find_first(
 		ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, label);
 	Header header;
-	const void* data = NULL;
-	esp_partition_mmap_handle_t mapping = 0;
 	if (part == NULL ||
 		esp_partition_read(part, 0, &header, sizeof(header)) != ESP_OK ||
 		memcmp(header.magic, magic, sizeof(header.magic)) != 0 ||
 		header.length == 0 || header.length > part->size - sizeof(header) ||
 		esp_partition_mmap(part, sizeof(header), header.length,
-						   ESP_PARTITION_MMAP_DATA, &data,
-						   &mapping) != ESP_OK) {
+						   ESP_PARTITION_MMAP_DATA, &image->data,
+						   &image->mapping) != ESP_OK) {
 		(void)snprintf(problem->reason, sizeof(problem->reason), "%s %s", name,
 					   part ? "image invalid" : "partition missing");
 		(void)snprintf(problem->details[0], sizeof(problem->details[0]),
 					   "%-16s%s", "Partition", label);
 		return false;
 	}
-	const uint32_t crc = esp_rom_crc32_le(0, data, header.length);
-	esp_partition_munmap(mapping);
+	const uint32_t crc = esp_rom_crc32_le(0, image->data, header.length);
 	if (crc != header.crc) {
+		esp_partition_munmap(image->mapping);
 		(void)snprintf(problem->reason, sizeof(problem->reason),
 					   "%s CRC mismatch", name);
 		(void)snprintf(problem->details[0], sizeof(problem->details[0]),
@@ -67,37 +60,26 @@ static bool load(const char* label, const char* magic, Rom* rom,
 					   "%-16s0x%08X", "Found", (unsigned)crc);
 		return false;
 	}
+	image->length = header.length;
 	*rom = (Rom){.part = part, .header = header};
 	return true;
 }
 
-#ifdef ROMS_MT32
-static void start_synth(void) {
-	const esp_partition_t* part = esp_partition_find_first(
-		ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "mt32");
-	Header header;
-	const void* data = NULL;
-	esp_partition_mmap_handle_t mapping = 0;
-	if (part == NULL ||
-		esp_partition_read(part, 0, &header, sizeof(header)) != ESP_OK ||
-		memcmp(header.magic, "MT32", sizeof(header.magic)) != 0 ||
-		header.length == 0 || header.length > part->size - sizeof(header) ||
-		esp_partition_mmap(part, sizeof(header), header.length,
-						   ESP_PARTITION_MMAP_DATA, &data,
-						   &mapping) != ESP_OK) {
-		ESP_LOGW("roms", "MT-32 %s",
-				 part ? "image invalid" : "partition missing");
-		return;
+static bool load(const char* label, const char* magic, Rom* rom,
+				 Problem* problem) {
+	RomImage image;
+	if (!map_image(label, magic, rom == &bios ? "SeaBIOS" : "VGA BIOS", rom,
+				   &image, problem)) {
+		return false;
 	}
-	if (esp_rom_crc32_le(0, data, header.length) != header.crc ||
-		!mt32_open(data, header.length)) {
-		esp_partition_munmap(mapping);
-		ESP_LOGW("roms", "MT-32 image rejected");
-		return;
-	}
-	ESP_LOGI("roms", "MT-32 ready");
+	esp_partition_munmap(image.mapping);
+	return true;
 }
-#endif
+
+bool roms_mt32(RomImage* image, Problem* problem) {
+	Rom rom;
+	return map_image("mt32", "MT32", "MT-32", &rom, image, problem);
+}
 
 bool roms_start(Problem* problem) {
 	if (!load("seabios", "BIOS", &bios, problem) ||
@@ -105,8 +87,5 @@ bool roms_start(Problem* problem) {
 		return false;
 	}
 	machine_rom_reader(read_rom, bios.header.length, vga.header.length);
-#ifdef ROMS_MT32
-	start_synth();
-#endif
 	return true;
 }

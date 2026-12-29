@@ -15,6 +15,9 @@ writes to 0x330 through that function. A reset (0xff) in UART mode
 leaves UART mode without an acknowledge, as on the hardware. The
 version (0xac) and revision (0xad) commands answer 1.5 and 1.
 
+The interface is compiled only when ESP386_MT32 is defined. Without it
+the size of pc.c does not change.
+
 The interface raises no interrupt and has no MIDI input. Outside UART
 mode it acknowledges every command but does nothing else, so a program
 that plays through the intelligent mode makes no sound.
@@ -26,10 +29,11 @@ program reports a failure on a machine without this change.
 ---
 --- a/pc.c
 +++ b/pc.c
-@@ -159,6 +159,55 @@
+@@ -159,6 +159,57 @@
  	return pc;
  }
  
++#ifdef ESP386_MT32
 +static void mpu_reply(PC *pc, u8 val)
 +{
 +	if (pc->mpu_replies < sizeof(pc->mpu_reply))
@@ -78,60 +82,71 @@ program reports a failure on a machine without this change.
 +		break;
 +	}
 +}
++#endif
 +
  static bool sound_absent(const PC *pc, int addr)
  {
  	return pc->sound == SOUND_NONE ||
-@@ -298,6 +347,8 @@
+@@ -298,6 +349,10 @@
  		return val;
  	case 0x220 ... 0x22f: case 0x388 ... 0x38b:
  		return sound_read(pc, addr);
++#ifdef ESP386_MT32
 +	case 0x330: case 0x331:
 +		return mpu_read(pc, addr);
++#endif
  	case 0xcfc: case 0xcfd: case 0xcfe: case 0xcff:
  		val = i440fx_read_data(pc->i440fx, addr - 0xcfc, 0);
  		return val;
-@@ -520,6 +571,9 @@
- 		return;
+@@ -521,6 +576,11 @@
  	case 0x220 ... 0x22f: case 0x388 ... 0x38b:
  		sound_write(pc, addr, val);
-+		return;
+ 		return;
++#ifdef ESP386_MT32
 +	case 0x330: case 0x331:
 +		mpu_write(pc, addr, val);
- 		return;
++		return;
++#endif
  	case 0x8900:
  		switch (val) {
-@@ -1023,6 +1077,9 @@
+ 		case 'S': if (pc->shutdown_state == 0) pc->shutdown_state = 1; break;
+@@ -1023,6 +1083,11 @@
  	pc->reset_request = 0;
  	pc->vmport = NULL;
  	pc->display_call = NULL;
++#ifdef ESP386_MT32
 +	pc->midi_out = NULL;
 +	pc->mpu_uart = false;
 +	pc->mpu_replies = 0;
++#endif
  	return pc;
  }
  
-@@ -1090,6 +1147,8 @@
+@@ -1090,6 +1155,10 @@
  	if (pc->adlib)
  		adlib_reset(pc->adlib);
  	pcspk_ioport_write(pc->pcspk, 0);
++#ifdef ESP386_MT32
 +	pc->mpu_uart = false;
 +	pc->mpu_replies = 0;
++#endif
  	cpui386_remove_fpu(pc->cpu);
  	if (fpu)
  		cpu_enable_fpu(pc->cpu);
 --- a/pc.h
 +++ b/pc.h
-@@ -105,6 +105,12 @@
+@@ -105,6 +105,14 @@
  
  	void (*display_call)(void *opaque, u32 block);
  	void *display_call_data;
 +
++#ifdef ESP386_MT32
 +	void (*midi_out)(void *opaque, u8 byte);
 +	void *midi_out_data;
 +	bool mpu_uart;
 +	u8 mpu_reply[2];
 +	u8 mpu_replies;
++#endif
  } PC;
  
  // if filled by ini_parse(), all strings are malloc'd

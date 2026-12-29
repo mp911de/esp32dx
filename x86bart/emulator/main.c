@@ -4,6 +4,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #include "cp437.h"
 #include "machine-internal.h"
@@ -621,14 +622,16 @@ static const char* option(int argc, char** argv, const char* name) {
 	return NULL;
 }
 
-static bool synth_start(const char* path) {
+static bool start_mt32(const char* path) {
 	FILE* file = fopen(path, "rb");
 	char magic[4];
 	uint32_t length = 0;
+	uint32_t crc = 0;
 	const bool headed = file != NULL && fread(magic, 4, 1, file) == 1 && memcmp(magic, "MT32", 4) == 0 &&
-						fread(&length, 4, 1, file) == 1 && fseek(file, 4, SEEK_CUR) == 0;
+						fread(&length, 4, 1, file) == 1 && fread(&crc, 4, 1, file) == 1;
 	void* image = headed ? malloc(length) : NULL;
-	const bool ok = image != NULL && fread(image, length, 1, file) == 1 && mt32_open(image, length);
+	const bool ok = image != NULL && fread(image, length, 1, file) == 1 &&
+					crc32(0, image, length) == crc && mt32_start(image, length);
 	if (file != NULL) {
 		fclose(file);
 	}
@@ -650,7 +653,7 @@ int main(int argc, char** argv) {
 	const char* places = option(argc, argv, "--places");
 	record_path = option(argc, argv, "--record");
 	const char* synth = option(argc, argv, "--mt32");
-	if (synth != NULL && !synth_start(synth)) {
+	if (synth != NULL && !start_mt32(synth)) {
 		fprintf(stderr, "no MT-32 image %s\n", synth);
 		return 2;
 	}

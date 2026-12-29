@@ -18,6 +18,7 @@ The goal is in link:definition-of-done.adoc[definition-of-done.adoc].
 * When the Guest starts, its text screen shows `ESP386DX (version <version> <variant>)` above the SeaBIOS line. The firmware adds the code for that line to the VGA BIOS when it loads it. SeaBIOS and tiny386 stay unchanged for it.
 * It offers 8 bpp and 16 bpp video modes.
 * It has a PC speaker and one sound card. The firmware build selects the card with the Kconfig choice `ESP386_SOUND_CARD` in `firmware/sdkconfig.defaults`: none, AdLib, Sound Blaster Pro or Sound Blaster 16. The default is the Sound Blaster Pro. `BLASTER` and the sound setup of each program in the Disk image have to match the card.
+* The firmware variant `+mt32` adds a Roland MT-32 behind an MPU-401 in UART mode at port `0x330`, without an interrupt. The Guest then has 15 MB of RAM instead of 16 MB. A Guest reset silences held notes. Without a valid MT-32 image on the flash the interface is absent.
 
 == Display
 

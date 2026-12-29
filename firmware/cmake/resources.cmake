@@ -43,7 +43,7 @@ else()
         set(image "${CMAKE_BINARY_DIR}/mt32.bin")
         add_custom_command(OUTPUT "${image}"
                 COMMAND "${python}" "${pack}" mt32 "${image}" "${mt32_control_FILE}" "${mt32_pcm_FILE}"
-                DEPENDS "${pack}" "${mt32_control_FILE}" "${mt32_pcm_FILE}" VERBATIM)
+                DEPENDS "${pack}" "${CMAKE_SOURCE_DIR}/tools/mt32_image.py" "${mt32_control_FILE}" "${mt32_pcm_FILE}" VERBATIM)
         add_custom_target(mt32_image ALL DEPENDS "${image}")
         esp_partition_register_target(mt32 "${image}" FLASH_IN_PROJECT DEPENDS mt32_image)
     endif()

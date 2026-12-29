@@ -10,6 +10,7 @@
 #include "driver/gpio.h"
 #include "esp_app_desc.h"
 #include "esp_attr.h"
+#include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_vfs_fat.h"
@@ -36,6 +37,9 @@
 #if CONFIG_ESP_HOSTED
 #include "bluetooth.h"
 #include "wifi.h"
+#endif
+#ifdef ESP386_MT32
+#include "mt32.h"
 #endif
 
 enum { PORT = 80, USER_LED_PIN = GPIO_NUM_2, USER_LED_LIT_LEVEL = 0 };
@@ -142,6 +146,20 @@ static void usb_started(esp_err_t result) { report("USB input", result); }
 
 static void ethernet_started(esp_err_t result) { report("Ethernet", result); }
 
+#ifdef ESP386_MT32
+static void start_mt32(Problem* problem) {
+	RomImage image;
+	if (!roms_mt32(&image, problem)) {
+		ESP_LOGW("mt32", "%s", problem->reason);
+	} else if (!mt32_start(image.data, image.length)) {
+		esp_partition_munmap(image.mapping);
+		ESP_LOGW("mt32", "MT-32 image rejected");
+	} else {
+		ESP_LOGI("mt32", "MT-32 ready");
+	}
+}
+#endif
+
 void esp386_app_main(void) {
 	device_banner();
 	trace_start();
@@ -208,6 +226,9 @@ void esp386_app_main(void) {
 	}
 	const ServiceSystem* system = NULL;
 	if (start_guest && roms_start(&problem)) {
+#ifdef ESP386_MT32
+		start_mt32(&problem);
+#endif
 		const GuestConfig guest = {
 			.framebuffer = framebuffer,
 			.before_boot = app_splash_finish,

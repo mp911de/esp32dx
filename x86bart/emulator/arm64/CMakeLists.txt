@@ -52,11 +52,11 @@ set(component_folders machine framebuffer media/include mt32 network/include run
 list(TRANSFORM component_folders PREPEND "${COMPONENTS}/")
 
 add_library(emulator-core OBJECT ${core_files})
-target_compile_definitions(emulator-core PRIVATE ${core_features} ${host_definitions} ${TINY386_CORE_DEFINITIONS}
+target_compile_definitions(emulator-core PRIVATE ESP386_MT32 ${core_features} ${host_definitions} ${TINY386_CORE_DEFINITIONS}
         fopen=open_discarding_writes time=guest_time usleep=skip_usleep printf=core_say fprintf=core_write putchar=bios_say)
 add_executable(emulator $<TARGET_OBJECTS:emulator-core> ${machine_files}
         "${COMPONENTS}/framebuffer/framebuffer.c" "${BART}/emulator/main.c")
-target_compile_definitions(emulator PRIVATE ${TINY386_FEATURES} ${host_definitions} MACHINE_MT32)
+target_compile_definitions(emulator PRIVATE ${TINY386_FEATURES} ${host_definitions} ESP386_MT32)
 set(munt "${munt_SOURCE_DIR}/mt32emu/src")
 list(TRANSFORM MT32_SOURCES PREPEND "${munt}/" OUTPUT_VARIABLE synth_files)
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/mt32/config.h" CONTENT "${MT32_CONFIG}")
@@ -71,7 +71,7 @@ foreach(part emulator-core emulator)
     target_compile_options(${part} PRIVATE -O2 -w -fno-strict-aliasing)
     target_include_directories(${part} PRIVATE "${tree}" "${config}" ${component_folders})
 endforeach()
-target_link_libraries(emulator PRIVATE m)
+target_link_libraries(emulator PRIVATE m z)
 set_target_properties(emulator PROPERTIES OUTPUT_NAME "tiny386-bart-${CMAKE_SYSTEM_PROCESSOR}")
 
 set(runtime "${CMAKE_BINARY_DIR}/runtime")

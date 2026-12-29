@@ -36,6 +36,14 @@ enum {
 #endif
 };
 
+enum {
+	MIDI_CHANNELS = 16,
+	KEY_PRESSURE = 0xA,
+	CONTROL_CHANGE = 0xB,
+	HOLD_PEDAL = 0x40,
+	ALL_NOTES_OFF = 0x7B
+};
+
 struct Image {
 	uint32_t control_bytes;
 	uint32_t pcm_bytes;
@@ -69,6 +77,7 @@ void render_chunk() {
 		return;
 	}
 	const unsigned needed = (phase + (frames - 1) * SYNTH_RATE) / PCM_RATE;
+	synth->playMsgOnPart(0, KEY_PRESSURE, 0, 0);
 	synth->render(rendered, needed);
 	const int16_t* next = rendered;
 	for (unsigned frame = 0; frame < frames; frame++) {
@@ -113,7 +122,7 @@ void run(void*) {
 
 }
 
-bool mt32_open(const void* image, size_t length) {
+bool mt32_start(const void* image, size_t length) {
 	const Image* header = static_cast<const Image*>(image);
 	if (synth != nullptr || length < sizeof(Image) + sizeof(MT32Emu::Tables) ||
 		header->pcm_digest[sizeof(header->pcm_digest) - 1] != 0 ||
@@ -147,6 +156,8 @@ bool mt32_open(const void* image, size_t length) {
 		opened->setSustainRampSkipEnabled(true);
 		opened->setVectorWavesEnabled(true);
 		opened->setVectorOutputEnabled(true);
+		opened->configureMIDIEventQueueSysexStorage(
+			MT32Emu::MAX_STREAM_BUFFER_SIZE);
 		ok = opened->open(*control_rom, *pcm_rom);
 	}
 	MT32Emu::ROMImage::freeROMImage(control_rom);
@@ -160,12 +171,29 @@ bool mt32_open(const void* image, size_t length) {
 	}
 	synth = opened;
 #ifdef ESP_PLATFORM
-	return xTaskCreatePinnedToCoreWithCaps(run, "mt32", STACK, nullptr,
-										   PRIORITY_MT32, nullptr, CORE_DEVICES,
-										   MALLOC_CAP_SPIRAM) == pdPASS;
-#else
-	return true;
+	if (xTaskCreatePinnedToCoreWithCaps(run, "mt32", STACK, nullptr,
+										PRIORITY_MT32, nullptr, CORE_DEVICES,
+										MALLOC_CAP_SPIRAM) != pdPASS) {
+		delete parser;
+		parser = nullptr;
+		delete synth;
+		synth = nullptr;
+	}
 #endif
+	return synth != nullptr;
+}
+
+void mt32_reset(void) {
+	if (synth == nullptr) {
+		return;
+	}
+	for (int channel = 0; channel < MIDI_CHANNELS; channel++) {
+		const uint8_t silence[] = {(uint8_t)(CONTROL_CHANGE << 4 | channel),
+								   HOLD_PEDAL, 0, ALL_NOTES_OFF, 0};
+		for (const uint8_t byte : silence) {
+			mt32_midi(byte);
+		}
+	}
 }
 
 bool mt32_ready(void) { return synth != nullptr; }

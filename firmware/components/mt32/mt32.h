@@ -8,7 +8,8 @@
 extern "C" {
 #endif
 
-bool mt32_open(const void* image, size_t length);
+bool mt32_start(const void* image, size_t length);
+void mt32_reset(void);
 bool mt32_ready(void);
 void mt32_midi(uint8_t byte);
 void mt32_mix(int16_t* stereo, unsigned frames);
