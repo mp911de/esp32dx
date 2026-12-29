@@ -261,6 +261,21 @@ static const u8 stub_bytes[] = {
 	0x89, 0x46, 0x14, 0x0f, 0x20, 0xd0, 0x89, 0x46, 0x18, 0x89, 0x4e, 0x1c, 0x89, 0x5c, 0x24, 0x14, 0x1f, 0x5e, 0x58, 0x83, 0xc4, 0x08, 0xcf,
 };
 
+enum { DRAW_SIZE = 0x10000, DRAW_FINISH = 0xd6, DRAW_HANDLER = 0x180, DRAW_EVENT = 0x50400, DRAW_TEXTURE = 0x120000, DRAW_STEPS = 4000, DRAW_SLICES = 40, DRAW_WARM = 8, DRAW_MOST = 7200 };
+
+static const u8 draw_bytes[DRAW_SIZE] = {
+	0xbe, 0x00, 0x00, 0x12, 0x00, 0x31, 0xc0, 0xbb, 0x09, 0x00, 0x00, 0x00, 0x31, 0xd2, 0xbf, 0x00, 0x01, 0x0a, 0x00, 0xb9, 0x0e, 0x00, 0x00, 0x00,
+	0x8a, 0x14, 0x06, 0x88, 0x17, 0x83, 0xc0, 0x07, 0x25, 0xff, 0x00, 0x00, 0x00, 0x8a, 0x34, 0x06, 0x88, 0x77, 0x50, 0x01, 0xc3, 0x81, 0xe3, 0xff,
+	0x00, 0x00, 0x00, 0x8a, 0x14, 0x1e, 0x88, 0x57, 0x01, 0x83, 0xc7, 0x4f, 0x49, 0x75, 0xd9, 0xbf, 0x60, 0x00, 0x0a, 0x00, 0xb9, 0x0e, 0x00, 0x00,
+	0x00, 0x8a, 0x14, 0x06, 0x8a, 0x34, 0x1e, 0x66, 0x89, 0x17, 0x83, 0xc0, 0x05, 0x25, 0xff, 0x00, 0x00, 0x00, 0x01, 0xc3, 0x81, 0xe3, 0xff, 0x00,
+	0x00, 0x00, 0x8a, 0x14, 0x1e, 0x88, 0x57, 0x02, 0x66, 0x89, 0x57, 0x51, 0x83, 0xc7, 0xef, 0x49, 0x75, 0xd7, 0xbf, 0xa8, 0xff, 0x0a, 0x00, 0xb9,
+	0x0e, 0x00, 0x00, 0x00, 0x8a, 0x14, 0x06, 0x88, 0x17, 0x83, 0xc0, 0x07, 0x25, 0xff, 0x00, 0x00, 0x00, 0x8a, 0x34, 0x06, 0x88, 0x77, 0x50, 0x01,
+	0xc3, 0x81, 0xe3, 0xff, 0x00, 0x00, 0x00, 0x8a, 0x14, 0x1e, 0x88, 0x57, 0x01, 0x83, 0xc7, 0x01, 0x49, 0x75, 0xd9, 0xbf, 0x90, 0xff, 0x09, 0x00,
+	0xb9, 0x0e, 0x00, 0x00, 0x00, 0x8a, 0x14, 0x06, 0x8a, 0x34, 0x1e, 0x66, 0x89, 0x17, 0x83, 0xc0, 0x05, 0x25, 0xff, 0x00, 0x00, 0x00, 0x01, 0xc3,
+	0x81, 0xe3, 0xff, 0x00, 0x00, 0x00, 0x8a, 0x14, 0x1e, 0x88, 0x57, 0x02, 0x66, 0x89, 0x57, 0x51, 0x83, 0xc7, 0x11, 0x49, 0x75, 0xd7, 0xeb, 0xfe,
+	[DRAW_HANDLER] = 0x50, 0x52, 0x8b, 0x15, 0x00, 0x04, 0x05, 0x00, 0xa1, 0x04, 0x04, 0x05, 0x00, 0x66, 0xef, 0x5a, 0x58, 0xcf,
+};
+
 static const struct Case {
 	const char *name, *file;
 	const u8* code;
@@ -279,6 +294,7 @@ static const struct Case {
   stack = {"an interrupt due behind MOV SS", "stack.386", stack_bytes, sizeof stack_bytes, 0, 0x20000, 0x20000, 0x20037, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){0x39, 0}},
   little = {"one shared routine of 6 bytes", "little.com", little_bytes, sizeof little_bytes, 0x1000, 0x10100, 0x100, 0x113, 0, 0xff00, 0, 0, 0, false},
   video = {"writes to planar video memory", "video.com", video_bytes, VIDEO_SIZE, 0x1000, 0x10100, 0x100, VIDEO_FINISH, 0, 0xff00, 0, 0, 0, false},
+  drawing = {"loops that draw while an interrupt changes the card", "draw.386", draw_bytes, DRAW_SIZE, 0, 0x20000, 0x20000, 0x20000 + DRAW_FINISH, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){0}, .most = "--most=8"},
   holding = {"a loop that holds its pages", "held.386", held_bytes, HELD_SIZE, 0, 0x20000, 0x20000, 0x20000 + HELD_FINISH, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){HELD_POINTER, HELD_POINTER + 4, 0}, .most = "--most=8"},
   faulting = {"faults at level 3", "user.386", user_bytes, USER_SIZE, 0, 0x20000, 0x20000, 0x20000 + USER_FINISH, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){0}, .user = true},
   cases[] = {
@@ -986,26 +1002,33 @@ static void write_flat(void) {
 	u8 records[LONGEST];
 	u32 bytes = 0;
 	for (const u16* s = the->site; *s; s++, bytes += 7) memcpy(records + bytes, (const u8[]){7, 0, *s & 255, *s >> 8, 1, the->code[*s], the->code[*s + 1]}, 7);
-	const LeStart start = {
+	enum { LARGEST = 16 };
+	const u32 pages = (the->size + 4095) / 4096;
+	if (pages > LARGEST) fail("%s: too many pages", the->name);
+	struct {
+		LeHeader header;
+		LeObject object;
+		u8 page_map[LARGEST][4];
+		u32 fixup_page[LARGEST + 1];
+	} start = {
 		.header =
 			{
 				.signature = {'L', 'E'},
 				.cpu = 3,
-				.pages = 1,
+				.pages = pages,
 				.start_and_stack = {1, 0, 1, the->size},
 				.page_size = 4096,
-				.last_page_size = the->size,
-				.object_table_at = offsetof(LeStart, object),
+				.last_page_size = the->size - (pages - 1) * 4096,
+				.object_table_at = offsetof(typeof(start), object),
 				.objects = 1,
-				.page_map_at = offsetof(LeStart, page_map),
-				.fixup_pages_at = offsetof(LeStart, fixup_page),
+				.page_map_at = offsetof(typeof(start), page_map),
+				.fixup_pages_at = offsetof(typeof(start), fixup_page),
 				.fixup_records_at = sizeof start,
 				.pages_at = sizeof start + bytes,
 			},
-		.object = {.size = the->size, .flags = LE_READABLE | LE_EXECUTABLE | LE_32BIT, .first_page = 1, .pages = 1},
-		.page_map = {0, 0, 1, 0},
-		.fixup_page = {0, bytes},
+		.object = {.size = the->size, .flags = LE_READABLE | LE_EXECUTABLE | LE_32BIT, .first_page = 1, .pages = pages},
 	};
+	for (u32 page = 0; page < pages; page++) start.page_map[page][2] = (u8)(page + 1), start.fixup_page[page + 1] = bytes;
 	add_bytes(the->file, &start, sizeof start);
 	add_bytes(the->file, records, bytes);
 	add_bytes(the->file, the->code, the->size);
@@ -2229,6 +2252,114 @@ static int check_held(char** argv, bool open) {
 }
 
 
+typedef struct {
+	u32 r[8], flags;
+	u64 picture, card;
+	u32 raised, instructions;
+	u64 built;
+} Drawn;
+
+static u64 sum_up(const void* from, u32 bytes) {
+	const u64* const word = from;
+	u64 sum = bytes;
+	for (u32 i = 0; i < bytes / sizeof *word; i++) sum = (sum ^ word[i]) * 0x9e3779b97f4a7c15u, sum ^= sum >> 29;
+	return sum;
+}
+
+static Drawn run_draw(int slice, int interrupt, u32 event) {
+	static const u16 set[][2] = {{0x3c4, 0x0604}, {0x3c4, 0x0202}, {0x3ce, 0x0000}, {0x3ce, 0x0001}, {0x3ce, 0x0003}, {0x3ce, 0x0004}, {0x3ce, 0x0005}, {0x3ce, 0x0506}, {0x3ce, 0xff08}};
+	start();
+	for (u32 i = 0; i < sizeof set / sizeof *set; i++) video_out_word(NULL, set[i][0], set[i][1]);
+	VgaWindow* const w = vga_window(shown);
+	w->latch = 0x44332211;
+	memset(w->marks, 0, sizeof w->marks);
+	memset(memory + RAM, 0x5a, VIDEO_BYTES);
+	memset(memory + 0x9f000, 0, 0x1000);
+	for (u32 at = 0; at < 256; at++) memory[DRAW_TEXTURE + at] = (u8)(at * 0x95 >> 2);
+	AOT_M32(memory + DRAW_EVENT) = event >> 16;
+	AOT_M32(memory + DRAW_EVENT + 4) = event & 0xffff;
+	const unsigned long from = (unsigned long)cpu->cycle;
+	const u64 built = bart_rv_retired;
+	Drawn r = {0};
+	bool finished = false;
+	for (int i = 0; i < 2 * DRAW_STEPS && !finished; i++) {
+		const int left = interrupt - (int)((unsigned long)cpu->cycle - from);
+		if (interrupt >= 0 && left <= 0 && saved_ip < 0 && !cpu->intr) {
+			r.raised = (u32)((unsigned long)cpu->cycle - from);
+			cpu->intr = true;
+		}
+		cpui386_step(cpu, left > 0 && left < slice ? left : slice);
+		finished = cpu->next_ip == the->finish && (interrupt < 0 || saved_ip >= 0);
+	}
+	if (cpu->shutdown || !finished) fail("%s: the program stops at %x", the->name, cpu->ip);
+	refresh_flags(cpu);
+	for (int i = 0; i < 8; i++) r.r[i] = cpu->gprx[i].r32;
+	r.flags = cpu->flags & ~AF;
+	r.picture = sum_up(memory + RAM, VIDEO_BYTES) ^ sum_up(memory + 0x9f000, 0x1000);
+	r.card = sum_up(w, sizeof *w & ~7u);
+	r.instructions = (u32)((unsigned long)cpu->cycle - from);
+	r.built = bart_rv_retired - built;
+	return r;
+}
+
+static int check_draw(char** argv) {
+	static const u32 event[] = {0x3c40f02, 0x3c40402, 0x3c40002, 0x3c40e04, 0x3ce0105, 0x3ce0205, 0x3ce0305, 0x3ce1005, 0x3ce0d06, 0x3ce0406, 0x3ce0f08, 0x3ce0f01, 0x3ce1803, 0x3ce0303};
+	enum { EVENTS = sizeof event / sizeof *event };
+	static Drawn want[EVENTS][DRAW_STEPS];
+	the = &drawing;
+	enter_work();
+	CPU_CB* const cb = new_cpu();
+	cb->io_write8 = video_out;
+	cb->io_write16 = video_out_word;
+	cb->iomem_read8 = video_read;
+	cb->iomem_write8 = video_byte;
+	cb->iomem_write16 = video_word;
+	protect();
+	const u32 handler = the->base + DRAW_HANDLER;
+	AOT_M32(memory + GATES + FLAT_VECTOR * 8) = CODE << 16 | (handler & 0xffff);
+	AOT_M32(memory + GATES + FLAT_VECTOR * 8 + 4) = (handler & 0xffff0000) | 0x8e00;
+	cpu->cr0 = 1;
+	tlb_clear(cpu);
+	shown = video_card(memory + RAM);
+	probe_vga = shown;
+	probe_window = vga_window(shown);
+	probe_port_write = video_port;
+	const Drawn plain = run_draw(1, -1, 0);
+	int last = 0, other = 0;
+	for (int e = 0; e < EVENTS; e++)
+		for (int at = 0; at < DRAW_STEPS; at++) {
+			const Drawn r = run_draw(DRAW_STEPS, at, event[e]);
+			if (r.raised + DRAW_WARM >= plain.instructions) break;
+			want[e][r.raised] = r;
+			last = (int)r.raised;
+			other += r.picture != plain.picture;
+		}
+	if (bart_calls) fail("the reference runs translated");
+	translate_flat(argv);
+	Drawn now;
+	for (int i = 0; i < 64 && !bart_calls; i++) run_draw(DRAW_STEPS, -1, 0);
+	for (int i = 0; i < DRAW_WARM; i++) now = run_draw((int)plain.instructions, -1, 0);
+	int slices = 0, interrupts = 0, unknown = 0, tried = 0;
+	for (int slice = 1; slice <= DRAW_SLICES; slice++) {
+		const Drawn r = run_draw(slice, -1, 0);
+		slices += memcmp(&r, &plain, offsetof(Drawn, raised)) != 0;
+	}
+	for (int e = 0; e < EVENTS; e++)
+		for (int at = 1; at < last; at++) {
+			const Drawn r = run_draw(DRAW_STEPS, at, event[e]);
+			note_lateness(r.raised, at);
+			if (r.raised > (u32)last) continue;
+			tried++;
+			unknown += !want[e][r.raised].instructions;
+			interrupts += memcmp(&r, &want[e][r.raised], offsetof(Drawn, raised)) != 0;
+		}
+	const bool right = !memcmp(&now, &plain, offsetof(Drawn, raised)) && !slices && !interrupts && !unknown && last && other && latest <= late_limit;
+	printf("%s: %s, %d of %d slices differ, %d of %d interrupts differ, %d unknown, %d of them change the picture, at most %u of %u clocks late\n", the->name, right ? "ok" : "wrong", slices, DRAW_SLICES, interrupts, tried, unknown, other, latest, late_limit);
+	const bool short_enough = now.built <= DRAW_MOST;
+	printf("%s: %s, %llu RISC-V instructions for %u x86 instructions\n", the->name, short_enough ? "ok" : "wrong", now.built, now.instructions);
+	return !right || !short_enough;
+}
+
 static int check_stack(char** argv) {
 	the = &stack;
 	enter_work();
@@ -2347,7 +2478,7 @@ static int check_user(char** argv, u32 level) {
 int main(int argc, char** argv) {
 	if (argc != 4) fail("Usage: glue CLETS QGEN FRINC");
 	enum { CASES = sizeof cases / sizeof *cases };
-	pid_t child[CASES + 18];
+	pid_t child[CASES + 19];
 	memory = reserve();
 	int bad = window();
 	*program_slot = (ProgramSlot){0};
@@ -2375,7 +2506,8 @@ int main(int argc, char** argv) {
 	if (!(child[CASES + 15] = fork())) exit(check_once(argv, &borrow));
 	if (!(child[CASES + 16] = fork())) exit(check_once(argv, &selector));
 	if (!(child[CASES + 17] = fork())) exit(check_stack(argv));
-	for (int i = 0, status; i <= CASES + 17; i++) {
+	if (!(child[CASES + 18] = fork())) exit(check_draw(argv));
+	for (int i = 0, status; i <= CASES + 18; i++) {
 		if (child[i] < 0 || waitpid(child[i], &status, 0) != child[i]) fail("cannot run a case");
 		bad |= status;
 	}

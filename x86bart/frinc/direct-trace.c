@@ -1055,11 +1055,13 @@ static Far *far_piece(void)
     return &far[nfar++];
 }
 
-enum { HOLD_HOST = 1, HOLD_DELTA, HOLD_ROWS, HOLD_PASSES = 4, OPEN_SPARE = 4 };
+enum { HOLD_HOST = 1, HOLD_DELTA, HOLD_ROWS, HOLD_VIDEO, HOLD_PASSES = 4, OPEN_SPARE = 4 };
 
 static uint8_t hold[GROUPS];
 static int hold_cell[GROUPS], before_loop;
-static bool looping, opened;
+static bool looping, opened, filming;
+
+static bool video_group(const Group *g) { return full_registers && g->narrow && !g->whole && !g->load; }
 
 static bool stays(int n)
 {
@@ -1113,6 +1115,11 @@ static int find_holds(const Block *b)
     for (int i = 0; i < ngroup; i++) {
         const Group *g = &group[i];
         if (!node[g->host].hot) continue;
+        if (filming && video_group(g) && g->base >= 0 && node[g->base].code == X_REG && g->high - g->low <= 500) {
+            hold[i] = HOLD_VIDEO;
+            n++;
+            continue;
+        }
         const bool one = !g->low && !g->high && g->size == 1;
         const int kind = g->store && g->narrow && !g->load && !g->whole ? 0 : stays(g->base) ? HOLD_HOST : one && piece_of(g->base) >= 0 && keeps_piece(piece_of(g->base)) ? HOLD_DELTA : span_of(g, &fixed_part) ? HOLD_ROWS : 0;
         if (!kind || (opened && kind == HOLD_DELTA && g->store)) continue;
@@ -1252,8 +1259,6 @@ static void check_real(const Item_ *it)
 }
 
 static bool near_calls;
-
-static bool video_group(const Group *g) { return full_registers && g->narrow && !g->whole && !g->load; }
 
 static void put_far(const Far *p)
 {
@@ -1412,9 +1417,88 @@ static bool same_rows(int i, int k)
     return hold[i] == HOLD_ROWS && hold[k] == HOLD_ROWS && a->low == b->low && span_of(a, &x) == span_of(b, &y) && x == y && a->load == b->load && a->store == b->store && a->narrow == b->narrow;
 }
 
+static int video_place(const Group *g, int x)
+{
+    uint32_t temps = 0;
+    const int a = arg_reg((Arg){ g->base, 0 }, &temps);
+    put(R_LI, x, 0, 0, g->low - 0xa0000);
+    put(R_ADD, x, x, a, 0);
+    release(temps);
+    const int w = grab();
+    put(R_LW, w, REG_S0, 0, BARTFILE_VIDEO);
+    return w;
+}
+
+static void begin_video(const Group *g)
+{
+    const int x = grab(), w = video_place(g, x);
+    put(R_LW, w, w, 0, BARTFILE_WINDOW_ONE);
+    branch(R_BGEU, x, w, OPEN_LABEL);
+    drop(w);
+    drop(x);
+}
+
+static void check_video(const Item_ *it)
+{
+    Group *g = &group[it->group];
+    const int fail = fail_at(it), last = g->high - g->low + g->size - 1;
+    const int x = grab(), w = video_place(g, x), y = grab(), z = grab();
+    put(R_LW, y, w, 0, BARTFILE_WINDOW_ONE);
+    branch(R_BGEU, x, y, fail);
+    if (last) {
+        put(R_ADDI, z, x, 0, last);
+        branch(R_BGEU, z, y, fail);
+    }
+    int32_t marked_at[2 * GROUPS];
+    int n = 0;
+    for (int i = 0; i < nitem; i++) {
+        if (item[i].what != I_STORE || item[i].group != it->group) continue;
+        for (int k = 0; k < item[i].size; k++) {
+            const int32_t at = item[i].off + k - g->low;
+            bool known = false;
+            for (int m = 0; m < n; m++) known |= marked_at[m] == at;
+            if (known) continue;
+            if (n == sizeof marked_at / sizeof *marked_at) cut();
+            marked_at[n++] = at;
+        }
+    }
+    const int one = grab();
+    put(R_LI, one, 0, 0, 1);
+    for (int m = 0; m < n; m++) {
+        if (marked_at[m]) put(R_ADDI, y, x, 0, marked_at[m]);
+        put(R_SRLI, y, marked_at[m] ? y : x, 0, BARTFILE_WINDOW_PIECE);
+        put(R_ADD, y, y, w, 0);
+        put(R_SB, one, y, 0, BARTFILE_WINDOW_MARKS);
+    }
+    drop(one);
+    put(R_LW, y, w, 0, BARTFILE_WINDOW_SPOT);
+    put(R_SLLI, x, x, 0, 2);
+    put(R_ADD, x, x, y, 0);
+    drop(z);
+    drop(y);
+    drop(w);
+    g->anchor = g->low;
+    settle(g->host, x);
+}
+
+static void store_video(const Item_ *it, int v, int h)
+{
+    const int32_t at = 4 * (it->off - group[it->group].low);
+    put(R_SB, v, h, 0, at);
+    if (it->size == 1) return;
+    const int t = grab();
+    put(R_SRLI, t, v, 0, 8);
+    put(R_SB, t, h, 0, at + 4);
+    drop(t);
+}
+
 static void begin_hold(int i)
 {
     const Group *g = &group[i];
+    if (hold[i] == HOLD_VIDEO) {
+        begin_video(g);
+        return;
+    }
     for (int k = 0; k < i; k++) if (same_rows(i, k)) return;
     uint32_t temps = 0;
     int fixed_part = -1;
@@ -1530,6 +1614,10 @@ static void check_flat(const Item_ *it)
     Group *g = &group[it->group];
     if (calls_near(g)) {
         call_near(it);
+        return;
+    }
+    if (hold[it->group] == HOLD_VIDEO) {
+        check_video(it);
         return;
     }
     if (hold[it->group] == HOLD_HOST || hold[it->group] == HOLD_DELTA) {
@@ -1753,6 +1841,13 @@ static void produce(const Block *b, int from, int to, Trace *out)
         if (it->what == I_NODE) emit_node(it->node, i);
         else if (it->what == I_STORE) {
             int32_t off = it->off;
+            if (hold[it->group] == HOLD_VIDEO) {
+                const int value = arg_reg(it->value, &temps);
+                store_video(it, value, arg_reg((Arg){ it->node, 0 }, &temps));
+                release(temps);
+                expire(i);
+                continue;
+            }
             const int v = arg_reg(it->value, &temps), h = near_host(&group[it->group], arg_reg((Arg){ it->node, 0 }, &temps), &off, &temps);
             Far *p = video_group(&group[it->group]) ? far_piece() : NULL;
             if (p) {
@@ -1958,7 +2053,7 @@ static bool measure(Trace *t, int was, double heat)
     return t->gain * 4 >= was;
 }
 
-enum { OPEN_ROOM = 3584 };
+enum { OPEN_ROOM = 3584, VIDEO_ROOM = 4608 };
 
 static bool tests_range(const Trace *t) { return t->body.n && t->body.rv[0].code == R_BNEZ && t->body.rv[0].a == REG_A6; }
 
@@ -1974,6 +2069,23 @@ static bool open_twin(const Block *b, const Trace *closed, Trace *out)
     out->place = closed->place;
     if (!good || !measure(out, was, hot)) return false;
     out->worth = fmin(out->worth, closed->worth);
+    return true;
+}
+
+static bool video_twin(const Block *b, const Trace *closed, Trace *out)
+{
+    if (closed->from || closed->to < b->nip || !tests_range(closed)) return false;
+    const int was = closed->gain + closed->hot + 1;
+    const double hot = closed->worth * closed->bytes / closed->gain;
+    opened = filming = true;
+    const bool good = find_loop(b, closed->block, out);
+    opened = filming = false;
+    bool held = false;
+    for (int i = 0; good && i < ngroup; i++) held |= hold[i] == HOLD_VIDEO;
+    out->opened = out->video = true;
+    out->place = closed->place;
+    if (!held || !measure(out, was, hot)) return false;
+    out->worth = fmin(out->worth, closed->worth) / 2;
     return true;
 }
 
@@ -2016,12 +2128,20 @@ int choose_traces(const Block *block, int nblock, const Ir *ir, const double *he
         }
     }
     qsort(c.trace, (size_t)c.n, sizeof *c.trace, most_gain);
-    int lent = 0;
+    int lent = 0, filmed = 0;
     bool *twinned = take((size_t)(places + 1) * sizeof *twinned);
     memset(twinned, 0, (size_t)(places + 1) * sizeof *twinned);
-    for (int i = 0, closed = c.n; i < closed; i++) {
+    const int closed = c.n;
+    for (int i = 0; i < closed; i++) {
         Trace t;
         if (twinned[c.trace[i].place] || !open_twin(&block[c.trace[i].block], &c.trace[i], &t)) continue;
+        twinned[t.place] = true;
+        add_choice(&c, t);
+    }
+    memset(twinned, 0, (size_t)(places + 1) * sizeof *twinned);
+    for (int i = 0; i < closed; i++) {
+        Trace t;
+        if (twinned[c.trace[i].place] || !video_twin(&block[c.trace[i].block], &c.trace[i], &t)) continue;
         twinned[t.place] = true;
         add_choice(&c, t);
     }
@@ -2035,8 +2155,9 @@ int choose_traces(const Block *block, int nblock, const Ir *ir, const double *he
         const int at = kept_at_place[t.place] - 1;
         if (*grown + t.bytes > room) continue;
         if (t.opened) {
-            if (at < 0 || !tests_range(&c.trace[at]) || lent + t.bytes > OPEN_ROOM) continue;
-            lent += t.bytes;
+            int *const spent = t.video ? &filmed : &lent;
+            if (at < 0 || !tests_range(&c.trace[at]) || *spent + t.bytes > (t.video ? VIDEO_ROOM : OPEN_ROOM)) continue;
+            *spent += t.bytes;
             *grown += t.bytes;
             add_choice(&twin, t);
             continue;
@@ -2051,13 +2172,17 @@ int choose_traces(const Block *block, int nblock, const Ir *ir, const double *he
             kept_at_place[t.place] = n;
         }
     }
+    for (int i = 0; i < twin.n; i++) {
+        if (!twin.trace[i].video) continue;
+        for (int k = 0; k < twin.n; k++) twin.trace[i].more |= twin.trace[k].place == twin.trace[i].place && !twin.trace[k].video;
+    }
     qsort(c.trace, (size_t)n, sizeof *c.trace, by_place);
     qsort(twin.trace, (size_t)twin.n, sizeof *twin.trace, by_place);
     c.n = n;
     for (int i = 0, k = 0; i < twin.n; i++) {
         while (k < n && by_place(&c.trace[k], &twin.trace[i]) < 0) k++;
         if (k == n || by_place(&c.trace[k], &twin.trace[i]) || !tests_range(&c.trace[k])) continue;
-        c.trace[k].body.rv[0].imm = OPEN_LABEL;
+        if (c.trace[k].body.rv[0].imm != VIDEO_LABEL) c.trace[k].body.rv[0].imm = twin.trace[i].video ? VIDEO_LABEL : OPEN_LABEL;
         add_choice(&c, twin.trace[i]);
     }
     *nopen = c.n - n;

@@ -1007,7 +1007,7 @@ static void print_traces(const Trace *trace, int ntrace, int nopen, const Block 
             if (checked[t->block]) fprintf(out, "blez s10,T%d\n", t->block);
             fprintf(out, "addi s10,s10,-%d\n", k->count);
         }
-        fprintf(out, "%c%d_%d:\n", t->opened ? 'O' : 'F', t->block, t->from);
+        fprintf(out, "%c%d_%d:\n", t->video ? 'V' : t->opened ? 'O' : 'F', t->block, t->from);
         for (int j = 0; j < t->body.n; j++) print_rv(out, &t->body.rv[j], "f", i);
         if (t->to == k->nip && end->kind == T_LEAVE) fprintf(out, "j x_leave\n");
         else if (t->to == k->nip && end->kind >= T_JUMP) {
@@ -1026,7 +1026,9 @@ static void print_traces(const Trace *trace, int ntrace, int nopen, const Block 
         for (bytes = full ? 0 : bytes; full && from <= i; from++) {
             t = &trace[from];
             for (int j = 0; j < t->stub.n; j++) print_rv(out, &t->stub.rv[j], "f", from);
-            if (t->body.n && t->body.rv[0].code == R_BNEZ && t->body.rv[0].imm == OPEN_LABEL) fprintf(out, ".Lf%d_%d:\nj O%d_%d\n", from, OPEN_LABEL, t->block, t->from);
+            const int twin = t->body.n && t->body.rv[0].code == R_BNEZ ? t->body.rv[0].imm : 0;
+            if (twin >= OPEN_LABEL) fprintf(out, ".Lf%d_%d:\nj %c%d_%d\n", from, twin, twin == VIDEO_LABEL ? 'V' : 'O', t->block, t->from);
+            if (t->video) fprintf(out, ".Lf%d_%d:\nj %c%d_%d\n", from, OPEN_LABEL, t->more ? 'O' : 'S', t->block, t->from);
             if (!t->from && !t->opened && checked[t->block]) fprintf(out, "T%d:\nj L%d\n", t->block, t->block);
         }
     }

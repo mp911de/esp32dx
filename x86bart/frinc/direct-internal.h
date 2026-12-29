@@ -210,11 +210,11 @@ enum {
 enum { SYM_MEMORY = 0, SYM_HELPER = 96, SYM_CHECK = 1024, SYM_GUARD, SYM_INTERP, SYM_NEAR_LOAD, SYM_NEAR_STORE, SYM_VIDEO, SYM_BODY = 2048, SYM_KEEP_RA = 1 << 20, SYM_INLINE = 1 << 21 };
 enum { MEMORY_ROUTINES = 9, NO_SEGMENT = 7 };
 
-enum { OPEN_LABEL = 1 << 16 };
+enum { OPEN_LABEL = 1 << 16, VIDEO_LABEL = 1 << 17 };
 
 typedef struct {
     int block, from, to, hot, gain, bytes, place, again;
-    bool more, opened;
+    bool more, opened, video;
     double worth;
     Code body, stub;
 } Trace;
