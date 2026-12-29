@@ -5,7 +5,7 @@
 
 #include "esp_err.h"
 
-enum { BLOCK_COPIES = 8, BLOCK_COPY_TIMEOUT_MS = 100 };
+enum { BLOCK_COPIES = 24, BLOCK_COPY_TIMEOUT_MS = 100 };
 
 typedef struct {
 	const uint16_t* from;

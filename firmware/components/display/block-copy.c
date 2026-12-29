@@ -1,11 +1,14 @@
 #include "block-copy.h"
 
+#include <stdatomic.h>
+
 #include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_private/dma2d.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "hal/cache_ll.h"
 #include "soc/dma2d_channel.h"
 
 typedef struct {
@@ -13,7 +16,23 @@ typedef struct {
 	dma2d_descriptor_t write[BLOCK_COPIES];
 } Chain;
 
-enum { CHAIN_ALIGNMENT = 64, CHAIN_BYTES = 384, BURST = 64 };
+typedef struct {
+	uint32_t size;
+	uint32_t line;
+	uint32_t place;
+	const void* pixels;
+	dma2d_descriptor_t* next;
+	uint32_t unused;
+} Item;
+
+typedef struct {
+	Item read[BLOCK_COPIES];
+	Item write[BLOCK_COPIES];
+} Items;
+
+_Static_assert(sizeof(Items) == sizeof(Chain), "an item is a descriptor");
+
+enum { CHAIN_ALIGNMENT = 64, CHAIN_BYTES = 1152, BURST = 64 };
 
 _Static_assert(sizeof(Chain) == CHAIN_BYTES &&
 				   CHAIN_BYTES % CHAIN_ALIGNMENT == 0,
@@ -22,6 +41,8 @@ _Static_assert(sizeof(Chain) == CHAIN_BYTES &&
 static dma2d_pool_handle_t pool;
 static dma2d_trans_t* transaction;
 static Chain* chain;
+static volatile Items* items;
+static unsigned int ended;
 static SemaphoreHandle_t finished;
 static bool copying;
 
@@ -80,21 +101,22 @@ static bool picked(uint32_t count, const dma2d_trans_channel_info_t* channels,
 	return false;
 }
 
-static dma2d_descriptor_t descriptor(const BlockCopy* copy, void* pixels,
-									 unsigned int stride,
-									 dma2d_descriptor_t* next) {
-	return (dma2d_descriptor_t){
-		.owner = DMA2D_DESCRIPTOR_BUFFER_OWNER_DMA,
-		.suc_eof = next == NULL,
-		.dma2d_en = 1,
-		.hb_length = copy->width,
-		.vb_size = copy->height,
-		.ha_length = stride,
-		.va_size = copy->height,
-		.pbyte = dma2d_desc_pixel_format_to_pbyte_value(ESP_COLOR_FOURCC_RGB16),
-		.mode = DMA2D_DESCRIPTOR_BLOCK_RW_MODE_SINGLE,
-		.buffer = pixels,
-		.next = next};
+static uint32_t block_size(const BlockCopy* copy, bool last) {
+	return copy->height | copy->width << 14 | 1U << 29 |
+		   (last ? 1U << 30 : 0U) |
+		   (uint32_t)DMA2D_DESCRIPTOR_BUFFER_OWNER_DMA << 31;
+}
+
+static uint32_t block_line(const BlockCopy* copy, unsigned int stride) {
+	return copy->height | stride << 14 |
+		   (uint32_t)DMA2D_DESCRIPTOR_PBYTE_2B0_PER_PIXEL << 28;
+}
+
+static void link_items(void) {
+	for (unsigned int i = 0; i + 1U < BLOCK_COPIES; i++) {
+		items->read[i].next = &chain->read[i + 1U];
+		items->write[i].next = &chain->write[i + 1U];
+	}
 }
 
 esp_err_t block_copy_open(void) {
@@ -106,6 +128,15 @@ esp_err_t block_copy_open(void) {
 	if (finished == NULL || chain == NULL || transaction == NULL) {
 		return ESP_ERR_NO_MEM;
 	}
+	const esp_err_t result = esp_cache_msync(
+		chain, sizeof(*chain),
+		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+	if (result != ESP_OK) {
+		return result;
+	}
+	items = (volatile Items*)CACHE_LL_L2MEM_NON_CACHE_ADDR(chain);
+	link_items();
+	ended = BLOCK_COPIES - 1U;
 	const dma2d_pool_config_t config = {.pool_id = 0};
 	return dma2d_acquire_pool(&config, &pool);
 }
@@ -122,22 +153,26 @@ esp_err_t block_copy_start(const BlockCopy* copies, unsigned int count) {
 	if (!block_copy_wait(BLOCK_COPY_TIMEOUT_MS)) {
 		return ESP_ERR_TIMEOUT;
 	}
+	if (ended + 1U < BLOCK_COPIES) {
+		items->read[ended].next = &chain->read[ended + 1U];
+		items->write[ended].next = &chain->write[ended + 1U];
+	}
+	ended = count - 1U;
+	items->read[ended].next = NULL;
+	items->write[ended].next = NULL;
 	for (unsigned int i = 0; i < count; i++) {
 		const BlockCopy* copy = &copies[i];
-		const bool last = i + 1U == count;
-		chain->read[i] =
-			descriptor(copy, (void*)(uintptr_t)copy->from, copy->from_stride,
-					   last ? NULL : &chain->read[i + 1U]);
-		chain->write[i] = descriptor(copy, copy->to, copy->to_stride,
-									 last ? NULL : &chain->write[i + 1U]);
+		const uint32_t size = block_size(copy, i == ended);
+		items->read[i].size = size;
+		items->read[i].line = block_line(copy, copy->from_stride);
+		items->read[i].pixels = copy->from;
+		items->write[i].size = size;
+		items->write[i].line = block_line(copy, copy->to_stride);
+		items->write[i].pixels = copy->to;
 	}
-	esp_err_t result = esp_cache_msync(
-		chain, sizeof(*chain),
-		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
-	if (result == ESP_OK) {
-		result = dma2d_enqueue(pool, &job, transaction);
-		copying = result == ESP_OK;
-	}
+	atomic_thread_fence(memory_order_seq_cst);
+	const esp_err_t result = dma2d_enqueue(pool, &job, transaction);
+	copying = result == ESP_OK;
 	return result;
 }
 
