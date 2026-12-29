@@ -23,6 +23,7 @@ enum {
 	HALF_LINES = 12,
 	HALF_SHOWN = 5,
 	HALF_ROWS = 240,
+	RUNS = 2,
 	STRIP_BYTES = TILE * STRIP_ROWS * 2,
 	BLOCK_PIXELS = BLOCK_LINE * BLOCK_LINES,
 	BLOCK_BYTES = BLOCK_PIXELS * 2
@@ -36,14 +37,19 @@ typedef struct {
 } Batch;
 
 typedef struct {
+	unsigned int top;
+	unsigned int rows;
+} Run;
+
+typedef struct {
 	const FramebufferView* view;
 	const DisplayPlacement* placement;
 	uint16_t* frame;
 	bool all;
 	bool touched;
 	uint32_t bands;
-	unsigned int top;
-	unsigned int rows;
+	Run runs[RUNS];
+	unsigned int count;
 } Job;
 
 typedef struct {
@@ -145,26 +151,43 @@ static esp_err_t write_back(void* pixels, size_t bytes) {
 							   ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
-static esp_err_t fetch_strip(const Job* job, unsigned int x) {
+static unsigned int add_fetch(const Job* job, unsigned int x, uint16_t* to,
+							  BlockCopy* copies) {
 	const FramebufferView* view = job->view;
-	const BlockCopy column = {
-		.from = view->pixels + job->top * view->stride + x,
-		.from_stride = view->stride,
-		.to = strip + (size_t)job->top * TILE,
-		.to_stride = TILE,
-		.width = TILE,
-		.height = job->rows};
-	const esp_err_t result = block_copy_start(&column, 1);
+	for (unsigned int i = 0; i < job->count; i++) {
+		const Run* run = &job->runs[i];
+		copies[i] =
+			(BlockCopy){.from = view->pixels + run->top * view->stride + x,
+						.from_stride = view->stride,
+						.to = to + (size_t)run->top * TILE,
+						.to_stride = TILE,
+						.width = TILE,
+						.height = run->rows};
+	}
+	return job->count;
+}
+
+static esp_err_t read_fetched(const Job* job, uint16_t* from) {
+	esp_err_t result = ESP_OK;
+	for (unsigned int i = 0; i < job->count && result == ESP_OK; i++) {
+		const Run* run = &job->runs[i];
+		result = esp_cache_msync(from + (size_t)run->top * TILE,
+								 (size_t)(run->rows + TILE - 1U) / TILE * TILE *
+									 TILE * sizeof(*from),
+								 ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+	}
+	return result;
+}
+
+static esp_err_t fetch_strip(const Job* job, unsigned int x) {
+	BlockCopy columns[RUNS];
+	const unsigned int count = add_fetch(job, x, strip, columns);
+	const esp_err_t result = block_copy_start(columns, count);
 	if (result != ESP_OK) {
 		return result;
 	}
-	if (!block_copy_wait(BLOCK_COPY_TIMEOUT_MS)) {
-		return ESP_ERR_TIMEOUT;
-	}
-	return esp_cache_msync(
-		strip + (size_t)job->top * TILE,
-		(size_t)(job->rows + TILE - 1U) / TILE * TILE * TILE * sizeof(*strip),
-		ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+	return block_copy_wait(BLOCK_COPY_TIMEOUT_MS) ? read_fetched(job, strip)
+												  : ESP_ERR_TIMEOUT;
 }
 
 static esp_err_t enlarge_part(const DisplayPlacement* placement,
@@ -263,14 +286,8 @@ static uint16_t* room(unsigned int index) {
 
 static void batch_fetch(const Job* job, unsigned int x, unsigned int strips) {
 	for (unsigned int i = 0; i < strips; i++) {
-		batch.copies[batch.count++] = (BlockCopy){
-			.from = job->view->pixels + job->top * job->view->stride + x +
-					(size_t)i * TILE,
-			.from_stride = job->view->stride,
-			.to = room(i) + (size_t)job->top * TILE,
-			.to_stride = TILE,
-			.width = TILE,
-			.height = job->rows};
+		batch.count +=
+			add_fetch(job, x + i * TILE, room(i), &batch.copies[batch.count]);
 	}
 }
 
@@ -395,9 +412,7 @@ static esp_err_t enlarge_half(const Job* job, EnlargedFrame* known) {
 		}
 		unsigned int next = ROOMS;
 		for (unsigned int i = 0; i < strips && next == ROOMS; i++) {
-			result = esp_cache_msync(room(i) + (size_t)job->top * TILE,
-									 job->rows * TILE * sizeof(uint16_t),
-									 ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+			result = read_fetched(job, room(i));
 			if (result != ESP_OK) {
 				return result;
 			}
@@ -450,6 +465,34 @@ static uint32_t drawn_bands(const FramebufferView* view,
 	return bands;
 }
 
+static Run run_of(uint32_t bands, unsigned int height) {
+	const unsigned int top = (unsigned int)__builtin_ctz(bands) * TILE;
+	const unsigned int end = (32U - (unsigned int)__builtin_clz(bands)) * TILE;
+	return (Run){top, (end < height ? end : height) - top};
+}
+
+static unsigned int split_runs(uint32_t bands, unsigned int height,
+							   Run runs[RUNS]) {
+	unsigned int gap = 0;
+	unsigned int after = 0;
+	unsigned int empty = 0;
+	for (unsigned int i = (unsigned int)__builtin_ctz(bands);
+		 bands >> i != 0 && i < 31U; i++) {
+		empty = (bands >> i & 1U) != 0 ? 0 : empty + 1U;
+		if (empty > gap) {
+			gap = empty;
+			after = i + 1U;
+		}
+	}
+	if (gap == 0) {
+		runs[0] = run_of(bands, height);
+		return 1;
+	}
+	runs[0] = run_of(bands & ((1U << after) - 1U), height);
+	runs[1] = run_of(bands >> after << after, height);
+	return 2;
+}
+
 esp_err_t enlarge(const FramebufferView* view,
 				  const DisplayPlacement* placement, bool all,
 				  uint16_t* frame) {
@@ -470,17 +513,23 @@ esp_err_t enlarge(const FramebufferView* view,
 		known->frame = frame;
 		return ESP_OK;
 	}
-	const unsigned int top = (unsigned int)__builtin_ctz(bands) * TILE;
-	const unsigned int end = (32U - (unsigned int)__builtin_clz(bands)) * TILE;
-	const unsigned int rows = (end < height ? end : height) - top;
-	const esp_err_t written = esp_cache_msync(
-		(void*)(uintptr_t)(view->pixels + top * view->stride),
-		((rows - 1U) * view->stride + width) * sizeof(*frame),
-		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-	if (written != ESP_OK) {
-		return written;
+	Job job = {.view = view,
+			   .placement = placement,
+			   .frame = frame,
+			   .all = all,
+			   .touched = touched,
+			   .bands = bands};
+	job.count = split_runs(bands, height, job.runs);
+	for (unsigned int i = 0; i < job.count; i++) {
+		const Run* run = &job.runs[i];
+		const esp_err_t written = esp_cache_msync(
+			(void*)(uintptr_t)(view->pixels + run->top * view->stride),
+			((run->rows - 1U) * view->stride + width) * sizeof(*frame),
+			ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+		if (written != ESP_OK) {
+			return written;
+		}
 	}
-	const Job job = {view, placement, frame, all, touched, bands, top, rows};
 	const esp_err_t held = block_copy_hold();
 	if (held != ESP_OK) {
 		return held;
