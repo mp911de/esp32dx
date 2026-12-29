@@ -43,7 +43,8 @@ static GuestNetPeer peer;
 static GuestNetTcp tcp;
 static GuestNetForward forward;
 static const char* gateway;
-static ServiceConfig config = {.port = PORT};
+static ServiceConfig config = {
+	.port = PORT, .version = "Mac", .variant = ESP386_VARIANT};
 
 extern const uint8_t _binary_bios_bin_start[] __asm__("_binary_bios_bin_start");
 extern const uint8_t _binary_bios_bin_end[] __asm__("_binary_bios_bin_end");

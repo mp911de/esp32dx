@@ -32,6 +32,7 @@ static char disk_paths[2][GUEST_PATH];
 static char* disk_path = disk_paths[0];
 static bool disk_fixed;
 static const char* version;
+static const char* variant;
 static void (*address)(char* url, size_t capacity);
 static bool (*keyboard)(void);
 static PrebootMemory* preboot;
@@ -56,6 +57,7 @@ static uint32_t now_ms(void) {
 
 bool boot_init(const GuestConfig* config) {
 	version = config->version;
+	variant = config->variant;
 	address = config->address;
 	keyboard = config->keyboard;
 	preboot = psram_take(PSRAM_PREBOOT, sizeof(*preboot));
@@ -157,8 +159,8 @@ static void collect_setup(PrebootSetup* setup) {
 		address(url, sizeof(url));
 	}
 	(void)snprintf(setup->facts[0][0], PREBOOT_LINE, "%s", url);
-	(void)snprintf(setup->facts[1][0], PREBOOT_LINE, "Firmware %s",
-				   version != NULL ? version : "unknown");
+	(void)snprintf(setup->facts[1][0], PREBOOT_LINE, "%s %s",
+				   version != NULL ? version : "unknown", variant);
 	(void)snprintf(
 		setup->facts[1][1], PREBOOT_LINE, "Guest RAM %u MB",
 		(unsigned)(guest.settings.hardware.mem_size / (1024 * 1024)));

@@ -537,6 +537,8 @@ const views = {
 		const system = data.system;
 		const minutes = Math.floor(data.uptime_ms / 60000);
 		$("status-text").textContent = MODES[system.name] ?? "Guest";
+		$("version").textContent = data.version;
+		$("variant").textContent = data.variant;
 		$("uptime").textContent = `${Math.floor(minutes / 1440)} d ${pad(Math.floor(minutes / 60) % 24)}:${pad(minutes % 60)}`;
 		$("preboot").disabled = $("countdown").disabled = !("preboot" in system);
 		$("preboot").ariaChecked = String(Boolean(system.preboot));

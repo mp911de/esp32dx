@@ -274,10 +274,12 @@ void esp386_app_main(void) {
 												   .point = guest_point}));
 	}
 	static ServiceConfig service = {.port = PORT,
+									.variant = ESP386_VARIANT,
 									.device_status = device_status_json,
 									.usb_table = device_usb_table_json,
 									.eject_optical = optical_eject};
 	service.storage_root = storage_root();
+	service.version = esp_app_get_description()->version;
 	service.crash_dump = failure_crash_dump(&service.crash_dump_size);
 	const esp_err_t service_result = service_start(&service, system);
 	report("Service interface", service_result);

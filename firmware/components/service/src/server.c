@@ -520,6 +520,7 @@ size_t service_status_json(char* json, size_t capacity) {
 	int length = snprintf(
 		json, capacity,
 		"{\"uptime_ms\":%lld,\"reset\":\"%s\","
+		"\"version\":\"%s\",\"variant\":\"%s\","
 		"\"storage\":{\"available\":%s,"
 		"\"message\":\"%s\",\"retries\":%lu,\"saved_reads\":%lu,"
 		"\"failures\":%lu,\"last_error\":{\"code\":%lu,"
@@ -528,6 +529,7 @@ size_t service_status_json(char* json, size_t capacity) {
 		"\"bytes\":%zu},\"radio\":{\"present\":%s},"
 		"\"upload_part\":%d,",
 		(long long)pdTICKS_TO_MS(xTaskGetTickCount()), service_reset_reason(),
+		service_config->version, service_config->variant,
 		storage_available() ? "true" : "false", storage_status(),
 		(unsigned long)errors.retries, (unsigned long)errors.saved_reads,
 		(unsigned long)errors.failures, (unsigned long)errors.last_code,

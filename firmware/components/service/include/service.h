@@ -62,6 +62,8 @@ typedef struct {
 	uint16_t port;
 	uint16_t control_port;
 	const char* storage_root;
+	const char* version;
+	const char* variant;
 	size_t (*device_status)(char* json, size_t capacity);
 	size_t (*usb_table)(char* json, size_t capacity);
 	bool (*eject_optical)(void);

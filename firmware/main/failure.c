@@ -55,7 +55,7 @@ void failure_show(Framebuffer* framebuffer, Problem* problem) {
 		return;
 	}
 	const size_t width = sizeof(problem->footer[0]);
-	(void)snprintf(problem->footer[0], width, "esp386dx %s (Build %s)",
+	(void)snprintf(problem->footer[0], width, "ESP386DX %s %s",
 				   esp_app_get_description()->version, ESP386_VARIANT);
 	device_chip_description(problem->footer[1], width);
 	const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;

@@ -151,13 +151,15 @@ size_t service_system_panel(char* json, size_t capacity) {
 		"{\"title\":\"SD card errors\",\"rows\":[[\"Retries\",\"%lu\"],"
 		"[\"Saved reads\",\"%lu\"],[\"Failures\",\"%lu\"]]},"
 		"{\"title\":\"Device\",\"rows\":[[\"Reset\",\"%s\"],"
-		"[\"Tasks\",\"%u\"]]}],\"tables\":[",
+		"[\"Tasks\",\"%u\"],[\"Version\",\"%s\"],"
+		"[\"Variant\",\"%s\"]]}],\"tables\":[",
 		external_total / 1024, external_free / 1024, psram_largest() / 1024,
 		internal_total / 1024, internal_free / 1024,
 		heap_caps_get_minimum_free_size(internal) / 1024,
 		(unsigned long)errors.retries, (unsigned long)errors.saved_reads,
 		(unsigned long)errors.failures, reset,
-		(unsigned)uxTaskGetNumberOfTasks());
+		(unsigned)uxTaskGetNumberOfTasks(), service_config->version,
+		service_config->variant);
 	const size_t usb =
 		service_config->usb_table != NULL && used < capacity
 			? service_config->usb_table(json + used, capacity - used)

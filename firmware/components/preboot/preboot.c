@@ -374,7 +374,7 @@ static int frame(PrebootCells cells) {
 			put(cells, row, last_column, SINGLE_VERTICAL, COLOUR_FRAME);
 		}
 	}
-	write(cells, 1, 2, "esp386dx", PREBOOT_COLUMNS, COLOUR_TITLE);
+	write(cells, 1, 2, "ESP386DX", PREBOOT_COLUMNS, COLOUR_TITLE);
 	return divider;
 }
 

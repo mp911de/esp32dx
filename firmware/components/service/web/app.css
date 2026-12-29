@@ -55,7 +55,8 @@ main{flex:1}
 .split>div+div{border-left:1px solid var(--groove)}
 .pane+.pane{border-top:1px solid var(--groove)}
 .card,.bay{background:var(--face);border:1px solid var(--groove);border-radius:3px;padding:8px 10px;min-width:0}
-.bezel{border-color:var(--edge);border-radius:6px;padding:12px 12px 0;max-width:max(420px,calc((100vh - 300px)*4/3))}
+.bezel{border-color:var(--edge);border-radius:6px;padding:12px 12px 0;max-width:max(420px,calc((100vh - 326px)*4/3))}
+.plate{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px;min-height:26px;margin:-12px -12px 12px;padding:6px 12px;border-bottom:1px solid var(--edge);font:11px/13px var(--mono);color:var(--dim)}
 .crt{position:relative;background:#0a0a0a;border-radius:3px;overflow:hidden}
 #screen{display:block;width:100%;aspect-ratio:4/3;cursor:pointer}
 #no-signal{position:absolute;inset:0;display:grid;place-items:center;background:#0a0a0acc;color:#f1f1f1;font-weight:700}
