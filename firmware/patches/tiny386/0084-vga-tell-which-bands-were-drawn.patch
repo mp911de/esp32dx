@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 29 Dec 2026 17:40:00 +0100
+Subject: [PATCH] vga: tell which bands of the picture were drawn
+
+The refresh skips unchanged lines but reported the whole picture. Record
+the bands of 16 lines that it drew, so that the display can skip the rest.
+
+---
+diff --git a/vga.c b/vga.c
+--- a/vga.c
++++ b/vga.c
+@@ -115,6 +115,7 @@
+ struct VGAState {
+     uint8_t marks[VGA_PIECES];
+     bool redraw_whole;
++    uint32_t drawn_bands;
+     FBDevice *fb_dev;
+     int graphic_mode;
+     uint32_t cursor_blink_time;
+@@ -1546,6 +1547,8 @@
+         const bool unchanged = !whole && x0 == 0 && !marked(s, addr, line_bytes);
+         if (unchanged)
+             x0 = w;
++        else
++            s->drawn_bands |= 1u << (y < 31 * VGA_BAND_LINES ? y / VGA_BAND_LINES : 31);
+ #ifdef VGA_PLANAR_FAST
+         if (unchanged) {
+             fast = fast && trust;
+@@ -1851,6 +1854,11 @@
+         (s->graphic_mode == 1 && after_eq(get_uticks(), s->cursor_blink_time));
+ }
+ 
++uint32_t vga_drawn_bands(const VGAState *s)
++{
++    return s->drawn_bands;
++}
++
+ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update)
+ {
+@@ -1879,11 +1887,14 @@
+         s->last_text_w1 = -1;   /* the text may go anywhere: it is black */
+     }
+ 
++    s->drawn_bands = 0;
+     if (s->graphic_mode == 2) {
+         vga_graphic_refresh(s, redraw_func, opaque, full_update);
+     } else if (s->graphic_mode == 1) {
+         vga_text_refresh(s, redraw_func, opaque, full_update);
+     }
++    if (s->graphic_mode != 2 || full_update || s->redraw_whole)
++        s->drawn_bands = UINT32_MAX;
+     memset(s->marks, 0, sizeof(s->marks));
+     s->redraw_whole = false;
+     if (s->drawn)
+diff --git a/vga.h b/vga.h
+--- a/vga.h
++++ b/vga.h
+@@ -28,6 +28,8 @@
+ void vga_mark(VGAState *s, uint32_t addr, uint32_t len);
+ void vga_set_drawn(VGAState *s, void (*drawn)(void *), void *opaque);
+ bool vga_changed(const VGAState *s);
++#define VGA_BAND_LINES 16
++uint32_t vga_drawn_bands(const VGAState *s);
+ void vga_refresh(VGAState *s,
+                  SimpleFBDrawFunc *redraw_func, void *opaque, int full_update);
+ 

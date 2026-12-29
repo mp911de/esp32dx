@@ -1,6 +1,9 @@
 #include "machine-internal.h"
 #include "vga-text.h"
 
+_Static_assert(VGA_BAND_LINES == FRAMEBUFFER_BAND_LINES,
+			   "the VGA and the framebuffer count the same bands");
+
 void video_retrace(void* opaque) {
 	Machine* machine = opaque;
 	machine->video.redraw_pending = true;
@@ -25,7 +28,8 @@ bool machine_redraw_pending(const Machine* machine) {
 static void publish_framebuffer(Machine* machine) {
 	const MachinePicture shown = machine_picture(machine);
 	framebuffer_draw_end_vga(machine->video.framebuffer, shown.x, shown.y,
-							 shown.width, shown.height, shown.graphics);
+							 shown.width, shown.height, shown.graphics,
+							 vga_drawn_bands(machine->pc->vga));
 }
 
 bool machine_draw(Machine* machine) {

@@ -24,10 +24,15 @@ typedef struct {
 	unsigned int height;
 	size_t stride;
 	uint32_t number;
+	const uint32_t* bands;
 	bool vga_graphics;
 } FramebufferView;
 
-enum { FRAMEBUFFER_INTERVAL_US = 20000 };
+enum {
+	FRAMEBUFFER_INTERVAL_US = 20000,
+	FRAMEBUFFER_BANDS = 32,
+	FRAMEBUFFER_BAND_LINES = 16
+};
 
 typedef void FramebufferListener(void* context);
 
@@ -66,6 +71,7 @@ typedef struct {
 	atomic_uint skipped;
 	atomic_uint interval_us;
 	FramebufferView shown;
+	uint32_t bands[FRAMEBUFFER_BANDS];
 	FramebufferListener* listener;
 	void* listener_context;
 } Framebuffer;
@@ -78,7 +84,7 @@ bool framebuffer_draw_begin(Framebuffer* framebuffer);
 void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 						  int height);
 void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
-							  int height, bool graphics);
+							  int height, bool graphics, uint32_t bands);
 bool framebuffer_read_begin(Framebuffer* framebuffer, FramebufferView* view);
 void framebuffer_read_end(Framebuffer* framebuffer);
 void framebuffer_panel_ask(Framebuffer* framebuffer);

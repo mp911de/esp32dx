@@ -41,13 +41,21 @@ typedef struct {
 	uint16_t* frame;
 	bool all;
 	bool touched;
+	uint32_t bands;
+	unsigned int top;
+	unsigned int rows;
 } Job;
 
 typedef struct {
 	const uint16_t* frame;
+	const uint16_t* pixels;
+	uint32_t number;
 	uint64_t tiles[COLUMNS][ROWS];
 } EnlargedFrame;
 
+_Static_assert(TILE - FRAMEBUFFER_BAND_LINES == 0 &&
+				   ROWS - FRAMEBUFFER_BANDS <= 0,
+			   "a band is one row of tiles");
 _Static_assert(BLOCK_BYTES == DISPLAY_PORT_BLOCK_BYTES &&
 				   STRIP_BYTES == DISPLAY_PORT_STRIP_BYTES,
 			   "the internal account counts the blocks and the strip");
@@ -137,14 +145,15 @@ static esp_err_t write_back(void* pixels, size_t bytes) {
 							   ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
-static esp_err_t fetch_strip(const FramebufferView* view, unsigned int height,
-							 unsigned int x) {
-	const BlockCopy column = {.from = view->pixels + x,
-							  .from_stride = view->stride,
-							  .to = strip,
-							  .to_stride = TILE,
-							  .width = TILE,
-							  .height = height};
+static esp_err_t fetch_strip(const Job* job, unsigned int x) {
+	const FramebufferView* view = job->view;
+	const BlockCopy column = {
+		.from = view->pixels + job->top * view->stride + x,
+		.from_stride = view->stride,
+		.to = strip + (size_t)job->top * TILE,
+		.to_stride = TILE,
+		.width = TILE,
+		.height = job->rows};
 	const esp_err_t result = block_copy_start(&column, 1);
 	if (result != ESP_OK) {
 		return result;
@@ -152,7 +161,10 @@ static esp_err_t fetch_strip(const FramebufferView* view, unsigned int height,
 	if (!block_copy_wait(BLOCK_COPY_TIMEOUT_MS)) {
 		return ESP_ERR_TIMEOUT;
 	}
-	return esp_cache_msync(strip, STRIP_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+	return esp_cache_msync(
+		strip + (size_t)job->top * TILE,
+		(size_t)(job->rows + TILE - 1U) / TILE * TILE * TILE * sizeof(*strip),
+		ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 }
 
 static esp_err_t enlarge_part(const DisplayPlacement* placement,
@@ -208,21 +220,32 @@ static DisplayPart tile_part(const DisplayPlacement* placement, unsigned int x,
 								placement->scale_x / 16U};
 }
 
-static esp_err_t enlarge_column(const DisplayPlacement* placement,
-								unsigned int x, bool all, bool touched,
-								uint64_t* sums, uint16_t* frame) {
+static bool tile_changed(const Job* job, unsigned int tile,
+						 const uint16_t* pixels, unsigned int rows,
+						 uint64_t* sums) {
+	if ((job->bands >> tile & 1U) == 0) {
+		return false;
+	}
+	const uint64_t sum = tile_sum(pixels, rows);
+	const bool changed = job->all || sums[tile] != sum;
+	sums[tile] = sum;
+	return changed;
+}
+
+static esp_err_t enlarge_column(const Job* job, unsigned int x,
+								uint64_t* sums) {
+	const DisplayPlacement* placement = job->placement;
 	const unsigned int height = placement->picture.height;
 	unsigned int from = 0;
 	for (unsigned int y = 0; y < height; y += TILE) {
 		const unsigned int rows = height - y < TILE ? height - y : TILE;
-		const uint64_t sum = tile_sum(strip + y * TILE, rows);
-		const bool changed = all || sums[y / TILE] != sum;
-		sums[y / TILE] = sum;
+		const bool changed =
+			tile_changed(job, y / TILE, strip + y * TILE, rows, sums);
 		const unsigned int to = changed ? y + rows : y;
 		if (from < to && (!changed || to == height)) {
 			const DisplayPart part = tile_part(placement, x, from, to - from);
 			const esp_err_t result =
-				enlarge_part(placement, &part, touched, frame);
+				enlarge_part(placement, &part, job->touched, job->frame);
 			if (result != ESP_OK) {
 				return result;
 			}
@@ -240,13 +263,14 @@ static uint16_t* room(unsigned int index) {
 
 static void batch_fetch(const Job* job, unsigned int x, unsigned int strips) {
 	for (unsigned int i = 0; i < strips; i++) {
-		batch.copies[batch.count++] =
-			(BlockCopy){.from = job->view->pixels + x + (size_t)i * TILE,
-						.from_stride = job->view->stride,
-						.to = room(i),
-						.to_stride = TILE,
-						.width = TILE,
-						.height = job->placement->picture.height};
+		batch.copies[batch.count++] = (BlockCopy){
+			.from = job->view->pixels + job->top * job->view->stride + x +
+					(size_t)i * TILE,
+			.from_stride = job->view->stride,
+			.to = room(i) + (size_t)job->top * TILE,
+			.to_stride = TILE,
+			.width = TILE,
+			.height = job->rows};
 	}
 }
 
@@ -325,11 +349,9 @@ static uint32_t changed_tiles(const Job* job, const uint16_t* pixels,
 							  uint64_t* sums) {
 	uint32_t changed = 0;
 	for (unsigned int i = 0; i < ROWS; i++) {
-		const uint64_t sum = tile_sum(pixels, TILE);
-		if (job->all || sums[i] != sum) {
+		if (tile_changed(job, i, pixels, TILE, sums)) {
 			changed |= 1U << i;
 		}
-		sums[i] = sum;
 		pixels += (size_t)TILE * TILE;
 	}
 	return changed;
@@ -373,7 +395,8 @@ static esp_err_t enlarge_half(const Job* job, EnlargedFrame* known) {
 		}
 		unsigned int next = ROOMS;
 		for (unsigned int i = 0; i < strips && next == ROOMS; i++) {
-			result = esp_cache_msync(room(i), STRIP_BYTES,
+			result = esp_cache_msync(room(i) + (size_t)job->top * TILE,
+									 job->rows * TILE * sizeof(uint16_t),
 									 ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 			if (result != ESP_OK) {
 				return result;
@@ -401,19 +424,30 @@ static esp_err_t enlarge_half(const Job* job, EnlargedFrame* known) {
 
 static esp_err_t enlarge_whole(const Job* job, EnlargedFrame* known) {
 	for (unsigned int x = 0; x < job->placement->picture.width; x += TILE) {
-		const esp_err_t fetched =
-			fetch_strip(job->view, job->placement->picture.height, x);
+		const esp_err_t fetched = fetch_strip(job, x);
 		if (fetched != ESP_OK) {
 			return fetched;
 		}
-		const esp_err_t result =
-			enlarge_column(job->placement, x, job->all, job->touched,
-						   known->tiles[x / TILE], job->frame);
+		const esp_err_t result = enlarge_column(job, x, known->tiles[x / TILE]);
 		if (result != ESP_OK) {
 			return result;
 		}
 	}
 	return ESP_OK;
+}
+
+static uint32_t drawn_bands(const FramebufferView* view,
+							const EnlargedFrame* known, bool all) {
+	if (all || known->pixels != view->pixels) {
+		return UINT32_MAX;
+	}
+	uint32_t bands = 0;
+	for (unsigned int i = 0; i < FRAMEBUFFER_BANDS; i++) {
+		if ((int32_t)(view->bands[i] - known->number) > 0) {
+			bands |= 1U << i;
+		}
+	}
+	return bands;
 }
 
 esp_err_t enlarge(const FramebufferView* view,
@@ -427,15 +461,26 @@ esp_err_t enlarge(const FramebufferView* view,
 	}
 	known->frame = NULL;
 	const unsigned int width = placement->picture.width;
+	const unsigned int height = placement->picture.height;
+	const uint32_t inside = UINT32_MAX >> (32U - (height + TILE - 1U) / TILE);
+	const uint32_t bands = drawn_bands(view, known, all) & inside;
+	known->pixels = view->pixels;
+	known->number = view->number;
+	if (bands == 0) {
+		known->frame = frame;
+		return ESP_OK;
+	}
+	const unsigned int top = (unsigned int)__builtin_ctz(bands) * TILE;
+	const unsigned int end = (32U - (unsigned int)__builtin_clz(bands)) * TILE;
+	const unsigned int rows = (end < height ? end : height) - top;
 	const esp_err_t written = esp_cache_msync(
-		(void*)(uintptr_t)view->pixels,
-		((placement->picture.height - 1U) * view->stride + width) *
-			sizeof(*frame),
+		(void*)(uintptr_t)(view->pixels + top * view->stride),
+		((rows - 1U) * view->stride + width) * sizeof(*frame),
 		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 	if (written != ESP_OK) {
 		return written;
 	}
-	const Job job = {view, placement, frame, all, touched};
+	const Job job = {view, placement, frame, all, touched, bands, top, rows};
 	const esp_err_t result = display_half_steps(placement)
 								 ? enlarge_half(&job, known)
 								 : enlarge_whole(&job, known);

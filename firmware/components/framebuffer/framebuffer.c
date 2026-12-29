@@ -50,12 +50,19 @@ bool framebuffer_draw_begin(Framebuffer* framebuffer) {
 
 void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 						  int height) {
-	framebuffer_draw_end_vga(framebuffer, x, y, width, height, false);
+	framebuffer_draw_end_vga(framebuffer, x, y, width, height, false,
+							 UINT32_MAX);
 }
 
 void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
-							  int height, bool graphics) {
+							  int height, bool graphics, uint32_t bands) {
 	const bool blank = width <= 0 || height <= 0;
+	const uint32_t number = framebuffer->shown.number + 1;
+	for (unsigned int i = 0; i < FRAMEBUFFER_BANDS; i++) {
+		if ((bands >> i & 1U) != 0) {
+			framebuffer->bands[i] = number;
+		}
+	}
 	framebuffer->shown = (FramebufferView){
 		.pixels =
 			blank ? NULL
@@ -63,7 +70,8 @@ void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
 		.width = blank ? 0U : (unsigned int)width,
 		.height = blank ? 0U : (unsigned int)height,
 		.stride = framebuffer->stride,
-		.number = framebuffer->shown.number + 1,
+		.number = number,
+		.bands = framebuffer->bands,
 		.vga_graphics = graphics};
 	if (!blank) {
 		framebuffer_panel_release(framebuffer);
