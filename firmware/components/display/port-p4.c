@@ -14,6 +14,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "output.h"
+#include "palette.h"
 #include "port-display.h"
 #include "priority.h"
 #include "psram.h"
@@ -269,6 +270,9 @@ static void present_frames(void* context) {
 			ESP_LOGI(tag, "%s resumed: the late DMA transfer finished.",
 					 screen.name);
 		}
+		if (!palette_finish(source, IDLE_MS)) {
+			continue;
+		}
 		DisplayAnimation* animate = atomic_load(&animation);
 		if (animate != NULL && !animate(source)) {
 			atomic_store(&animation, NULL);
@@ -469,6 +473,7 @@ static void close_port(void) {
 	if (!display_ppa_close() || !display_output_close()) {
 		return;
 	}
+	palette_close(source);
 	if (published) {
 		framebuffer_listen(source, NULL, NULL);
 		vSemaphoreDelete(published);
@@ -498,6 +503,11 @@ static esp_err_t start_presentation(void) {
 	result = display_output_start();
 	if (result != ESP_OK) {
 		return result;
+	}
+	const esp_err_t converts = palette_open(source);
+	if (converts != ESP_OK) {
+		ESP_LOGE(tag, "Colors stay on the CPU: %s", esp_err_to_name(converts));
+		palette_close(source);
 	}
 	if (xTaskCreatePinnedToCore(present_frames, "display", STACK_DISPLAY, NULL,
 								PRIORITY_DISPLAY, &display_task,

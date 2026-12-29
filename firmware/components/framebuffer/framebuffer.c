@@ -13,6 +13,7 @@ void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 	atomic_init(&framebuffer->interval_us, FRAMEBUFFER_INTERVAL_US);
 	framebuffer->panel = (FramebufferPanel){0};
 	framebuffer->flush = NULL;
+	framebuffer->convert = NULL;
 	framebuffer->overlay = NULL;
 	atomic_init(&framebuffer->overlay_shape, 0);
 	atomic_init(&framebuffer->overlay_changes, 0);
@@ -46,6 +47,10 @@ bool framebuffer_draw_begin(Framebuffer* framebuffer) {
 			return !read;
 		}
 	}
+}
+
+bool framebuffer_drawing(const Framebuffer* framebuffer) {
+	return (atomic_load(&framebuffer->lease) & DRAWING) != 0;
 }
 
 void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,

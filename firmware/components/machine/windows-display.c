@@ -1,8 +1,20 @@
 #include "allocation.h"
 #include "windows-internal.h"
 
+enum { READY_US = 2000000, POLL_US = 2000 };
+
+static bool drawing_ended(const Framebuffer* framebuffer) {
+	const uint64_t due = machine_clock_us() + READY_US;
+	while (framebuffer_drawing(framebuffer)) {
+		if (machine_clock_us() >= due) {
+			return false;
+		}
+		machine_clock_wait(machine_clock_us() + POLL_US);
+	}
+	return true;
+}
+
 static bool take_panel(Framebuffer* framebuffer) {
-	enum { READY_US = 2000000, POLL_US = 2000 };
 	const uint64_t due = machine_clock_us() + READY_US;
 	framebuffer_panel_release(framebuffer);
 	for (int wanted = 0; wanted < 2; wanted++) {
@@ -35,7 +47,7 @@ static bool show(Call* call) {
 					 windows->width == (int)panel->width &&
 					 windows->height == (int)panel->height;
 	if (windows->width <= 0 || windows->height <= 0 ||
-		(windows->panel && is_8bpp(windows))) {
+		(windows->panel && is_8bpp(windows)) || !drawing_ended(framebuffer)) {
 		return false;
 	}
 	if (windows->panel) {
@@ -312,6 +324,27 @@ static void render(const Machine* machine, Rect change) {
 	}
 }
 
+static bool convert(const Machine* machine, Rect change) {
+	const WindowsDisplay* windows = machine->windows;
+	Framebuffer* framebuffer = machine->video.framebuffer;
+	if (framebuffer->convert == NULL || !is_8bpp(windows) ||
+		change.right <= change.left || change.bottom <= change.top) {
+		return false;
+	}
+	const FramebufferIndexed picture = {
+		.from = (const uint8_t*)windows->cells + change.top * windows->down +
+				change.left,
+		.from_stride = (size_t)windows->down,
+		.colors = windows->ready,
+		.to = framebuffer->canvas + (size_t)change.top * framebuffer->stride +
+			  change.left,
+		.width = (unsigned int)(change.right - change.left),
+		.height = (unsigned int)(change.bottom - change.top),
+		.shown_width = (unsigned int)windows->width,
+		.shown_height = (unsigned int)windows->height};
+	return framebuffer->convert(framebuffer, &picture);
+}
+
 bool windows_display_publish(Machine* machine) {
 	WindowsDisplay* windows = machine->windows;
 	Framebuffer* framebuffer = machine->video.framebuffer;
@@ -344,8 +377,11 @@ bool windows_display_publish(Machine* machine) {
 		return false;
 	}
 	take_changes(windows, &change);
-	render(machine, change);
 	machine->video.drawn_us = now;
+	if (convert(machine, change)) {
+		return true;
+	}
+	render(machine, change);
 	framebuffer_draw_end(framebuffer, 0, 0, windows->width, windows->height);
 	return true;
 }

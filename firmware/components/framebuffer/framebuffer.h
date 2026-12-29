@@ -57,8 +57,24 @@ typedef struct {
 typedef FramebufferRect FramebufferOverlay(unsigned int shape, bool paint);
 
 typedef struct {
+	const uint8_t* from;
+	size_t from_stride;
+	const uint16_t* colors;
+	uint16_t* to;
+	unsigned int width;
+	unsigned int height;
+	unsigned int shown_width;
+	unsigned int shown_height;
+} FramebufferIndexed;
+
+struct Framebuffer;
+typedef bool FramebufferConvert(struct Framebuffer* framebuffer,
+								const FramebufferIndexed* picture);
+
+typedef struct Framebuffer {
 	uint16_t* canvas;
 	size_t stride;
+	FramebufferConvert* convert;
 	FramebufferPanel panel;
 	FramebufferFlush* flush;
 	FramebufferOverlay* overlay;
@@ -81,6 +97,7 @@ void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 void framebuffer_listen(Framebuffer* framebuffer, FramebufferListener* listener,
 						void* context);
 bool framebuffer_draw_begin(Framebuffer* framebuffer);
+bool framebuffer_drawing(const Framebuffer* framebuffer);
 void framebuffer_draw_end(Framebuffer* framebuffer, int x, int y, int width,
 						  int height);
 void framebuffer_draw_end_vga(Framebuffer* framebuffer, int x, int y, int width,
