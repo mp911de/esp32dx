@@ -4,6 +4,8 @@
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_private/dma2d.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "soc/dma2d_channel.h"
 
 typedef struct {
@@ -21,6 +23,9 @@ static dma2d_pool_handle_t pool;
 static dma2d_trans_t* transaction;
 static Chain* chain;
 static SemaphoreHandle_t finished;
+static bool copying;
+
+bool block_copy_pending(void) { return copying; }
 
 static bool IRAM_ATTR copied(dma2d_channel_handle_t channel,
 							 dma2d_event_data_t* event, void* context) {
@@ -30,6 +35,14 @@ static bool IRAM_ATTR copied(dma2d_channel_handle_t channel,
 	BaseType_t wake = pdFALSE;
 	xSemaphoreGiveFromISR(finished, &wake);
 	return wake == pdTRUE;
+}
+
+bool block_copy_wait(unsigned int timeout_ms) {
+	if (copying &&
+		xSemaphoreTake(finished, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) {
+		copying = false;
+	}
+	return !copying;
 }
 
 static void prepare(dma2d_channel_handle_t channel, int peripheral) {
@@ -84,13 +97,13 @@ static dma2d_descriptor_t descriptor(const BlockCopy* copy, void* pixels,
 		.next = next};
 }
 
-esp_err_t block_copy_open(SemaphoreHandle_t done) {
-	finished = done;
+esp_err_t block_copy_open(void) {
+	finished = xSemaphoreCreateBinary();
 	chain = heap_caps_aligned_calloc(CHAIN_ALIGNMENT, 1, sizeof(*chain),
 									 MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
 	transaction = heap_caps_calloc(1, dma2d_get_trans_elm_size(),
 								   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-	if (chain == NULL || transaction == NULL) {
+	if (finished == NULL || chain == NULL || transaction == NULL) {
 		return ESP_ERR_NO_MEM;
 	}
 	const dma2d_pool_config_t config = {.pool_id = 0};
@@ -106,6 +119,9 @@ esp_err_t block_copy_start(const BlockCopy* copies, unsigned int count) {
 	if (count == 0 || count > BLOCK_COPIES) {
 		return ESP_ERR_INVALID_ARG;
 	}
+	if (!block_copy_wait(BLOCK_COPY_TIMEOUT_MS)) {
+		return ESP_ERR_TIMEOUT;
+	}
 	for (unsigned int i = 0; i < count; i++) {
 		const BlockCopy* copy = &copies[i];
 		const bool last = i + 1U == count;
@@ -115,10 +131,14 @@ esp_err_t block_copy_start(const BlockCopy* copies, unsigned int count) {
 		chain->write[i] = descriptor(copy, copy->to, copy->to_stride,
 									 last ? NULL : &chain->write[i + 1U]);
 	}
-	const esp_err_t result = esp_cache_msync(
+	esp_err_t result = esp_cache_msync(
 		chain, sizeof(*chain),
 		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
-	return result != ESP_OK ? result : dma2d_enqueue(pool, &job, transaction);
+	if (result == ESP_OK) {
+		result = dma2d_enqueue(pool, &job, transaction);
+		copying = result == ESP_OK;
+	}
+	return result;
 }
 
 void block_copy_close(void) {
@@ -130,4 +150,8 @@ void block_copy_close(void) {
 	transaction = NULL;
 	heap_caps_free(chain);
 	chain = NULL;
+	if (finished != NULL) {
+		vSemaphoreDelete(finished);
+		finished = NULL;
+	}
 }

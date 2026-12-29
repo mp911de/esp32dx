@@ -43,7 +43,7 @@ static bool ready;
 
 bool pixel_repeat_ready(void) { return ready; }
 
-uint16_t* pixel_repeat_turned(uint16_t* frame) {
+uint16_t* pixel_repeat_source(uint16_t* frame) {
 	return frame + (size_t)REPEAT_LINE * REPEAT_LINES -
 		   (size_t)REPEAT_ACROSS * REPEAT_DOWN;
 }
@@ -106,10 +106,10 @@ static void list_reads(ListEnd* end, const uint16_t* turned) {
 	end->last->dw0.suc_eof = 1;
 }
 
-esp_err_t pixel_repeat_aim(uint16_t* frame) {
+esp_err_t pixel_repeat_prepare(uint16_t* frame) {
 	ListEnd end = {.free = rooms[0].memory};
 	list_writes(&end, frame);
-	list_reads(&end, pixel_repeat_turned(frame));
+	list_reads(&end, pixel_repeat_source(frame));
 	for (unsigned int i = 0; i < REPEAT_ROOMS; i++) {
 		const esp_err_t result = esp_cache_msync(
 			rooms[i].memory, rooms[i].bytes,

@@ -167,7 +167,7 @@ bool display_part(const DisplayPlacement* placement,
 	return true;
 }
 
-static bool half_steps(const DisplayPlacement* placement) {
+bool display_half_steps(const DisplayPlacement* placement) {
 	return placement->picture.width == 640 &&
 		   placement->picture.height == 480 && placement->scale_x == 40 &&
 		   placement->scale_y == 40;
@@ -178,88 +178,7 @@ bool display_keeps_edges(const FramebufferView* view,
 	const bool whole = placement->scale_x == placement->nns_x * 16U &&
 					   placement->scale_y == placement->nns_y * 16U &&
 					   placement->nns_x * placement->nns_y > 1U;
-	return whole || (view->vga_graphics && half_steps(placement));
-}
-
-static uint16_t blend(uint16_t a, uint16_t b) {
-	return (uint16_t)((a & b) + (((a ^ b) & 0xf7deU) >> 1));
-}
-
-DisplayRepeat display_repeat(const DisplayPlacement* placement) {
-	return half_steps(placement)
-			   ? (DisplayRepeat){.columns = 2, .built = 3, .shown = 5}
-			   : (DisplayRepeat){.columns = 1,
-								 .built = 1,
-								 .shown = placement->scale_x / 16U};
-}
-
-unsigned int display_built_line(const DisplayPlacement* placement,
-								unsigned int shown) {
-	static const uint8_t half[] = {0, 0, 1, 2, 2};
-	return half_steps(placement) ? half[shown] : 0;
-}
-
-static void build_half(const uint16_t* above, const uint16_t* below,
-					   ptrdiff_t next, unsigned int height, uint16_t* to,
-					   size_t line) {
-	uint16_t* middle = to + line;
-	uint16_t* last = middle + line;
-	for (unsigned int y = 0; y < height; y += 2) {
-		const uint16_t a = above[0];
-		const uint16_t b = above[next];
-		const uint16_t c = below[0];
-		const uint16_t d = below[next];
-		const uint16_t ab = blend(a, b);
-		const uint16_t cd = blend(c, d);
-		const uint16_t ac = blend(a, c);
-		const uint16_t bd = blend(b, d);
-		to[0] = to[1] = a;
-		to[2] = ab;
-		to[3] = to[4] = b;
-		middle[0] = middle[1] = ac;
-		middle[2] = blend(ab, cd);
-		middle[3] = middle[4] = bd;
-		last[0] = last[1] = c;
-		last[2] = cd;
-		last[3] = last[4] = d;
-		to += 5;
-		middle += 5;
-		last += 5;
-		above += 2 * next;
-		below += 2 * next;
-	}
-}
-
-void display_build_lines(const DisplayPlacement* placement,
-						 const uint16_t* picture, size_t stride,
-						 DisplaySize size, uint16_t* lines, size_t line) {
-	const bool clockwise = placement->rotation == DISPLAY_ROTATION_90;
-	const ptrdiff_t next = clockwise ? -(ptrdiff_t)stride : (ptrdiff_t)stride;
-	const uint16_t* start =
-		clockwise ? picture + (size.height - 1U) * stride : picture;
-	if (half_steps(placement)) {
-		for (unsigned int x = 0; x < size.width; x += 2) {
-			const unsigned int column = clockwise ? x : size.width - 2U - x;
-			const uint16_t* pair = start + column;
-			build_half(pair + (clockwise ? 0 : 1), pair + (clockwise ? 1 : 0),
-					   next, size.height, lines, line);
-			lines += 3 * line;
-		}
-		return;
-	}
-	const unsigned int down = placement->scale_y / 16U;
-	for (unsigned int x = 0; x < size.width; x++) {
-		const uint16_t* from = start + (clockwise ? x : size.width - 1U - x);
-		uint16_t* to = lines;
-		for (unsigned int y = 0; y < size.height; y++) {
-			const uint16_t pixel = *from;
-			for (unsigned int i = 0; i < down; i++) {
-				*to++ = pixel;
-			}
-			from += next;
-		}
-		lines += line;
-	}
+	return whole || (view->vga_graphics && display_half_steps(placement));
 }
 
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,
@@ -334,15 +253,4 @@ DisplayStep display_step(const FramebufferView* view, uint32_t shown,
 								 output, rotation, placement)
 			   ? DISPLAY_RENDER
 			   : DISPLAY_BLACK;
-}
-
-const char* display_path(DisplayStep step, const FramebufferView* view,
-						 const DisplayPlacement* placement) {
-	if (step == DISPLAY_KEEP) {
-		return "kept";
-	}
-	if (step == DISPLAY_BLACK) {
-		return "black";
-	}
-	return display_keeps_edges(view, placement) ? "CPU" : "PPA";
 }

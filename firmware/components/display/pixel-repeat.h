@@ -31,6 +31,6 @@ typedef struct {
 esp_err_t pixel_repeat_open(const RepeatRoom list_rooms[REPEAT_ROOMS]);
 void pixel_repeat_close(void);
 bool pixel_repeat_ready(void);
-uint16_t* pixel_repeat_turned(uint16_t* frame);
-esp_err_t pixel_repeat_aim(uint16_t* frame);
+uint16_t* pixel_repeat_source(uint16_t* frame);
+esp_err_t pixel_repeat_prepare(uint16_t* frame);
 esp_err_t pixel_repeat_run(void);

@@ -1,12 +1,11 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "esp_err.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 
-enum { BLOCK_COPIES = 8 };
+enum { BLOCK_COPIES = 8, BLOCK_COPY_TIMEOUT_MS = 100 };
 
 typedef struct {
 	const uint16_t* from;
@@ -17,6 +16,8 @@ typedef struct {
 	unsigned int height;
 } BlockCopy;
 
-esp_err_t block_copy_open(SemaphoreHandle_t done);
+esp_err_t block_copy_open(void);
 esp_err_t block_copy_start(const BlockCopy* copies, unsigned int count);
+bool block_copy_pending(void);
+bool block_copy_wait(unsigned int timeout_ms);
 void block_copy_close(void);

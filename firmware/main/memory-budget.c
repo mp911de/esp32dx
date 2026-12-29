@@ -20,8 +20,8 @@ _Static_assert(BUDGET_INTERNAL_ETHERNET ==
 					   (CONFIG_ETH_DMA_BUFFER_SIZE + 32),
 			   "the internal account counts the configured Ethernet buffers");
 
-_Static_assert(BUDGET_INTERNAL_LARGEST >= DISPLAY_PORT_BLOCK_BYTES,
-			   "a display block fits the largest internal allocation");
+_Static_assert(BUDGET_INTERNAL_LARGEST >= DISPLAY_PORT_STRIP_BYTES,
+			   "the display strip fits the largest internal allocation");
 
 #define BUDGET_INTERNAL \
 	(BUDGET_INTERNAL_FIXED + BUDGET_INTERNAL_ALL_TASKS * sizeof(StaticTask_t))

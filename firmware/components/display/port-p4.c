@@ -266,7 +266,7 @@ static void present_frames(void* context) {
 				continue;
 			}
 			framebuffer_read_end(source);
-			ESP_LOGI(tag, "%s resumed: the late PPA conversion finished.",
+			ESP_LOGI(tag, "%s resumed: the late DMA transfer finished.",
 					 screen.name);
 		}
 		DisplayAnimation* animate = atomic_load(&animation);
@@ -363,7 +363,7 @@ static void present_frames(void* context) {
 				source, &view, &placement, clear, before.bar != CONTROL_HIDDEN,
 				uncover ? &bar : NULL, back != front, screen.frames[back]);
 			if (display_ppa_pending()) {
-				ESP_LOGE(tag, "%s paused: PPA still reading the canvas",
+				ESP_LOGE(tag, "%s paused: DMA still reading the canvas",
 						 screen.name);
 				continue;
 			}
@@ -408,7 +408,10 @@ static void present_frames(void* context) {
 			ESP_LOGI(tag,
 					 "Frames=%" PRIu32 " render=%" PRId64
 					 "us path=%s free PSRAM=%zu",
-					 rendered, render_us, display_path(step, &view, &placement),
+					 rendered, render_us,
+					 keep_picture             ? "kept"
+					 : step == DISPLAY_RENDER ? display_ppa_path()
+											  : "black",
 					 psram_free());
 		}
 #endif

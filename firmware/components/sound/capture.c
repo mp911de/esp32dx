@@ -19,6 +19,7 @@ typedef enum { CAPTURE_IDLE, CAPTURE_ON, CAPTURE_ENDING } CaptureState;
 
 static StreamBufferHandle_t pending;
 static uint8_t* chunk;
+static TaskHandle_t worker;
 static CaptureFiles files;
 static atomic_int state;
 static atomic_uint submitted;
@@ -43,8 +44,7 @@ void sound_capture_write(const int16_t* stereo, size_t frames) {
 	(void)xStreamBufferSend(pending, stereo, bytes, 0);
 }
 
-static void record_audio(void* unused) {
-	(void)unused;
+static void record(void) {
 	uint64_t slowest_us = 0;
 	bool ok = true;
 	for (;;) {
@@ -77,7 +77,34 @@ static void record_audio(void* unused) {
 		atomic_load(&submitted) - files.written, atomic_load(&longest_pause_us),
 		slowest_us);
 	atomic_store(&state, CAPTURE_IDLE);
-	vTaskDelete(NULL);
+}
+
+static void record_audio(void* unused) {
+	(void)unused;
+	for (;;) {
+		(void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+		record();
+	}
+}
+
+static bool start_worker(void) {
+#ifdef CONFIG_IDF_TARGET_LINUX
+	return xTaskCreatePinnedToCore(record_audio, "capture", STACK_CAPTURE, NULL,
+								   PRIORITY_CAPTURE, &worker,
+								   CORE_DEVICES) == pdPASS;
+#else
+	static StaticTask_t control;
+	static StackType_t* stack;
+	if (stack == NULL) {
+		stack = psram_take(PSRAM_CAPTURE, STACK_CAPTURE);
+	}
+	if (stack != NULL) {
+		worker = xTaskCreateStaticPinnedToCore(
+			record_audio, "capture", STACK_CAPTURE, NULL, PRIORITY_CAPTURE,
+			stack, &control, CORE_DEVICES);
+	}
+	return worker != NULL;
+#endif
 }
 
 static bool prepare(void) {
@@ -94,7 +121,7 @@ static bool prepare(void) {
 	}
 	pending = xStreamBufferCreateStatic(CAPTURE_PENDING_BYTES + 1, 1, storage,
 										&control);
-	return pending != NULL;
+	return pending != NULL && (worker != NULL || start_worker());
 }
 
 void sound_capture(const char* root, bool on) {
@@ -126,13 +153,7 @@ void sound_capture(const char* root, bool on) {
 	atomic_store(&longest_pause_us, 0);
 	arrived_us = 0;
 	atomic_store(&state, CAPTURE_ON);
-	if (xTaskCreatePinnedToCore(record_audio, "capture", STACK_CAPTURE, NULL,
-								PRIORITY_CAPTURE, NULL,
-								CORE_DEVICES) != pdPASS) {
-		atomic_store(&state, CAPTURE_IDLE);
-		service_console_printf("Sound was not recorded, memory is short.");
-		return;
-	}
+	xTaskNotifyGive(worker);
 	service_console_printf(
 		"Recording sound to audio-capture. The last %d captures of %d s stay.",
 		CAPTURE_FILES, CAPTURE_SECONDS);
