@@ -1,9 +1,54 @@
 import gzip
 import hashlib
+import math
 import struct
 import sys
 import zlib
 from pathlib import Path
+
+
+def synth_tables():
+    def single(value):
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+
+    def log2(value):
+        return single(math.log2(single(value)))
+
+    levels = [
+        min(int(single(single(2 - single(math.log10(at + 1))) * 128) + 1.0), 255)
+        for at in range(101)
+    ]
+    times = [64] + [math.ceil(single(64 + log2(at) * 8)) for at in range(1, 256)]
+    volumes = [255] + [int(106.31 - 16 * log2(at)) for at in range(1, 101)]
+    widths = [int(single(single(at * 255 / 100) + 0.5)) for at in range(101)]
+    exp9 = [
+        int(single(8191.5 - single(2.0 ** (13 + ~at / 512)))) for at in range(512)
+    ]
+    steps = [8191] + [8191 - value for value in exp9]
+    exp = [
+        steps[(at >> 3) + 1]
+        + ((steps[at >> 3] - steps[(at >> 3) + 1]) * (~at & 7) >> 3)
+        for at in range(4096)
+    ]
+    angle = single(math.pi)
+    log_sine = [8191] + [
+        int(
+            single(
+                0.5
+                - log2(math.sin(single(single((at + 0.5) / 1024) * angle))) * 1024
+            )
+        )
+        for at in range(1, 512)
+    ]
+    sine = [exp[value << 2 & 4095] >> (value >> 10) for value in log_sine] + [8191]
+    wave = [sine[~at & 511 if at & 512 else at & 511] for at in range(1024)]
+    decay = (31, 16, 12, 8, 5, 3, 2, 1)
+    return (
+        bytes(levels + times + volumes + widths)
+        + struct.pack("<x5633H", *exp9, *log_sine, *exp, *sine)
+        + struct.pack("<2048h", *wave, *(-value for value in wave))
+        + bytes(decay)
+    )
 
 
 def synth(control, pcm):
@@ -19,7 +64,7 @@ def synth(control, pcm):
         linear.append(-sample if log & 32768 else sample)
     samples = struct.pack(f"<{len(decoded) * 2}h", *decoded, *linear)
     digest = hashlib.sha1(pcm).hexdigest().encode()
-    return struct.pack("<II44s", len(control), len(pcm), digest) + control + samples
+    return struct.pack("<II44s", len(control), len(pcm), digest) + control + samples + synth_tables()
 
 
 def main():

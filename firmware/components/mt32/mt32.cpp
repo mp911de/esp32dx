@@ -8,6 +8,8 @@
 #include "MidiStreamParser.h"
 #include "ROMInfo.h"
 #include "Synth.h"
+#include "Tables.h"
+#include "internals.h"
 #include "pcm.h"
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
@@ -28,7 +30,9 @@ enum {
 	RING_FRAMES = 4096,
 #ifdef ESP_PLATFORM
 	AHEAD_FRAMES = PCM_RATE * CONFIG_ESP386_MT32_BUFFER_MS / 1000,
-	STACK = 8192
+	STACK = 8192,
+	BUSY_MS = 100,
+	PAUSE_MS = 2
 #endif
 };
 
@@ -47,6 +51,7 @@ uint32_t phase;
 RING_MEMORY int16_t ring[RING_FRAMES * 2];
 std::atomic<uint32_t> produced;
 std::atomic<uint32_t> consumed;
+std::atomic<bool> sounding;
 
 int16_t clamp(int value) {
 	return (int16_t)(value > INT16_MAX   ? INT16_MAX
@@ -84,13 +89,23 @@ void render_chunk() {
 
 #ifdef ESP_PLATFORM
 void run(void*) {
+	TickType_t rested = xTaskGetTickCount();
 	for (;;) {
+		if (xTaskGetTickCount() - rested >= pdMS_TO_TICKS(BUSY_MS)) {
+			vTaskDelay(pdMS_TO_TICKS(PAUSE_MS));
+			rested = xTaskGetTickCount();
+		}
 		const uint32_t ready = produced.load(std::memory_order_relaxed) -
 							   consumed.load(std::memory_order_acquire);
-		if (ready >= AHEAD_FRAMES || !synth->isActive()) {
+		if (ready >= AHEAD_FRAMES || !sounding.load()) {
 			vTaskDelay(1);
+			rested = xTaskGetTickCount();
 		} else {
 			render_chunk();
+			sounding.store(false);
+			if (synth->isActive()) {
+				sounding.store(true);
+			}
 		}
 	}
 }
@@ -100,11 +115,13 @@ void run(void*) {
 
 bool mt32_open(const void* image, size_t length) {
 	const Image* header = static_cast<const Image*>(image);
-	if (synth != nullptr || length < sizeof(Image) ||
+	if (synth != nullptr || length < sizeof(Image) + sizeof(MT32Emu::Tables) ||
 		header->pcm_digest[sizeof(header->pcm_digest) - 1] != 0 ||
-		header->control_bytes > length - sizeof(Image) ||
-		header->pcm_bytes !=
-			(length - sizeof(Image) - header->control_bytes) / 2) {
+		header->control_bytes >
+			length - sizeof(Image) - sizeof(MT32Emu::Tables) ||
+		header->pcm_bytes != (length - sizeof(Image) - sizeof(MT32Emu::Tables) -
+							  header->control_bytes) /
+								 2) {
 		return false;
 	}
 	const uint8_t* control = static_cast<const uint8_t*>(image) + sizeof(Image);
@@ -117,13 +134,19 @@ bool mt32_open(const void* image, size_t length) {
 		MT32Emu::ROMImage::makeROMImage(&control_file);
 	const MT32Emu::ROMImage* pcm_rom =
 		MT32Emu::ROMImage::makeROMImage(&pcm_file);
+	const void* tables = decoded + samples * 2;
 	MT32Emu::Synth* opened = new (std::nothrow) MT32Emu::Synth;
-	bool ok = opened != nullptr && control_rom != nullptr && pcm_rom != nullptr;
+	bool ok = opened != nullptr && control_rom != nullptr &&
+			  pcm_rom != nullptr &&
+			  MT32Emu::Tables::setPrepared(tables, sizeof(MT32Emu::Tables));
 	if (ok) {
 		opened->setPreparedPCMData(decoded, decoded + samples, samples);
+		opened->setControlROMInPlaceEnabled(true);
 		opened->setChunkedVoiceStealEnabled(true);
 		opened->setBlockRenderingEnabled(true);
 		opened->setSustainRampSkipEnabled(true);
+		opened->setVectorWavesEnabled(true);
+		opened->setVectorOutputEnabled(true);
 		ok = opened->open(*control_rom, *pcm_rom);
 	}
 	MT32Emu::ROMImage::freeROMImage(control_rom);
@@ -147,7 +170,10 @@ bool mt32_open(const void* image, size_t length) {
 
 bool mt32_ready(void) { return synth != nullptr; }
 
-void mt32_midi(uint8_t byte) { parser->parseStream(&byte, 1); }
+void mt32_midi(uint8_t byte) {
+	parser->parseStream(&byte, 1);
+	sounding.store(true);
+}
 
 void mt32_mix(int16_t* stereo, unsigned frames) {
 	if (synth == nullptr) {
