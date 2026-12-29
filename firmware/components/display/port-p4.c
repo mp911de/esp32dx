@@ -359,9 +359,9 @@ static void present_frames(void* context) {
 			const DisplayRect bar = controls_overlay_place(
 				before.bar, screen.size, screen.rotation);
 			const bool clear = !placed || !bar_inside(before.bar, &placement);
-			result =
-				display_ppa_render(source, &view, &placement, clear,
-								   uncover ? &bar : NULL, screen.frames[back]);
+			result = display_ppa_render(
+				source, &view, &placement, clear, before.bar != CONTROL_HIDDEN,
+				uncover ? &bar : NULL, back != front, screen.frames[back]);
 			if (display_ppa_pending()) {
 				ESP_LOGE(tag, "%s paused: PPA still reading the canvas",
 						 screen.name);

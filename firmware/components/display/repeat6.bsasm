@@ -1,0 +1,8 @@
+cfg prefetch true
+cfg eof_on downstream
+cfg trailing_bytes 52
+
+loop:
+	set 0..15 0..15, set 16..31 0..15, write 32
+	set 0..15 0..15, set 16..31 0..15, write 32
+	set 0..15 0..15, set 16..31 0..15, write 32, read 16, jmp loop

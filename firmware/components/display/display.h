@@ -44,6 +44,12 @@ typedef struct {
 	unsigned int y;
 } DisplayPart;
 
+typedef struct {
+	unsigned int columns;
+	unsigned int built;
+	unsigned int shown;
+} DisplayRepeat;
+
 typedef enum { DISPLAY_KEEP, DISPLAY_BLACK, DISPLAY_RENDER } DisplayStep;
 
 enum { DISPLAY_LEVELS = 16 };
@@ -64,8 +70,12 @@ bool display_part(const DisplayPlacement* placement,
 				  const DisplayRect* uncovered, DisplayPart* part);
 bool display_keeps_edges(const FramebufferView* view,
 						 const DisplayPlacement* placement);
-void display_enlarge(const DisplayPlacement* placement, const DisplayPart* part,
-					 const uint16_t* picture, size_t stride, uint16_t* frame);
+DisplayRepeat display_repeat(const DisplayPlacement* placement);
+unsigned int display_built_line(const DisplayPlacement* placement,
+								unsigned int shown);
+void display_build_lines(const DisplayPlacement* placement,
+						 const uint16_t* picture, size_t stride,
+						 DisplaySize size, uint16_t* lines, size_t line);
 bool display_clear_bars_rgb565(const DisplayPlacement* placement,
 							   uint16_t* destination,
 							   size_t destination_stride);

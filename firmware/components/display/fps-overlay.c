@@ -125,7 +125,8 @@ static void stamp(uint16_t* frame, DisplaySize output,
 	}
 	const esp_err_t result = esp_cache_msync(
 		frame + first, (last - first + 1U) * sizeof(*frame),
-		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE |
+			ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 	if (result != ESP_OK) {
 		ESP_LOGE(tag, "Frame rate sync failed: %s", esp_err_to_name(result));
 	}

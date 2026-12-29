@@ -185,87 +185,80 @@ static uint16_t blend(uint16_t a, uint16_t b) {
 	return (uint16_t)((a & b) + (((a ^ b) & 0xf7deU) >> 1));
 }
 
-static void enlarge_half(const DisplayPlacement* placement,
-						 const DisplayPart* part, const uint16_t* picture,
-						 size_t stride, uint16_t* frame) {
-	enum { ROWS = 16, WIDE = ROWS / 2 * 5 };
-	const DisplayRect area = part->picture;
-	const size_t line = placement->output.width;
-	const bool clockwise = placement->rotation == DISPLAY_ROTATION_90;
-	const ptrdiff_t next = clockwise ? -(ptrdiff_t)stride : (ptrdiff_t)stride;
-	for (unsigned int top = 0; top < area.height; top += ROWS) {
-		const unsigned int left = area.height - top;
-		const unsigned int rows = left < ROWS ? left : ROWS;
-		const unsigned int column = clockwise ? left - rows : top;
-		const unsigned int first = clockwise ? top + rows - 1U : top;
-		const uint16_t* tile = picture + (area.y + first) * stride + area.x;
-		const size_t wide = rows / 2U * 5U;
-		for (unsigned int x = 0; x < area.width; x += 2) {
-			uint16_t lines[3][WIDE];
-			for (unsigned int side = 0; side < 2; side++) {
-				const uint16_t* from =
-					tile + x + (clockwise ? side : 1U - side);
-				uint16_t* to = lines[side * 2U];
-				for (unsigned int y = 0; y < rows; y += 2) {
-					const uint16_t a = from[0];
-					const uint16_t b = from[next];
-					to[0] = to[1] = a;
-					to[2] = blend(a, b);
-					to[3] = to[4] = b;
-					to += 5;
-					from += 2 * next;
-				}
-			}
-			for (size_t i = 0; i < wide; i++) {
-				lines[1][i] = blend(lines[0][i], lines[2][i]);
-			}
-			const unsigned int pair = clockwise ? x : area.width - 2U - x;
-			uint16_t* to = frame + (part->y + (size_t)pair / 2U * 5U) * line +
-						   part->x + (size_t)column / 2U * 5U;
-			static const uint8_t order[] = {0, 0, 1, 2, 2};
-			for (unsigned int i = 0; i < 5; i++) {
-				memcpy(to + i * line, lines[order[i]], wide * sizeof(*to));
-			}
-		}
+DisplayRepeat display_repeat(const DisplayPlacement* placement) {
+	return half_steps(placement)
+			   ? (DisplayRepeat){.columns = 2, .built = 3, .shown = 5}
+			   : (DisplayRepeat){.columns = 1,
+								 .built = 1,
+								 .shown = placement->scale_x / 16U};
+}
+
+unsigned int display_built_line(const DisplayPlacement* placement,
+								unsigned int shown) {
+	static const uint8_t half[] = {0, 0, 1, 2, 2};
+	return half_steps(placement) ? half[shown] : 0;
+}
+
+static void build_half(const uint16_t* above, const uint16_t* below,
+					   ptrdiff_t next, unsigned int height, uint16_t* to,
+					   size_t line) {
+	uint16_t* middle = to + line;
+	uint16_t* last = middle + line;
+	for (unsigned int y = 0; y < height; y += 2) {
+		const uint16_t a = above[0];
+		const uint16_t b = above[next];
+		const uint16_t c = below[0];
+		const uint16_t d = below[next];
+		const uint16_t ab = blend(a, b);
+		const uint16_t cd = blend(c, d);
+		const uint16_t ac = blend(a, c);
+		const uint16_t bd = blend(b, d);
+		to[0] = to[1] = a;
+		to[2] = ab;
+		to[3] = to[4] = b;
+		middle[0] = middle[1] = ac;
+		middle[2] = blend(ab, cd);
+		middle[3] = middle[4] = bd;
+		last[0] = last[1] = c;
+		last[2] = cd;
+		last[3] = last[4] = d;
+		to += 5;
+		middle += 5;
+		last += 5;
+		above += 2 * next;
+		below += 2 * next;
 	}
 }
 
-void display_enlarge(const DisplayPlacement* placement, const DisplayPart* part,
-					 const uint16_t* picture, size_t stride, uint16_t* frame) {
-	if (half_steps(placement)) {
-		enlarge_half(placement, part, picture, stride, frame);
-		return;
-	}
-	enum { TILE_ROWS = 16 };
-	const DisplayRect area = part->picture;
-	const size_t line = placement->output.width;
-	const unsigned int across = placement->scale_x / 16U;
-	const unsigned int down = placement->scale_y / 16U;
+void display_build_lines(const DisplayPlacement* placement,
+						 const uint16_t* picture, size_t stride,
+						 DisplaySize size, uint16_t* lines, size_t line) {
 	const bool clockwise = placement->rotation == DISPLAY_ROTATION_90;
 	const ptrdiff_t next = clockwise ? -(ptrdiff_t)stride : (ptrdiff_t)stride;
-	for (unsigned int top = 0; top < area.height; top += TILE_ROWS) {
-		const unsigned int left = area.height - top;
-		const unsigned int rows = left < TILE_ROWS ? left : TILE_ROWS;
-		const unsigned int column = clockwise ? left - rows : top;
-		const unsigned int first = clockwise ? top + rows - 1U : top;
-		const uint16_t* tile = picture + (area.y + first) * stride + area.x;
-		for (unsigned int x = 0; x < area.width; x++) {
-			const unsigned int row = clockwise ? x : area.width - 1U - x;
-			uint16_t* built = frame + (part->y + (size_t)row * across) * line +
-							  part->x + (size_t)column * down;
-			const uint16_t* from = tile + x;
-			uint16_t* to = built;
-			for (unsigned int y = 0; y < rows; y++) {
-				for (unsigned int i = 0; i < down; i++) {
-					*to++ = *from;
-				}
-				from += next;
-			}
-			for (unsigned int i = 1; i < across; i++) {
-				memcpy(built + i * line, built,
-					   (size_t)rows * down * sizeof(*built));
-			}
+	const uint16_t* start =
+		clockwise ? picture + (size.height - 1U) * stride : picture;
+	if (half_steps(placement)) {
+		for (unsigned int x = 0; x < size.width; x += 2) {
+			const unsigned int column = clockwise ? x : size.width - 2U - x;
+			const uint16_t* pair = start + column;
+			build_half(pair + (clockwise ? 0 : 1), pair + (clockwise ? 1 : 0),
+					   next, size.height, lines, line);
+			lines += 3 * line;
 		}
+		return;
+	}
+	const unsigned int down = placement->scale_y / 16U;
+	for (unsigned int x = 0; x < size.width; x++) {
+		const uint16_t* from = start + (clockwise ? x : size.width - 1U - x);
+		uint16_t* to = lines;
+		for (unsigned int y = 0; y < size.height; y++) {
+			const uint16_t pixel = *from;
+			for (unsigned int i = 0; i < down; i++) {
+				*to++ = pixel;
+			}
+			from += next;
+		}
+		lines += line;
 	}
 }
 
