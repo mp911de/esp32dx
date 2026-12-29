@@ -167,6 +167,8 @@ The default screenshot is `screen.jpg`.
 
 edx validates all steps before sending input.
 Scripts that send input have exclusive remote control. A media action releases it, and the next input takes it again.
+The Device runs each input action. edx continues when the Device reports that the action is done, so `timeout` must cover its whole duration.
+Times are in milliseconds of Guest time, up to 60000.
 Each step can run actions with `do`, wait for a condition with `wait`, or do both in that order.
 Local paths are relative to the script file.
 
@@ -178,7 +180,16 @@ Local paths are relative to the script file.
 |`settle` |Consecutive matches. Default 2.
 |`answers` |Reactions while the step waits. See below.
 |`keys` |Comma-separated key codes. Negative codes release keys.
+|`press` |List of up to 16 key codes. The Device presses them in order and releases them in reverse order. Optional `hold`, `repeat`, `interval`.
 |`mouse` |`[dx, dy, wheel, buttons]`. Button mask 0 to 7.
+|`click` |Button mask 1 to 7. Optional `hold`, `repeat`, `interval`. `"repeat": 2` is a double click.
+|`move` |`[dx, dy]` relative to the pointer. Optional `over`.
+|`to` |`[x, y]` in pixels of the Guest picture. Needs a Guest mouse driver that takes absolute positions. Optional `over`.
+|`drag` |Button mask 1 to 7, held during a `move` or `to` in the same action. Optional `over`.
+|`hold` |Time a key or button stays down. Default 0.
+|`repeat` |Number of presses, 1 to 1000. Default 1.
+|`interval` |Pause from a release to the next press. Default 0.
+|`over` |Time over which the movement is spread. Default 0.
 |`type` |Text. Set `"layout": "de"` or `"layout": "us"` at the script root.
 |`floppy` |SD image or folder for Drive A. `null` ejects.
 |`cdrom` |ISO or folder below `/discs`. `null` ejects.
@@ -189,6 +200,15 @@ Local paths are relative to the script file.
 |`picture` |`[width, height]` in pixels.
 |`spots` |Up to 16 mean RGB checks on one frame.
 |===
+
+[source,json]
+----
+{"do": [
+	{"press": [29, 46], "hold": 50, "repeat": 3, "interval": 100},
+	{"click": 1, "repeat": 2, "interval": 120},
+	{"drag": 1, "move": [80, 0], "over": 300}
+]}
+----
 
 All checks must match. edx reads status, text, and picture separately.
 The spot below uses the default area and tolerance per channel.
@@ -245,7 +265,8 @@ pc.play("setup.json")
 |===
 |Group |Calls
 |Look |`status()`, `text()`, `screenshot(path)`
-|Input |`keys(codes)`, `type(text, layout)`, `mouse(dx, dy, wheel, buttons)`
+|Keyboard |`keys(codes)`, `type(text, layout)`, `press(codes, hold, repeat, interval)`
+|Mouse |`mouse(dx, dy, wheel, buttons)`, `click(button, hold, repeat, interval)`, `move(dx, dy, over)`, `to(x, y, over)`, `drag(button, move, to, over)`
 |Wait |`wait(condition, timeout, settle)`, `answer(answers, until, timeout, settle)`
 |Media |`floppy(path)`, `cdrom(path)`, `upload(local, remote)`, `create_disk(name, mib)`, `select_disk(name)`
 |Run |`reset()`, `play(path)`
@@ -255,6 +276,7 @@ pc.play("setup.json")
 `answer` takes pairs of a condition and its reaction. A reaction is a list of script actions or a function.
 A key pressed with `keys` stays down across calls until its negative code. Remote control stays exclusive while a key is down.
 The end of a `play` file, a failed input or wait, and the end of the Python script release all keys. A failed media call does not.
+A held key keeps one connection to the Device open. If it is lost, the Device releases all keys and the next input or wait fails.
 While a key is down, `mouse` keeps its buttons down too. Send `buttons=0` to release them.
 Failures raise `edxlib.Error`. Its `code` is an exit code from the table below.
 

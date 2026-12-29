@@ -39,6 +39,22 @@ class Device:
     def mouse(self, dx=0, dy=0, wheel=0, buttons=0):
         self._step({"do": [{"mouse": [dx, dy, wheel, buttons]}]})
 
+    def press(self, codes, hold=0, repeat=1, interval=0, timeout=20):
+        self._step({"do": [{"press": codes, "hold": hold, "repeat": repeat, "interval": interval}], "timeout": timeout})
+
+    def click(self, button=1, hold=0, repeat=1, interval=0, timeout=20):
+        self._step({"do": [{"click": button, "hold": hold, "repeat": repeat, "interval": interval}], "timeout": timeout})
+
+    def move(self, dx, dy, over=0, timeout=20):
+        self._step({"do": [{"move": [dx, dy], "over": over}], "timeout": timeout})
+
+    def to(self, x, y, over=0, timeout=20):
+        self._step({"do": [{"to": [x, y], "over": over}], "timeout": timeout})
+
+    def drag(self, button=1, move=None, to=None, over=0, timeout=20):
+        target = {name: value for name, value in (("move", move), ("to", to)) if value is not None}
+        self._step({"do": [{"drag": button, **target, "over": over}], "timeout": timeout})
+
     def wait(self, condition, timeout=20, settle=2):
         self._step({"wait": "condition", "timeout": timeout, "settle": settle},
                    conditions={"condition": condition})

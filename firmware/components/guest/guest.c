@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/timers.h"
+#include "guest-input.h"
 #include "guest-media.h"
 #include "guest-runtime.h"
 #include "led.h"
@@ -115,6 +116,11 @@ static void press(int code, bool down) {
 	}
 }
 
+static void restart(void) {
+	service_input_stop("The Guest was reset.");
+	boot_show(true);
+}
+
 static void apply(const Event* event) {
 	switch ((EventKind)event->kind) {
 		case EVENT_KEY:
@@ -133,7 +139,7 @@ static void apply(const Event* event) {
 					"The Guest stays stopped after a disk failure. Switch the "
 					"Device off and on.");
 			} else {
-				boot_show(true);
+				restart();
 			}
 			break;
 		case EVENT_FLOPPY:
@@ -202,6 +208,7 @@ static void run(void* config) {
 	boot_show(false);
 	for (;;) {
 		guest_media_poll();
+		guest_input_step();
 		Event event;
 		while (machine_clock_us() >= key_due_us &&
 			   xQueueReceive(guest.events, &event, 0) == pdTRUE) {
@@ -243,7 +250,7 @@ static void run(void* config) {
 		atomic_store(&guest.clocks, machine_clocks(guest.machine));
 		atomic_store(&guest.takes_points, machine_takes_points(guest.machine));
 		if (now == MACHINE_RESET) {
-			boot_show(true);
+			restart();
 			continue;
 		}
 		const MachineStop* stop = machine_stop(guest.machine);

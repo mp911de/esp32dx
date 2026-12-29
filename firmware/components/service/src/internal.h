@@ -119,6 +119,9 @@ bool service_console_ready(void);
 void service_console_flush(void);
 void service_archive_poll(void);
 void service_input_closed(int socket);
+bool service_input_ready(void);
+void service_input_flush(void);
+void service_input_keep(void);
 
 typedef enum {
 	SERVICE_JPEG_DONE,

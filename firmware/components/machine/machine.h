@@ -105,6 +105,7 @@ void machine_key(Machine* machine, int down, int code);
 unsigned machine_leds(const Machine* machine);
 void machine_mouse(Machine* machine, int dx, int dy, int dz, int buttons);
 bool machine_takes_points(const Machine* machine);
+bool machine_mouse_ready(const Machine* machine);
 void machine_point(Machine* machine, uint16_t x, uint16_t y);
 int machine_floppy(Machine* machine, const char* path, bool read_write);
 int machine_floppy_opened(Machine* machine, FILE* file, bool read_write);

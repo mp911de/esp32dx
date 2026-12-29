@@ -1,23 +1,17 @@
 #include "input.h"
 
+#include <inttypes.h>
 #include <stdatomic.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-#include "esp_random.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/timers.h"
+#include "esp_attr.h"
+#include "input-queue.h"
 #include "internal.h"
 
-enum {
-	KEY_CODE_MAX = 255,
-	KEYS_PER_REQUEST = 64,
-	CLIENTS = 8,
-	SCRIPT = -1,
-	LEASE_MS = 10000,
-	LEASE_CHECK_MS = 1000
-};
+enum { KEY_CODE_MAX = 255, CLIENTS = 8, NOBODY = -1 };
+
+static const char NOT_RUNNING[] = "The Guest does not run.";
 
 typedef struct {
 	bool used;
@@ -26,11 +20,11 @@ typedef struct {
 	uint8_t held[(KEY_CODE_MAX + 8) / 8];
 } Client;
 
-static Client clients[CLIENTS] = {{.used = true, .socket = SCRIPT}};
-static TimerHandle_t lease;
-static TickType_t posted;
-static atomic_bool leased;
-static char owner[17];
+static Client clients[CLIENTS];
+EXT_RAM_BSS_ATTR static InputMessage messages[INPUT_SLOTS];
+static InputQueue queue = {.messages = messages};
+static atomic_bool guest_runs;
+static int owner = NOBODY;
 
 static bool holding(const Client* client, int code) {
 	return (client->held[code / 8] & (1U << (code % 8))) != 0;
@@ -111,63 +105,6 @@ static bool holds_any(const Client* client) {
 	return client->buttons != 0;
 }
 
-static void renew(void) {
-	posted = xTaskGetTickCount();
-	atomic_store(&leased, owner[0] || holds_any(&clients[0]));
-}
-
-static void end_session(void) {
-	release(&clients[0]);
-	owner[0] = '\0';
-	atomic_store(&leased, false);
-}
-
-static void expire_session_if_due(void* unused) {
-	(void)unused;
-	if (atomic_load(&leased) &&
-		xTaskGetTickCount() - posted >= pdMS_TO_TICKS(LEASE_MS)) {
-		end_session();
-	}
-}
-
-static void lease_check(TimerHandle_t timer) {
-	(void)timer;
-	if (atomic_load(&leased)) {
-		(void)httpd_queue_work(service_server, expire_session_if_due, NULL);
-	}
-}
-
-void service_input_closed(int socket) {
-	for (size_t index = 0; index < CLIENTS; index++) {
-		Client* client = &clients[index];
-		if (!client->used || client->socket != socket || socket == SCRIPT) {
-			continue;
-		}
-		client->used = false;
-		release(client);
-	}
-}
-
-static bool owns_input(httpd_req_t* request) {
-	expire_session_if_due(NULL);
-	const char* query = NULL;
-	size_t length = 0;
-	char supplied[sizeof(owner)];
-	if (httpd_req_get_url_query_str_ptr(request, &query, &length) != ESP_OK) {
-		return !owner[0];
-	}
-	const esp_err_t found =
-		httpd_query_key_value(query, "owner", supplied, sizeof(supplied));
-	return owner[0] ? found == ESP_OK && strcmp(owner, supplied) == 0
-					: found == ESP_ERR_NOT_FOUND;
-}
-
-static esp_err_t conflict(httpd_req_t* request) {
-	return httpd_resp_send_custom_err(
-		request, "409 Conflict",
-		"Remote input is busy or the session expired.");
-}
-
 static bool input_idle(void) {
 	for (size_t index = 0; index < CLIENTS; index++) {
 		if (holds_any(&clients[index])) {
@@ -177,96 +114,127 @@ static bool input_idle(void) {
 	return true;
 }
 
-static esp_err_t session(httpd_req_t* request) {
-	const bool owned = owns_input(request);
-	const bool allowed = request->method == HTTP_POST
-							 ? !owner[0] && input_idle()
-							 : owner[0] != '\0';
-	if (!owned || !allowed) {
-		return conflict(request);
+void service_input_closed(int socket) {
+	if (socket == owner) {
+		owner = NOBODY;
+		input_queue_close(&queue);
 	}
-	if (request->method == HTTP_DELETE) {
-		end_session();
-		return service_reply_json(request, "{\"ok\":true}");
-	}
-	if (request->method == HTTP_POST) {
-		(void)snprintf(owner, sizeof(owner), "%08x%08x", (unsigned)esp_random(),
-					   (unsigned)esp_random());
-	}
-	renew();
-	char json[64];
-	(void)snprintf(json, sizeof(json), "{\"owner\":\"%s\",\"ttl_ms\":%d}",
-				   owner, LEASE_MS);
-	return service_reply_json(request, json);
-}
-
-static bool send_keys(const char* codes) {
-	int events[KEYS_PER_REQUEST];
-	int count = 0;
-	while (*codes != '\0') {
-		char* end = NULL;
-		const long code = strtol(codes, &end, 10);
-		if (end == codes || code == 0 || code < -KEY_CODE_MAX ||
-			code > KEY_CODE_MAX || count == KEYS_PER_REQUEST ||
-			(*end != '\0' && *end != ',')) {
-			return false;
-		}
-		events[count++] = (int)code;
-		codes = *end == ',' ? end + 1 : end;
-		if (*end == ',' && *codes == '\0') {
-			return false;
+	for (size_t index = 0; index < CLIENTS; index++) {
+		Client* client = &clients[index];
+		if (client->used && client->socket == socket) {
+			client->used = false;
+			release(client);
 		}
 	}
-	for (int index = 0; index < count; index++) {
-		press(&clients[0], abs(events[index]), events[index] > 0);
-	}
-	return count > 0;
 }
 
-static esp_err_t keys(httpd_req_t* request) {
-	if (!owns_input(request)) {
-		return conflict(request);
+void service_input_keep(void) {
+	if (owner != NOBODY) {
+		(void)httpd_sess_update_lru_counter(service_server, owner);
 	}
-	const char* query = NULL;
-	size_t length = 0;
-	char codes[KEYS_PER_REQUEST * 5];
-	if (httpd_req_get_url_query_str_ptr(request, &query, &length) != ESP_OK ||
-		httpd_query_key_value(query, "codes", codes, sizeof(codes)) != ESP_OK ||
-		!send_keys(codes)) {
-		return httpd_resp_send_err(
-			request, HTTPD_400_BAD_REQUEST,
-			"codes=30,-30 lists key codes, a negative code is a release");
-	}
-	renew();
-	return service_reply_json(request, "{\"ok\":true}");
 }
 
-static esp_err_t mouse(httpd_req_t* request) {
-	if (!owns_input(request)) {
-		return conflict(request);
+void service_input_run(const InputPort* port, bool live, uint64_t now_us) {
+	atomic_store(&guest_runs, live);
+	if (!live) {
+		service_input_stop(NOT_RUNNING);
 	}
-	int dx = 0;
-	int dy = 0;
-	int wheel = 0;
-	int buttons = 0;
-	const bool has_dx = service_query_int(request, "dx", &dx);
-	const bool has_dy = service_query_int(request, "dy", &dy);
-	const bool has_wheel = service_query_int(request, "wheel", &wheel);
-	const bool has_buttons = service_query_int(request, "buttons", &buttons);
-	if (!(has_dx || has_dy || has_wheel || has_buttons) || buttons < 0 ||
-		buttons > 7) {
-		return httpd_resp_send_err(
-			request, HTTPD_400_BAD_REQUEST,
-			"dx, dy, wheel move the mouse, buttons=0..7 sets the buttons");
+	input_queue_run(&queue, port, now_us);
+}
+
+void service_input_stop(const char* reason) {
+	input_queue_stop(&queue, reason);
+}
+
+static esp_err_t send_text(int socket, const char* json) {
+	httpd_ws_frame_t frame = {.final = true,
+							  .type = HTTPD_WS_TYPE_TEXT,
+							  .payload = (uint8_t*)json,
+							  .len = strlen(json)};
+	return httpd_ws_send_frame_async(service_server, socket, &frame);
+}
+
+static esp_err_t answer(int socket, uint64_t id, const char* error) {
+	char json[160];
+	if (error == NULL) {
+		(void)snprintf(json, sizeof(json), "{\"id\":%" PRIu64 ",\"done\":true}",
+					   id);
+	} else if (id != 0) {
+		(void)snprintf(json, sizeof(json),
+					   "{\"id\":%" PRIu64 ",\"error\":\"%s\"}", id, error);
+	} else {
+		(void)snprintf(json, sizeof(json), "{\"error\":\"%s\"}", error);
 	}
-	move_mouse(&clients[0], dx, dy, wheel, (unsigned)buttons);
-	renew();
-	return service_reply_json(request, "{\"ok\":true}");
+	return send_text(socket, json);
+}
+
+bool service_input_ready(void) { return input_queue_answers(&queue); }
+
+void service_input_flush(void) {
+	const InputMessage* message = NULL;
+	while ((message = input_queue_answer(&queue)) != NULL) {
+		if (answer(owner, message->id, message->error) != ESP_OK) {
+			(void)httpd_sess_trigger_close(service_server, owner);
+			service_input_closed(owner);
+		}
+	}
+}
+
+static esp_err_t opened(httpd_req_t* request) {
+	const int socket = httpd_req_to_sockfd(request);
+	if (owner != NOBODY || !input_idle()) {
+		(void)answer(socket, 0, "Remote input is busy.");
+		return ESP_FAIL;
+	}
+	const esp_err_t result = send_text(socket, "{\"ready\":true}");
+	if (result == ESP_OK) {
+		owner = socket;
+	}
+	return result;
+}
+
+static esp_err_t accept_message(int socket, const char* text, size_t length) {
+	InputMessage* message = input_queue_draft(&queue);
+	switch (input_message_read(message, text, length)) {
+		case INPUT_REQUEST_INVALID:
+			return answer(socket, message->id, message->error);
+		case INPUT_REQUEST_CANCEL:
+			input_queue_cancel(&queue);
+			return ESP_OK;
+		case INPUT_REQUEST_STEPS:
+			break;
+	}
+	if (!atomic_load(&guest_runs)) {
+		return answer(socket, message->id, NOT_RUNNING);
+	}
+	return input_queue_add(&queue)
+			   ? ESP_OK
+			   : answer(socket, message->id, "The input queue is full.");
+}
+
+static esp_err_t received(httpd_req_t* request) {
+	char text[INPUT_TEXT + 1];
+	const int socket = httpd_req_to_sockfd(request);
+	httpd_ws_frame_t frame = {.payload = (uint8_t*)text};
+	esp_err_t result = httpd_ws_recv_frame(request, &frame, 0);
+	while (result == ESP_OK && frame.left_len > 0) {
+		result = httpd_ws_recv_frame_part(request, &frame, INPUT_TEXT);
+	}
+	if (result != ESP_OK || frame.type == HTTPD_WS_TYPE_PONG ||
+		socket != owner) {
+		return result;
+	}
+	if (frame.type != HTTPD_WS_TYPE_TEXT || !frame.final ||
+		frame.len > INPUT_TEXT) {
+		return answer(socket, 0,
+					  "A message is one text frame with at most 4096 bytes.");
+	}
+	text[frame.len] = '\0';
+	return accept_message(socket, text, frame.len);
 }
 
 bool service_input_line(int socket, const char* text) {
-	expire_session_if_due(NULL);
-	if (owner[0]) {
+	if (owner != NOBODY) {
 		return false;
 	}
 	Client* client = find_or_create_client(socket);
@@ -287,20 +255,5 @@ bool service_input_line(int socket, const char* text) {
 }
 
 esp_err_t service_input_register(void) {
-	static StaticTimer_t lease_memory;
-	if (lease == NULL) {
-		lease = xTimerCreateStatic("key lease", pdMS_TO_TICKS(LEASE_CHECK_MS),
-								   pdTRUE, NULL, lease_check, &lease_memory);
-	}
-	if (lease == NULL || xTimerStart(lease, 0) != pdPASS) {
-		return ESP_ERR_NO_MEM;
-	}
-	static const ServiceRoute routes[] = {
-		{"/api/v1/input/session", HTTP_POST, session},
-		{"/api/v1/input/session", HTTP_PUT, session},
-		{"/api/v1/input/session", HTTP_DELETE, session},
-		{"/api/v1/input/keys", HTTP_POST, keys},
-		{"/api/v1/input/mouse", HTTP_POST, mouse},
-	};
-	return service_register_routes(routes, sizeof(routes) / sizeof(routes[0]));
+	return service_register_stream("/api/v1/input", opened, received);
 }

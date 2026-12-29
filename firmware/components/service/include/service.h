@@ -54,6 +54,8 @@ typedef struct {
 	void (*reset)(void* context);
 } ServiceSystem;
 
+struct InputPort;
+
 typedef size_t (*ServicePanel)(char* json, size_t capacity);
 
 typedef struct {
@@ -70,6 +72,9 @@ typedef struct {
 esp_err_t service_start(const ServiceConfig* config,
 						const ServiceSystem* system);
 void service_poll(void);
+void service_input_run(const struct InputPort* port, bool live,
+					   uint64_t now_us);
+void service_input_stop(const char* reason);
 bool service_panel_add(const char* name, const char* title, ServicePanel build);
 void service_console_write(const char* text, size_t length);
 void service_sound_write(const int16_t* stereo, size_t frames);

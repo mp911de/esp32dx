@@ -15,12 +15,15 @@ enum {
 	INPUT_SOURCE_USB = 0,
 	INPUT_SOURCE_SERVICE = 1,
 	INPUT_SOURCE_TOUCH = 2,
-	INPUT_SOURCE_RADIO = 3,
+	INPUT_SOURCE_QUEUE = 3,
+	INPUT_SOURCE_RADIO = 4,
 };
 
 typedef void InputKey(void* context, int code, bool down);
 typedef void InputMove(void* context, int dx, int dy, int wheel,
 					   unsigned buttons);
+typedef bool InputTryKey(int code, bool down);
+typedef bool InputTryMove(int dx, int dy, int wheel, unsigned buttons);
 typedef bool InputPoint(void* context, uint16_t x, uint16_t y);
 
 typedef enum {
@@ -141,6 +144,10 @@ void input_merge_key_event(unsigned source, InputKey* key, void* context,
 						   int code, bool down);
 void input_merge_mouse_event(unsigned source, InputMove* move, void* context,
 							 int dx, int dy, int wheel, unsigned buttons);
+bool input_try_key_event(unsigned source, InputTryKey* key, int code,
+						 bool down);
+bool input_try_mouse_event(unsigned source, InputTryMove* move, int dx, int dy,
+						   int wheel, unsigned buttons);
 
 void input_keyboard_start(InputKeyboard* keyboard, InputSink sink);
 void input_keyboard_protocol(InputKeyboard* keyboard, InputProtocol protocol);

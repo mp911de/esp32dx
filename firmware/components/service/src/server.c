@@ -295,6 +295,7 @@ void service_clients_send(ServiceClients* clients, httpd_ws_type_t type,
 
 static void flush_streams(void* unused) {
 	(void)unused;
+	service_input_flush();
 	service_sound_flush();
 	service_console_flush();
 	service_socket_flush();
@@ -307,8 +308,8 @@ void service_poll(void) {
 	}
 	service_archive_poll();
 	if (!atomic_load(&queued) &&
-		(service_sound_ready() || service_console_ready() ||
-		 service_socket_ready())) {
+		(service_input_ready() || service_sound_ready() ||
+		 service_console_ready() || service_socket_ready())) {
 		atomic_store(&queued, true);
 		if (httpd_queue_work(service_server, flush_streams, NULL) != ESP_OK) {
 			atomic_store(&queued, false);
@@ -424,6 +425,9 @@ static int receive(httpd_handle_t server, int socket, char* bytes,
 	static const char CONTINUE[] = "HTTP/1.1 100 Continue\r\n\r\n";
 	(void)server;
 	const bool transfer = service_transfer_task();
+	if (!transfer) {
+		service_input_keep();
+	}
 	ssize_t count = -1;
 	do {
 		count = recv(socket, bytes, length, flags | MSG_DONTWAIT);
@@ -460,6 +464,7 @@ static int transmit(httpd_handle_t server, int socket, const char* bytes,
 
 static esp_err_t opened(httpd_handle_t server, int socket) {
 	patience.socket = -1;
+	service_input_keep();
 	HeadScan* const scan = find_scan(0);
 	if (scan == NULL) {
 		return ESP_FAIL;
@@ -574,6 +579,9 @@ esp_err_t service_start(const ServiceConfig* config,
 	server.max_open_sockets = SESSIONS;
 	server.lru_purge_enable = true;
 	server.keep_alive_enable = true;
+	server.keep_alive_idle = 4;
+	server.keep_alive_interval = 2;
+	server.keep_alive_count = 3;
 	server.uri_match_fn = httpd_uri_match_wildcard;
 	server.recv_wait_timeout = CLIENT_SECONDS;
 	server.send_wait_timeout = CLIENT_SECONDS;

@@ -1,4 +1,6 @@
+import base64
 import fcntl
+import hashlib
 import io
 import http.server
 import json
@@ -215,13 +217,6 @@ class Service(unittest.TestCase):
                                        headers={"If-Match": '"/discs/demo"'}, query=None)
             client.change_disc("", None, 10)
             request.assert_called_with("guest/drives/cdrom", "DELETE", deadline=10, headers=None, query=None)
-
-    def test_session_verbs(self):
-        client = Client(Target("example"))
-        with patch.object(client, "_request") as request:
-            for action, owner, method in (("acquire", None, "POST"), ("renew", "abc", "PUT"), ("release", "abc", "DELETE")):
-                client.session(action, owner, 10)
-                request.assert_called_with("input/session", method, query={"owner": owner} if owner else None, deadline=10)
 
     def test_folder_lookup_propagates_service_failures(self):
         client = Client(Target("example"))
@@ -856,76 +851,259 @@ class Transfer(unittest.TestCase):
                     mount.assert_not_called()
 
 
-class InputClient:
-    def __init__(self, ttl_ms=10000, log=lambda line: None):
-        self.ttl_ms = ttl_ms
-        self.log = log
-        self.owner = None
-        self.posted = 0
-        self.down = set()
-
-    def expire(self):
-        if self.owner and time.monotonic() - self.posted >= self.ttl_ms / 1000:
-            self.end()
-
-    def end(self):
-        self.owner = None
-        self.down.clear()
-        self.log("released")
-
-    def held(self):
-        self.expire()
-        return self.down
-
-    def session(self, action, owner, deadline):
-        self.expire()
-        if owner != self.owner:
-            raise Error("Remote input is busy or the session expired.", 3)
-        if action == "release":
-            self.end()
-            return {"ok": True}
-        self.owner = "abc"
-        self.posted = time.monotonic()
-        return {"owner": self.owner, "ttl_ms": self.ttl_ms}
-
-    def send_input(self, owner, kind, params, deadline):
-        self.expire()
-        if owner != self.owner:
-            raise Error("Remote input is busy or the session expired.", 3)
-        self.posted = time.monotonic()
-        for code in map(int, params.get("codes", "").split(",") if kind == "keys" else ()):
-            (self.down.add if code > 0 else self.down.discard)(abs(code))
-        self.log(f"down {sorted(self.down)}")
-
-    def status(self, deadline=None):
-        return {"ready": True}
-
-    def screen_text(self, deadline):
-        return ""
+def text_frame(message):
+    payload = json.dumps(message).encode()
+    return bytes([0x81, len(payload)]) + payload
 
 
-class Hold(unittest.TestCase):
+class InputDevice(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/api/v1/input":
+            self.close_connection = True
+            return self.input()
+        text = self.path.endswith("screen.txt")
+        if text:
+            self.server.log.append("text")
+        body = b"" if text else json.dumps({"ready": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def input(self):
+        server = self.server
+        if server.refuse:
+            return self.send_error(server.refuse)
+        key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        accept = base64.b64encode(hashlib.sha1(key.encode()).digest())
+        head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+        if server.owner:
+            self.wfile.write(head + text_frame({"error": "Remote input is busy."}))
+            return None
+        server.owner = self.connection
+        server.opened += 1
+        try:
+            self.wfile.write(head + text_frame({"ready": True}))
+            while (frame := self.frame()) and frame[0] != 8:
+                if frame[0] == 10:
+                    server.pongs.append(frame[1])
+                else:
+                    self.answer(json.loads(frame[1]))
+            if frame:
+                self.wfile.write(b"\x88\x00")
+        except OSError:
+            pass
+        finally:
+            server.down.clear()
+            server.buttons = 0
+            server.owner = None
+            server.log.append("released")
+
+    def frame(self):
+        head = self.rfile.read(2)
+        if len(head) < 2:
+            return None
+        size = head[1] & 127
+        if not head[1] & 128 or size == 127:
+            raise AssertionError("Client frames are masked and small")
+        if size == 126:
+            size = int.from_bytes(self.rfile.read(2), "big")
+        if size > 4096:
+            raise AssertionError("Message too long")
+        mask = self.rfile.read(4)
+        return head[0] & 15, bytes(byte ^ mask[index % 4] for index, byte in enumerate(self.rfile.read(size)))
+
+    def answer(self, message):
+        server = self.server
+        server.messages.append(message)
+        if server.silent:
+            return
+        if server.drop:
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        if server.error:
+            self.wfile.write(text_frame({"id": message["id"], "error": server.error}))
+            return
+        for step in message["do"]:
+            server.down |= set(step.get("down", ()))
+            server.down -= set(step.get("up", ())) | set(step.get("press", ()))
+            if "button" in step:
+                change = step.get("state")
+                server.buttons = (server.buttons | step["button"] if change == "down"
+                                  else server.buttons & ~step["button"])
+        server.log.append(f"down {sorted(server.down)}")
+        reply = text_frame({"id": message["id"], "done": True})
+        if server.fragments:
+            payload = reply[2:]
+            reply = (bytes([0x01, 5]) + payload[:5] + b"\x89\x02hi" + bytes([0x00, 3]) + payload[5:8]
+                     + bytes([0x80, 126]) + (len(payload) - 8).to_bytes(2, "big") + payload[8:])
+            for byte in reply:
+                self.wfile.write(bytes([byte]))
+                time.sleep(0.001)
+        else:
+            self.wfile.write(reply)
+
+
+class InputTest(unittest.TestCase):
     def setUp(self):
-        self.client = InputClient()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), InputDevice)
+        self.server.daemon_threads = True
+        self.server.owner = self.server.error = self.server.refuse = None
+        self.server.silent = self.server.drop = self.server.fragments = False
+        self.server.log, self.server.messages, self.server.pongs = [], [], []
+        self.server.down, self.server.buttons, self.server.opened = set(), 0, 0
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.client = Client(Target("127.0.0.1", self.server.server_port))
         self.pc = api.Device(self.client)
+        self.addCleanup(lambda: self.pc.player.connection and self.pc.player.release())
 
+    def steps(self):
+        return [step for message in self.server.messages for step in message["do"]]
+
+    def lose(self):
+        self.server.owner.shutdown(socket.SHUT_RDWR)
+        self.eventually(lambda: self.server.owner is None)
+
+    def eventually(self, condition):
+        end = time.monotonic() + 2
+        while not condition():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.005)
+
+    def assert_free(self):
+        self.assertIsNone(self.pc.player.connection)
+        self.assertEqual((self.server.owner, self.server.down, self.server.buttons), (None, set(), 0))
+
+
+class Wired(InputTest):
+    def test_old_actions_become_steps(self):
+        for call, steps in (
+            (lambda: self.pc.keys("29,46,-46,-29"), [{"down": [29]}, {"down": [46]}, {"up": [46]}, {"up": [29]}]),
+            (lambda: self.pc.type("A", "us"), [{"down": [42]}, {"down": [30]}, {"up": [30]}, {"up": [42]}]),
+            (lambda: self.pc.mouse(5, -3, 1, 1), [{"move": [5, -3]}, {"wheel": 1}, {"button": 6, "state": "up"},
+                                                 {"button": 1, "state": "down"}]),
+            (lambda: self.pc.mouse(buttons=7), [{"button": 7, "state": "down"}]),
+            (lambda: self.pc.mouse(), [{"button": 7, "state": "up"}]),
+        ):
+            self.server.messages.clear()
+            call()
+            self.assertEqual(self.steps(), steps)
+            self.assert_free()
+
+    def test_new_actions_become_steps(self):
+        for call, steps in (
+            (lambda: self.pc.press([29, 46], 50, 3, 100), [{"press": [29, 46], "hold": 50, "repeat": 3, "interval": 100}]),
+            (lambda: self.pc.click(repeat=2, interval=120), [{"button": 1, "hold": 0, "repeat": 2, "interval": 120}]),
+            (lambda: self.pc.move(-40, 7, over=300), [{"move": [-40, 7], "over": 300}]),
+            (lambda: self.pc.to(320, 200), [{"to": [320, 200], "over": 0}]),
+            (lambda: self.pc.drag(2, move=[80, 0], over=300), [
+                {"button": 2, "state": "down"}, {"move": [80, 0], "over": 300}, {"button": 2, "state": "up"}]),
+            (lambda: self.pc.drag(to=[9, 8]), [
+                {"button": 1, "state": "down"}, {"to": [9, 8], "over": 0}, {"button": 1, "state": "up"}]),
+        ):
+            self.server.messages.clear()
+            call()
+            self.assertEqual(self.steps(), steps)
+            self.assertEqual(len(self.server.messages), 1)
+            self.assert_free()
+
+    def test_a_script_sends_all_its_input_over_one_connection(self):
+        player.Player(self.client).play({"layout": "us", "steps": [
+            {"do": [{"type": "a" * 40}, {"press": [28]}]}, {"do": [{"click": 1}]}]})
+        self.assertEqual([len(message["do"]) for message in self.server.messages], [64, 16, 1, 1])
+        self.assertEqual([message["id"] for message in self.server.messages], [1, 2, 3, 4])
+        self.assertEqual((self.server.opened, self.server.log[-1]), (1, "released"))
+
+    def test_fragmented_answers_and_pings(self):
+        self.server.fragments = True
+        self.pc.keys("106")
+        self.pc.keys("-106")
+        self.assertEqual(self.server.pongs, [b"hi", b"hi"])
+        self.assertEqual(self.server.log, ["down [106]", "down []", "released"])
+
+    def test_error_answers_release_and_refuse(self):
+        self.pc.keys("106")
+        self.server.error = "The Guest mouse takes relative movement only."
+        with self.assertRaisesRegex(Error, "relative movement only") as caught:
+            self.pc.drag(to=[1, 2])
+        self.assertEqual((caught.exception.code, caught.exception.details["step"]), (3, 1))
+        self.assert_free()
+
+    def test_busy(self):
+        self.pc.keys("106")
+        with self.assertRaisesRegex(Error, "Remote input is busy.") as caught:
+            api.Device(self.client).keys("30,-30")
+        self.assertEqual(caught.exception.code, 3)
+        self.assertEqual(self.server.down, {106})
+
+    def test_missing_answer_ends_at_the_timeout(self):
+        self.server.silent = True
+        started = time.monotonic()
+        with self.assertRaisesRegex(Error, "Deadline expired") as caught:
+            self.pc.click(timeout=0.2)
+        self.assertEqual(caught.exception.code, 5)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assert_free()
+
+    def test_lost_connection_fails_the_input_that_waits(self):
+        self.server.drop = True
+        with self.assertRaisesRegex(Error, "All keys and buttons were released") as caught:
+            self.pc.keys("106")
+        self.assertEqual(caught.exception.code, 4)
+        self.eventually(lambda: self.server.owner is None)
+
+    def test_lost_connection_fails_the_next_call(self):
+        for call in (lambda: self.pc.keys("30"), lambda: self.pc.wait({"status": {"ready": True}})):
+            self.pc.keys("106")
+            self.lose()
+            with self.assertRaisesRegex(Error, "All keys and buttons were released") as caught:
+                call()
+            self.assertEqual(caught.exception.code, 4)
+            self.assert_free()
+        self.pc.keys("30,-30")
+
+    def test_lost_connection_fails_a_script_that_ends(self):
+        with self.assertRaisesRegex(Error, "All keys and buttons were released"):
+            player.Player(self.client).play({"steps": [{"do": [{"keys": "106"}, self.lose]}]})
+
+    def test_no_connection(self):
+        self.server.refuse = 404
+        with self.assertRaisesRegex(Error, "input returned HTTP 404") as caught:
+            self.pc.keys("106")
+        self.assertEqual(caught.exception.code, 3)
+        self.server.shutdown()
+        self.server.server_close()
+        with self.assertRaisesRegex(Error, "No input connection") as caught:
+            player.Input(self.client.target, None)
+        self.assertEqual(caught.exception.code, 4)
+
+
+class Hold(InputTest):
     def test_key_stays_down_across_calls_until_its_release(self):
         self.pc.keys("106")
-        self.assertEqual(self.client.held(), {106})
+        self.assertEqual(self.server.down, {106})
         self.pc.keys("29,-29")
+        self.pc.press([30])
+        self.pc.mouse(buttons=1)
         self.pc.wait({"status": {"ready": True}}, settle=1)
-        self.assertEqual(self.client.held(), {106})
+        self.assertEqual((self.server.down, self.server.buttons), ({106}, 1))
         self.pc.keys("-106")
-        self.assertEqual(self.client.held(), set())
-        self.assertIsNone(self.client.owner)
+        self.assert_free()
+        self.assertEqual(self.server.opened, 1)
 
-    def test_key_stays_down_past_the_lease(self):
-        self.client.ttl_ms = 200
+    def test_key_stays_down_through_a_pause_without_traffic(self):
         self.pc.keys("106")
         time.sleep(0.6)
-        self.assertEqual(self.client.held(), {106})
+        self.assertEqual((self.server.down, len(self.server.messages), self.server.pongs), ({106}, 1, []))
         self.pc.keys("-106")
-        self.assertIsNone(self.client.owner)
+        self.assert_free()
 
     def test_key_stays_down_while_a_function_answers(self):
         self.pc.keys("106")
@@ -933,54 +1111,35 @@ class Hold(unittest.TestCase):
 
         def reaction():
             self.pc.keys("28,-28")
-            seen.append(set(self.client.held()))
+            seen.append(set(self.server.down))
 
         self.client.status = lambda deadline=None: {"ready": bool(seen)}
         self.pc.answer([({"status": {"ready": False}}, reaction)], {"status": {"ready": True}}, settle=1)
         self.assertEqual(seen, [{106}])
-        self.assertEqual(self.client.held(), {106})
+        self.assertEqual(self.server.down, {106})
         self.pc.keys("-106")
 
     def test_failed_call_releases_keys(self):
         self.pc.keys("106")
-        self.assertEqual(self.client.held(), {106})
+        self.assertEqual(self.server.down, {106})
         with self.assertRaises(Error):
             self.pc.wait({"status": {"ready": False}}, timeout=0.05)
-        self.assertEqual(self.client.held(), set())
-        self.assertIsNone(self.client.owner)
+        self.assertEqual(self.server.down, set())
+        self.assert_free()
 
     def test_invalid_call_releases_keys(self):
         for call in (lambda: self.pc.keys("bogus"), lambda: self.pc.wait({})):
             self.pc.keys("106")
             with self.assertRaises(Error):
                 call()
-            self.assertEqual(self.client.held(), set())
-            self.assertIsNone(self.client.owner)
-
-    def test_key_stays_down_after_a_failed_renewal(self):
-        self.client.ttl_ms = 1000
-        renew, failed = self.client.session, []
-
-        def session(action, owner, deadline):
-            if action == "renew" and not failed:
-                failed.append(action)
-                time.sleep(0.3)
-                raise Error("No reply.", 3)
-            return renew(action, owner, deadline)
-
-        self.client.session = session
-        with patch.object(player, "min", lambda *values: 0.1, create=True):
-            self.pc.keys("106")
-            time.sleep(1.5)
-        self.assertTrue(failed)
-        self.assertEqual(self.client.held(), {106})
-        self.pc.keys("-106")
+            self.assertEqual(self.server.down, set())
+            self.assert_free()
 
     def test_key_stays_down_while_an_answer_changes_the_floppy(self):
         self.pc.keys("106")
         seen = []
         self.client.status = lambda deadline=None: {"ready": bool(seen)}
-        with patch.object(media, "change_floppy", lambda client, mount: seen.append(set(self.client.held()))):
+        with patch.object(media, "change_floppy", lambda client, mount: seen.append(set(self.server.down))):
             self.pc.answer([({"status": {"ready": False}}, [{"floppy": None}])], {"status": {"ready": True}}, settle=1)
         self.assertEqual(seen, [{106}])
         self.pc.keys("-106")
@@ -1004,73 +1163,53 @@ class Hold(unittest.TestCase):
             path = Path(folder, "script.json")
             path.write_text('{"steps": [{"do": [{"keys": "29"}]}]}')
             self.pc.play(path)
-        self.assertEqual(self.client.held(), set())
-        self.assertIsNone(self.client.owner)
+        self.assertEqual(self.server.down, set())
+        self.assert_free()
 
     def test_end_of_python_releases_keys(self):
         for ending in ("", "raise SystemExit(3)", "raise ValueError"):
-            code = ("from test_edx import InputClient, api\n"
-                    "pc = api.Device(InputClient(log=lambda line: print(line, flush=True)))\n"
-                    f"pc.keys('106')\nprint('end')\n{ending}")
-            run = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).parent,
-                                 capture_output=True, text=True, timeout=10)
-            self.assertEqual(run.stdout.splitlines(), ["down [106]", "end", "released"])
+            self.server.log.clear()
+            code = f"from edxlib import connect\npc = connect('127.0.0.1:{self.server.server_port}')\n"
+            code += f"pc.keys('106')\npc.text()\n{ending}"
+            subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).parents[1],
+                           capture_output=True, timeout=10)
+            self.eventually(lambda: self.server.owner is None)
+            self.assertEqual(self.server.log, ["down [106]", "text", "released"])
 
     def test_script_holds_across_steps_and_releases_at_its_end(self):
-        seen = []
-        self.client.log = seen.append
         player.Player(self.client).play({"steps": [
             {"do": [{"keys": "106"}]}, {"do": [{"keys": "29,-29"}]}, {"do": [{"keys": "30"}]}]})
-        self.assertEqual(seen, ["down [106]", "down [106]", "down [30, 106]", "released"])
+        self.assertEqual(self.server.log, ["down [106]", "down [106]", "down [30, 106]", "released"])
 
 
 class Scripts(unittest.TestCase):
-    def test_bad_late_step_prevents_all_input(self):
-        client = Mock()
-        for step in ({"do": [{"type": "x"}]}, {"wait": "missing"}, {"do": [{"mouse": [0, 0, 0, 8]}]}):
-            with self.assertRaises(Error):
-                player.Player(client).play({"steps": [{"do": [{"keys": "42"}]}, step]})
-        client.session.assert_not_called()
-        client.send_input.assert_not_called()
+    @patch.object(player, "Input")
+    def test_bad_late_step_prevents_all_input(self, connect):
+        for action in ({"type": "x"}, {"mouse": [0, 0, 0, 8]}, {"press": []}, {"press": [0]}, {"press": "29"},
+                       {"press": [1] * 17}, {"press": [29], "hold": 60001}, {"press": [29], "repeat": 0},
+                       {"press": [29], "over": 1}, {"click": 0}, {"click": 8}, {"click": True},
+                       {"click": 1, "interval": -1}, {"move": [1]}, {"move": [32768, 0]}, {"to": [-1, 0]},
+                       {"move": [1, 1], "to": [1, 1]}, {"drag": 1}, {"drag": 1, "move": [1, 1], "to": [1, 1]},
+                       {"drag": 1, "move": [1, 1], "hold": 5}, {"keys": "29", "hold": 5}, {}):
+            with self.subTest(action), self.assertRaises(Error):
+                player.Player(Mock()).play({"steps": [{"do": [{"keys": "42"}]}, {"do": [action]}]})
+        with self.assertRaises(Error):
+            player.Player(Mock()).play({"steps": [{"do": [{"keys": "42"}]}, {"wait": "missing"}]})
+        connect.assert_not_called()
 
-    def test_wait_only_does_not_acquire(self):
+    @patch.object(player, "Input")
+    def test_wait_only_does_not_connect(self, connect):
         client = Mock()
         client.status.return_value = {"system": {"state": "running"}}
         script = {"steps": [{"wait": "ok"}], "conditions": {"ok": {"status": {"system.state": "running"}}}}
         with patch("time.sleep"):
             player.Player(client).play(script)
-        client.session.assert_not_called()
-        client.send_input.assert_not_called()
+        connect.assert_not_called()
         self.assertEqual(client.status.call_count, 4)
-
-    def test_release_after_rejected_input(self):
-        client = Mock()
-        client.session.return_value = {"owner": "abc", "ttl_ms": 10000}
-        client.send_input.side_effect = Error("stale", 3)
-        with self.assertRaises(Error) as caught:
-            player.Player(client).play({"steps": [{"do": [{"keys": "42,-42"}]}]})
-        self.assertEqual(caught.exception.details["step"], 1)
-        self.assertEqual([call.args[:2] for call in client.session.call_args_list], [("acquire", None), ("release", "abc")])
-        self.assertEqual(caught.exception.code, 3)
-        client.send_input.assert_called_once_with("abc", "keys", ANY, ANY)
-
-    def test_keys_go_in_requests_of_at_most_64_codes(self):
-        self.assertEqual([len(params["codes"].split(",")) for _, params in player.action({"type": "a" * 40}, "us")],
-                         [64, 16])
 
     def test_wildcards_type_on_both_layouts(self):
         self.assertEqual(player.key_codes("*+", "de"), [42, 27, -27, -42, 27, -27])
         self.assertEqual(player.key_codes("*+", "us"), [42, 9, -9, -42, 42, 13, -13, -42])
-
-    def test_session_renews_before_expiry(self):
-        client = Mock()
-        client.session.return_value = {"owner": "abc", "ttl_ms": 10000}
-        runner = player.Player(client)
-        with patch("time.monotonic", return_value=0):
-            runner.session("acquire")
-        with patch("time.monotonic", return_value=6):
-            runner.check(10)
-        client.session.assert_called_with("renew", "abc", 10)
 
     def test_no_late_success(self):
         client = Mock()

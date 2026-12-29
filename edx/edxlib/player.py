@@ -1,13 +1,12 @@
-import atexit
 import json
 import math
 import re
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import media
+from .input import Input
 from .service import Error, remaining
 
 ROWS = (("1234567890", 2), ("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44))
@@ -17,7 +16,10 @@ GERMAN = {"y": 44, "z": 21, "\\": 524, ":": 308, "-": 53, "/": 264, "=": 267,
 US = {"\\": 43, ":": 295, "-": 12, "/": 53, "=": 13, ">": 308, "<": 307, "_": 268, "?": 309,
       "*": 265, "+": 269, ";": 39, "$": 261, "!": 258, '"': 296, "%": 262, "&": 264,
       "(": 266, ")": 267, "'": 40, "#": 260}
-KEYS_PER_REQUEST = 64
+STEPS_PER_MESSAGE = 64
+LIMITS = {"hold": (0, 60000), "repeat": (1, 1000), "interval": (0, 60000), "over": (0, 60000)}
+GESTURES = {"drag": {"move", "to", "over"}, "press": {"hold", "repeat", "interval"},
+            "click": {"hold", "repeat", "interval"}, "move": {"over"}, "to": {"over"}}
 PLAIN = {"\r": 28, "\n": 28, " ": 57, ".": 52, ",": 51}
 
 
@@ -67,26 +69,68 @@ def device_action(kind, value, base):
     return lambda client: media.change_floppy(client, mount)
 
 
+def gesture(kind, item):
+    require(set(item) <= {kind, *GESTURES[kind]}, f"Invalid {kind} properties.")
+    for name in item.keys() & LIMITS.keys():
+        low, high = LIMITS[name]
+        require(vector([item[name]], 1, low, high), f"Use {low}..{high} for {name}.")
+    if kind == "press":
+        codes = item["press"]
+        require(isinstance(codes, list) and vector(codes, len(codes), 1, 255) and 1 <= len(codes) <= 16,
+                "Press expects a list of 1..16 key codes from 1 to 255.")
+    if "move" in item:
+        require(vector(item["move"], 2, -32768, 32767), "Move expects [dx, dy].")
+    if "to" in item:
+        require(vector(item["to"], 2, 0, 32767), "To expects [x, y] in the Guest picture.")
+    if kind in ("press", "move", "to"):
+        return [item]
+    button = item[kind]
+    require(vector([button], 1, 1, 7), f"Use a button mask of 1..7 for {kind}.")
+    options = {name: value for name, value in item.items() if name != kind}
+    if kind == "click":
+        return [{"button": button, **options}]
+    require(("move" in item) != ("to" in item), "Drag needs either move or to.")
+    return [{"button": button, "state": "down"}, options, {"button": button, "state": "up"}]
+
+
+def mouse_steps(dx, dy, wheel, buttons):
+    steps = []
+    if dx or dy:
+        steps.append({"move": [dx, dy]})
+    if wheel:
+        steps.append({"wheel": wheel})
+    if buttons != 7:
+        steps.append({"button": 7 - buttons, "state": "up"})
+    if buttons:
+        steps.append({"button": buttons, "state": "down"})
+    return steps
+
+
 def action(item, layout, base=Path()):
     if callable(item):
         return [("call", lambda client: item())]
-    require(isinstance(item, dict) and len(item) == 1, "Each action needs one key.")
+    require(isinstance(item, dict), "Expected an action object.")
+    for kind in GESTURES:
+        if kind in item:
+            return [(kind, gesture(kind, item))]
+    require(len(item) == 1, "Each action needs one key.")
     kind, value = next(iter(item.items()))
     if kind in ("floppy", "cdrom", "reset", "upload"):
         return [(kind, device_action(kind, value, base))]
     if kind == "mouse":
         require(vector(value, 4, -32768, 32767) and 0 <= value[3] <= 7,
                 "Mouse expects [dx, dy, wheel, buttons].")
-        return [("mouse", dict(zip(("dx", "dy", "wheel", "buttons"), value)))]
-    require(kind in ("keys", "type") and isinstance(value, str) and value, "Use keys, type, mouse, floppy, cdrom, reset or upload.")
+        return [("mouse", mouse_steps(*value))]
+    require(kind in ("keys", "type") and isinstance(value, str) and value,
+            "Use keys, type, press, mouse, click, move, to, drag, floppy, cdrom, reset or upload.")
     if kind == "type":
         codes = key_codes(value, layout)
     else:
         require(re.fullmatch(r"-?[0-9]{1,3}(,-?[0-9]{1,3})*", value), "Invalid key sequence.")
         codes = [int(n) for n in value.split(",")]
         require(all(1 <= abs(n) <= 255 for n in codes), "Key codes must be 1..255 or their negatives.")
-    return [("keys", {"codes": ",".join(map(str, codes[i:i + KEYS_PER_REQUEST]))})
-            for i in range(0, len(codes), KEYS_PER_REQUEST)]
+    steps = [{"down" if code > 0 else "up": [abs(code)]} for code in codes]
+    return [("keys", steps[i:i + STEPS_PER_MESSAGE]) for i in range(0, len(steps), STEPS_PER_MESSAGE)]
 
 
 def rectangle(spot):
@@ -263,53 +307,24 @@ def observe(frame, condition, deadline):
 class Player:
     def __init__(self, client):
         self.client = client
-        self.owner = None
+        self.connection = None
         self.held = set()
-        self.stopped = None
         self.started = self.attempted = self.observed = None
 
-    def session(self, action, deadline=None):
-        started = time.monotonic()
-        owner = self.owner
-        if action == "release":
-            self.owner = None
-            self.held.clear()
-            if self.stopped:
-                self.stopped.set()
-                self.stopped = None
-                atexit.unregister(self.release)
-        result = self.client.session(action, owner, deadline)
-        if action != "release":
-            self.owner = result["owner"]
-            self.renew_every = result["ttl_ms"] / 2000
-            self.renew_at = started + self.renew_every
-
     def release(self):
-        self.session("release", time.monotonic() + 3)
+        connection, self.connection = self.connection, None
+        self.held.clear()
+        connection.close()
 
-    def track(self, codes):
-        for code in map(int, codes.split(",")):
-            (self.held.add if code > 0 else self.held.discard)(abs(code))
-        if self.held and not self.stopped:
-            self.stopped = threading.Event()
-            atexit.register(self.release)
-            threading.Thread(target=self.keep, args=(self.owner, self.renew_every, self.stopped), daemon=True).start()
-
-    def keep(self, owner, period, stopped):
-        pause = period
-        while not stopped.wait(pause):
-            try:
-                self.client.session("renew", owner, time.monotonic() + 3)
-                pause = period
-            except Error as exc:
-                if exc.details.get("http_status") == 409:
-                    return
-                pause = min(1, period)
+    def track(self, steps):
+        for step in steps:
+            self.held.update(step.get("down", ()))
+            self.held.difference_update(step.get("up", ()), step.get("press", ()))
 
     def check(self, deadline):
         remaining(deadline)
-        if self.owner and time.monotonic() >= self.renew_at:
-            self.session("renew", deadline)
+        if self.connection:
+            self.connection.check(deadline)
 
     def uptime(self):
         value = self.client.status(time.monotonic() + 3).get("uptime_ms")
@@ -326,19 +341,18 @@ class Player:
         for kind, payload in events:
             if callable(payload):
                 self.attempted = kind
-                if self.owner and not self.held:
+                if self.connection and not self.held:
                     self.release()
                 payload(self.client)
                 deadline = time.monotonic() + timeout
             else:
                 self.attempted = {kind: payload}
-                if self.owner:
+                if self.connection:
                     self.check(deadline)
                 else:
-                    self.session("acquire", deadline)
-                self.client.send_input(self.owner, kind, payload, deadline)
-                if kind == "keys":
-                    self.track(payload["codes"])
+                    self.connection = Input(self.client.target, deadline)
+                self.connection.run(payload, deadline)
+                self.track(payload)
         return deadline
 
     def step(self, conditions, step):
@@ -391,6 +405,7 @@ class Player:
                 if step.name and self.client.notice:
                     self.client.notice(str(step))
                 self.step(document.get("conditions", {}), step)
+            self.check(None)
             if self.restarted():
                 raise Error("The Device restarted during the script.", 4)
             holding = hold and bool(self.held)
@@ -410,7 +425,7 @@ class Player:
             raise
         finally:
             self.started, self.attempted, self.observed = outer
-            if self.owner and not holding:
+            if self.connection and not holding:
                 try:
                     self.release()
                 except Error as exc:

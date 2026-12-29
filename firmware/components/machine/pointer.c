@@ -91,6 +91,11 @@ bool machine_takes_points(const Machine* machine) {
 	return machine->pointer.mode == POINTER_ABSOLUTE;
 }
 
+bool machine_mouse_ready(const Machine* machine) {
+	return !machine_takes_points(machine) ||
+		   machine->pointer.count < POINTER_EVENTS;
+}
+
 static void add(MachinePointer* pointer, PointerEvent event) {
 	PointerEvent* last =
 		pointer->count > 0 ? &pointer->events[pointer->count - 1] : NULL;

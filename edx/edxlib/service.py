@@ -369,13 +369,6 @@ class Client:
                 return {"error": str(exc)}
             raise
 
-    def session(self, action, owner, deadline):
-        method = {"acquire": "POST", "renew": "PUT", "release": "DELETE"}[action]
-        return self._request("input/session", method, query={"owner": owner} if owner else None, deadline=deadline)
-
-    def send_input(self, owner, kind, params, deadline):
-        return self._request("input/" + kind, "POST", query={**params, "owner": owner}, deadline=deadline)
-
 
 def _route(remote):
     return "files" + remote.image + remote.path
