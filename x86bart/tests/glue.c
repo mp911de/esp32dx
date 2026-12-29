@@ -148,6 +148,9 @@ enum { TIMER_EVENT = 200 };
 static const u8 timer_bytes[] = {0x90, 0x81, 0xc3, 0x34, 0x12, 0xba, 0x00, 0x03, 0xb0, 0x01, 0xed, 0xb9, 0x00, 0x10, 0xe2, 0xfe, 0xeb, 0xfe};
 
 static const u8 rotate_bytes[] = {0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xd3, 0xd3, 0x89, 0xde, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xd3, 0xdb, 0x89, 0xdf, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xc1, 0xd3, 0x03, 0x89, 0xdd, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xc0, 0xda, 0x02, 0x83, 0xc1, 0x01, 0xeb, 0xfe};
+static const u8 little_bytes[] = {0xfc, 0xfc, 0xfc, 0xfc, 0xb8, 0x01, 0x00, 0xb9, 0x02, 0x00, 0xba, 0x03, 0x00, 0xbb, 0x04, 0x00, 0xbe, 0x05, 0x00, 0xeb, 0xfe};
+static const u8 borrow_bytes[] = {0xbb, 0x80, 0x00, 0xc1, 0xcb, 0x09, 0xa3, 0x00, 0x70, 0xbb, 0xff, 0xff, 0x30, 0xc9, 0x1b, 0x1e, 0x02, 0x70, 0x9f, 0x89, 0xc6, 0xeb, 0xfe};
+static const u8 selector_bytes[] = {0x39, 0xfe, 0x9c, 0x58, 0x1e, 0x0f, 0xa9, 0x9c, 0x5b, 0xeb, 0xfe};
 static const u8 constant_bytes[] = {0x66, 0xb9, 0xf5, 0xb1, 0x65, 0x23, 0x66, 0xba, 0x4b, 0x59, 0xb7, 0x91, 0x29, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0x66, 0xb9, 0xdf, 0x6b, 0xf1, 0xd9, 0x66, 0xba, 0x31, 0x3f, 0x61, 0xcd, 0x01, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0x66, 0xb9, 0xc5, 0xbb, 0x87, 0xc3, 0x66, 0xba, 0xd1, 0xc5, 0x27, 0x11, 0x29, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0x66, 0xb9, 0x3d, 0x35, 0x4d, 0x41, 0x66, 0xba, 0x89, 0xeb, 0x2f, 0x1f, 0x01, 0xca, 0xa3, 0x00, 0x71, 0x9c, 0x58, 0xeb, 0xfe};
 
 enum { VIDEO_SIZE = 73, VIDEO_FINISH = 0x127, VIDEO_BYTES = 0x40000, VIDEO_OPS = 2000, VIDEO_SCRIPT = 0x2000, VIDEO_READS = 0x8000, VIDEO_ROUNDS = 750, VIDEO_OPENS = 16 };
@@ -260,6 +263,9 @@ static const struct Case {
   timer = {"a port write that moves a timer", "timer.com", timer_bytes, sizeof timer_bytes, 0x1000, 0x10100, 0x100, 0x110, 10, 0xff00, 0, 0, 0, false},
   rotate = {"rotates through a carry that XOR cleared", "rotate.com", rotate_bytes, sizeof rotate_bytes, 0x1000, 0x10100, 0x100, 0x153, 0, 0xff00, 0, 0, 0, false},
   constant = {"a shared routine with many constants", "constant.com", constant_bytes, sizeof constant_bytes, 0x1000, 0x10100, 0x100, 0x14c, 0, 0xff00, 0, 0, 0, false},
+  borrow = {"SBB with a carry that XOR cleared", "borrow.com", borrow_bytes, sizeof borrow_bytes, 0x1000, 0x10100, 0x100, 0x115, 0, 0xff00, 0, 0, 0, false},
+  selector = {"flags kept over POP GS", "selector.386", selector_bytes, sizeof selector_bytes, 0, 0x20000, 0x20000, 0x20009, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){0}},
+  little = {"one shared routine of 6 bytes", "little.com", little_bytes, sizeof little_bytes, 0x1000, 0x10100, 0x100, 0x113, 0, 0xff00, 0, 0, 0, false},
   video = {"writes to planar video memory", "video.com", video_bytes, VIDEO_SIZE, 0x1000, 0x10100, 0x100, VIDEO_FINISH, 0, 0xff00, 0, 0, 0, false},
   holding = {"a loop that holds its pages", "held.386", held_bytes, HELD_SIZE, 0, 0x20000, 0x20000, 0x20000 + HELD_FINISH, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){HELD_POINTER, HELD_POINTER + 4, 0}, .most = "--most=8"},
   faulting = {"faults at level 3", "user.386", user_bytes, USER_SIZE, 0, 0x20000, 0x20000, 0x20000 + USER_FINISH, 0, 0x40000, 0, 0, 0, true, .site = (const u16[]){0}, .user = true},
@@ -1742,18 +1748,24 @@ static int check_spread(char** argv) {
 	return bad != 0;
 }
 
+static void translate_flat(char** argv);
+
 static int check_once(char** argv, const struct Case* once) {
 	char cle[32];
 	the = once;
 	enter_work();
-	add_bytes(the->file, the->code, the->size);
-	snprintf(cle, sizeof cle, "%s.cle", the->file);
-	run(0, (char*[]){argv[1], (char*)the->file, NULL});
-	run(0, (char*[]){argv[2], cle, "-o", "p.ir", NULL});
-	run(0, (char*[]){argv[3], "--backend=direct", cle, "p.ir", "-o", "once.bart", NULL});
 	new_cpu();
+	if (the->flat) protect();
 	const Result want = run_program(SLICE, -1);
-	find_programs();
+	if (the->flat) translate_flat(argv);
+	else {
+		add_bytes(the->file, the->code, the->size);
+		snprintf(cle, sizeof cle, "%s.cle", the->file);
+		run(0, (char*[]){argv[1], (char*)the->file, NULL});
+		run(0, (char*[]){argv[2], cle, "-o", "p.ir", NULL});
+		run(0, (char*[]){argv[3], "--backend=direct", cle, "p.ir", "-o", "once.bart", NULL});
+		find_programs();
+	}
 	Result r = want;
 	for (int i = 0; i < HELD && r.interpreted; i++) r = run_program(want.instructions, -1);
 	const bool good = !r.interpreted && same(&r, &want);
@@ -2289,7 +2301,7 @@ static int check_user(char** argv, u32 level) {
 int main(int argc, char** argv) {
 	if (argc != 4) fail("Usage: glue CLETS QGEN FRINC");
 	enum { CASES = sizeof cases / sizeof *cases };
-	pid_t child[CASES + 14];
+	pid_t child[CASES + 17];
 	memory = reserve();
 	int bad = window();
 	*program_slot = (ProgramSlot){0};
@@ -2313,7 +2325,10 @@ int main(int argc, char** argv) {
 	if (!(child[CASES + 11] = fork())) exit(check_video(argv, 0x9e3779b9));
 	if (!(child[CASES + 12] = fork())) exit(check_once(argv, &rotate));
 	if (!(child[CASES + 13] = fork())) exit(check_once(argv, &constant));
-	for (int i = 0, status; i <= CASES + 13; i++) {
+	if (!(child[CASES + 14] = fork())) exit(check_once(argv, &little));
+	if (!(child[CASES + 15] = fork())) exit(check_once(argv, &borrow));
+	if (!(child[CASES + 16] = fork())) exit(check_once(argv, &selector));
+	for (int i = 0, status; i <= CASES + 16; i++) {
 		if (child[i] < 0 || waitpid(child[i], &status, 0) != child[i]) fail("cannot run a case");
 		bad |= status;
 	}

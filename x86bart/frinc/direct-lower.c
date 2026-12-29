@@ -1292,7 +1292,7 @@ static bool sets_flags(const Op *o)
 {
     if (o->code != O_STATE) return same(o->d, val(V_REG, IR_CC_OP));
     const IrOpcode c = helper_at((int)o->aux)->code;
-    return (c == IR_OP_SYSTEM && (helper_at((int)o->aux)->string & 15) == (AOT_SYSTEM_POPF & 15)) || c == IR_OP_REP || c == IR_OP_NATIVE_POPF || c == IR_OP_NATIVE_IRET;
+    return (c == IR_OP_SYSTEM && (helper_at((int)o->aux)->string & ~AOT_SYSTEM_WIDE) == AOT_SYSTEM_POPF) || c == IR_OP_REP || c == IR_OP_NATIVE_POPF || c == IR_OP_NATIVE_IRET;
 }
 
 static bool needs_real_flags(const Ops *insn, const uint32_t *lazy, int from, int n)

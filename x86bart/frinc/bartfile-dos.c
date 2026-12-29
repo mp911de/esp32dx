@@ -582,7 +582,7 @@ const char *bartfile_dos_join(const uint8_t *data, const uint8_t *bank, size_t s
     }
     p->nbody = numbers(p, BARTFILE_BODY_SIZES);
     const uint32_t bodies = p->word[BARTFILE_BODIES], stubs = p->word[BARTFILE_STUBS];
-    if (p->dos.stream[BARTFILE_BODY_LENGTHS] != (p->nbody + 1) / 2 || stubs < bodies + (p->nbody ? 8 : 0) || (stubs - bodies) & 1 || stubs - bodies >= 0x20000)
+    if (p->dos.stream[BARTFILE_BODY_LENGTHS] != (p->nbody + 1) / 2 || stubs < bodies + 2 * p->nbody || (stubs - bodies) & 1 || stubs - bodies >= 0x20000)
         return "the sizes of the shared routines do not fit";
     if (h->nfunction >= FUNCTIONS || p->dos.ninsn >= INSTRUCTIONS || h->bank > BANK) return "too large for the address map";
     const uint32_t nfixup = numbers(p, BARTFILE_FIXUPS) / BARTFILE_FIXUP_STRIDE + 1, ncover = numbers(p, BARTFILE_COVERS) / 3 / BARTFILE_COVER_STRIDE + 1,

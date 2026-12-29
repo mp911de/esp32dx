@@ -467,6 +467,7 @@ static int from_registers(const Op *o)
     const Val by = o->s[3];
     if (is_home(by, IR_CC_OP)) return is_home(o->s[1], IR_CC_SRC) && is_home(o->s[2], IR_CC_SRC2) ? helper_id(h) : -1;
     if (h.code != IR_OP_FLAGS_ALL || by.kind != V_CONST || by.v < 2 || by.v > 41 || !is_zero(o->s[2])) return -1;
+    if (by.v - CC_ADC < 4 || by.v - CC_SBB < 4) return -1;
     if (!is_home(o->s[1], IR_CC_SRC) && by.v - CC_LOGIC > 3) return -1;
     h.string = (uint8_t)by.v;
     return helper_id(h);
