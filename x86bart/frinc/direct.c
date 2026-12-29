@@ -260,6 +260,12 @@ static void print_video(int kind, bool cell)
     if (kind == 6) fprintf(out, "lw t2,%d(a6)\nbltu t1,t2,x_masked\n", BARTFILE_WINDOW_MASKED);
 }
 
+static void print_drawn(void)
+{
+    fprintf(out, "x_drawn:\nbge a2,a1,1f\nmv a5,a1\nmv a1,a2\nmv a2,a5\n1:\nadd a2,a2,a3\nlw a3,%d(s0)\nlw a5,%d(a3)\nbgez a1,1f\nli a1,0\n1:\nbltu a2,a5,1f\naddi a2,a5,-1\n1:\n", BARTFILE_VIDEO, BARTFILE_WINDOW_ONE);
+    fprintf(out, "srli a1,a1,%d\nslli a1,a1,2\nsrli a2,a2,%d\nadd a1,a1,a3\nadd a2,a2,a3\nli a5,0x01010101\n2:\nsw a5,%d(a1)\naddi a1,a1,4\nbgeu a2,a1,2b\njr t0\n", BARTFILE_WINDOW_PIECE + 2, BARTFILE_WINDOW_PIECE, BARTFILE_WINDOW_MARKS);
+}
+
 static void print_spread(const char *to, const char *from)
 {
     fprintf(out, "mul %s,%s,a0\nand %s,%s,a4\nslli t0,%s,8\nsub %s,t0,%s\n", to, from, to, to, to, to, to);
@@ -565,6 +571,7 @@ static void print_stubs(bool handlers)
     }
     fprintf(out, "x_write:\naddi sp,sp,-16\nsw ra,12(sp)\nlw t1,%d(s0)\njalr t1\nmv a1,a0\nlw ra,12(sp)\naddi sp,sp,16\nret\n", AT_CELL_VALUE);
     print_masked();
+    if (full_registers) print_drawn();
     bool writes = false;
     for (int i = 0; i < helper_count(); i++) writes |= is_port(i) && helper_at(i)->code == IR_OP_PORT_WRITE;
     if (writes) print_graphics();
@@ -996,6 +1003,7 @@ static void print_traces(const Trace *trace, int ntrace, int nopen, const Block 
     char taken[24], next[24];
     int bytes = 0, from = 0;
     const int all = ntrace + nopen;
+    char (*left)[24] = take((size_t)(all + 1) * sizeof *left);
     for (int i = 0; i < all; i++) {
         const Trace *t = &trace[i];
         const Block *k = &block[t->block];
@@ -1019,6 +1027,10 @@ static void print_traces(const Trace *trace, int ntrace, int nopen, const Block 
                 const bool behind = end->kind == T_JUMP && past[t->block] && checked[b] && !block[b].inner && owner[b] == owner[t->block];
                 if (t->again && b == t->block) snprintf(name[j], sizeof taken, ".Lf%d_%d", i, t->again);
                 else snprintf(name[j], sizeof taken, "%c%d", behind ? 'P' : quick ? 'E' : 'L', b);
+                if (t->video && !(t->again && b == t->block)) {
+                    memcpy(left[i], name[j], sizeof *left);
+                    snprintf(name[j], sizeof taken, ".Lf%d_%d", i, LEFT_LABEL);
+                }
             }
             const Trace *after = i + 1 < all && !trace[i + 1].from && !trace[i + 1].opened && !full ? &trace[i + 1] : NULL;
             print_branch(end, taken, next, next[0] == 'E' && after && after->block == (int)end->next.to, taken[0] == 'E' && after && after->block == (int)end->taken.to);
@@ -1028,6 +1040,7 @@ static void print_traces(const Trace *trace, int ntrace, int nopen, const Block 
             for (int j = 0; j < t->stub.n; j++) print_rv(out, &t->stub.rv[j], "f", from);
             const int twin = t->body.n && t->body.rv[0].code == R_BNEZ ? t->body.rv[0].imm : 0;
             if (twin >= OPEN_LABEL) fprintf(out, ".Lf%d_%d:\nj %c%d_%d\n", from, twin, twin == VIDEO_LABEL ? 'V' : 'O', t->block, t->from);
+            if (t->video) fprintf(out, ".Lf%d_%d:\njal ra,.Lf%d_%d\nj %s\n.Lf%d_%d:\njal ra,.Lf%d_%d\nj T%d\n", from, LEFT_LABEL, from, DRAWN_LABEL, left[from], from, LATE_LABEL, from, DRAWN_LABEL, t->block);
             if (t->video) fprintf(out, ".Lf%d_%d:\nj %c%d_%d\n", from, OPEN_LABEL, t->more ? 'O' : 'S', t->block, t->from);
             if (!t->from && !t->opened && checked[t->block]) fprintf(out, "T%d:\nj L%d\n", t->block, t->block);
         }

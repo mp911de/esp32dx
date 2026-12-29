@@ -263,7 +263,7 @@ static const u8 stub_bytes[] = {
 	0x89, 0x46, 0x14, 0x0f, 0x20, 0xd0, 0x89, 0x46, 0x18, 0x89, 0x4e, 0x1c, 0x89, 0x5c, 0x24, 0x14, 0x1f, 0x5e, 0x58, 0x83, 0xc4, 0x08, 0xcf,
 };
 
-enum { DRAW_SIZE = 0x10000, DRAW_FINISH = 0xd6, DRAW_HANDLER = 0x180, DRAW_EVENT = 0x50400, DRAW_TEXTURE = 0x120000, DRAW_STEPS = 4000, DRAW_SLICES = 40, DRAW_WARM = 8, DRAW_MOST = 7200 };
+enum { DRAW_SIZE = 0x10000, DRAW_FINISH = 0xd6, DRAW_HANDLER = 0x180, DRAW_EVENT = 0x50400, DRAW_TEXTURE = 0x120000, DRAW_STEPS = 4000, DRAW_SLICES = 40, DRAW_WARM = 8, DRAW_MOST = 6300 };
 
 static const u8 draw_bytes[DRAW_SIZE] = {
 	0xbe, 0x00, 0x00, 0x12, 0x00, 0x31, 0xc0, 0xbb, 0x09, 0x00, 0x00, 0x00, 0x31, 0xd2, 0xbf, 0x00, 0x01, 0x0a, 0x00, 0xb9, 0x0e, 0x00, 0x00, 0x00,
@@ -2259,6 +2259,7 @@ static int check_held(char** argv, bool open) {
 typedef struct {
 	u32 r[8], flags;
 	u64 picture, card;
+	u32 stale;
 	u32 raised, instructions;
 	u64 built;
 } Drawn;
@@ -2300,7 +2301,8 @@ static Drawn run_draw(int slice, int interrupt, u32 event) {
 	for (int i = 0; i < 8; i++) r.r[i] = cpu->gprx[i].r32;
 	r.flags = cpu->flags & ~AF;
 	r.picture = sum_up(memory + RAM, VIDEO_BYTES) ^ sum_up(memory + 0x9f000, 0x1000);
-	r.card = sum_up(w, sizeof *w & ~7u);
+	r.card = sum_up(w, offsetof(VgaWindow, marks) & ~7u);
+	for (u32 cell = 0; cell < VIDEO_BYTES / 4; cell++) r.stale += AOT_M32(memory + RAM + cell * 4) != 0x5a5a5a5a && !w->marks[cell >> BARTFILE_WINDOW_PIECE];
 	r.instructions = (u32)((unsigned long)cpu->cycle - from);
 	r.built = bart_rv_retired - built;
 	return r;
@@ -2357,7 +2359,7 @@ static int check_draw(char** argv) {
 			unknown += !want[e][r.raised].instructions;
 			interrupts += memcmp(&r, &want[e][r.raised], offsetof(Drawn, raised)) != 0;
 		}
-	const bool right = !memcmp(&now, &plain, offsetof(Drawn, raised)) && !slices && !interrupts && !unknown && last && other && latest <= late_limit;
+	const bool right = !memcmp(&now, &plain, offsetof(Drawn, raised)) && !plain.stale && !slices && !interrupts && !unknown && last && other && latest <= late_limit;
 	printf("%s: %s, %d of %d slices differ, %d of %d interrupts differ, %d unknown, %d of them change the picture, at most %u of %u clocks late\n", the->name, right ? "ok" : "wrong", slices, DRAW_SLICES, interrupts, tried, unknown, other, latest, late_limit);
 	const bool short_enough = now.built <= DRAW_MOST;
 	printf("%s: %s, %llu RISC-V instructions for %u x86 instructions\n", the->name, short_enough ? "ok" : "wrong", now.built, now.instructions);

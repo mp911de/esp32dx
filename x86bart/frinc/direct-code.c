@@ -857,6 +857,7 @@ const char *symbol_name(int symbol, char name[48])
     else if (id == SYM_INTERP) strcpy(name, "interp");
     else if (id == SYM_NEAR_LOAD || id == SYM_NEAR_STORE) strcpy(name, id == SYM_NEAR_LOAD ? "near_load" : "near_store");
     else if (id == SYM_VIDEO || id == SYM_VIDEO + 1) sprintf(name, "v_%d", id - SYM_VIDEO + 6);
+    else if (id == SYM_DRAWN) strcpy(name, "x_drawn");
     else if (id >= SYM_HELPER) snprintf(name, 48, "c_%s", helper_name(id - SYM_HELPER, helper));
     else {
         memory_used[id] = true;
@@ -899,10 +900,13 @@ void print_rv(FILE *f, const Rv *rv, const char *scope, int id)
         fprintf(f, *scope == 'i' ? "cm.jt 0\n" : "j x_leave\n");
         return;
     case R_SLOW:
+        if (rv->c) fprintf(f, "jal ra,.L%s%d_%d\n", scope, id, DRAWN_LABEL);
         fprintf(f, "j S%d_%d\n", (int)rv->imm, rv->a | rv->b << 8);
         return;
     case R_AGAIN:
-        fprintf(f, "blez s10,T%d\naddi s10,s10,-%d\n", (int)rv->imm, rv->a | rv->b << 8);
+        if (rv->c) fprintf(f, "blez s10,.L%s%d_%d\n", scope, id, LATE_LABEL);
+        else fprintf(f, "blez s10,T%d\n", (int)rv->imm);
+        fprintf(f, "addi s10,s10,-%d\n", rv->a | rv->b << 8);
         return;
     case R_LINK_T0:
     case R_LINK_RA:

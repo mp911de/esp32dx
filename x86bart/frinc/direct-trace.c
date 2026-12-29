@@ -1058,7 +1058,7 @@ static Far *far_piece(void)
 enum { HOLD_HOST = 1, HOLD_DELTA, HOLD_ROWS, HOLD_VIDEO, HOLD_PASSES = 4, OPEN_SPARE = 4 };
 
 static uint8_t hold[GROUPS];
-static int hold_cell[GROUPS], before_loop;
+static int hold_cell[GROUPS], limit_cell[GROUPS], start_cell[GROUPS], before_loop;
 static bool looping, opened, filming;
 
 static bool video_group(const Group *g) { return full_registers && g->narrow && !g->whole && !g->load; }
@@ -1104,6 +1104,14 @@ static int span_of(const Group *g, int *fixed_part)
     return 0;
 }
 
+static int32_t steps_by(int base)
+{
+    enum { LONGEST_STEP = 2048 };
+    if (base < 0 || base >= HOME_DST || node[base].code != X_REG || now.home[base].base != base || now.home[base].seg >= 0) return 0;
+    const int32_t step = (int32_t)now.home[base].c;
+    return step >= -LONGEST_STEP && step <= LONGEST_STEP ? step : 0;
+}
+
 static int find_holds(const Block *b)
 {
     bool used_cell[CELLS] = { false };
@@ -1115,7 +1123,16 @@ static int find_holds(const Block *b)
     for (int i = 0; i < ngroup; i++) {
         const Group *g = &group[i];
         if (!node[g->host].hot) continue;
-        if (filming && video_group(g) && g->base >= 0 && node[g->base].code == X_REG && g->high - g->low <= 500) {
+        if (filming && video_group(g) && steps_by(g->base) && g->high - g->low <= 500) {
+            int *const own[] = { &hold_cell[i], &limit_cell[i], &start_cell[i] };
+            int found = 0, left = cell;
+            while (found < 3) {
+                while (left && used_cell[left - 1]) left--;
+                if (!left) break;
+                *own[found++] = AT_CELLS + 4 * --left;
+            }
+            if (found < 3) continue;
+            cell = left;
             hold[i] = HOLD_VIDEO;
             n++;
             continue;
@@ -1417,68 +1434,66 @@ static bool same_rows(int i, int k)
     return hold[i] == HOLD_ROWS && hold[k] == HOLD_ROWS && a->low == b->low && span_of(a, &x) == span_of(b, &y) && x == y && a->load == b->load && a->store == b->store && a->narrow == b->narrow;
 }
 
-static int video_place(const Group *g, int x)
-{
-    uint32_t temps = 0;
-    const int a = arg_reg((Arg){ g->base, 0 }, &temps);
-    put(R_LI, x, 0, 0, g->low - 0xa0000);
-    put(R_ADD, x, x, a, 0);
-    release(temps);
-    const int w = grab();
-    put(R_LW, w, REG_S0, 0, BARTFILE_VIDEO);
-    return w;
-}
+static int last_of(const Group *g) { return g->high - g->low + g->size - 1; }
 
-static void begin_video(const Group *g)
+static void begin_video(int i)
 {
-    const int x = grab(), w = video_place(g, x);
-    put(R_LW, w, w, 0, BARTFILE_WINDOW_ONE);
-    branch(R_BGEU, x, w, OPEN_LABEL);
+    const Group *g = &group[i];
+    const int last = last_of(g), home = home_of[g->base], x = grab(), y = grab(), w = grab(), z = grab();
+    put(R_LI, y, 0, 0, g->low - 0xa0000);
+    put(R_ADD, x, y, home, 0);
+    put(R_LW, w, REG_S0, 0, BARTFILE_VIDEO);
+    put(R_LW, z, w, 0, BARTFILE_WINDOW_ONE);
+    branch(R_BGEU, x, z, OPEN_LABEL);
+    put(R_ADDI, y, x, 0, last);
+    branch(R_BGEU, y, z, OPEN_LABEL);
+    put(R_SW, x, REG_S0, 0, start_cell[i]);
+    if (steps_by(g->base) > 0) {
+        put(R_LI, y, 0, 0, 0xa0000 - g->low - last);
+        put(R_ADD, y, y, z, 0);
+        put(R_SW, y, REG_S0, 0, limit_cell[i]);
+    }
+    put(R_LW, z, w, 0, BARTFILE_WINDOW_SPOT);
+    put(R_LI, y, 0, 0, 4 * (g->low - 0xa0000));
+    put(R_ADD, y, y, z, 0);
+    put(R_SW, y, REG_S0, 0, hold_cell[i]);
+    drop(z);
     drop(w);
+    drop(y);
     drop(x);
 }
 
 static void check_video(const Item_ *it)
 {
     Group *g = &group[it->group];
-    const int fail = fail_at(it), last = g->high - g->low + g->size - 1;
-    const int x = grab(), w = video_place(g, x), y = grab(), z = grab();
-    put(R_LW, y, w, 0, BARTFILE_WINDOW_ONE);
-    branch(R_BGEU, x, y, fail);
-    if (last) {
-        put(R_ADDI, z, x, 0, last);
-        branch(R_BGEU, z, y, fail);
-    }
-    int32_t marked_at[2 * GROUPS];
-    int n = 0;
-    for (int i = 0; i < nitem; i++) {
-        if (item[i].what != I_STORE || item[i].group != it->group) continue;
-        for (int k = 0; k < item[i].size; k++) {
-            const int32_t at = item[i].off + k - g->low;
-            bool known = false;
-            for (int m = 0; m < n; m++) known |= marked_at[m] == at;
-            if (known) continue;
-            if (n == sizeof marked_at / sizeof *marked_at) cut();
-            marked_at[n++] = at;
-        }
-    }
-    const int one = grab();
-    put(R_LI, one, 0, 0, 1);
-    for (int m = 0; m < n; m++) {
-        if (marked_at[m]) put(R_ADDI, y, x, 0, marked_at[m]);
-        put(R_SRLI, y, marked_at[m] ? y : x, 0, BARTFILE_WINDOW_PIECE);
-        put(R_ADD, y, y, w, 0);
-        put(R_SB, one, y, 0, BARTFILE_WINDOW_MARKS);
-    }
-    drop(one);
-    put(R_LW, y, w, 0, BARTFILE_WINDOW_SPOT);
-    put(R_SLLI, x, x, 0, 2);
+    uint32_t temps = 0;
+    const bool up = steps_by(g->base) > 0;
+    const int fail = fail_at(it), a = arg_reg((Arg){ g->base, 0 }, &temps), x = grab(), y = grab();
+    if (up) put(R_LW, y, REG_S0, 0, limit_cell[it->group]);
+    else put(R_LI, y, 0, 0, 0xa0000 - g->low);
+    branch(up ? R_BGEU : R_BLTU, a, y, fail);
+    put(R_LW, y, REG_S0, 0, hold_cell[it->group]);
+    put(R_SLLI, x, a, 0, 2);
     put(R_ADD, x, x, y, 0);
-    drop(z);
     drop(y);
-    drop(w);
+    release(temps);
     g->anchor = g->low;
     settle(g->host, x);
+}
+
+static void put_drawn(void)
+{
+    enum { FROM = 11, TO = 12, LAST = 13 };
+    put(R_LABEL, 0, 0, 0, DRAWN_LABEL);
+    for (int i = 0; i < ngroup; i++) {
+        if (hold[i] != HOLD_VIDEO) continue;
+        put(R_LW, FROM, REG_S0, 0, start_cell[i]);
+        put(R_LI, LAST, 0, 0, group[i].low - 0xa0000);
+        put(R_ADD, TO, LAST, home_of[group[i].base], 0);
+        put(R_LI, LAST, 0, 0, last_of(&group[i]));
+        put(R_LINK_T0, 0, 0, 0, SYM_DRAWN);
+    }
+    put(R_RET, 0, 0, 0, 0);
 }
 
 static void store_video(const Item_ *it, int v, int h)
@@ -1495,10 +1510,6 @@ static void store_video(const Item_ *it, int v, int h)
 static void begin_hold(int i)
 {
     const Group *g = &group[i];
-    if (hold[i] == HOLD_VIDEO) {
-        begin_video(g);
-        return;
-    }
     for (int k = 0; k < i; k++) if (same_rows(i, k)) return;
     uint32_t temps = 0;
     int fixed_part = -1;
@@ -1825,12 +1836,13 @@ static void produce(const Block *b, int from, int to, Trace *out)
     for (int i = 0; full_registers && i < nitem; i++) begins |= item[i].what == I_CHECK && !calls_near(&group[item[i].group]);
     if (begins && !opened) put(R_BNEZ, REG_A6, 0, 0, begin_at);
     if (looping) {
-        for (int i = 0; i < ngroup; i++) if (hold[i]) begin_hold(i);
+        for (int i = 0; i < ngroup; i++) if (hold[i] == HOLD_VIDEO) begin_video(i);
+        for (int i = 0; i < ngroup; i++) if (hold[i] && hold[i] != HOLD_VIDEO) begin_hold(i);
         out->again = ++nlabel;
         const int first = ++nlabel;
         branch(R_BEQ, REG_ZERO, REG_ZERO, first);
         put(R_LABEL, 0, 0, 0, out->again);
-        put(R_AGAIN, b->count & 255, b->count >> 8, 0, (int32_t)out->block);
+        put(R_AGAIN, b->count & 255, b->count >> 8, filming, (int32_t)out->block);
         put(R_LABEL, 0, 0, 0, first);
         before_loop = nline;
     }
@@ -1876,15 +1888,16 @@ static void produce(const Block *b, int from, int to, Trace *out)
     nline = 0;
     if (begins) {
         put(R_LABEL, 0, 0, 0, begin_at);
-        put(R_SLOW, from & 255, from >> 8, 0, (int32_t)out->block);
+        put(R_SLOW, from & 255, from >> 8, filming, (int32_t)out->block);
     }
     for (int i = 0; i < nstub; i++) {
         f = stub[i].f;
         put(R_LABEL, 0, 0, 0, stub[i].label);
         assign(&kept[stub[i].env]);
-        put(R_SLOW, stub[i].insn & 255, stub[i].insn >> 8, 0, (int32_t)out->block);
+        put(R_SLOW, stub[i].insn & 255, stub[i].insn >> 8, filming, (int32_t)out->block);
     }
     for (int i = 0; i < nfar; i++) put_far(&far[i]);
+    if (filming) put_drawn();
     Rv *rest = take((size_t)nline * sizeof *rest);
     memcpy(rest, line, (size_t)nline * sizeof *rest);
     out->stub = (Code){ .rv = rest, .n = nline };

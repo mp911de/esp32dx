@@ -72,7 +72,7 @@ static void print_program(const BartfileProgram *p, bool verbose)
     printf("\nBytes\n  %7u Header\n  %7u Function checksums\n", (unsigned)(p->crc - p->row + sizeof p->head + sizeof p->dos), 4 * (unsigned)p->head.nfunction);
     for (int i = 0; i < BARTFILE_STREAMS; i++) printf("  %7u %s\n", (unsigned)p->dos.stream[i], stream[i]);
     const uint32_t *w = p->word;
-    printf("  %7u Bank header and jump table\n  %7u Code\n  %7u Shared routines\n  %7u Fixed helper code\n", (unsigned)w[BARTFILE_CODE],
+    printf("  %7u Bank header and jump table\n  %7u Code\n  %7u Shared routines\n  %7u Entry and exit code, loop versions, shared runs, built loop\n", (unsigned)w[BARTFILE_CODE],
            (unsigned)(w[BARTFILE_BODIES] - w[BARTFILE_CODE]), (unsigned)(w[BARTFILE_STUBS] - w[BARTFILE_BODIES]), (unsigned)(p->head.bank - w[BARTFILE_STUBS]));
     printf("  %7u Total\n", (unsigned)p->head.size);
     if (!verbose) return;
