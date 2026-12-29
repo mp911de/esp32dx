@@ -33,6 +33,7 @@ typedef struct DosProgram {
     struct DosProgram *next, *flat;
     struct ProgramSlot *slot;
     char path[96];
+    BartfileHeader head;
     u32 tried, wait, kind, base, size, nblock, nfunction, nsign, code, room, ran, lately, owed, wants, stride, ask;
     struct { u32 lo, n; } want[PROGRAM_WANTS];
     unsigned long long retired;
@@ -353,7 +354,7 @@ static DosProgram *program_remember_system(const char *path, const BartfileProgr
     const u32 most = p->head.nsegment * PROGRAM_MARKS, room = !flat ? p->head.nsegment : p->head.nfunction < most ? p->head.nfunction : most;
     DosProgram *c = bart_resize(NULL, sizeof *c + room * sizeof *c->sign);
     if (!c) return NULL;
-    *c = (DosProgram){ .kind = p->dos.kind, .base = p->dos.base, .size = p->high, .nblock = p->nentry, .nfunction = p->head.nfunction };
+    *c = (DosProgram){ .head = p->head, .kind = p->dos.kind, .base = p->dos.base, .size = p->high, .nblock = p->nentry, .nfunction = p->head.nfunction };
     snprintf(c->path, sizeof c->path, "%s", path);
     for (u32 i = 0, start = 0; i < p->head.nsegment; i++) {
         const BartfileRow *row = (const BartfileRow *)p->row + i;
@@ -389,7 +390,7 @@ static DosProgram *program_remember(const char *path, const BartfileProgram *p)
     if (program_system(p->dos.kind)) return program_remember_system(path, p);
     DosProgram *c = bart_resize(NULL, sizeof *c + PROGRAM_SIGNS * sizeof *c->sign);
     if (!c) return NULL;
-    *c = (DosProgram){ .kind = p->dos.kind, .base = p->dos.base, .size = p->high, .nblock = p->nentry, .nfunction = p->head.nfunction };
+    *c = (DosProgram){ .head = p->head, .kind = p->dos.kind, .base = p->dos.base, .size = p->high, .nblock = p->nentry, .nfunction = p->head.nfunction };
     snprintf(c->path, sizeof c->path, "%s", path);
     BartfileWalk w = bartfile_dos_walk(p);
     u32 segments = 0, last = 0xffffffff, before = 0xffffffff;
@@ -778,7 +779,7 @@ static void program_arrive(CPUI386 *cpu)
     DosProgram *const c = s->owner;
     program_loading = NULL;
     s->used = (u32)cpu->cycle;
-    if (bartfile_take(&s->file) && program_fits(&s->file)) program_tables(s);
+    if (bartfile_take(&s->file) && !memcmp(&s->file.head, &c->head, sizeof c->head)) program_tables(s);
     if (!s->accepted || !s->first || !s->patch || !s->place || !s->frame || !s->owner_of || !bartfile_map(&s->file, program_edge() + s->file.room + s->file.rooms, abi, sizeof abi / sizeof *abi)) {
         program_release(s);
         program_refuse(cpu, c);

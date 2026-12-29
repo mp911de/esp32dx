@@ -1295,7 +1295,7 @@ static const struct {
 
 enum { TWO_FIXUPS = sizeof two_fixup / sizeof *two_fixup };
 
-static void write_two(void) {
+static void write_two(const char* file, u32 codes) {
 	static u8 page[TWO_OBJECTS - 1][4096];
 	struct {
 		LeHeader header;
@@ -1322,8 +1322,8 @@ static void write_two(void) {
 		.page_map = {{0, 0, 1, 0}, {0, 0, 2, 0}, {0, 0, 3, 0}, {0, 0, 4, 0}},
 	};
 	for (u32 i = 0; i < TWO_OBJECTS; i++) {
-		const bool code = i < TWO_CODE;
-		start.object[i] = (LeObject){.size = !code ? TWO_WORDS * 4 : i ? sizeof called_bytes : sizeof caller_bytes,
+		const bool code = i < codes;
+		start.object[i] = (LeObject){.size = i >= TWO_CODE ? TWO_WORDS * 4 : i ? sizeof called_bytes : sizeof caller_bytes,
 									 .base = (i + 1) << 16,
 									 .flags = LE_READABLE | LE_32BIT | (code ? LE_EXECUTABLE : LE_WRITABLE),
 									 .first_page = i + 1,
@@ -1336,9 +1336,9 @@ static void write_two(void) {
 	}
 	memcpy(page[0], caller_bytes, sizeof caller_bytes);
 	memcpy(page[1], called_bytes, sizeof called_bytes);
-	add_bytes(the->file, &start, sizeof start);
-	add_bytes(the->file, page, sizeof page);
-	add_bytes(the->file, (const u8[TWO_WORDS * 4]){0}, TWO_WORDS * 4);
+	add_bytes(file, &start, sizeof start);
+	add_bytes(file, page, sizeof page);
+	add_bytes(file, (const u8[TWO_WORDS * 4]){0}, TWO_WORDS * 4);
 }
 
 static Result run_two(int slice) {
@@ -1360,9 +1360,27 @@ static Result run_two(int slice) {
 	return r;
 }
 
+static int check_replaced(char** argv, const Result* want) {
+	write_two("one.386", 1);
+	run(0, (char*[]){argv[1], "--format", "le", "one.386", NULL});
+	run(0, (char*[]){argv[2], "one.386.cle", "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--backend=direct", "one.386.cle", "p.ir", "-o", "one.new", NULL});
+	program_scan();
+	const u32 known = programs->nfunction;
+	if (rename("one.new", "two.bart")) fail("cannot replace two.bart");
+	int bad = 0;
+	for (int i = 0; i < TWO_ROUNDS && !bad; i++) {
+		const Result r = run_two(SLICE);
+		bad = programs->slot != NULL || !r.finished || memcmp(r.r, want->r, sizeof r.r);
+	}
+	if (programs->slot) printf("a file with %u segments is in use for one with %u\n", programs->slot->file.head.nsegment, TWO_CODE);
+	printf("a smaller file in the place of a known one: %s, %u functions known\n", bad ? "wrong" : "is refused", known);
+	return bad;
+}
+
 static int check_two(char** argv) {
 	enter_work();
-	write_two();
+	write_two(the->file, TWO_CODE);
 	run(0, (char*[]){argv[1], "--format", "le", (char*)the->file, NULL});
 	run(0, (char*[]){argv[2], "two.386.cle", "-o", "p.ir", NULL});
 	CPU_CB* cb;
@@ -1384,7 +1402,7 @@ static int check_two(char** argv) {
 	const u32 interpreted = run_two(SLICE).interpreted;
 	const bool good = want.finished && !differ && interpreted <= AWAY;
 	printf("two code segments entered in turn: %s, %d of %d runs differ, %u interpreted\n", good ? "ok" : "wrong", differ, LONGEST * TWO_ROUNDS, interpreted);
-	return !good;
+	return !good + check_replaced(argv, &want);
 }
 
 enum { SHORT_PARTS = 8, SHORT_FIRST = 0x20, SHORT_FAR = 0x2000, SHORT_SIZE = SHORT_FAR + 12, SHORT_SEGMENT = 0x1000 };
