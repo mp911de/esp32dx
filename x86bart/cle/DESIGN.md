@@ -104,8 +104,6 @@ A flat 32-bit program, which is an LE, W3, PMW1 or CauseWay 3P file, has one seg
 - There is no magic and no version, by owner decision. A later change of the layout has to come with all its readers. A file without the program CRC, as an older `clets` wrote it, is known by its sizes and its CRC. The reader refuses it and says that it has to be made again.
 - A start that QGen finds in its own output is not in the file. That loop belongs in QGen.
 
-Derived from a prototype in `firmware/build/bart-suite/cle-proto`, whose `prove.sh` now builds and checks this library and `clets`. 172 of 172 programs gave the same QGen output through the file as without it, at two load addresses. Of the 2,130 recorded emitter jobs, 1,344 are identical. The others hold facts that are not in the program file. This shows that the file loses nothing. It does not show that a Translation runs correctly.
-
 The CLE file of a DOS kernel has one entry, its startup code. The INT 21h functions are reached through a table in the image, and the file does not list them. QGen does not follow that table: the kernel calls INT 2Ah between the comparison of the index and the jump, and QGen takes the index as unknown after an interrupt. `qgen --starts` takes the functions.
 
 Not carried: boot sectors. Wolf3D's recorded job skips three addresses where the code changes itself. The file does not carry them, and the effect on a run is not tested.
