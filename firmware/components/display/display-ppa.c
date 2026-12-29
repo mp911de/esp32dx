@@ -11,12 +11,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "pixel-repeat.h"
+#include "pixel-widen.h"
 #include "psram.h"
 
 enum { CONVERT_TIMEOUT_MS = 100 };
 
 static const char* const tag = "display";
 static ppa_client_handle_t converter;
+static void* resized_room;
 static uint16_t* resized;
 static size_t resized_bytes;
 static bool refused;
@@ -76,10 +78,12 @@ static bool resize_nns(const DisplayPlacement* placement,
 	const size_t bytes =
 		width * placement->picture.height * high * sizeof(*resized);
 	if (resized_bytes < bytes) {
-		psram_give(PSRAM_PICTURE, resized);
-		resized = psram_take(PSRAM_PICTURE, bytes);
-		resized_bytes = resized ? bytes : 0;
-		if (!resized) {
+		psram_give(PSRAM_PICTURE, resized_room);
+		resized_room = psram_take(PSRAM_PICTURE, bytes + WIDEN_ALIGNMENT);
+		resized_bytes = resized_room ? bytes : 0;
+		resized = (uint16_t*)(((uintptr_t)resized_room + WIDEN_ALIGNMENT - 1U) /
+							  WIDEN_ALIGNMENT * WIDEN_ALIGNMENT);
+		if (!resized_room) {
 			if (!refused) {
 				ESP_LOGW(tag,
 						 "No memory for nearest-neighbour scaling, so this "
@@ -89,6 +93,18 @@ static bool resize_nns(const DisplayPlacement* placement,
 			refused = true;
 			return false;
 		}
+	}
+	if (pixel_widen_ready() && placement->picture.width == WIDEN_ACROSS &&
+		placement->picture.height == WIDEN_DOWN && wide == WIDEN_TIMES &&
+		high == WIDEN_TIMES) {
+		const esp_err_t result =
+			pixel_widen(pixels, stride, area->y, area->height, resized);
+		if (result == ESP_OK) {
+			return true;
+		}
+		ESP_LOGE(tag, "Pixel widening off until the Device restarts: %s",
+				 esp_err_to_name(result));
+		pixel_widen_close();
 	}
 	const size_t left = (size_t)area->x * wide;
 	const size_t span = (size_t)area->width * wide;
@@ -288,6 +304,16 @@ esp_err_t display_ppa_open(const DisplayOutput* screen) {
 			pixel_repeat_close();
 		}
 	}
+	const bool widens = screen->rotation != DISPLAY_ROTATION_0 &&
+						screen->size.width == 720 &&
+						screen->size.height == 1280;
+	if (widens) {
+		result = pixel_widen_open();
+		if (result != ESP_OK) {
+			ESP_LOGE(tag, "Pixel widening off: %s", esp_err_to_name(result));
+			pixel_widen_close();
+		}
+	}
 	return clear_frames(screen);
 }
 
@@ -300,14 +326,15 @@ bool display_ppa_close(void) {
 			converting ? "PPA conversion" : "block copy");
 		return false;
 	}
-	psram_give(PSRAM_PICTURE, resized);
-	resized = NULL;
+	psram_give(PSRAM_PICTURE, resized_room);
+	resized_room = NULL;
 	resized_bytes = 0;
 	if (converter) {
 		ppa_unregister_client(converter);
 		converter = NULL;
 	}
 	pixel_repeat_close();
+	pixel_widen_close();
 	enlarge_close();
 	if (converted) {
 		vSemaphoreDelete(converted);
