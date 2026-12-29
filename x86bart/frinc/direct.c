@@ -485,7 +485,7 @@ static void print_port(const Helper *h)
     const bool load = h->code == IR_OP_PORT_READ;
     if (!load) {
         const int apart = BARTFILE_GRAPHICS_PORT - BARTFILE_SEQUENCER_PORT;
-        fprintf(out, "lhu t1,%d(s0)\naddi t1,t1,-%d\nsltiu t2,t1,%d\nbeqz t2,8f\n", AT_ARGS, BARTFILE_SEQUENCER_PORT, apart + 3 - h->size);
+        fprintf(out, "blez s10,8f\nlhu t1,%d(s0)\naddi t1,t1,-%d\nsltiu t2,t1,%d\nbeqz t2,8f\n", AT_ARGS, BARTFILE_SEQUENCER_PORT, apart + 3 - h->size);
         fprintf(out, "lw t2,%d(s0)\nlw a6,%d(s0)\nbeqz t2,8f\nlw a0,%d(a6)\nbeqz a0,8f\n", BARTFILE_PORTS, BARTFILE_VIDEO, BARTFILE_WINDOW_CELLS);
         fprintf(out, "addi t1,t1,-%d\nbltz t1,4f\nbnez t1,%s\n", apart, h->size == 1 ? "3f" : "8f");
         if (h->size == 1) {

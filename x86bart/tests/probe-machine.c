@@ -23,11 +23,12 @@ void* pc_video_window(void* iomem) {
 	return probe_window ? probe_window : none;
 }
 
+GuestClock probe_clock = {.limit = UINT32_MAX};
+
 int probe_vga_calls, probe_vga_at, probe_vga_value;
 
 void* pc_vga(void* io, const GuestClock** clock) {
-	static const GuestClock quiet = {.limit = UINT32_MAX};
-	*clock = &quiet;
+	*clock = &probe_clock;
 	return probe_vga;
 }
 

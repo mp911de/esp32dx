@@ -147,6 +147,8 @@ enum { TIMER_EVENT = 200 };
 
 static const u8 timer_bytes[] = {0x90, 0x81, 0xc3, 0x34, 0x12, 0xba, 0x00, 0x03, 0xb0, 0x01, 0xed, 0xb9, 0x00, 0x10, 0xe2, 0xfe, 0xeb, 0xfe};
 
+static const u8 card_bytes[] = {0xbb, 0x34, 0x12, 0xbe, 0x05, 0x00, 0xbf, 0x06, 0x00, 0x01, 0xf7, 0xba, 0xc4, 0x03, 0xb9, 0x00, 0x02, 0xb0, 0x02, 0x43, 0x43, 0x43, 0x43, 0x43, 0xee, 0x43, 0x43, 0x43, 0xee, 0x49, 0x75, 0xf1, 0xeb, 0xfe};
+
 static const u8 rotate_bytes[] = {0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xd3, 0xd3, 0x89, 0xde, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xd3, 0xdb, 0x89, 0xdf, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xc1, 0xd3, 0x03, 0x89, 0xdd, 0xbb, 0x34, 0x12, 0xba, 0x21, 0x43, 0x83, 0xfa, 0x01, 0x74, 0x01, 0x90, 0x31, 0xc9, 0xb1, 0x03, 0xc0, 0xda, 0x02, 0x83, 0xc1, 0x01, 0xeb, 0xfe};
 static const u8 little_bytes[] = {0xfc, 0xfc, 0xfc, 0xfc, 0xb8, 0x01, 0x00, 0xb9, 0x02, 0x00, 0xba, 0x03, 0x00, 0xbb, 0x04, 0x00, 0xbe, 0x05, 0x00, 0xeb, 0xfe};
 static const u8 borrow_bytes[] = {0xbb, 0x80, 0x00, 0xc1, 0xcb, 0x09, 0xa3, 0x00, 0x70, 0xbb, 0xff, 0xff, 0x30, 0xc9, 0x1b, 0x1e, 0x02, 0x70, 0x9f, 0x89, 0xc6, 0xeb, 0xfe};
@@ -287,6 +289,7 @@ static const struct Case {
   cross = {"calls between two programs", "cross.com", cross_bytes, sizeof cross_bytes, 0x1000, 0x10100, 0x100, 0x188, 0, 0xff00, 0, 0, 0, false},
   spread = {"a table of entries with more than one set", "spread.com", spread_bytes, sizeof spread_bytes, 0x1000, 0x10100, 0x100, 0x131, 0, 0xff00, 0, 0, 0, false},
   timer = {"a port write that moves a timer", "timer.com", timer_bytes, sizeof timer_bytes, 0x1000, 0x10100, 0x100, 0x110, 10, 0xff00, 0, 0, 0, false},
+  card_port = {"a port write after the card is due", "card.com", card_bytes, sizeof card_bytes, 0x1000, 0x10100, 0x100, 0x120, 0, 0xff00, 0, 0, 0, false},
   rotate = {"rotates through a carry that XOR cleared", "rotate.com", rotate_bytes, sizeof rotate_bytes, 0x1000, 0x10100, 0x100, 0x153, 0, 0xff00, 0, 0, 0, false},
   constant = {"a shared routine with many constants", "constant.com", constant_bytes, sizeof constant_bytes, 0x1000, 0x10100, 0x100, 0x14c, 0, 0xff00, 0, 0, 0, false},
   borrow = {"SBB with a carry that XOR cleared", "borrow.com", borrow_bytes, sizeof borrow_bytes, 0x1000, 0x10100, 0x100, 0x115, 0, 0xff00, 0, 0, 0, false},
@@ -1880,6 +1883,7 @@ typedef struct {
 } VideoOp;
 
 extern void *probe_window, *probe_vga;
+extern GuestClock probe_clock;
 extern void (*probe_port_write)(void* vga, u32 port, u32 value);
 void device_port_write(VGAState* vga, u32 port, u32 value);
 
@@ -2360,6 +2364,65 @@ static int check_draw(char** argv) {
 	return !right || !short_enough;
 }
 
+static u32 card_served;
+
+static void card_out(void* context, int port, u8 value) {
+	if (!card_served && (u32)cpu->cycle - probe_clock.start >= probe_clock.limit) {
+		card_served = (u32)cpu->cycle - probe_clock.start;
+		probe_clock.limit = UINT32_MAX;
+		cpui386_reschedule(cpu, TIMER_EVENT);
+	}
+	video_port(shown, port, value);
+}
+
+static u32 step_with_card(int due, int slice) {
+	start();
+	card_served = 0;
+	probe_clock.start = (u32)cpu->cycle;
+	probe_clock.limit = (u32)due;
+	cpui386_step(cpu, slice);
+	probe_clock.limit = UINT32_MAX;
+	return (u32)cpu->cycle - probe_clock.start;
+}
+
+static int check_card(char** argv) {
+	enum { WARM = 64, FIRST = 100, LAST = 400, LATE = 64 };
+	static u32 want[LAST][LATE], ended[LAST][LATE];
+	the = &card_port;
+	enter_work();
+	CPU_CB* const cb = new_cpu();
+	cb->io_write8 = card_out;
+	shown = video_card(memory + RAM);
+	probe_vga = shown;
+	probe_window = vga_window(shown);
+	probe_port_write = video_port;
+	for (int due = FIRST; due < LAST; due++)
+		for (int late = 0; late < LATE; late++) {
+			ended[due][late] = step_with_card(due, due + late);
+			want[due][late] = card_served;
+		}
+	if (bart_calls) fail("the reference runs translated");
+	add_bytes(the->file, the->code, the->size);
+	run(0, (char*[]){argv[1], "card.com", NULL});
+	run(0, (char*[]){argv[2], "card.com.cle", "-o", "p.ir", NULL});
+	run(0, (char*[]){argv[3], "--backend=direct", "card.com.cle", "p.ir", "-o", "card.bart", NULL});
+	cpu->cycle = 0x90000000;
+	program_read_cycles = 0;
+	program_scan();
+	for (int i = 0; i < 1 << 16 && bart_calls < WARM; i++) step_with_card(INT32_MAX, SLICE);
+	const u32 calls = bart_calls;
+	u32 differ = 0, served = 0, late = 0;
+	for (int due = FIRST; due < LAST; due++) {
+		const u32 end = step_with_card(due, due);
+		differ += end - due >= LATE || card_served != want[due][end - due] || end != ended[due][end - due];
+		served += card_served != 0;
+		late += end > (u32)due;
+	}
+	const bool good = bart_calls >= calls + LAST - FIRST && late && served && !differ;
+	printf("%s: %s, %u of %d differ, %u steps end late, %u reach the card, %u entries\n", the->name, good ? "ok" : "wrong", differ, LAST - FIRST, late, served, bart_calls - calls);
+	return !good;
+}
+
 static int check_stack(char** argv) {
 	the = &stack;
 	enter_work();
@@ -2478,7 +2541,7 @@ static int check_user(char** argv, u32 level) {
 int main(int argc, char** argv) {
 	if (argc != 4) fail("Usage: glue CLETS QGEN FRINC");
 	enum { CASES = sizeof cases / sizeof *cases };
-	pid_t child[CASES + 19];
+	pid_t child[CASES + 20];
 	memory = reserve();
 	int bad = window();
 	*program_slot = (ProgramSlot){0};
@@ -2507,7 +2570,8 @@ int main(int argc, char** argv) {
 	if (!(child[CASES + 16] = fork())) exit(check_once(argv, &selector));
 	if (!(child[CASES + 17] = fork())) exit(check_stack(argv));
 	if (!(child[CASES + 18] = fork())) exit(check_draw(argv));
-	for (int i = 0, status; i <= CASES + 18; i++) {
+	if (!(child[CASES + 19] = fork())) exit(check_card(argv));
+	for (int i = 0, status; i <= CASES + 19; i++) {
 		if (child[i] < 0 || waitpid(child[i], &status, 0) != child[i]) fail("cannot run a case");
 		bad |= status;
 	}
