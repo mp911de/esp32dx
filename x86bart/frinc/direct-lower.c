@@ -1439,7 +1439,7 @@ static void split(const Ir *ir, const IrBlock *in)
     for (int i = 0; i < in->nop; i++) {
         const IrOp *o = &in->op[i];
         const bool fresh_piece = !p->marked && !p->insn[0].n && !p->count && !p->ended;
-        if (o->code == IR_OP_COVERS) continue;
+        if (o->code == IR_OP_COVERS || o->code == IR_OP_BUILT) continue;
         if (o->code == IR_OP_LABEL) {
             memset(behind, 0, sizeof behind);
             if (!p->ended) {

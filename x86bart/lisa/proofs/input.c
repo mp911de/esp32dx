@@ -155,6 +155,16 @@ static bool print_op(const IrOp* op) {
 		return args[3].kind == IR_ARG_LOAD && args[3].value < IR_LOADS &&
 			   print_put(&args[1], expression);
 	}
+	if (op_is(op, IR_OP_PLACE)) {
+		return print_put(&args[1], values[0]);
+	}
+	if (op_is(op, IR_OP_PEEK)) {
+		(void)snprintf(expression, sizeof expression,
+					   "eval_peek_as(state, %d, %s + 0x%llxu, %llu)", width,
+					   values[0], (unsigned long long)args[3].value,
+					   (unsigned long long)args[4].value);
+		return print_put(&args[1], expression);
+	}
 	if (op_is(op, IR_OP_STORE)) {
 		(void)printf("    eval_store(state, %s, %llu, %s);\n", values[1],
 					 (unsigned long long)args[3].value, values[0]);
@@ -219,7 +229,7 @@ static bool print_runner(const IrBlock* block, uint32_t kind, const char* side,
 		const IrOp* op = &block->op[at];
 		const IrArg* last = &op->args[op->n > 0 ? op->n - 1 : 0];
 		char left[64], right[64];
-		if (op_is(op, IR_OP_COVERS)) {
+		if (op_is(op, IR_OP_COVERS) || op_is(op, IR_OP_BUILT)) {
 			continue;
 		}
 		if (op_is(op, IR_OP_INSN)) {
@@ -271,7 +281,8 @@ static void raise_limits(const Ir* ir, int* temps, int* accesses, int* steps) {
 		for (int at = 0; at < block->nop; at++) {
 			const IrOp* op = &block->op[at];
 			parts += op_is(op, IR_OP_COUNT);
-			count += op_is(op, IR_OP_LOAD) || op_is(op, IR_OP_STORE);
+			count += op_is(op, IR_OP_LOAD) || op_is(op, IR_OP_STORE) ||
+					 op_is(op, IR_OP_PEEK);
 			for (int k = 0; k < op->n; k++) {
 				if (op->args[k].kind == IR_ARG_TEMP &&
 					(int)op->args[k].value >= *temps) {

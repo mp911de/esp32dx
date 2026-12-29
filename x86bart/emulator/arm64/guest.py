@@ -203,7 +203,7 @@ def translate(folder, data, tools, label, required):
     (folder / "work").mkdir()
     state, reason = Translation.BUILDING, ""
     kernel = kind == ["kernel"]
-    for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, *(["--resident"] if kernel else []), cle, "-o", ir], [lisa, "--tier", "none", ir, "-o", tier],
+    for step in ([clets, *(["--format", *kind] if kind else []), program, "-o", cle], [qgen, *(["--resident"] if kernel else []), cle, "-o", ir], [lisa, "--tier", "built", ir, "-o", tier],
                  [frinc, f"--backend={BACK_END}", *(["--most=1"] if kernel else []), "-j", "2", "-w", folder / "work", cle, tier, "-o", folder / "b.bin"]):
         done = subprocess.run(step, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode and required:

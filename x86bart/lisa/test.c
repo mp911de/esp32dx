@@ -98,6 +98,32 @@ Test(tier, loops_leaves_segments_alone) {
 	tier_free(tier);
 }
 
+static Ir* apply_tier(Ir* ir, const char* name) {
+	char error[512] = "failed";
+	Tier* tier = tier_find(name);
+	cr_assert(ir && tier);
+	for (const PassInfo* const* pass = tier->pass; *pass; pass++) {
+		cr_assert(pass_run_checked(*pass, ir, NULL, error, sizeof error), "%s",
+				  error);
+	}
+	tier_free(tier);
+	return ir;
+}
+
+Test(tier, built_moves_survive_loops) {
+	char path[512], error[512];
+	fixture_path(path, sizeof path, &pass_idiom_built_moves, "in");
+	Ir* late = ir_read(path, error, sizeof error);
+	Ir* early = ir_read(path, error, sizeof error);
+	(void)apply_tier(apply_tier(late, "loops"), "built");
+	(void)apply_tier(apply_tier(early, "built"), "loops");
+	cr_expect(not(block_has_op(&late->block[0], IR_OP_BUILT)));
+	cr_expect(eq(int, early->block[0].op[0].code, IR_OP_BUILT));
+	cr_expect(eq(int, early->block[0].op[1].code, IR_OP_BUILT));
+	ir_free(late);
+	ir_free(early);
+}
+
 static Ir* parse(const char* path, const char* source, char* error,
 				 size_t size) {
 	FILE* file = fopen(path, "wb");
@@ -127,6 +153,32 @@ Test(ir, count) {
 			   "bart-ir 1\nrange 10000 20000\nreloc_exits 0\n"
 			   "block 10000100 code 10000110 0 0 0\n  count 12\n"
 			   "  insn 100 0\n  jump 10000110\nend\nblocks 1\n");
+}
+
+#define BUILT(move)                                     \
+	"bart-ir 1\nrange 10000 20000\nreloc_exits 0\n"     \
+	"block 10000100 code 10000110 0 0 0\n  built " move \
+	"\n"                                                \
+	"  insn 100 0\n  jump 10000110\nend\nblocks 1\n"
+
+Test(ir, built) {
+	round_trip(IR_OP_BUILT, BUILT("1 3 16 448a0000 2 8s %eax %esi %ds_base"));
+}
+
+Test(ir, built_rejects_a_bad_move) {
+	static const char* const bad[] = {
+		BUILT("2 3 16 448a0000 2 8s %eax %esi %ds_base"),
+		BUILT("1 9 16 448a0000 2 8s %eax %esi %ds_base"),
+		BUILT("1 3 32 448a0000 2 8s %eax %esi %ds_base"),
+		BUILT("1 3 16 448a0000 2 8u %eax %esi %ds_base"),
+		BUILT("1 3 16 448a0000 2 8s %esi %esi %ds_base"),
+		BUILT("1 3 16 448a0000 2 8s %eax %eax %ds_base"),
+		BUILT("1 3 16 448a0000 2 8s %eax $5 %ds_base"),
+		BUILT("1 3 16 448a0000 2 8s %eax %esi %edi")};
+	for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+		char error[512] = "failed";
+		cr_assert(not(parse("built.bad.ir", bad[i], error, sizeof error)));
+	}
 }
 
 #define COVERS(first, last)                                        \

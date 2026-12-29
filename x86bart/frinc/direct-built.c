@@ -1,94 +1,28 @@
-#include <string.h>
+#include <stdio.h>
 #include "direct-internal.h"
 
 typedef struct {
     uint32_t bytes, up, value, hole, value_reg, index_reg, base_reg;
-    bool wide, load;
+    bool wide;
 } Move;
 
 static const Move *store_move, *load_move;
 static Move moves[2];
 
-static bool is_op(const IrOp *o, IrOpcode code, uint64_t size) { return o->code == code && o->args[0].value == size; }
-static bool is_temp(const IrArg *a, uint64_t v) { return a->kind == IR_ARG_TEMP && a->value == v; }
-static bool is_value(const IrArg *a, uint64_t v) { return a->kind == IR_ARG_CONST && a->value == v; }
-static bool is_register(const IrArg *a, uint32_t from, uint32_t to) { return a->kind == IR_ARG_REG && a->value >= from && a->value <= to; }
-
-static int read_test(const IrOp *o, int left, Move *m)
-{
-    const int shifts = left > 3 && is_op(&o[1], IR_OP_SHL, 32) && is_temp(&o[1].args[1], 2) && is_temp(&o[1].args[2], 2);
-    if (left < 3 + shifts || !is_op(o, IR_OP_PEEK, 32) || !is_temp(&o->args[1], 2) || !is_temp(&o->args[2], 0) || o->args[3].value || o->args[4].value != IR_32U) return 0;
-    const IrOp *other = o + 1 + shifts;
-    if (!is_op(other, IR_OP_BRCOND, 32) || other->args[1].value != IR_NE || !is_temp(&other->args[2], 2) || other->args[3].kind != IR_ARG_CONST) return 0;
-    m->up = shifts ? (uint32_t)o[1].args[3].value : 0;
-    m->value = (uint32_t)other->args[3].value;
-    return 2 + shifts;
-}
-
-static bool read_move(const IrOp *o, int left, Move *m)
-{
-    if (left < 10 || o[0].code != IR_OP_COUNT || o[0].args[0].value != 1 || o[1].code != IR_OP_INSN || o[1].args[1].value) return false;
-    const IrOp *const hole = o + 2, *const sum = o + 3, *const low = o + 4, *const at = o + 5, *const move = o + 6;
-    m->load = move->code == IR_OP_LOAD;
-    const IrOp *const past = o + 7 + m->load;
-    const uint64_t t = hole->args[1].value, a = sum->args[1].value;
-    if (left < 11 + m->load || !is_op(hole, IR_OP_PEEK, 32) || hole->args[1].kind != IR_ARG_TEMP || !is_temp(&hole->args[2], 0) || (hole->args[4].value != IR_8S && hole->args[4].value != IR_16S)) return false;
-    if (!is_op(sum, IR_OP_ADD, 32) || sum->args[1].kind != IR_ARG_TEMP || !is_register(&sum->args[2], IR_EAX, IR_EDI) || !is_temp(&sum->args[3], t)) return false;
-    if (!is_op(low, IR_OP_ZEXT16, 32) || !is_temp(&low->args[1], a) || !is_temp(&low->args[2], a)) return false;
-    if (!is_op(at, IR_OP_ADD, 32) || !is_temp(&at->args[1], a) || !is_temp(&at->args[2], a) || !is_register(&at->args[3], IR_ES_BASE, IR_GS_BASE)) return false;
-    if (m->load) {
-        const IrOp *const part = o + 7;
-        if (!is_op(move, IR_OP_LOAD, 32) || move->n != 4 || !is_temp(&move->args[2], a) || move->args[1].kind != IR_ARG_TEMP || move->args[3].value != IR_8U) return false;
-        if (!is_op(part, IR_OP_DEPOSIT, 32) || !is_register(&part->args[1], IR_EAX, IR_EBX) || !is_register(&part->args[2], IR_EAX, IR_EBX) || part->args[1].value != part->args[2].value ||
-            !is_temp(&part->args[3], move->args[1].value) || part->args[4].value || part->args[5].value != 8) return false;
-        m->value_reg = (uint32_t)part->args[1].value;
-    } else {
-        if (!is_op(move, IR_OP_STORE, 32) || !is_register(&move->args[1], IR_EAX, IR_EBX) || !is_temp(&move->args[2], a) || move->args[3].value != 8) return false;
-        m->value_reg = (uint32_t)move->args[1].value;
-    }
-    if (!is_op(past, IR_OP_ADD, 32) || !is_temp(&past->args[1], 1) || !is_temp(&past->args[2], 1) || past->args[3].kind != IR_ARG_CONST) return false;
-    m->bytes = (uint32_t)past->args[3].value;
-    if (!is_op(past + 1, IR_OP_MOV, 32) || !is_register(&past[1].args[1], IR_EIP, IR_EIP) || !is_temp(&past[1].args[2], 1)) return false;
-    if (!is_op(past + 2, IR_OP_ADD, 32) || !is_temp(&past[2].args[1], 0) || !is_temp(&past[2].args[2], 0) || !is_value(&past[2].args[3], m->bytes) || past[3].code != IR_OP_BR) return false;
-    m->hole = (uint32_t)hole->args[3].value;
-    m->wide = hole->args[4].value == IR_16S;
-    m->index_reg = (uint32_t)sum->args[2].value;
-    m->base_reg = (uint32_t)at->args[3].value;
-    return m->index_reg != m->value_reg && m->bytes <= 8;
-}
-
-static bool apart(const Move *a, const Move *b)
-{
-    const uint32_t up = a->up > b->up ? a->up : b->up;
-    return a->value << (up - a->up) != b->value << (up - b->up);
-}
-
 bool find_built(const IrBlock *b)
 {
-    enum { SHAPES = 32 };
-    static Move shape[SHAPES];
-    int n = 0, at = 0;
     store_move = load_move = NULL;
-    while (at < b->nop && b->op[at].code != IR_OP_PEEK) at++;
-    while (at < b->nop && n < SHAPES) {
-        Move m = { 0 };
-        const int test = read_test(&b->op[at], b->nop - at, &m);
-        if (!test) return false;
-        const uint64_t other = b->op[at + test - 1].args[4].value;
-        const IrOp *const body = &b->op[at + test];
-        const bool good = read_move(body, b->nop - at - test, &m);
-        bool first = good && !(m.load ? load_move : store_move);
-        for (int i = 0; i < n; i++) first &= apart(&shape[i], &m);
-        shape[n++] = m;
-        if (first) {
-            moves[m.load] = m;
-            if (m.load) load_move = &moves[1];
-            else store_move = &moves[0];
-        }
-        while (at < b->nop && (b->op[at].code != IR_OP_LABEL || b->op[at].args[0].value != other)) at++;
-        if (++at >= b->nop || !other || b->op[at].code != IR_OP_PEEK || (store_move && load_move)) break;
+    for (int i = 0; i < b->nop; i++) {
+        const IrArg *const a = b->op[i].args;
+        if (b->op[i].code != IR_OP_BUILT) continue;
+        const bool load = a[IR_BUILT_LOAD].value;
+        moves[load] = (Move){ (uint32_t)a[IR_BUILT_BYTES].value, (uint32_t)a[IR_BUILT_UP].value, (uint32_t)a[IR_BUILT_VALUE].value, (uint32_t)a[IR_BUILT_HOLE].value,
+                              (uint32_t)a[IR_BUILT_VALUE_REG].value, (uint32_t)a[IR_BUILT_INDEX_REG].value, (uint32_t)a[IR_BUILT_BASE_REG].value, a[IR_BUILT_READ].value == IR_16S };
+        *(load ? &load_move : &store_move) = &moves[load];
     }
-    if (load_move && store_move && load_move->value_reg != store_move->value_reg) load_move = NULL;
+    static bool said;
+    if (!store_move && !said) fprintf(stderr, "frinc: the block of built code has no built mark, so it gets no fast loop. lisa --tier built sets it\n");
+    said |= !store_move;
     return store_move;
 }
 

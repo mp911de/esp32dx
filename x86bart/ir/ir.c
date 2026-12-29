@@ -94,6 +94,7 @@ const IrForm ir_forms[IR_OPS] = {
 	{IR_OP_PEEK, "peek", "wdvxm", IR_NAMED_WRITES | IR_SIZED, 1, 0x4},
 	{IR_OP_COVERS, "covers", "KK", IR_ANNOTATION, -1, 0x0},
 	{IR_OP_COUNT, "count", "u", IR_STEPS, -1, 0x0},
+	{IR_OP_BUILT, "built", "uuuxxmvvv", IR_ANNOTATION, -1, 0x0},
 };
 
 static const char* const registers[IR_REGS] = {
@@ -383,6 +384,23 @@ static bool bit_field_ok(const IrOp* op) {
 	return len >= 1 && len <= width && pos <= width - len;
 }
 
+static bool register_ok(const IrArg* a, uint64_t first, uint64_t last) {
+	return a->kind == IR_ARG_REG && a->value >= first && a->value <= last;
+}
+
+static bool built_ok(const IrOp* op) {
+	const IrArg* a = op->args;
+	return op->code != IR_OP_BUILT ||
+		   (a[IR_BUILT_LOAD].value <= 1 && a[IR_BUILT_BYTES].value >= 1 &&
+			a[IR_BUILT_BYTES].value <= 8 && a[IR_BUILT_UP].value < 32 &&
+			(a[IR_BUILT_READ].value == IR_8S ||
+			 a[IR_BUILT_READ].value == IR_16S) &&
+			register_ok(&a[IR_BUILT_VALUE_REG], IR_EAX, IR_EBX) &&
+			register_ok(&a[IR_BUILT_INDEX_REG], IR_EAX, IR_EDI) &&
+			register_ok(&a[IR_BUILT_BASE_REG], IR_ES_BASE, IR_GS_BASE) &&
+			a[IR_BUILT_INDEX_REG].value != a[IR_BUILT_VALUE_REG].value);
+}
+
 static int operand_count(const IrOp* op) {
 	int have = op->n;
 	if (op->code == IR_OP_LOAD && have == 5 && op->args[4].kind == IR_ARG_RMW) {
@@ -415,6 +433,10 @@ static const IrForm* check_op(const IrOp* op, IrAddressing addressing,
 	}
 	if (!bit_field_ok(op)) {
 		(void)fail(error, size, "bad bit field", f->name);
+		return NULL;
+	}
+	if (!built_ok(op)) {
+		(void)fail(error, size, "bad move", f->name);
 		return NULL;
 	}
 	return f;

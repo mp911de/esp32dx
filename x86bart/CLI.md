@@ -189,6 +189,7 @@ Apply a Tier, or a list of Passes, to Translation IR.
 | `copies` | Remove moves. |
 | `schedule` | Change addresses and the order of memory access. |
 | `loops` | Join the blocks of a loop into one block, check once per round that the stack pointer does not wrap, and drop repeated calculations, unread writes and needless branches. Nothing changes in a program with segments. |
+| `built` | Write the byte store and the byte load that a program builds at run time as `built` operations at the start of the block for such code. `frinc --backend=direct` makes its fast loop from them. |
 | `survey` | Report only. The Translation IR stays as it is. |
 
 `survey` is several Tiers in one, each also a Tier of its own: `survey_size`, `survey_flags`, `survey_branches`, `survey_loops`, `survey_registers`, `survey_arithmetic`, `survey_addressing`, `survey_memory_pairs`, `survey_memory_lines`, `survey_fusion`, `survey_fusion_length`.

@@ -132,6 +132,13 @@ static uint64_t eval_load_as(EvalState* state, int width, uint64_t address,
 						: sem_sext32(width, value);
 }
 
+static uint64_t eval_peek_as(EvalState* state, int width, uint64_t address,
+							 unsigned memop) {
+	uint64_t value = eval_load_as(state, width, address, memop);
+	state->nload--;
+	return value;
+}
+
 static void eval_store(EvalState* state, uint64_t address, uint32_t size,
 					   uint64_t value) {
 	assert(state->nstore < EVAL_ACCESSES);

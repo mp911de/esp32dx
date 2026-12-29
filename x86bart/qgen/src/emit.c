@@ -261,7 +261,7 @@ static void op(FILE *o, Blk *b, const IrOp *p)
     else if (c == IR_OP_NATIVE_STI) O("NATIVE_STI(0x%llx);\n", (unsigned long long)p->args[0].value);
     else if (c == IR_OP_PORT_READ || c == IR_OP_PORT_WRITE) O("PORT_%s(%u, %s, 0x%llx);\n", c == IR_OP_PORT_READ ? "READ" : "WRITE", (unsigned)p->args[0].value, use_arg(&p->args[1]), (unsigned long long)p->args[2].value);
     else if (c == IR_OP_COUNT) { b->left = (int)p->args[0].value; O("COUNT(%d);\n", b->left); }
-    else if (c == IR_OP_COVERS) return;
+    else if (c == IR_OP_COVERS || c == IR_OP_BUILT) return;
     else if (c == IR_OP_INTERP) {
         if (p->args[0].value != b->insn) O("LEFT(%d);\n", b->left);
         O("INTERP(%s);\n", at(b, (uint32_t)p->args[0].value));

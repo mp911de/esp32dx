@@ -12,3 +12,4 @@ IDIOM-10,change,idiom-forward-values,count of the DOS free-cluster loop 2026-12-
 IDIOM-11,change,idiom-dead-writes,count of the DOS free-cluster loop 2026-12-26,"A write that every path overwrites before a read, an exit or an access that can fault is removed, flags included"
 IDIOM-12,change,idiom-straight-branches,count of the DOS free-cluster loop 2026-12-26,"A branch over a branch is turned round, a branch to a branch goes to its end, and a branch to the next op is removed"
 IDIOM-13,change,idiom-stack-wrap-guard,count of the DOS free-cluster loop 2026-12-26,"A joined loop with several stack steps checks once that ESP does not wrap in it, and runs its first part and the blocks it came from when ESP may wrap"
+IDIOM-14,change,idiom-built-moves,the scalers that WOLF3D.EXE builds at run time,"The block for built code starts with a built op for the byte store, and one for the byte load, that its tests recognise"
