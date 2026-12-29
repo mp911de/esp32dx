@@ -1279,6 +1279,7 @@ static void put_far(const Far *p)
     if (p->what == FAR_CHECK) {
         put(R_LI, p->y, 0, 0, 0xa0000);
         put(R_SUB, p->x, p->base, p->y, 0);
+        if (opened && p->span > 1) branch(R_BGEU, p->x, REG_A4, p->fail);
         add_number(p->y, p->x, (uint32_t)p->span - 1, p->y);
         branch(R_BGEU, p->y, REG_A4, p->fail);
         put(R_LW, REG_A6, REG_S0, 0, BARTFILE_VIDEO);
