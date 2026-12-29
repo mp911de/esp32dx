@@ -811,7 +811,7 @@ static int last_instruction(const IrBlock *b)
 static bool shadows_next(const IrBlock *b)
 {
     for (int i = last_instruction(b) + 1; i < b->nop; i++)
-        if (b->op[i].code == IR_OP_NATIVE_STI || ((b->op[i].code == IR_OP_SETENV || b->op[i].code == IR_OP_SYSTEM) && b->op[i].args[0].value == IR_SEL2) ||
+        if (b->op[i].code == IR_OP_NATIVE_STI || ((b->op[i].code == IR_OP_SETENV || b->op[i].code == IR_OP_SYSTEM) && (b->op[i].args[0].value & ~(uint64_t)AOT_SYSTEM_ANY) == IR_SEL2) ||
             (b->op[i].code == IR_OP_SYSTEM && b->op[i].args[0].value == AOT_SYSTEM_STI)) return true;
     return false;
 }
