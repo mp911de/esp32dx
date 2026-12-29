@@ -301,7 +301,7 @@ class Snippet:
 
     def stack(self):
         bits = 32 if self.flat else self.pick(16, 32)
-        r, to, sp = self.register(bits), self.register(bits), "esp"
+        r, to = self.register(bits), self.register(bits)
         self.text(*self.pick(
             (f"push {r}", f"pop {to}"),
             (f"push {SIZE[bits]} {self.pick(5, -1, 0x1234)}", f"pop {to}"),
