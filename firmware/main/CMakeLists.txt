@@ -8,11 +8,7 @@ else()
     endif()
     idf_component_register(SRCS "main.c" "entries.S" "roms.c" "failure.c" "disk-problem.c" "app-splash.c" "app-framebuffer.c" "device-status.c" "memory-budget.c"
             PRIV_REQUIRES preboot fatfs esp_partition esp_rom debug_console display esp_app_format esp_driver_gpio esp_psram espcoredump guest input log machine media network nvs_store openrazer optical framebuffer preboot runtime recovery service sound storage touch trace ${synth})
-    if(radio)
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUDGET_RADIO_PRESENT=1)
-    endif()
     target_linker_script(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/memory-budget.ld")
-    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=budget_internal_bytes")
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/seabios.cmake")
