@@ -30,6 +30,7 @@ typedef struct {
 	int width;
 	int height;
 	int stride;
+	int across;
 } ServiceFrame;
 
 typedef enum { SERVICE_DRIVE_FLOPPY, SERVICE_DRIVE_CDROM } ServiceDrive;

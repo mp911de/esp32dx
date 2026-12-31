@@ -73,10 +73,14 @@ struct Framebuffer;
 typedef bool FramebufferConvert(struct Framebuffer* framebuffer,
 								const FramebufferIndexed* picture);
 
+typedef void FramebufferMove(struct Framebuffer* framebuffer,
+							 FramebufferRect to, int x, int y);
+
 typedef struct Framebuffer {
 	uint16_t* canvas;
 	size_t stride;
 	FramebufferConvert* convert;
+	FramebufferMove* move;
 	FramebufferPanel panel;
 	FramebufferFlush* flush;
 	FramebufferOverlay* overlay;

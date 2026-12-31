@@ -17,7 +17,20 @@ _Static_assert(SERVICE_SCREEN_PSRAM_BYTES(1, 1) ==
 			   "header, one JPEG of raw size with its encoder header and "
 			   "cache-line rounding");
 
-enum { TAKE_WAIT_MS = 100, SPOTS = 16 };
+enum {
+	TAKE_WAIT_MS = 100,
+	SPOTS = 16,
+	START_BYTES = 2,
+	ORIENTATION_BYTE = 31,
+	TURN_RIGHT = 6,
+	TURN_LEFT = 8
+};
+
+static const uint8_t TURNED_START[] = {
+	0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x22, 'E',  'x',  'i',  'f',
+	0x00, 0x00, 'M',  'M',  0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+	0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
 static atomic_size_t held;
 
@@ -47,11 +60,29 @@ static bool acquire(ServiceFrame* frame) {
 
 size_t service_screen_bytes(void) { return atomic_load(&held); }
 
-static bool snapshot(uint8_t** jpeg, size_t* length) {
-	ServiceFrame frame;
-	if (!acquire(&frame)) {
+static ServiceFrame as_stored(const ServiceFrame* frame, uint8_t* orientation) {
+	*orientation = 0;
+	if (abs(frame->across) == 1) {
+		return *frame;
+	}
+	*orientation = frame->across < 0 ? TURN_RIGHT : TURN_LEFT;
+	const ptrdiff_t left =
+		frame->across < 0 ? (ptrdiff_t)(frame->width - 1) * frame->across : 0;
+	const ptrdiff_t top =
+		frame->stride < 0 ? (ptrdiff_t)(frame->height - 1) * frame->stride : 0;
+	return (ServiceFrame){.rgb565 = frame->rgb565 + left + top,
+						  .width = frame->height,
+						  .height = frame->width,
+						  .stride = abs(frame->across),
+						  .across = 1};
+}
+
+static bool snapshot(uint8_t** jpeg, size_t* length, uint8_t* orientation) {
+	ServiceFrame shown;
+	if (!acquire(&shown)) {
 		return false;
 	}
+	const ServiceFrame frame = as_stored(&shown, orientation);
 	const int width = frame.width, height = frame.height;
 	const size_t bytes = SERVICE_SCREEN_PICTURE_BYTES(width, height);
 	uint16_t* copy = NULL;
@@ -90,6 +121,20 @@ static bool snapshot(uint8_t** jpeg, size_t* length) {
 	return result == SERVICE_JPEG_DONE;
 }
 
+static esp_err_t send_turned(httpd_req_t* request, const uint8_t* jpeg,
+							 size_t length, uint8_t orientation) {
+	uint8_t start[sizeof(TURNED_START)];
+	memcpy(start, TURNED_START, sizeof(start));
+	start[ORIENTATION_BYTE] = orientation;
+	esp_err_t result =
+		httpd_resp_send_chunk(request, (const char*)start, sizeof(start));
+	if (result == ESP_OK) {
+		result = httpd_resp_send_chunk(request, (const char*)jpeg + START_BYTES,
+									   (ssize_t)(length - START_BYTES));
+	}
+	return result == ESP_OK ? httpd_resp_send_chunk(request, NULL, 0) : result;
+}
+
 static esp_err_t capture(httpd_req_t* request) {
 	const PsramLoan loan = psram_borrow();
 	if (loan != PSRAM_LOAN_GIVEN) {
@@ -103,7 +148,8 @@ static esp_err_t capture(httpd_req_t* request) {
 	}
 	uint8_t* jpeg = NULL;
 	size_t length = 0;
-	if (!snapshot(&jpeg, &length)) {
+	uint8_t orientation = 0;
+	if (!snapshot(&jpeg, &length, &orientation)) {
 		psram_return();
 		return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
 								   "The screen could not be encoded");
@@ -111,7 +157,9 @@ static esp_err_t capture(httpd_req_t* request) {
 	httpd_resp_set_type(request, "image/jpeg");
 	httpd_resp_set_hdr(request, "Cache-Control", "no-store");
 	const esp_err_t result =
-		httpd_resp_send(request, (const char*)jpeg, (ssize_t)length);
+		orientation == 0
+			? httpd_resp_send(request, (const char*)jpeg, (ssize_t)length)
+			: send_turned(request, jpeg, length, orientation);
 	service_port_jpeg_free(jpeg);
 	psram_return();
 	return result;
@@ -165,11 +213,12 @@ static size_t parse_spots(const char* text, int (*spots)[4]) {
 static void mean(const ServiceFrame* frame, const int* spot, unsigned* rgb) {
 	uint64_t sum[3] = {0};
 	for (int y = spot[1]; y < spot[1] + spot[3] && frame->rgb565 != NULL; y++) {
-		const uint16_t* row = frame->rgb565 + (size_t)y * frame->stride;
+		const uint16_t* row = frame->rgb565 + (ptrdiff_t)y * frame->stride;
 		for (int x = spot[0]; x < spot[0] + spot[2]; x++) {
-			sum[0] += (row[x] >> 11) * 255U / 31U;
-			sum[1] += ((row[x] >> 5) & 63U) * 255U / 63U;
-			sum[2] += (row[x] & 31U) * 255U / 31U;
+			const uint16_t pixel = row[(ptrdiff_t)x * frame->across];
+			sum[0] += (pixel >> 11) * 255U / 31U;
+			sum[1] += ((pixel >> 5) & 63U) * 255U / 63U;
+			sum[2] += (pixel & 31U) * 255U / 31U;
 		}
 	}
 	const uint64_t pixels = (uint64_t)spot[2] * (uint64_t)spot[3];

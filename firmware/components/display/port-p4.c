@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "output.h"
 #include "palette.h"
+#include "picture-move.h"
 #include "port-display.h"
 #include "priority.h"
 #include "psram.h"
@@ -31,7 +32,7 @@ enum {
 	LOAN_WAIT_MS = 500
 };
 
-enum { LOAN_NONE, LOAN_ASKED, LOAN_GIVEN };
+enum { LOAN_NONE, LOAN_ASKED, LOAN_GIVEN, LOAN_MOVING };
 
 static const char* const tag = "display";
 static DisplayOutput screen;
@@ -54,8 +55,22 @@ static void framebuffer_published(void* context) {
 	xSemaphoreGive(published);
 }
 
+static uint16_t* borrow_hidden_frame(void) {
+	int none = LOAN_NONE;
+	return framebuffer_panel_granted(source) &&
+				   atomic_compare_exchange_strong(&loan, &none, LOAN_MOVING)
+			   ? screen.frames[1U - front_shown]
+			   : NULL;
+}
+
+static void give_back_hidden_frame(void) { atomic_store(&loan, LOAN_NONE); }
+
 static void* lend_hidden_frame(size_t* bytes) {
-	atomic_store(&loan, LOAN_ASKED);
+	int none = LOAN_NONE;
+	while (!atomic_compare_exchange_weak(&loan, &none, LOAN_ASKED)) {
+		none = LOAN_NONE;
+		vTaskDelay(1);
+	}
 	xSemaphoreGive(published);
 	for (int waited = 0; waited < LOAN_WAIT_MS; waited++) {
 		if (atomic_load(&loan) == LOAN_GIVEN) {
@@ -499,6 +514,7 @@ static void close_port(void) {
 		return;
 	}
 	palette_close(source);
+	picture_move_close(source);
 	if (published) {
 		framebuffer_listen(source, NULL, NULL);
 		vSemaphoreDelete(published);
@@ -533,6 +549,12 @@ static esp_err_t start_presentation(void) {
 	if (converts != ESP_OK) {
 		ESP_LOGE(tag, "Colors stay on the CPU: %s", esp_err_to_name(converts));
 		palette_close(source);
+	}
+	const esp_err_t moves = picture_move_open(
+		source, (SpareFrame){borrow_hidden_frame, give_back_hidden_frame});
+	if (moves != ESP_OK) {
+		ESP_LOGE(tag, "Moves stay on the CPU: %s", esp_err_to_name(moves));
+		picture_move_close(source);
 	}
 	if (xTaskCreatePinnedToCore(present_frames, "display", STACK_DISPLAY, NULL,
 								PRIORITY_DISPLAY, &display_task,

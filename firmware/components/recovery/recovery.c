@@ -34,7 +34,7 @@ static bool frame_acquire(void* context, ServiceFrame* frame) {
 		return false;
 	}
 	*frame = (ServiceFrame){view.pixels, (int)view.width, (int)view.height,
-							(int)view.stride};
+							(int)view.stride, 1};
 	return true;
 }
 

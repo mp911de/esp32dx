@@ -87,17 +87,29 @@ static void faults(void* context) {
 
 static bool frame_acquire(void* context, ServiceFrame* frame) {
 	(void)context;
+	Framebuffer* framebuffer = machine_framebuffer(guest.machine);
 	FramebufferView view;
-	if (!framebuffer_peek_begin(machine_framebuffer(guest.machine), &view)) {
+	if (!framebuffer_peek_begin(framebuffer, &view)) {
 		return false;
+	}
+	if (framebuffer_panel_granted(framebuffer)) {
+		const FramebufferPanel* panel = &framebuffer->panel;
+		*frame = (ServiceFrame){.rgb565 = panel->origin,
+								.width = (int)panel->width,
+								.height = (int)panel->height,
+								.stride = (int)panel->down,
+								.across = (int)panel->across};
+		return true;
 	}
 	*frame = view.pixels != NULL ? (ServiceFrame){.rgb565 = view.pixels,
 												  .width = (int)view.width,
 												  .height = (int)view.height,
-												  .stride = (int)view.stride}
+												  .stride = (int)view.stride,
+												  .across = 1}
 								 : (ServiceFrame){.width = BLANK_WIDTH,
 												  .height = BLANK_HEIGHT,
-												  .stride = BLANK_WIDTH};
+												  .stride = BLANK_WIDTH,
+												  .across = 1};
 	return true;
 }
 

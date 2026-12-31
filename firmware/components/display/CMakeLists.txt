@@ -1,7 +1,7 @@
 if(IDF_TARGET STREQUAL "linux")
     idf_component_register(SRCS "display.c" INCLUDE_DIRS "." REQUIRES framebuffer)
 else()
-    set(sources "display.c" "controls-overlay.c" "port-p4.c" "output.c" "display-ppa.c" "enlarge.c" "block-copy.c" "scale-xespv.S" "palette.c" "pixel-repeat.c" "pixel-widen.c" "pixel-stream.c" "board-lt8912b.c")
+    set(sources "display.c" "controls-overlay.c" "port-p4.c" "output.c" "display-ppa.c" "enlarge.c" "block-copy.c" "scale-xespv.S" "palette.c" "picture-move.c" "pixel-repeat.c" "pixel-widen.c" "pixel-stream.c" "board-lt8912b.c")
     if(CONFIG_ESP386_DISPLAY_FPS)
         list(APPEND sources "fps-overlay.c")
     endif()

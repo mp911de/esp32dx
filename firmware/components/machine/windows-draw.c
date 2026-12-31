@@ -210,12 +210,32 @@ static void mix_rows(Call* call, const Drawing* job, bool plain,
 	}
 }
 
-static void move_rows(const Drawing* job, const Rect* pieces, int count) {
+static bool move_canvas(const Call* call, const Drawing* job, Rect box) {
+	Framebuffer* framebuffer = call->machine->video.framebuffer;
+	const Surface* target = job->target;
+	const FramebufferRect to = {(unsigned int)box.left, (unsigned int)box.top,
+								(unsigned int)(box.right - box.left),
+								(unsigned int)(box.bottom - box.top)};
+	if (framebuffer->move == NULL || box.right <= box.left ||
+		box.bottom <= box.top || target->format->bits != 16 ||
+		target->origin != call->windows->cells ||
+		job->source->surface.origin != target->origin) {
+		return false;
+	}
+	framebuffer->move(framebuffer, to, job->source->x, job->source->y);
+	return true;
+}
+
+static void move_rows(const Call* call, const Drawing* job, const Rect* pieces,
+					  int count) {
 	const Surface* target = job->target;
 	const Source* source = job->source;
 	const bool upward = source->y < 0;
 	for (int i = 0; i < count; i++) {
 		const Rect box = pieces[i];
+		if (move_canvas(call, job, box)) {
+			continue;
+		}
 		const size_t size =
 			(size_t)(box.right - box.left) * (size_t)target->format->bits / 8;
 		for (int line = box.top; line < box.bottom; line++) {
@@ -341,6 +361,12 @@ static bool copies(const Surface* target, const Source* source) {
 			 surface->origin != target->origin));
 }
 
+static bool shifts(const Surface* target, const Source* source) {
+	return source->read == windows_plain_row && target->origin != NULL &&
+		   source->surface.origin == target->origin &&
+		   source->surface.format == target->format;
+}
+
 void windows_draw(Call* call, const Drawing* job, const Rect* pieces,
 				  int count) {
 	const Surface* target = job->target;
@@ -355,11 +381,17 @@ void windows_draw(Call* call, const Drawing* job, const Rect* pieces,
 		tile_rows(call, job, pieces, count);
 	} else if (plain && target->origin != NULL && target->across == 1 &&
 			   source->surface.origin != NULL && source->surface.across == 1) {
-		move_rows(job, pieces, count);
+		move_rows(call, job, pieces, count);
 	} else if (source != NULL && source->read == windows_tone_row &&
 			   source->surface.origin != NULL &&
 			   (copy || job->rop == ROP_STENCIL)) {
 		stencil_rows(call, job, pieces, count);
+	} else if (copy && shifts(target, source)) {
+		for (int i = 0; i < count; i++) {
+			if (!move_canvas(call, job, pieces[i])) {
+				mix_rows(call, job, false, &pieces[i], 1);
+			}
+		}
 	} else {
 		mix_rows(call, job, plain, pieces, count);
 	}

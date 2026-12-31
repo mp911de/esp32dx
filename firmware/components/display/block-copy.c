@@ -6,7 +6,6 @@
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
-#include "esp_private/dma2d.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "hal/cache_ll.h"
@@ -84,13 +83,14 @@ bool block_copy_wait(unsigned int timeout_ms) {
 	return !copying;
 }
 
-static void prepare(dma2d_channel_handle_t channel, int peripheral) {
+void block_copy_prepare(dma2d_channel_handle_t channel, int peripheral,
+						uint32_t burst) {
 	const dma2d_trigger_t trigger = {.periph = DMA2D_TRIG_PERIPH_M2M,
 									 .periph_sel_id = peripheral};
 	dma2d_connect(channel, &trigger);
 	const dma2d_transfer_ability_t ability = {
 		.desc_burst_en = true,
-		.data_burst_length = BURST,
+		.data_burst_length = burst,
 		.access_ext_mem = true,
 		.mb_size = DMA2D_MACRO_BLOCK_SIZE_NONE};
 	dma2d_set_transfer_ability(channel, &ability);
@@ -108,8 +108,8 @@ static bool taken(uint32_t count, const dma2d_trans_channel_info_t* channels,
 		channels[0].dir == DMA2D_CHANNEL_DIRECTION_TX ? 0 : 1;
 	held_from = channels[read].chan;
 	held_to = channels[1U - read].chan;
-	prepare(held_from, SOC_DMA2D_TRIG_PERIPH_M2M_TX);
-	prepare(held_to, SOC_DMA2D_TRIG_PERIPH_M2M_RX);
+	block_copy_prepare(held_from, SOC_DMA2D_TRIG_PERIPH_M2M_TX, BURST);
+	block_copy_prepare(held_to, SOC_DMA2D_TRIG_PERIPH_M2M_RX, BURST);
 	held_id = ((const ChannelHead*)held_to)->id;
 	BaseType_t wake = pdFALSE;
 	xSemaphoreGiveFromISR(finished, &wake);

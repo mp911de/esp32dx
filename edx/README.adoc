@@ -151,6 +151,7 @@ edx kvm script pause.json
 ----
 
 The default screenshot is `screen.jpg`.
+When Windows draws straight to a turned panel, as at 1920×1200, the JPEG is stored sideways with an EXIF orientation tag. A tool that ignores the tag shows it sideways.
 `pause.json` presses Tab and waits for the Pre-boot countdown to stop.
 
 [source,json]
