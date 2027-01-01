@@ -36,7 +36,8 @@ typedef struct DosProgram {
     BartfileHeader head;
     u32 tried, wait, kind, base, size, nblock, nfunction, nsign, code, room, ran, lately, owed, wants, stride, ask;
     struct { u32 lo, n; } want[PROGRAM_WANTS];
-    unsigned long long retired;
+    unsigned long long retired, since;
+    u8 index;
     const ProgramSign *met;
     ProgramSign sign[];
 } DosProgram;
@@ -189,6 +190,8 @@ static u32 program_worth(const DosProgram *c) { return c->ran + c->lately; }
 static void program_sample(CPUI386 *cpu, u32 at, u32 steps)
 {
     const u32 left = steps > program_native ? steps - program_native : 0;
+    bart.live.native += steps > program_native ? program_native : steps;
+    bart.live.interpreted += left;
     program_native = 0;
     for (DosProgram *c = left ? programs : NULL; c; c = c->next)
         for (u32 i = 0; !c->slot && i < PROGRAM_WANTS; i++) {
@@ -256,7 +259,8 @@ static void program_release(ProgramSlot *s)
         bartfile_wait();
         program_loading = NULL;
     }
-    printf("BART unload %s\n", s->owner->path);
+    bart_event("BART unload %s\n", s->owner->path);
+    bart.live.unloads += s->owner->slot == s;
     for (ProgramSlot *t = program_slot; t < program_slot + PROGRAM_SLOTS; t++) if (t != s && t->first_slot == s) program_release(t);
     for (u32 i = 0; s->place && i < s->file.head.nsegment; i++) program_unmark(s, &s->place[i]);
     program_ask_places(s);
@@ -430,6 +434,7 @@ static void program_scan(void)
     if (!arena && getenv("BART_ARENA")) program_arena = (u32)atoi(getenv("BART_ARENA"));
 #endif
     for (ProgramSlot *s = program_slot; s < program_slot + PROGRAM_SLOTS; s++) program_release(s);
+    bart.live.refused = 0;
     program_paragraphs = program_segments = false;
     program_flats = NULL;
     while (programs) {
@@ -437,6 +442,8 @@ static void program_scan(void)
         bart_free(programs);
         programs = next;
     }
+    for (BartSite *site = bart.live.site; site < bart.live.site + BART_SITES; site++) site->owner = BART_NO_OWNER;
+    u32 found = 0;
     DIR *dir = opendir(BART_DIR);
     for (struct dirent *e; dir && (e = readdir(dir));) {
         const size_t n = strlen(e->d_name);
@@ -444,8 +451,14 @@ static void program_scan(void)
         ProgramSlot s = { .file = { .room = ARENA_FROM, .rooms = program_limit() - ARENA_FROM } };
         if (n < 6 || strcasecmp(e->d_name + n - 5, ".bart") || n + sizeof BART_DIR >= sizeof path) continue;
         snprintf(path, sizeof path, BART_DIR "/%s", e->d_name);
+        const int64_t start = bart_us();
         DosProgram *c = bartfile_open(path, &s.file) && program_fits(&s.file) ? program_remember(path, &s.file) : NULL;
+        bart.live.load_us += (u32)(bart_us() - start);
+        bart.live.read_bytes += s.file.head.size;
+        bart.live.refused += !c;
         if (c) {
+            c->index = found < BART_NO_OWNER ? found : BART_NO_OWNER;
+            found++;
             program_tables(&s);
             c->code = s.file.banks;
             c->stride = s.file.stride;
@@ -458,7 +471,7 @@ static void program_scan(void)
                 c->flat = program_flats;
                 program_flats = c;
             }
-            printf("BART found %s blocks=%u functions=%u bytes=%u code=%u\n", c->path, (unsigned)c->nblock, (unsigned)c->nfunction, (unsigned)(c->room + c->code), (unsigned)c->code);
+            bart_event("BART found %s blocks=%u functions=%u bytes=%u code=%u\n", c->path, (unsigned)c->nblock, (unsigned)c->nfunction, (unsigned)(c->room + c->code), (unsigned)c->code);
         }
         bartfile_close(&s.file);
     }
@@ -750,6 +763,8 @@ static bool program_yield(CPUI386 *cpu)
     return old;
 }
 
+static int64_t program_began;
+
 static void program_open(CPUI386 *cpu, DosProgram *c)
 {
     ProgramSlot *s;
@@ -766,6 +781,7 @@ static void program_open(CPUI386 *cpu, DosProgram *c)
     s->owner = c;
     s->file = (BartfileProgram){ .room = room, .rooms = c->room, .banks = c->code, .stride = c->stride };
     program_loading = s;
+    program_began = bart_us();
     aot_cpu = cpu;
     bartfile_begin(c->path, &s->file);
 }
@@ -783,14 +799,17 @@ static void program_arrive(CPUI386 *cpu)
     if (!s->accepted || !s->first || !s->patch || !s->place || !s->frame || !s->owner_of || !bartfile_map(&s->file, program_edge() + s->file.room + s->file.rooms, abi, sizeof abi / sizeof *abi)) {
         program_release(s);
         program_refuse(cpu, c);
+        bart.live.refused++;
         return;
     }
+    bart.live.load_us += (u32)(bart_us() - program_began);
+    bart.live.read_bytes += s->file.head.size;
     c->slot = s;
     s->epoch = aot_code_check_epoch;
     program_unlearn(s);
     program_ask_waiting();
     for (int i = 0; i < PROGRAM_WANTS; i++) program_ask_range(c->want[i].lo, c->want[i].n);
-    printf("BART loaded %s at=%x\n", c->path, (unsigned)s->file.at);
+    bart_event("BART loaded %s at=%x\n", c->path, (unsigned)s->file.at);
 }
 
 static void program_clear(void)
@@ -844,7 +863,6 @@ static bool program_settle(CPUI386 *cpu, DosProgram *c, u32 segment, u32 base)
         place->placed = true;
         program_unlearn(s);
         program_places++;
-        bart_detects++;
         if (c->kind >= BARTFILE_FLAT) {
             const bool paging = cpu->cr0 & CR0_PG;
             if (program_spans_paged != paging)
@@ -1122,8 +1140,7 @@ static ProgramSlot *program_settle_real(CPUI386 *cpu, DosProgram *c, u32 rs)
     s->place->turn = ++program_places;
     program_ask_places(s);
     for (ProgramSelector *k = program_selector; k < program_selector + PROGRAM_SELECTORS; k++) if (k->slot && !k->limit && (k->slot->lo - s->lo < s->n || s->lo - k->slot->lo < k->slot->n)) *k = (ProgramSelector){ 0 };
-    bart_detects++;
-    printf("BART active %s shift=%d v86=%d\n", c->path, (int)rs, !!(cpu->flags & VM));
+    bart_event("BART active %s shift=%d v86=%d\n", c->path, (int)rs, !!(cpu->flags & VM));
     return s;
 }
 
@@ -1631,7 +1648,10 @@ static void program_linear_find(CPUI386 *cpu, u32 *filled, u32 top)
 {
     static struct { u32 gen, marks, places, top; uword cr0, cr3; const void *rows; } last;
     if (last.top == top && last.gen == tlb_gen && last.marks == bart_code_marks && last.places == program_places && last.cr0 == cpu->cr0 && last.cr3 == cpu->cr3 && last.rows == ftlb) return;
-    if (*filled || last.places != program_places || last.top != top) memset(program_linear, 0, BARTFILE_LINEAR_PAGES * sizeof *program_linear);
+    if (*filled || last.places != program_places || last.top != top) {
+        memset(program_linear, 0, BARTFILE_LINEAR_PAGES * sizeof *program_linear);
+        bart.live.linear_clears++;
+    }
     *filled = 0;
     last.top = top, last.gen = tlb_gen, last.marks = bart_code_marks, last.places = program_places, last.cr0 = cpu->cr0, last.cr3 = cpu->cr3, last.rows = ftlb;
 }
@@ -1937,12 +1957,52 @@ static bool program_builder(CPUI386 *cpu)
     return last;
 }
 
+static u32 program_mode_reason(const CPUI386 *cpu)
+{
+    if (!(cpu->cr0 & 1)) return BART_EXIT_REAL;
+    if (cpu->flags & VM) return BART_EXIT_V86;
+    if (cpu->code16) return cpu->cpl ? BART_EXIT_RING3_16 : BART_EXIT_RING0_16;
+    return cpu->cpl ? BART_EXIT_RING3_32 : BART_EXIT_RING0_32;
+}
+
+static noinline void program_left(CPUI386 *cpu, u32 reason, u32 owner)
+{
+    bart_exit(&bart.live, cpu->seg[SEG_CS].base + cpu->next_ip, reason, owner, (u32)cpu->cycle, bart.live.native + program_native);
+    bart.live.refusal = 0;
+}
+
+static noinline void program_stopped(const CPUI386 *cpu, u32 owner, bool deadline)
+{
+    BartLive *const l = &bart.live;
+    l->stop_at = cpu->seg[SEG_CS].base + cpu->next_ip;
+    l->stop_owner = (u8)owner;
+    l->stop_open = 1;
+    l->refusal = 0;
+    if (deadline) l->deadlines++;
+    else l->waits++;
+}
+
+enum { PROGRAM_MOVED = 1 << 16 };
+
+static u32 program_resumed(const CPUI386 *cpu)
+{
+    const BartLive *const l = &bart.live;
+    bart.live.stop_open = 0;
+    return l->stop_owner + 1 + (l->stop_at != cpu->seg[SEG_CS].base + cpu->next_ip ? PROGRAM_MOVED : 0);
+}
+
+static noinline void program_left_outside(CPUI386 *cpu, u32 ran)
+{
+    program_left(cpu, ran & PROGRAM_MOVED ? BART_EXIT_INTERRUPT : program_mode_reason(cpu), (ran & 0xffff) - 1);
+}
+
 static int program_exec(CPUI386 *cpu, int stepcount)
 {
     AotState *s = &aot_s;
     const unsigned long deadline = (unsigned long)cpu->cycle + stepcount;
     int left = stepcount;
     bool stepped = false;
+    u32 ran = unlikely(bart.live.stop_open) ? program_resumed(cpu) : 0;
     ftlb_check(cpu);
     for (;;) {
         u32 bank = 0, function = 0;
@@ -2021,14 +2081,24 @@ static int program_exec(CPUI386 *cpu, int stepcount)
             insns_native += (u32)(left - s->steps) - (aot_extra - extra);
 #endif
             program->owner->ran += (u32)(left - s->steps);
+            ran = program->owner->index + 1;
             program_native += (u32)(left - s->steps);
             left = s->steps;
             cpu->cycle = deadline - left;
-            if (left <= 0 || ((ret == AOT_LEAVE || cpu->repeating) && aot_waiting(s))) return 1;
+            if (left <= 0 || ((ret == AOT_LEAVE || cpu->repeating) && aot_waiting(s))) {
+                program_stopped(cpu, ran - 1, left <= 0);
+                return 1;
+            }
             if (ret == AOT_LEAVE) continue;
         }
         const bool inside = here;
         stepped = b && !changed;
+        if (unlikely(ran)) {
+            const bool barred = !b && ((cpu->flags & (TF | (hma ? 0x10000 : 0))) || (hma && cpu->sp_mask != 0xffff));
+            if (!inside) program_left_outside(cpu, ran);
+            else program_left(cpu, stepped ? BART_EXIT_REFUSED + bart.live.refusal : changed ? BART_EXIT_CHANGED : barred ? BART_EXIT_BARRED : BART_EXIT_NO_ENTRY, (ran & 0xffff) - 1);
+            ran = 0;
+        }
         if (inside) {
             bart_single++;
             cpu->ifetch.paddr = 0;

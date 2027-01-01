@@ -284,6 +284,12 @@ void esp386_app_main(void) {
 									.device_status = device_status_json,
 									.usb_table = device_usb_table_json,
 									.eject_optical = optical_eject};
+#if CONFIG_ESP386_BART
+	static const ServiceTranslation translation = {
+		translation_pull, translation_json, translation_panel,
+		translation_clear};
+	service.translation = &translation;
+#endif
 	service.storage_root = storage_root();
 	service.version = esp_app_get_description()->version;
 	service.crash_dump = failure_crash_dump(&service.crash_dump_size);

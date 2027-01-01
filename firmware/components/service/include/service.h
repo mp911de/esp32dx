@@ -60,6 +60,13 @@ struct InputPort;
 typedef size_t (*ServicePanel)(char* json, size_t capacity);
 
 typedef struct {
+	bool (*pull)(void);
+	const char* (*json)(void);
+	ServicePanel panel;
+	bool (*clear)(void);
+} ServiceTranslation;
+
+typedef struct {
 	uint16_t port;
 	uint16_t control_port;
 	const char* storage_root;
@@ -68,6 +75,7 @@ typedef struct {
 	size_t (*device_status)(char* json, size_t capacity);
 	size_t (*usb_table)(char* json, size_t capacity);
 	bool (*eject_optical)(void);
+	const ServiceTranslation* translation;
 	const void* crash_dump;
 	size_t crash_dump_size;
 } ServiceConfig;

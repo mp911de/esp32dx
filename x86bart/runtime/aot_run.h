@@ -16,6 +16,7 @@ static u32 aot_code_lo, aot_code_n, aot_extra;
 static unsigned long aot_deadline;
 static CPUI386 *aot_cpu;
 static bool aot_refused;
+#define AOT_REFUSED(id) (bart.live.refusal = BART_EXIT_##id - BART_EXIT_REFUSED, AOT_INTERP)
 #ifdef AOT_PROFILE
 #include "esp_cpu.h"
 static u32 prof_cyc[8], prof_cnt[8], prof_t0;
@@ -97,6 +98,7 @@ static u8 *aot_fast_page(CPUI386 *cpu, u32 lin, int size, int write)
 {
 	const uword cr2 = cpu->cr2, err = cpu->excerr;
 	const int no = cpu->excno;
+	bart.live.lookups++;
 	u8 *p = ftlb_miss(cpu, lin, size, write);
 	if (p) return p;
 	cpu->cr2 = cr2;
@@ -199,7 +201,7 @@ static u64 aot_read(AotState *s, u32 a, int n)
 	CPUI386 *cpu = aot_cpu;
 	u32 at;
 	aot_refused = false;
-	if (aot_video(cpu, a, n, 0, &at)) return AOT_RESULT(n == 1 ? cpu->cb.iomem_read8(cpu->cb.iomem, at) : n == 2 ? cpu->cb.iomem_read16(cpu->cb.iomem, at) : cpu->cb.iomem_read32(cpu->cb.iomem, at), AOT_CONTINUE);
+	if (aot_video(cpu, a, n, 0, &at)) return bart.live.video++, AOT_RESULT(n == 1 ? cpu->cb.iomem_read8(cpu->cb.iomem, at) : n == 2 ? cpu->cb.iomem_read16(cpu->cb.iomem, at) : cpu->cb.iomem_read32(cpu->cb.iomem, at), AOT_CONTINUE);
 	const u32 v = aot_load_profiled(aot_cpu, a, n);
 	return AOT_RESULT(v, aot_status());
 }
@@ -222,12 +224,13 @@ static u32 aot_write(AotState *s, u32 a, int n, u32 v)
 	CPUI386 *cpu = aot_cpu;
 	u32 at;
 	if (aot_video(cpu, a, n, 1, &at)) {
+		bart.live.video++;
 		if (n == 1) cpu->cb.iomem_write8(cpu->cb.iomem, at, v);
 		else if (n == 2) cpu->cb.iomem_write16(cpu->cb.iomem, at, v);
 		else cpu->cb.iomem_write32(cpu->cb.iomem, at, v);
 		return AOT_CONTINUE;
 	}
-	if (aot_patches(cpu, a, n)) return AOT_INTERP;
+	if (aot_patches(cpu, a, n)) return AOT_REFUSED(REFUSED_CODE);
 	if (a < s->ram_end && !bart_page_is_watched(a)) aot_fast_page(cpu, a, n, 1);
 	aot_refused = false;
 	if (a < s->ram_end) aot_put(s, a, n, v);
@@ -541,7 +544,7 @@ static inline u32 aot_string_done(AotState *s, u32 clocks, bool finished)
 	aot_extra += clocks - finished;
 	s->steps -= clocks;
 	aot_cpu->repeating = !finished;
-	return finished ? AOT_CONTINUE : AOT_INTERP;
+	return finished ? AOT_CONTINUE : AOT_REFUSED(REFUSED_STRING);
 }
 
 static u32 aot_repeat_checked(AotState *s, u32 op)
@@ -610,7 +613,7 @@ next:
 	}
 	const bool finished = !left || stop;
 	if (ne_check && !finished) ne_undo(stores);
-	if (!finished && (ne_check || !done)) return AOT_INTERP;
+	if (!finished && (ne_check || !done)) return AOT_REFUSED(REFUSED_STRING);
 	if (reads) s->r[6] = (s->r[6] & ~mask) | si;
 	if (second) s->r[7] = (s->r[7] & ~mask) | di;
 	s->r[1] = (s->r[1] & ~mask) | left;
@@ -630,7 +633,8 @@ u32 aot_repeat(AotState *s, u32 op)
 	if ((kind & ~2u) == 0x6c) return aot_repeat_port(s, op);
 	if (op & (AOT_REPEAT_CHECKED | AOT_REPEAT_WIDE) || (aot_paged && aot_code_n)) return aot_repeat_checked(s, op);
 	const u32 each = aot_string_each(kind), odd = aot_string_odd(kind, size, src + si, es + di), lead = aot_string_lead(), n = aot_string_rounds(each, odd, count, s->steps - (s32)lead);
-	if (aot_paged || (n && (kind == 0xa4 || kind == 0xaa) && aot_code_repeat(s->df, es, di, n, size))) return AOT_INTERP;
+	if (aot_paged) return AOT_REFUSED(REFUSED_STRING);
+	if (n && (kind == 0xa4 || kind == 0xaa) && aot_code_repeat(s->df, es, di, n, size)) return AOT_REFUSED(REFUSED_CODE);
 	aot_refused = false;
 	if (n) switch (kind) {
 	case 0xa4: k = aot_movs(s, src, si, es, di, n, size); break;
@@ -640,7 +644,7 @@ u32 aot_repeat(AotState *s, u32 op)
 	}
 	const u32 step = s->df * k * size, status = aot_status();
 	const bool finished = k == count || (compare && k && (a == b) != (op >> 16 & 1));
-	if (!finished && !k) return AOT_INTERP;
+	if (!finished && !k) return AOT_REFUSED(REFUSED_STRING);
 	if (kind != 0xaa && kind != 0xae) aot_low(&s->r[6], si + step);
 	if (kind != 0xac) aot_low(&s->r[7], di + step);
 	aot_low(&s->r[1], count - k);
@@ -704,12 +708,12 @@ u32 aot_interrupt(AotState *s, u32 vector)
 	const CPUI386 *cpu = aot_cpu;
 	const u32 flags = aot_cc_all(s->cc_dst, s->cc_src, s->cc_src2, s->cc_op) | (s->df & 0x400) | s->eflags;
 	const u32 push[] = { flags, s->sel[1], s->eip }, sp = s->r[4];
-	if ((cpu->flags & VM) || cpu->idt.base) return AOT_INTERP;
+	if ((cpu->flags & VM) || cpu->idt.base) return AOT_REFUSED(REFUSED_INT);
 	const u64 to = aot_read(s, vector * 4, 4);
-	if (to >> 32) return AOT_INTERP;
-	if (!aot_stack(s, sp, 3, 2, 1)) return AOT_INTERP;
+	if (to >> 32) return AOT_REFUSED(REFUSED_INT);
+	if (!aot_stack(s, sp, 3, 2, 1)) return AOT_REFUSED(REFUSED_INT);
 	for (u32 i = 0; i < 3; i++)
-		if (aot_write(s, s->base[2] + ((sp - 2 - 2 * i) & 0xffff), 2, push[i] & 0xffff)) return AOT_INTERP;
+		if (aot_write(s, s->base[2] + ((sp - 2 - 2 * i) & 0xffff), 2, push[i] & 0xffff)) return AOT_REFUSED(REFUSED_INT);
 	aot_low(&s->r[4], sp - 6);
 	s->eflags &= ~0x300u;
 	s->sel[1] = (u32)to >> 16;
@@ -883,8 +887,8 @@ static noinline u32 aot_system_whole(AotState *s, u32 op, u32 a, u32 b)
 		cpu->sp_mask = mask;
 		goto refused;
 	}
-	if (op == AOT_SYSTEM_STI && s->steps <= 0) return AOT_INTERP;
-	if (ne_check && op == AOT_SYSTEM_INT) return AOT_INTERP;
+	if (op == AOT_SYSTEM_STI && s->steps <= 0) return AOT_REFUSED(REFUSED_FLAGS);
+	if (ne_check && op == AOT_SYSTEM_INT) return AOT_REFUSED(REFUSED_INT);
 	if (ne_check && (op & ~AOT_SYSTEM_WIDE) == AOT_SYSTEM_CALL)
 		for (u32 i = 1, size = op & AOT_SYSTEM_WIDE ? 4 : 2; i < 3; i++) ne_note(s, s->base[SEG_SS] + ((s->r[4] - i * size) & mask), size);
 	struct I386Segment was[6];
@@ -921,7 +925,8 @@ refused:
 	cpu->cr2 = cr2;
 	cpu->excerr = err;
 	cpu->excno = no;
-	return AOT_INTERP;
+	const u32 kind = op & ~(AOT_SYSTEM_WIDE | AOT_SYSTEM_ANY);
+	return kind < 6 ? AOT_REFUSED(REFUSED_SEGMENT) : kind <= AOT_SYSTEM_IRET ? AOT_REFUSED(REFUSED_FAR) : kind == AOT_SYSTEM_INT ? AOT_REFUSED(REFUSED_INT) : AOT_REFUSED(REFUSED_FLAGS);
 }
 
 u32 aot_system(AotState *s, u32 op, u32 a, u32 b)
@@ -1067,7 +1072,7 @@ static bool aot_port(AotState *s, u32 port, u32 size)
 #if defined(AOT_VERIFY) && !(defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS))
 	return false;
 #endif
-	if ((cpu->cr0 & 1) && ((cpu->flags & VM) || cpu->cpl > get_IOPL(cpu)) && !aot_port_open(cpu, port, size) && !fast_port(cpu, port, size * 8)) return false;
+	if ((cpu->cr0 & 1) && ((cpu->flags & VM) || cpu->cpl > get_IOPL(cpu)) && !aot_port_open(cpu, port, size) && !fast_port(cpu, port, size * 8)) return AOT_REFUSED(REFUSED_PORT), false;
 	cpu->cycle = aot_deadline - s->steps;
 	return true;
 }
@@ -1180,14 +1185,14 @@ static u32 aot_repeat_port(AotState *s, u32 op)
 	aot_refused = false;
 	if (left && !used) {
 		cpu->cycle = aot_deadline - s->steps;
-		return AOT_INTERP;
+		return AOT_REFUSED(REFUSED_STRING);
 	}
 	aot_string_done(s, lead + used * each, !left);
 	if (aot_port_done(s) == AOT_LEAVE && s->steps > 0) {
 		aot_deadline -= s->steps;
 		s->steps = 0;
 	}
-	return left ? AOT_INTERP : AOT_CONTINUE;
+	return left ? AOT_REFUSED(REFUSED_STRING) : AOT_CONTINUE;
 }
 
 static struct { const CPUI386 *cpu; unsigned changes; bool lent; } aot_segments;
@@ -1283,59 +1288,149 @@ static void bart_scan(void)
 	memset(&aot_s, 0, sizeof aot_s);
 	aot_code_check_epoch++;
 	aot_map = AOT_MAP_UNCHECKED;
+	bart.live.mark = 0;
+	bart.live.stop_open = 0;
 	program_scan();
 }
 
-static void bart_report(u32 cycle)
+#ifdef BUILD_ESP32
+#include "riscv/csr.h"
+static unsigned long long bart_core_cycles(void)
 {
-    static int64_t start;
-    static u32 flips, calls, native, interp, single, outside, changed,
-        smc, checks;
-#ifdef TRACE_ENABLED
-    static u32 cycles;
+	u32 high, low;
+	do {
+		high = RV_READ_CSR(mcycleh);
+		low = RV_READ_CSR(mcycle);
+	} while (high != RV_READ_CSR(mcycleh));
+	return (unsigned long long)high << 32 | low;
+}
+
+static unsigned long long bart_core_retired(void)
+{
+	u32 high, low;
+	do {
+		high = RV_READ_CSR(minstreth);
+		low = RV_READ_CSR(minstret);
+	} while (high != RV_READ_CSR(minstreth));
+	return (unsigned long long)high << 32 | low;
+}
+#else
+static unsigned long long bart_core_cycles(void) { return 0; }
+static unsigned long long bart_core_retired(void) { return 0; }
 #endif
-    int64_t now = bart_us();
-    if (now - start < 2000000)
-        return;
-    if (start && (bart_flips != flips || bart_calls != calls)) {
-        printf("BART us=%u flips=%u native=%u interp=%u calls=%u single=%u "
-               "outside=%u changed=%u smc=%u map=%u",
-               (unsigned)(now - start), (unsigned)(bart_flips - flips),
-               (unsigned)(insns_native - native),
-               (unsigned)(insns_interp - interp),
-               (unsigned)(bart_calls - calls), (unsigned)(bart_single - single),
-               (unsigned)(bart_outside - outside),
-               (unsigned)(bart_changed - changed),
-               (unsigned)(aot_smc_exits - smc),
-               (unsigned)(aot_map_checks - checks));
-#ifdef TRACE_ENABLED
-        printf(" cycles=%u", (unsigned)(cycle - cycles));
-#endif
-        printf("\n");
-    }
-    if (start &&
-        (bart_flips != flips || bart_calls != calls || bart_reject_mode)) {
-        printf("BART checks=%u attempts=%u "
-               "pte=%x val=%x mode=%x refused=%u\n",
-               (unsigned)bart_checks, (unsigned)bart_detects,
-               (unsigned)bart_pte, (unsigned)bart_map_value,
-               (unsigned)bart_reject_mode,
-               (unsigned)aot_map_bad);
-    }
-    bart_checks = bart_detects = bart_reject_mode = 0;
-    start = now;
-    flips = bart_flips;
-    calls = bart_calls;
-    native = insns_native;
-    interp = insns_interp;
-    single = bart_single;
-    outside = bart_outside;
-    changed = bart_changed;
-    smc = aot_smc_exits;
-    checks = aot_map_checks;
-#ifdef TRACE_ENABLED
-    cycles = cycle;
-#endif
+
+static void bart_publish_name(char *name, const char *path)
+{
+	const char *from = strrchr(path, '/');
+	from = from ? from + 1 : path;
+	size_t n = strlen(from);
+	if (n > 5 && !strcasecmp(from + n - 5, ".bart")) n -= 5;
+	if (n > BART_NAME - 1) n = BART_NAME - 1;
+	memset(name, 0, BART_NAME);
+	for (size_t i = 0; i < n; i++) name[i] = from[i] < 0x20 || from[i] > 0x7e || from[i] == '"' || from[i] == '\\' ? '_' : from[i];
+}
+
+static void bart_publish_programs(BartCopy *c, bool clear)
+{
+	const DosProgram *top[BART_PROGRAMS];
+	u8 place[BART_NO_OWNER + 1];
+	u32 n = 0;
+	memset(place, BART_NO_OWNER, sizeof place);
+	c->found = c->loaded = c->arena_used = 0;
+	c->arena_size = program_limit() - ARENA_FROM;
+	for (const ProgramSlot *s = program_slot; s < program_slot + PROGRAM_SLOTS; s++) if (program_holds(s)) c->arena_used += s->file.rooms + s->file.banks;
+	for (DosProgram *p = programs; p; p = p->next) {
+		if (clear) p->since = p->retired;
+		const unsigned long long run = p->retired - p->since;
+		c->found++;
+		c->loaded += p->slot != NULL;
+		u32 i = n;
+		while (i && (top[i - 1]->retired - top[i - 1]->since < run || (top[i - 1]->retired - top[i - 1]->since == run && !top[i - 1]->slot && p->slot))) i--;
+		if (i == BART_PROGRAMS) continue;
+		if (n < BART_PROGRAMS) n++;
+		for (u32 k = n - 1; k > i; k--) top[k] = top[k - 1];
+		top[i] = p;
+	}
+	c->programs = n;
+	for (u32 i = 0; i < n; i++) {
+		BartProgram *const to = &c->program[i];
+		bart_publish_name(to->name, top[i]->path);
+		to->instructions = top[i]->retired - top[i]->since;
+		to->functions = top[i]->nfunction;
+		to->code = top[i]->code;
+		to->crc = top[i]->head.crc;
+		to->program_crc = top[i]->head.program;
+		to->loaded = top[i]->slot != NULL;
+		place[top[i]->index] = top[i]->index == BART_NO_OWNER ? BART_NO_OWNER : (u8)i;
+	}
+	c->sites = bart_sites_top(bart.live.site, c->site, BART_TOP);
+	for (u32 i = 0; i < c->sites; i++) c->site[i].owner = place[c->site[i].owner];
+}
+
+static void bart_publish(CPUI386 *cpu, int64_t now, unsigned wanted)
+{
+	BartLive *const l = &bart.live;
+	const BartSeen seen = { bart_calls, bart_single, bart_outside, bart_changed, bart_flips, bart_checks, l->native, l->interpreted,
+		aot_smc_exits, aot_map_checks, aot_map_bad, bart_core_cycles(), bart_core_retired() }, was = bart.seen;
+	BartCopy *const c = bart_publish_begin(&bart.out);
+	const bool clear = wanted != c->clears;
+	bart_exit_work(l, (u32)cpu->cycle, l->native + program_native);
+	if (clear) {
+		memset(c, 0, offsetof(BartCopy, clears));
+		memset(l->site, 0, sizeof l->site);
+		c->clears = wanted;
+		c->depth = 0;
+		c->since_ms = (uint64_t)now / 1000;
+	} else {
+		c->translated += (u32)(seen.native - was.native);
+		c->interpreted += (u32)(seen.interpreted - was.interpreted);
+		c->entries += (u32)(seen.calls - was.calls);
+		c->inside += (u32)(seen.single - was.single);
+		c->outside += (u32)(seen.outside - was.outside);
+		c->changed += (u32)(seen.changed - was.changed);
+		c->page_flips += (u32)(seen.flips - was.flips);
+		c->checks += (u32)(seen.checks - was.checks);
+		c->overwritten += seen.smc - was.smc;
+		c->maps += seen.maps - was.maps;
+		c->maps_refused += seen.maps_bad - was.maps_bad;
+		c->cycles += seen.cycles - was.cycles;
+		c->retired += seen.retired - was.retired;
+		c->deadlines += l->deadlines;
+		c->waits += l->waits;
+		c->lookups += l->lookups;
+		c->video += l->video;
+		c->linear_clears += l->linear_clears;
+		c->unloads += l->unloads;
+		c->read_bytes += l->read_bytes;
+		c->load_us += l->load_us;
+		for (int i = 0; i < BART_EXIT_KINDS; i++) {
+			c->reason[i] += l->reason[i];
+			c->work[i] += l->work[i];
+			c->exits += l->reason[i];
+		}
+		for (int i = 0; i < BART_IRQS; i++) c->irq[i] += l->irq[i];
+		if (l->depth > c->depth) c->depth = l->depth;
+	}
+	memset(l->reason, 0, sizeof l->reason);
+	memset(l->work, 0, sizeof l->work);
+	memset(l->irq, 0, sizeof l->irq);
+	l->deadlines = l->waits = l->lookups = l->video = l->linear_clears = l->unloads = l->read_bytes = l->load_us = l->depth = 0;
+	bart.seen = seen;
+	c->uptime_ms = (uint64_t)now / 1000;
+	c->paging = !!(cpu->cr0 & 0x80000000u);
+	c->ram_window = program_open_ram.bytes;
+	c->store_window = program_word[BARTFILE_STORE_TO / 4] > aot_s.store_from ? program_word[BARTFILE_STORE_TO / 4] - aot_s.store_from : 0;
+	c->refused = l->refused;
+	bart_publish_programs(c, clear);
+	bart_publish_end(&bart.out);
+}
+
+static noinline void bart_report(CPUI386 *cpu, unsigned wanted)
+{
+	const int64_t now = bart_us();
+	if (wanted == bart.out.copy.clears && now - bart.at < BART_PUBLISH_US) return;
+	bart.at = now;
+	bart_publish(cpu, now, wanted);
 }
 
 static int aot_exec(CPUI386 *cpu, int stepcount)
@@ -1347,12 +1442,17 @@ static int aot_exec(CPUI386 *cpu, int stepcount)
 	if (atomic_load_explicit(&bart_pending, memory_order_relaxed) && atomic_exchange(&bart_pending, false)) bart_scan();
 	program_check(cpu);
 	static unsigned tick;
-	if (!(tick++ & 63)) bart_report((u32)cpu->cycle);
+	const unsigned wanted = atomic_load_explicit(&bart.wanted, memory_order_relaxed);
+	if (!(tick++ & 63) || unlikely(wanted != bart.out.copy.clears)) bart_report(cpu, wanted);
 	const unsigned long deadline = cpu->cycle + stepcount;
 	const u32 began = (u32)cpu->cycle, at = cpu->seg[SEG_CS].base + cpu->next_ip;
 	int r;
 	do {
-		r = program_active || program_owns(cpu) ? program_exec(cpu, stepcount) : fast_exec(cpu, stepcount);
+		if (program_active || program_owns(cpu)) r = program_exec(cpu, stepcount);
+		else {
+			if (unlikely(bart.live.stop_open)) program_left_outside(cpu, program_resumed(cpu));
+			r = fast_exec(cpu, stepcount);
+		}
 		if (!r || !program_owns(cpu)) break;
 		stepcount = (int)(deadline - cpu->cycle);
 	} while (stepcount > 0 && !cpu->stop && !fast_rescheduled && !(cpu->intr && (cpu->flags & IF)));

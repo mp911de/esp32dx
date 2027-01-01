@@ -298,6 +298,7 @@ static void flush_streams(void* unused) {
 	service_input_flush();
 	service_sound_flush();
 	service_console_flush();
+	service_translation_flush();
 	service_socket_flush();
 	atomic_store(&queued, false);
 }
@@ -309,7 +310,8 @@ void service_poll(void) {
 	service_archive_poll();
 	if (!atomic_load(&queued) &&
 		(service_input_ready() || service_sound_ready() ||
-		 service_console_ready() || service_socket_ready())) {
+		 service_console_ready() || service_socket_ready() ||
+		 service_translation_ready())) {
 		atomic_store(&queued, true);
 		if (httpd_queue_work(service_server, flush_streams, NULL) != ESP_OK) {
 			atomic_store(&queued, false);
@@ -601,7 +603,7 @@ esp_err_t service_start(const ServiceConfig* config,
 		service_wifi_register,          service_bluetooth_register,
 		service_guest_control_register, service_archive_jobs_register,
 		service_files_register,         service_socket_register,
-		service_assets_register,
+		service_translation_register,   service_assets_register,
 	};
 	(void)service_panel_add("system", "System", service_system_panel);
 	result = service_register("/api/v1/status", HTTP_GET, status);

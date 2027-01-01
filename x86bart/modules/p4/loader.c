@@ -1,6 +1,8 @@
 #include <stdatomic.h>
 #define ARENA_OWNER
+#include "bart_stats.h"
 #include "bartfile-arena.h"
+#include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_ipc.h"
@@ -95,13 +97,9 @@ static struct {
 } reading;
 
 static bool read_program(const char *path, BartfileProgram *out) {
-    const int64_t start = esp_timer_get_time();
     const char *why = arena_read(path, out);
     if (why)
         printf("BART refused %s: %s\n", path, why);
-    else
-        printf("BART read %s bytes=%u tables=%u us=%u\n", path, (unsigned)out->head.size, (unsigned)out->tables,
-               (unsigned)(esp_timer_get_time() - start));
     return !why;
 }
 
@@ -139,7 +137,6 @@ bool bartfile_take(BartfileProgram *out) {
 bool bartfile_map(BartfileProgram *p, uint32_t at, const void *const *abi, size_t calls) {
     if (at < ARENA_EDGE || at + p->banks > ARENA_EDGE + ROOM)
         return false;
-    const int64_t start = esp_timer_get_time();
     if (!table) {
         memcpy(arena + BARTFILE_ABI_OFFSET, abi, calls * sizeof *abi);
         ESP_ERROR_CHECK(esp_cache_msync(arena, ARENA_GRAIN, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE));
@@ -152,11 +149,37 @@ bool bartfile_map(BartfileProgram *p, uint32_t at, const void *const *abi, size_
     sync_window(BART_SLOT + at, p->banks);
     asm volatile("fence.i" ::: "memory");
     p->bank = (const uint8_t *)(BART_SLOT + at);
-    printf("BART mapped at=%x bytes=%u us=%u\n", (unsigned)at, (unsigned)p->banks, (unsigned)(esp_timer_get_time() - start));
     return p->lent = true;
 }
 
 void bartfile_close(BartfileProgram *p) { memset(p, 0, sizeof *p); }
+
+enum { CLEAR_WAIT_MS = 10, CLEAR_WAITS = 100, PULL_TRIES = 4 };
+EXT_RAM_BSS_ATTR static BartCopy pulled, served;
+EXT_RAM_BSS_ATTR static char text[BART_JSON_BYTES];
+
+bool translation_pull(void) {
+    for (int i = 0; i < PULL_TRIES; i++)
+        if (bart_stats_read(&pulled)) {
+            served = pulled;
+            return true;
+        }
+    return false;
+}
+
+const char *translation_json(void) { return bart_stats_json(&served, BART_FIRMWARE, text, sizeof text) ? text : NULL; }
+
+size_t translation_panel(char *json, size_t capacity) { return bart_stats_panel(&served, json, capacity); }
+
+bool translation_clear(void) {
+    const unsigned wanted = bart_stats_clear();
+    for (int i = 0; i < CLEAR_WAITS; i++) {
+        vTaskDelay(pdMS_TO_TICKS(CLEAR_WAIT_MS));
+        if (translation_pull() && (int)(served.clears - wanted) >= 0)
+            return true;
+    }
+    return false;
+}
 
 void translation_start(void) {
     const void *window = NULL;

@@ -151,6 +151,7 @@ HTTP API::
 * Guest sound streams independently when the user turns it on.
 * SD audio recording is disabled in normal firmware. The firmware feature `+test` enables `CONFIG_ESP386_AUDIO_RECORDING`. In this build, the Debug console command `record on` records the Guest sound to the folder `audio-capture` in captures of 10 s. The last 10 captures stay and the oldest goes first. `record off` ends it. Recording starts off.
 * Endpoints to submit mouse and keyboard input.
+* In a build with BART, `GET /api/v1/bart` returns the statistics of BART: totals since the last clearing, the time of the copy and the time of that clearing. A client reads twice and divides. `DELETE /api/v1/bart` clears the statistics and answers once the cleared figures are served. It leaves the list of programs and every decision of BART as they are.
 
 Virtual console::
 The Virtual console has two tabs.
@@ -165,6 +166,9 @@ A terminal that mirrors the Debug console on the USB port.
 
 System view::
 Shows load, memory, SD card errors, tasks and the tree of USB devices: port, name, ID, type, speed, declared maximum current, and whether the Device uses it. A device plugged in or removed shows without a restart.
+
+BART view::
+A build with BART shows the translated share of the Guest's work, the totals, the programs, the exits from translated code by reason and the exit sites with the most exits.
 
 File explorer::
 Uploads and downloads files, in the manner of Windows Explorer.
@@ -181,6 +185,7 @@ It is slimmed down to what this project needs, with a neat user experience.
 * Commands exist to un-brick the Device.
 * Device tests run directly from the Debug console while their task is open.
 * The Debug console stays clean and tidy.
+* BART prints that it is ready and each Bartfile it refuses. Its figures are in the Service interface.
 
 == Translation
 

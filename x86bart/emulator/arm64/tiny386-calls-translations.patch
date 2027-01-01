@@ -539,6 +539,18 @@ diff --git a/i8257.c b/i8257.c
      uint8_t *p = buf;
      for (int i = 0; i < len; i++) {
          hwaddr addr = i8257_address(d, r, pos + i);
+diff --git a/i8259.c b/i8259.c
+--- a/i8259.c
++++ b/i8259.c
+@@ -175,6 +175,8 @@
+ 		irq = 7;
+ 		intno = s->pics[0].irq_base + irq;
+ 	}
++	extern void bart_count_irq(int irq, unsigned serviced);
++	bart_count_irq(irq, s->pics[0].isr | s->pics[1].isr << 8);
+ 	pic_update_irq(s);
+ 	return intno;
+ }
 diff --git a/pc.c b/pc.c
 --- a/pc.c
 +++ b/pc.c

@@ -106,6 +106,9 @@ esp_err_t service_create_image(httpd_req_t* request, const char* path,
 							   int size_mb);
 esp_err_t service_guest_control_register(void);
 esp_err_t service_socket_register(void);
+esp_err_t service_translation_register(void);
+bool service_translation_ready(void);
+void service_translation_flush(void);
 esp_err_t service_console_attach(httpd_req_t* request);
 bool service_input_line(int socket, const char* text);
 void service_socket_closed(int socket);

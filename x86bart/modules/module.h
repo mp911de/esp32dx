@@ -17,14 +17,40 @@ static int64_t bart_us(void) {
     return tv.tv_sec * 1000000LL + tv.tv_usec;
 }
 #endif
-static u32 bart_calls, bart_single, bart_outside, bart_changed, bart_flips;
+#include "bart_stats.h"
+#ifndef BART_COLD
+#define BART_COLD
+#endif
+#ifdef BUILD_ESP32
+#define bart_event(...) ((void)0)
+#else
+#define bart_event printf
+#endif
+enum { BART_PUBLISH_US = 1000000 };
+typedef struct {
+    u32 calls, single, outside, changed, flips, checks, native, interpreted;
+    unsigned long long smc, maps, maps_bad, cycles, retired;
+} BartSeen;
+static u32 bart_calls, bart_single, bart_outside, bart_changed, bart_flips, bart_checks;
+static BART_COLD struct {
+    BartLive live;
+    BartPublished out;
+    BartSeen seen;
+    int64_t at;
+    atomic_uint wanted;
+} bart;
 void bart_count_flip(void) { bart_flips++; }
+void bart_count_irq(int irq, unsigned serviced) {
+    const u32 depth = (u32)__builtin_popcount(serviced & ~(serviced >> 8 ? 4u : 0u));
+    bart.live.irq[irq & (BART_IRQS - 1)]++;
+    if (depth > bart.live.depth) bart.live.depth = depth;
+}
+bool bart_stats_read(BartCopy *out) { return bart_copy_read(&bart.out, out); }
+unsigned bart_stats_clear(void) { return atomic_fetch_add(&bart.wanted, 1) + 1; }
 static atomic_bool bart_pending = true;
 void bart_request_scan(void) {
     atomic_store_explicit(&bart_pending, true, memory_order_release);
 }
-static u32 bart_checks, bart_detects;
-static u32 bart_pte, bart_map_value, bart_reject_mode;
 
 static void *bart_resize(void *ptr, size_t bytes) {
 #ifdef BUILD_ESP32

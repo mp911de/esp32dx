@@ -1873,7 +1873,16 @@ static int check_timer(char** argv) {
 	change = 0;
 	const bool good = native && bart_single > single && want < SLICE && got == want;
 	printf("%s: %s, the timer is served after %u clocks, %u with the interpreter alone\n", the->name, good ? "ok" : "wrong", got, want);
-	return !good;
+	static BartCopy c;
+	bart_publish(cpu, 1000, 0);
+	const bool read = bart_stats_read(&c);
+	unsigned long long by_reason = 0;
+	for (int i = 0; i < BART_EXIT_KINDS; i++) by_reason += c.reason[i];
+	const BartSite* top = &c.site[0];
+	const bool counted = read && c.exits && c.exits == by_reason && c.exits <= c.entries && c.translated && c.sites && top->owner < c.programs && !strcmp(c.program[top->owner].name, "timer") && c.program[top->owner].instructions;
+	printf("exits of the timer program: %s, %llu exits in %llu entries, %llu translated and %llu interpreted clocks, top site %x with %u exits for reason %u of %s\n", counted ? "ok" : "wrong",
+		   (unsigned long long)c.exits, (unsigned long long)c.entries, (unsigned long long)c.translated, (unsigned long long)c.interpreted, top->at, top->count, top->reason, top->owner < c.programs ? c.program[top->owner].name : "none");
+	return !good || !counted;
 }
 
 enum { OUT_BYTE, OUT_WORD, STORE_BYTE, STORE_WORD, STORE_STRING, LOAD_BYTE, MODIFY };
