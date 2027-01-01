@@ -76,11 +76,24 @@ typedef bool FramebufferConvert(struct Framebuffer* framebuffer,
 typedef void FramebufferMove(struct Framebuffer* framebuffer,
 							 FramebufferRect to, int x, int y);
 
+typedef bool FramebufferFillRect(struct Framebuffer* framebuffer,
+								 FramebufferRect to, uint16_t pixel);
+
+typedef void FramebufferReadRow(void* context, unsigned int x, unsigned int y,
+								unsigned int count, void* pixels);
+
+typedef bool FramebufferBlitRect(struct Framebuffer* framebuffer,
+								 FramebufferRect to,
+								 FramebufferReadRow* read_row, void* context,
+								 bool rgb888);
+
 typedef struct Framebuffer {
 	uint16_t* canvas;
 	size_t stride;
 	FramebufferConvert* convert;
 	FramebufferMove* move;
+	FramebufferFillRect* fill_rect;
+	FramebufferBlitRect* blit_rect;
 	FramebufferPanel panel;
 	FramebufferFlush* flush;
 	FramebufferOverlay* overlay;

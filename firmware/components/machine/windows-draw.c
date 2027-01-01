@@ -210,19 +210,23 @@ static void mix_rows(Call* call, const Drawing* job, bool plain,
 	}
 }
 
+static FramebufferRect rect_to_framebuffer(Rect box) {
+	return (FramebufferRect){(unsigned int)box.left, (unsigned int)box.top,
+							 (unsigned int)(box.right - box.left),
+							 (unsigned int)(box.bottom - box.top)};
+}
+
 static bool move_canvas(const Call* call, const Drawing* job, Rect box) {
 	Framebuffer* framebuffer = call->machine->video.framebuffer;
 	const Surface* target = job->target;
-	const FramebufferRect to = {(unsigned int)box.left, (unsigned int)box.top,
-								(unsigned int)(box.right - box.left),
-								(unsigned int)(box.bottom - box.top)};
 	if (framebuffer->move == NULL || box.right <= box.left ||
 		box.bottom <= box.top || target->format->bits != 16 ||
 		target->origin != call->windows->cells ||
 		job->source->surface.origin != target->origin) {
 		return false;
 	}
-	framebuffer->move(framebuffer, to, job->source->x, job->source->y);
+	framebuffer->move(framebuffer, rect_to_framebuffer(box), job->source->x,
+					  job->source->y);
 	return true;
 }
 
@@ -246,6 +250,65 @@ static void move_rows(const Call* call, const Drawing* job, const Rect* pieces,
 				size);
 		}
 	}
+}
+
+static Pixel cell_of(const Format* format, Pixel pixel) {
+	alignas(Pixel) uint8_t cell[sizeof(Pixel)] = {0};
+	format->write(cell, 0, 1, 1, &pixel);
+	return get_dword(cell);
+}
+
+static bool job_is_solid_fill(const Drawing* job) {
+	return job->rop == ROP_BLACKNESS || job->rop == ROP_WHITENESS ||
+		   (job->rop == ROP_PATCOPY && steady(job));
+}
+
+static bool panel_fill_rect(const Call* call, const Drawing* job, Rect box) {
+	Framebuffer* framebuffer = call->machine->video.framebuffer;
+	if (framebuffer->fill_rect == NULL || box.right <= box.left ||
+		box.bottom <= box.top) {
+		return false;
+	}
+	Pixel pixel = job->rop == ROP_WHITENESS ? ALL : 0;
+	if (job->rop == ROP_PATCOPY) {
+		paint(call->windows, job, box.left, box.top, 1, &pixel);
+	}
+	return framebuffer->fill_rect(
+		framebuffer, rect_to_framebuffer(box),
+		(uint16_t)cell_of(job->target->format, pixel));
+}
+
+typedef struct {
+	Call* call;
+	const Source* source;
+	int x;
+	int y;
+} Blit;
+
+static void blit_read_row(void* context, unsigned int x, unsigned int y,
+						  unsigned int count, void* pixels) {
+	const Blit* from = context;
+	windows_read_cells(from->call, &from->source->surface, from->x + (int)x,
+					   from->y + (int)y, (int)count, pixels);
+}
+
+static bool job_is_bitmap_blit(const Call* call, const Drawing* job) {
+	const Source* source = job->source;
+	const Format* bitmap = call->windows->depth->bitmap;
+	return job->rop == ROP_SRCCOPY && source->read == windows_plain_row &&
+		   source->surface.origin == NULL && source->surface.format == bitmap &&
+		   bitmap->bits >= 16;
+}
+
+static bool panel_blit_rect(Call* call, const Drawing* job, Rect box) {
+	Framebuffer* framebuffer = call->machine->video.framebuffer;
+	const Source* source = job->source;
+	Blit from = {call, source, box.left + source->x, box.top + source->y};
+	return framebuffer->blit_rect != NULL && box.right > box.left &&
+		   box.bottom > box.top &&
+		   framebuffer->blit_rect(framebuffer, rect_to_framebuffer(box),
+								  blit_read_row, &from,
+								  source->surface.format->bits == 24);
 }
 
 static void tile_rows(Call* call, const Drawing* job, const Rect* pieces,
@@ -303,12 +366,6 @@ static void tile_rows(Call* call, const Drawing* job, const Rect* pieces,
 			put_cell(cells, i * across, bits, paper);
 		}
 	}
-}
-
-static Pixel cell_of(const Format* format, Pixel pixel) {
-	alignas(Pixel) uint8_t cell[sizeof(Pixel)] = {0};
-	format->write(cell, 0, 1, 1, &pixel);
-	return get_dword(cell);
 }
 
 static void stencil_rows(Call* call, const Drawing* job, const Rect* pieces,
@@ -376,8 +433,20 @@ void windows_draw(Call* call, const Drawing* job, const Rect* pieces,
 	if (call->status != STATUS_DONE) {
 		return;
 	}
-	if (job->rop == ROP_PATCOPY && target->origin != NULL &&
-		target->across == 1) {
+	const bool turned = target->across != 1 && target->origin != NULL &&
+						target->origin == call->windows->cells;
+	const bool solid_fill = turned && job_is_solid_fill(job);
+	const bool bitmap_blit =
+		turned && source != NULL && job_is_bitmap_blit(call, job);
+	if (solid_fill || bitmap_blit) {
+		for (int i = 0; i < count; i++) {
+			if (!(solid_fill ? panel_fill_rect(call, job, pieces[i])
+							 : panel_blit_rect(call, job, pieces[i]))) {
+				mix_rows(call, job, false, &pieces[i], 1);
+			}
+		}
+	} else if (job->rop == ROP_PATCOPY && target->origin != NULL &&
+			   target->across == 1) {
 		tile_rows(call, job, pieces, count);
 	} else if (plain && target->origin != NULL && target->across == 1 &&
 			   source->surface.origin != NULL && source->surface.across == 1) {

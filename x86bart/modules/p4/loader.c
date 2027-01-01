@@ -98,7 +98,7 @@ static struct {
 
 static bool read_program(const char *path, BartfileProgram *out) {
     const char *why = arena_read(path, out);
-    if (!why && out->timer)
+    if (!why && out->timer_clock)
         why = "it does not count its steps";
     if (why)
         printf("BART refused %s: %s\n", path, why);

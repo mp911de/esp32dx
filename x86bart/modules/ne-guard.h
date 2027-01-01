@@ -8,11 +8,11 @@ static const u8 *bart_ne_page(CPUI386 *cpu, u32 lin, u32 n)
 {
     u32 root = cpu->cr3 & ~4095u, off = lin & 4095u;
     if (!n || n > 4096 - off || !bart_ne_ram(cpu, root)) return NULL;
-    const u32 *pd = (const u32 *)(cpu->phys_mem + cpui386_host(root));
+    const u32 *pd = (const u32 *)bart_phys(cpu, root);
     u32 pde = pd[lin >> 22], table = pde & ~4095u;
     if ((pde & 0x85) != 5 || !bart_ne_ram(cpu, table)) return NULL;
-    const u32 *pt = (const u32 *)(cpu->phys_mem + cpui386_host(table));
+    const u32 *pt = (const u32 *)bart_phys(cpu, table);
     u32 pte = pt[(lin >> 12) & 1023], page = pte & ~4095u;
     if ((pte & 5) != 5 || !bart_ne_ram(cpu, page)) return NULL;
-    return cpu->phys_mem + cpui386_host(page) + off;
+    return bart_phys(cpu, page) + off;
 }

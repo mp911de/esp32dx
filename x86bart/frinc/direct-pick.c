@@ -43,7 +43,7 @@ static void *grow(void *old, int *room, size_t size)
 {
     const int was = *room;
     *room = was * 2 + 1024;
-    return resize(was ? old : NULL, (size_t)*room * size);
+    return xrealloc(was ? old : NULL, (size_t)*room * size);
 }
 
 static uint32_t hash(const Shape *s)

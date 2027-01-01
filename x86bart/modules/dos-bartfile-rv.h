@@ -1,94 +1,56 @@
 #include "dos-primary-rv.h"
 #include "check-blocks.h"
 
-enum { PROGRAM_ACCEPTED = 0x60000000, PROGRAM_ENTRIES = 0x61000000, PROGRAM_PAGES = 0x62000000, PROGRAM_VIDEO = 0x63000000, PROGRAM_LINEAR = 0x64000000, PROGRAM_TABLE = 0x65000000, PROGRAM_APART = 0x80000, PROGRAM_REACH = 0x66000000, PROGRAM_NEAR = 0x20000000, PROGRAM_NEAR_BYTES = 0x1100000 };
+enum { PROGRAM_ACCEPTED = 0x60000000, PROGRAM_ENTRIES = 0x61000000, PROGRAM_PAGES = 0x62000000, PROGRAM_VIDEO = 0x63000000, PROGRAM_LINEAR = 0x64000000, PROGRAM_TABLE = 0x65000000, PROGRAM_APART = 0x80000, PROGRAM_SEGMENT_LINKS = 0x66000000, PROGRAM_NEAR = 0x20000000, PROGRAM_NEAR_BYTES = 0x1100000 };
 static u8 *program_window;
 static RvOp *program_ops;
 static u32 *const program_word = primary_state;
 
-enum { PROGRAM_STEPS = offsetof(AotState, steps) / 4 };
+typedef struct ProgramChargeTable {
+    struct ProgramChargeTable *next;
+    u32 crc, n;
+    BartfileCharge row[];
+} ProgramChargeTable;
+static ProgramChargeTable *program_charge_tables;
 
-typedef struct ProgramClock {
-    struct ProgramClock *next;
-    u32 crc, n, at[][2];
-} ProgramClock;
-static ProgramClock *program_clocks;
+static struct {
+    unsigned long long due_retired;
+    void (*on_stop)(BartRv *m);
+    void (*on_end)(BartRv *m);
+} program_stop_hook = { .due_retired = ~0ull };
 
-typedef struct {
-    unsigned long long at;
-    void (*raise)(void);
-    bool careless, open;
-    u32 every, again, asked, refused, debt, spoiled, clock;
-} ProgramAsk;
-static ProgramAsk program_ask = { .at = ~0ull, .every = 64 };
-
-static ProgramClock *program_clock(u32 crc)
+static ProgramChargeTable *program_charge_table_find(u32 crc)
 {
-    ProgramClock *c = program_clocks;
+    ProgramChargeTable *c = program_charge_tables;
     while (c && c->crc != crc) c = c->next;
     return c;
 }
 
-static void program_clock_read(const char *path, const BartfileProgram *p)
+static void program_charge_table_load(const char *path, const BartfileProgram *p)
 {
     char name[FILENAME_MAX];
     const char *slash = strrchr(path, '/');
-    if (!p->timer || program_clock(p->head.crc)) return;
-    snprintf(name, sizeof name, "%.*s%08x.clock", slash ? (int)(slash + 1 - path) : 0, path, p->head.crc);
+    if (!p->timer_clock || program_charge_table_find(p->head.crc)) return;
+    snprintf(name, sizeof name, "%.*s" BARTFILE_CHARGE_FILE, slash ? (int)(slash + 1 - path) : 0, path, p->head.crc);
     FILE *f = fopen(name, "rb");
     long size = 0;
-    if (!f || fseek(f, 0, SEEK_END) || (size = ftell(f)) <= 0 || size % 8 || fseek(f, 0, SEEK_SET)) {
+    if (!f || fseek(f, 0, SEEK_END) || (size = ftell(f)) <= 0 || size % (long)sizeof(BartfileCharge) || fseek(f, 0, SEEK_SET)) {
         if (f) fclose(f);
         return;
     }
-    ProgramClock *c = calloc(1, sizeof *c + (size_t)size);
+    ProgramChargeTable *c = calloc(1, sizeof *c + (size_t)size);
     c->crc = p->head.crc;
-    c->n = (u32)size / 8;
-    if (fread(c->at, 8, c->n, f) == c->n) {
-        c->next = program_clocks;
-        program_clocks = c;
+    c->n = (u32)((size_t)size / sizeof *c->row);
+    if (fread(c->row, sizeof *c->row, c->n, f) == c->n) {
+        c->next = program_charge_tables;
+        program_charge_tables = c;
     }
     fclose(f);
 }
 
-static void program_charge(BartRv *m, u32 clock)
+static void program_charge(BartRv *m, u32 charge)
 {
-    m->x[26] -= clock == CLOCK_BUILT ? primary_state[BARTFILE_SAVED / 4 + 1] - m->x[13] : clock;
-}
-
-static bool program_answers(u32 pc)
-{
-    for (const ProgramSlot *p = program_slot; p < program_slot + PROGRAM_SLOTS; p++) {
-        const u32 at = pc - BARTFILE_ADDRESS - p->file.at;
-        if (p->owner && p->file.lent && at < p->file.head.bank) return p->file.timer && at >= p->file.word[BARTFILE_CODE] && at < p->file.word[BARTFILE_ENTER];
-    }
-    return false;
-}
-
-static void program_stop(BartRv *m)
-{
-    const bool answers = program_answers(m->pc), called = m->pc - PRIMARY_CALLS < 4 * BARTFILE_ABI_SLOTS;
-    if (program_ask.raise) program_ask.raise();
-    program_ask.raise = NULL;
-    if (!answers && !program_ask.careless) {
-        program_ask.refused++;
-        program_ask.at += program_ask.every;
-        return;
-    }
-    program_ask.at = program_ask.again ? bart_rv_retired + program_ask.again : ~0ull;
-    program_ask.asked++;
-    const s32 held = (s32)m->x[26], stored = (s32)primary_state[PROGRAM_STEPS];
-    program_ask.clock = (u32)aot_deadline - (u32)(stored < held ? stored : held);
-    program_ask.open = primary_state[offsetof(AotState, eflags) / 4] & IF;
-    if (!answers) {
-        if (!called) m->x[26] = 0;
-        return;
-    }
-    const u32 lent = held > 0 ? (u32)held : 0;
-    m->x[26] -= lent;
-    primary_state[PROGRAM_STEPS] -= lent;
-    aot_deadline -= lent;
-    program_ask.debt += lent;
+    m->x[26] -= charge == BARTFILE_CHARGE_BUILT ? primary_state[BARTFILE_SAVED / 4 + 1] - m->x[13] : charge;
 }
 
 void bartfile_close(BartfileProgram *p)
@@ -102,8 +64,8 @@ bool bartfile_open(const char *path, BartfileProgram *out)
 {
     if (!arena) arena = calloc(program_arena, ARENA_PAGE);
     const char *why = arena_read(path, out);
-    if (!why) program_clock_read(path, out);
-    if (!why && out->timer && !program_clock(out->head.crc)) why = "no list of its counts";
+    if (!why) program_charge_table_load(path, out);
+    if (!why && out->timer_clock && !program_charge_table_find(out->head.crc)) why = "no list of its counts";
     if (why) printf("BART refused %s: %s\n", path, why);
     return !why;
 }
@@ -141,9 +103,13 @@ bool bartfile_map(BartfileProgram *p, u32 at, const void *const *abi, size_t cal
     memcpy(to, from, bytes);
     memset(from, 0xdd, bytes);
     memset(program_ops + p->at / 2, 0, (bytes / 2 + 1) * sizeof *program_ops);
-    if (p->timer) {
-        const ProgramClock *c = program_clock(p->head.crc);
-        for (u32 i = 0; i < c->n; i++) program_ops[(c->at[i][0] - BARTFILE_ADDRESS + p->at) / 2].clock |= c->at[i][1];
+    if (p->timer_clock) {
+        const ProgramChargeTable *c = program_charge_table_find(p->head.crc);
+        for (const BartfileCharge *r = c->row; r < c->row + c->n; r++) {
+            RvOp *const o = &program_ops[(r->at - BARTFILE_ADDRESS + p->at) / 2];
+            o->charge |= r->charge & ~BARTFILE_CHARGE_PASS;
+            o->charge_pass |= !!(r->charge & BARTFILE_CHARGE_PASS);
+        }
     }
     for (u32 i = 0; i < calls; i++) memcpy(program_window + BARTFILE_ABI_OFFSET + 4 * i, &(u32){ PRIMARY_CALLS + 4 * i }, 4);
     p->bank = to;
@@ -169,7 +135,7 @@ static u32 program_cycle(const BartRv *m) { return (u32)aot_deadline - m->x[26];
 
 static u32 program_accepted(void) { return PROGRAM_ACCEPTED + program_slot_of(program) * PROGRAM_APART; }
 static u32 program_entries(void) { return PROGRAM_ENTRIES + program_slot_of(program) * PROGRAM_APART; }
-static u32 program_reach_at(void) { return PROGRAM_REACH; }
+static u32 program_segment_links_addr(void) { return PROGRAM_SEGMENT_LINKS; }
 static u32 program_rows_at(const u32 *row) { return PROGRAM_TABLE + (u32)((const u8 *)row - (const u8 *)&program_rows); }
 
 static u32 program_enter(AotState *s, u32 at)
@@ -202,7 +168,7 @@ static u32 program_enter(AotState *s, u32 at)
         m.area[m.areas++] = (RvArea){PROGRAM_ACCEPTED + apart, p->file.head.nfunction, p->accepted, false};
         m.area[m.areas++] = (RvArea){PROGRAM_ENTRIES + apart, p->file.sets * BARTFILE_WAYS * BARTFILE_ENTRY, (u8 *)p->file.entry, false};
     }
-    if (program->reach) m.area[m.areas++] = (RvArea){PROGRAM_REACH, 4 * BARTFILE_REACH_WORDS * program->file.head.nsegment, (u8 *)program->reach, false};
+    if (program->segment_link) m.area[m.areas++] = (RvArea){PROGRAM_SEGMENT_LINKS, 4 * BARTFILE_SEGLINK_WORDS * program->file.head.nsegment, (u8 *)program->segment_link, false};
 #ifdef AOT_VERIFY
     program_learns = false;
 #else
@@ -217,20 +183,16 @@ static u32 program_enter(AotState *s, u32 at)
     m.x[2] = RV_RAM + sizeof primary_state;
     m.x[10] = RV_RAM;
     m.x[11] = at;
-    static const char *again;
-    if (!again && (again = getenv("BART_RV_ASK")) && (program_ask.again = (u32)atoi(again))) program_ask.at = bart_rv_retired + program_ask.again;
     m.x[26] = PRIMARY_CALLS;
     m.pc = BARTFILE_ADDRESS + program->file.at + program->file.word[BARTFILE_ENTER];
     bool ended;
-    while (!(ended = bart_rv_run(&m, m.pc, program_ask.at - bart_rv_retired < 0x7fffffff ? (u32)(program_ask.at - bart_rv_retired) : 0x7fffffff)) && bart_rv_retired >= program_ask.at) program_stop(&m);
-    program_ask.spoiled += ended && m.x[26] != PRIMARY_CALLS;
+    while (!(ended = bart_rv_run(&m, m.pc, program_stop_hook.due_retired - bart_rv_retired < 0x7fffffff ? (u32)(program_stop_hook.due_retired - bart_rv_retired) : 0x7fffffff)) && bart_rv_retired >= program_stop_hook.due_retired)
+        if (program_stop_hook.on_stop) program_stop_hook.on_stop(&m);
     if (!ended) {
         printf("RV32 execution failed at %04x:%04x pc=%x\n", s->sel[1], s->eip, m.pc);
         exit(EXIT_FAILURE);
     }
-    primary_state[PROGRAM_STEPS] += program_ask.debt;
-    aot_deadline += program_ask.debt;
-    program_ask.debt = 0;
+    if (program_stop_hook.on_end) program_stop_hook.on_end(&m);
     primary_enter(s);
     return m.x[10];
 }
@@ -271,7 +233,6 @@ void bart_programs(void (*each)(const char *path, unsigned long long ran))
 static void program_summary(void)
 {
     program_append_places();
-    if (program_ask.again) fprintf(stderr, "BART asked to leave %u times, %u later, %u spoiled\n", program_ask.asked, program_ask.refused, program_ask.spoiled);
     for (const DosProgram *c = programs; c; c = c->next)
         if (c->retired) fprintf(stderr, "BART ran %s %llu\n", c->path, c->retired);
 }

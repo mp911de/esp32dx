@@ -18,12 +18,12 @@ static const u8 *le_page(CPUI386 *cpu, u32 address, u32 count) {
     return bart_ne_ram(cpu, address - off) ? cpu->phys_mem + address : NULL;
   if (!bart_ne_ram(cpu, root))
     return NULL;
-  u32 pde = ((u32 *)(cpu->phys_mem + cpui386_host(root)))[address >> 22], pt = pde & ~4095u;
+  u32 pde = ((u32 *)bart_phys(cpu, root))[address >> 22], pt = pde & ~4095u;
   if ((pde & 129) != 1 || !bart_ne_ram(cpu, pt))
     return NULL;
-  u32 pte = ((u32 *)(cpu->phys_mem + cpui386_host(pt)))[(address >> 12) & 1023],
+  u32 pte = ((u32 *)bart_phys(cpu, pt))[(address >> 12) & 1023],
       pg = pte & ~4095u;
   if (!(pte & 1) || !bart_ne_ram(cpu, pg))
     return NULL;
-  return cpu->phys_mem + cpui386_host(pg) + off;
+  return bart_phys(cpu, pg) + off;
 }

@@ -62,7 +62,7 @@ static void print_program(const BartfileProgram *p, bool verbose)
     printf("Program CRC-32: %08x\n", (unsigned)p->head.program);
     printf("Firmware: %.*s\n", BARTFILE_FIRMWARE_SIZE, p->head.firmware);
     printf("Address kind: %s\n", kind[p->dos.kind]);
-    printf("Clock: %s\n", p->timer ? "timer" : "counted");
+    printf("Clock: %s\n", p->timer_clock ? "timer" : "counted");
     if (p->dos.kind == BARTFILE_PARAGRAPH) printf("Load segment: %04x\n", (unsigned)p->dos.base);
     printf("Code range: %05x to %05x\n", (unsigned)p->low, (unsigned)p->high);
     printf("Number of functions: %u\n", (unsigned)p->head.nfunction);

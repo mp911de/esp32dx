@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "output.h"
 #include "palette.h"
+#include "picture-draw.h"
 #include "picture-move.h"
 #include "port-display.h"
 #include "priority.h"
@@ -515,6 +516,7 @@ static void close_port(void) {
 	}
 	palette_close(source);
 	picture_move_close(source);
+	picture_draw_close(source);
 	if (published) {
 		framebuffer_listen(source, NULL, NULL);
 		vSemaphoreDelete(published);
@@ -544,6 +546,12 @@ static esp_err_t start_presentation(void) {
 	result = display_output_start();
 	if (result != ESP_OK) {
 		return result;
+	}
+	const esp_err_t draws = picture_draw_open(source);
+	if (draws != ESP_OK) {
+		ESP_LOGE(tag, "Fills and bitmaps stay on the CPU: %s",
+				 esp_err_to_name(draws));
+		picture_draw_close(source);
 	}
 	const esp_err_t converts = palette_open(source);
 	if (converts != ESP_OK) {

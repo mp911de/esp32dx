@@ -500,7 +500,7 @@ static uint32_t hash_bytes(const uint8_t* at, size_t size) { return hash_more(21
 static uint32_t hash_ram(void) {
 	uint32_t value = 2166136261u;
 	for (uint32_t at = 0; at < RAM; at += 4096) {
-		value = hash_more(value, arena + cpui386_host(at), 4096);
+		value = hash_more(value, arena + cpui386_phys_to_host(at), 4096);
 	}
 	return value;
 }
@@ -678,7 +678,7 @@ static bool command(char* line) {
 		FILE* out = fopen(path_from_start(rest), "wb");
 		bool kept = out != NULL;
 		for (uint32_t at = 0; kept && at < RAM; at += 4096) {
-			kept = fwrite(arena + cpui386_host(at), 4096, 1, out) == 1;
+			kept = fwrite(arena + cpui386_phys_to_host(at), 4096, 1, out) == 1;
 		}
 		if (out == NULL || fclose(out) != 0 || !kept) {
 			say("ERROR", "script", "no memory file %s", rest);

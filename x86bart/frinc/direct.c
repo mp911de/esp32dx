@@ -7,19 +7,19 @@
 
 enum { ARENA = 1 << 22 };
 
-typedef struct Chunk {
-    struct Chunk *next;
+typedef struct ArenaChunk {
+    struct ArenaChunk *next;
     _Alignas(16) char data[];
-} Chunk;
+} ArenaChunk;
 
-typedef struct Old {
-    struct Old *next;
-} Old;
+typedef struct FreeOps {
+    struct FreeOps *next;
+} FreeOps;
 
-static Old *old[32];
+static FreeOps *free_ops[32];
 static char error[512];
 static jmp_buf stop;
-static Chunk *chunk;
+static ArenaChunk *arena_chunks;
 static char *arena;
 static size_t left;
 
@@ -32,52 +32,52 @@ _Noreturn void give_up(const char *format, ...)
     longjmp(stop, 1);
 }
 
-static void *add_chunk(size_t size)
+static void *arena_add_chunk(size_t size)
 {
-    Chunk *c = calloc(1, sizeof *c + size);
+    ArenaChunk *c = calloc(1, sizeof *c + size);
     if (!c) give_up("out of memory");
-    c->next = chunk;
-    chunk = c;
+    c->next = arena_chunks;
+    arena_chunks = c;
     return c->data;
 }
 
-static void release(void)
+static void arena_release(void)
 {
-    for (Chunk *next; chunk; chunk = next) {
-        next = chunk->next;
-        free(chunk);
+    for (ArenaChunk *next; arena_chunks; arena_chunks = next) {
+        next = arena_chunks->next;
+        free(arena_chunks);
     }
     left = 0;
-    memset(old, 0, sizeof old);
-    forget_lowering();
-    forget_traces();
+    memset(free_ops, 0, sizeof free_ops);
+    lower_reset();
+    trace_reset();
 }
 
 void *take(size_t size)
 {
     size = (size + 15) & ~(size_t)15;
-    if (size > ARENA / 4) return add_chunk(size);
+    if (size > ARENA / 4) return arena_add_chunk(size);
     if (size > left) {
-        arena = add_chunk(ARENA);
+        arena = arena_add_chunk(ARENA);
         left = ARENA;
     }
     left -= size;
     return arena + left;
 }
 
-void *resize(void *old, size_t size)
+void *xrealloc(void *old, size_t size)
 {
     void *now = realloc(old, size);
     if (!now) give_up("out of memory");
     return now;
 }
 
-static int old_size(int room) { return 31 - __builtin_clz((unsigned)room / 8 + 1); }
+static int free_ops_class(int room) { return 31 - __builtin_clz((unsigned)room / 8 + 1); }
 
-void recycle(const Ops *list)
+void ops_recycle(const Ops *list)
 {
     if (!list->room) return;
-    Old *now = (Old *)list->op, **to = &old[old_size(list->room)];
+    FreeOps *now = (FreeOps *)list->op, **to = &free_ops[free_ops_class(list->room)];
     now->next = *to;
     *to = now;
 }
@@ -85,12 +85,12 @@ void recycle(const Ops *list)
 void push(Ops *list, Op op)
 {
     if (list->n == list->room) {
-        Old **from = &old[old_size(list->room * 2 + 8)];
+        FreeOps **from = &free_ops[free_ops_class(list->room * 2 + 8)];
         Op *more = (Op *)*from;
         if (more) *from = (*from)->next;
         else more = take((size_t)(list->room * 2 + 8) * sizeof *more);
         if (list->n) memcpy(more, list->op, (size_t)list->n * sizeof *more);
-        recycle(list);
+        ops_recycle(list);
         list->op = more;
         list->room = list->room * 2 + 8;
     }
@@ -256,7 +256,7 @@ static void print_own_stack(void)
         fprintf(out, "j %s\n", symbol_name(SYM_MEMORY + kind, name));
     }
     for (int store = 0; store < 2; store++) {
-        if (!near_used[store]) continue;
+        if (!near_stack_used[store]) continue;
         fprintf(out, "%s:\nlw t2,%d(s0)\nbgeu a0,t2,9f\nsub t2,t2,a0\nbgeu t1,t2,9f\nlw t2,%d(s0)\nadd a0,a0,t2\nj near_%s\n9:\nlw t2,%d(s0)\nli a0,0\njr t0\n",
                 symbol_name(SYM_NEAR_STACK + store, name), AT_OK + 24 * STACK + 12 * store + 8, state_offset(IR_SS_BASE), store ? "store" : "load", BARTFILE_OPEN);
     }
@@ -506,7 +506,7 @@ static void print_lookup(void)
     if (full_registers) fprintf(out, "lw a0,%d(s0)\n", state_offset(IR_EIP));
     else fprintf(out, "lw a2,%d(s0)\nlhu a0,%d(s0)\nslli a2,a2,16\nor a0,a0,a2\n", state_offset(IR_ES_BASE + 1) + 24, state_offset(IR_EIP));
     fprintf(out, "x_known:\nlw a2,%d(s0)\nli a1,%u\nmul a1,a1,a0\nsrli a1,a1,%d\nslli a1,a1,3\nadd a1,a1,a2\nlw a2,0(a1)\nlw a5,4(a1)\nbne a2,a0,4f\njr a5\n4:\nlw a2,8(a1)\nlw a5,12(a1)\nbne a2,a0,5f\njr a5\n5:\nli t1,3\n",
-            BARTFILE_KNOWN, BARTFILE_KNOWN_MIX, 32 - BARTFILE_KNOWN_BITS);
+            BARTFILE_KNOWN, BARTFILE_HASH_MULTIPLIER, 32 - BARTFILE_KNOWN_BITS);
     const int sel = state_offset(IR_ES_BASE + 1) + 24;
     fprintf(out, "blez s10,x_exit\n");
     if (full_registers) fprintf(out, "lw a3,%d(s0)\nbnez a3,x_exit\nlw a2,%d(s0)\nsub a0,a0,a2\nsrli a2,a0,20\nbnez a2,x_exit\nlw a2,%d(s0)\nor a0,a0,a2\n", BARTFILE_AWAY, AT_RS, BARTFILE_FROM);
@@ -524,22 +524,22 @@ static void print_lookup(void)
     if (full_registers) fprintf(out, "lw a0,%d(s0)\n", state_offset(IR_EIP));
     else fprintf(out, "lw a2,%d(s0)\nlhu a0,%d(s0)\nslli a2,a2,16\nor a0,a0,a2\n", sel, state_offset(IR_EIP));
     fprintf(out, "lw a2,%d(s0)\nli t0,%u\nmul a1,t0,a0\nsrli a1,a1,%d\nslli a1,a1,3\nadd a1,a1,a2\nmul t0,t0,s10\nsrli t0,t0,31\nslli t0,t0,3\nadd a1,a1,t0\nsw a0,0(a1)\nsw a5,4(a1)\njr a5\n",
-            BARTFILE_KNOWN, BARTFILE_KNOWN_MIX, 32 - BARTFILE_KNOWN_BITS);
+            BARTFILE_KNOWN, BARTFILE_HASH_MULTIPLIER, 32 - BARTFILE_KNOWN_BITS);
 }
 
-static void print_reach(void)
+static void print_segment_link(void)
 {
-    static const struct { int from, to; } word[] = { { BARTFILE_REACH_RS, AT_RS }, { BARTFILE_REACH_FROM, BARTFILE_FROM }, { BARTFILE_REACH_KNOWN, BARTFILE_KNOWN } };
-    fprintf(out, "lw a2,%d(a1)\nli t1,3\nbeqz a2,x_exit\nsw a2,%d(s0)\n", 4 * BARTFILE_REACH_SLOT, BARTFILE_AT_SLOT);
+    static const struct { int from, to; } word[] = { { BARTFILE_SEGLINK_RS, AT_RS }, { BARTFILE_SEGLINK_FROM, BARTFILE_FROM }, { BARTFILE_SEGLINK_KNOWN, BARTFILE_KNOWN } };
+    fprintf(out, "lw a2,%d(a1)\nli t1,3\nbeqz a2,x_exit\nsw a2,%d(s0)\n", 4 * BARTFILE_SEGLINK_SLOT, BARTFILE_AT_SLOT);
     for (size_t i = 0; i < sizeof word / sizeof *word; i++) fprintf(out, "lw a2,%d(a1)\nsw a2,%d(s0)\n", 4 * word[i].from, word[i].to);
     for (uint32_t i = 0; i < BARTFILE_OBJECTS; i++) {
         const int home = fixed_register(IR_OBJECT0 + i), reg = home ? home : 12;
-        fprintf(out, "lw x%d,%d(a1)\nsw x%d,%d(s0)\n", reg, 4 * (int)(BARTFILE_REACH_OBJECT + i), reg, state_offset(IR_OBJECT0 + i));
+        fprintf(out, "lw x%d,%d(a1)\nsw x%d,%d(s0)\n", reg, 4 * (int)(BARTFILE_SEGLINK_OBJECT + i), reg, state_offset(IR_OBJECT0 + i));
     }
     fprintf(out, "j x_known\n");
 }
 
-static uint32_t reaches(const Ir *ir)
+static uint32_t across_stub_count(const Ir *ir)
 {
     uint32_t last = 0;
     if (!segmented) return BARTFILE_SLOTS_LINKED;
@@ -547,7 +547,7 @@ static uint32_t reaches(const Ir *ir)
         const uint32_t segment = (ir->block[b].key - ir_offset(ir, ir->block[b].key)) >> 20;
         if (segment > last) last = segment;
     }
-    return last <= BARTFILE_REACHES ? last : 0;
+    return last <= BARTFILE_SEGLINKS ? last : 0;
 }
 
 static void print_across(uint32_t places)
@@ -573,7 +573,7 @@ static void print_next(uint32_t places)
             fprintf(out, "sw a2,%d(s0)\n", word[i].to);
         }
         fprintf(out, "jr a5\n");
-    } else if (full_registers) print_reach();
+    } else if (full_registers) print_segment_link();
     fprintf(out, "x_arrive:\nlla a0,jump_table\ncsrw 0x017,a0\nj x_leave\n");
 }
 
@@ -660,12 +660,12 @@ static void print_exit(void)
 static void print_stubs(bool handlers, bool drawn, uint32_t places)
 {
     char name[48];
-    if (!timed) print_enter(handlers);
+    if (!timer_clock) print_enter(handlers);
     print_next(places);
     fprintf(out, "interp_r:\nmv t0,ra\ninterp:\nli t1,2\nj x_exit\n"
                  "guard:\nblez s10,1f\nlhu a0,0(ra)\nlw a1,%d(s0)\nadd a0,a0,a1\nlbu a0,0(a0)\nbeqz a0,1f\njr 2(ra)\n"
                  "check:\nblez s10,1f\nret\n1:\nli t1,%d\n", BARTFILE_ACCEPTED, BARTFILE_RESUME);
-    if (timed) fprintf(out, "j x_exit\n");
+    if (timer_clock) fprintf(out, "j x_exit\n");
     else print_exit();
     if (paged) print_paged_memory();
     for (int store = 0; full_registers && store < 2; store++) print_near(store);
@@ -698,7 +698,7 @@ static void print_stubs(bool handlers, bool drawn, uint32_t places)
         fprintf(out, "jr t0\n");
     }
     fprintf(out, "x_write:\naddi sp,sp,-16\nsw ra,12(sp)\nlw t1,%d(s0)\njalr t1\nmv a1,a0\nlw ra,12(sp)\naddi sp,sp,16\nret\n", AT_CELL_VALUE);
-    for (int i = 0; !paged && i < 2; i++) if (byte_used[i]) print_byte(3 * i);
+    for (int i = 0; !paged && i < 2; i++) if (byte_load_used[i]) print_byte(3 * i);
     print_masked();
     if (drawn) print_drawn();
     bool writes = false;
@@ -1356,7 +1356,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
         if (k->count > 2048) give_up("block %08x has too many instructions", k->ir->key);
         if (k->count) print_charge(out, k->count);
         const int first = nunit;
-        bool bare = !k->count || (timed && !marks && !guarded[b] && !(head[b] && !paged));
+        bool bare = !k->count || (timer_clock && !marks && !guarded[b] && !(head[b] && !paged));
         while (next_trace < ntrace && trace[next_trace].block < b) next_trace++;
         const bool traced = next_trace < ntrace && trace[next_trace].block == b;
         for (int i = 0, own = -1; i < k->npart; i++) {
@@ -1370,7 +1370,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
                     bare = false;
                 }
                 if (traced && trace_at(trace, ntrace, b, own)) {
-                    if (timed && bare) {
+                    if (timer_clock && bare) {
                         fprintf(out, "nop\n");
                         unit[nunit - 1].instructions++;
                     }
@@ -1400,7 +1400,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
             inlined++;
             now->body = -1;
             const int start = it->code.n ? it->code.rv[0].code : 0;
-            if (bare && !now->instructions && (timed || nunit - 1 == first) && start >= R_BEQZ && start <= R_BGEU) {
+            if (bare && !now->instructions && (timer_clock || nunit - 1 == first) && start >= R_BEQZ && start <= R_BGEU) {
                 fprintf(out, "nop\n");
                 now->instructions++;
             }
@@ -1412,7 +1412,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
             }
             bare &= !now->instructions;
         }
-        if (bare && (timed || (k->inner && nunit - 1 == first && !unit[first].instructions)) && (k->term.kind == T_BRANCH || k->term.kind == T_JUMP)) {
+        if (bare && (timer_clock || (k->inner && nunit - 1 == first && !unit[first].instructions)) && (k->term.kind == T_BRANCH || k->term.kind == T_JUMP)) {
             fprintf(out, "nop\n");
             unit[nunit - 1].instructions++;
         }
@@ -1423,7 +1423,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
         } else if (k->term.kind == T_JUMP) {
             const uint32_t to = k->term.next.to;
             const bool past = (guarded[to] || head[to]) && owner[to] == owner[b] && !block[to].inner && shadows_next(k->ir);
-            int done = !timed;
+            int done = !timer_clock;
             for (int i = first; i < nunit; i++) done += unit[i].instructions;
             if (past || to != (uint32_t)b + 1) fprintf(out, "j %c%u\n", past ? 'P' : 'L', (unsigned)to);
             else if (!done) {
@@ -1475,8 +1475,8 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
     fprintf(out, "stubs:\n");
     bool drawn = false;
     for (int i = 0; i < ntrace + nopen; i++) drawn |= trace[i].video;
-    print_stubs(handlers, drawn, reaches(ir));
-    if (built && !timed) print_built(out);
+    print_stubs(handlers, drawn, across_stub_count(ir));
+    if (built && !timer_clock) print_built(out);
     print_traces(trace, ntrace, nopen, block, owner, checked, past);
     print_runs(&shared, &pick, open);
     if (handlers) {
@@ -1490,7 +1490,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
         }
         fprintf(out, ".word 0\n");
     }
-    if (timed) {
+    if (timer_clock) {
         print_enter(handlers);
         print_exit();
         if (built) print_built(out);
@@ -1514,7 +1514,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
     }
     Packed hit = { .to = &map->stream[BARTFILE_EXPECTED], .width = 1 }, other = { .to = &map->stream[BARTFILE_LENGTHS], .width = 4 };
     for (int i = 0; i < nunit; i++) {
-        if (timed && unit[i].head) {
+        if (timer_clock && unit[i].head) {
             int count = unit[i].head - 1;
             for (; count >= 15; count -= 15) pack(&other, 15);
             pack(&other, (unsigned)count);
@@ -1540,7 +1540,7 @@ static void begin(const Ir *ir, const uint8_t *const *segment)
     full_registers = ir->addressing == IR_FLAT32;
     segmented = ir->segments;
     paged = segmented && !full_registers;
-    timed = false;
+    timer_clock = false;
     segment_image = segment;
 }
 
@@ -1548,10 +1548,10 @@ const char *direct_emit(Ir *ir, const uint8_t *const *segment, const int *functi
 {
     if (setjmp(stop)) return error;
     begin(ir, segment);
-    timed = map->timer;
+    timer_clock = map->timer_clock;
     keep_shadows(ir, function, false);
     emit(ir, function, work, room, spare, map);
-    release();
+    arena_release();
     return NULL;
 }
 

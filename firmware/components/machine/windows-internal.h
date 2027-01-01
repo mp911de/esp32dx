@@ -280,6 +280,8 @@ Surface windows_screen(const Call* call);
 bool windows_pdevice(Call* call, Far device, Surface* surface);
 bool windows_probe_bits(Call* call, const Surface* surface, Rect box,
 						bool write);
+void windows_read_cells(Call* call, const Surface* surface, int x, int y,
+						int count, void* cells);
 void windows_read_pixels(Call* call, const Surface* surface, int x, int y,
 						 int count, Pixel* pixels);
 void windows_write_pixels(Call* call, const Surface* surface, int x, int y,

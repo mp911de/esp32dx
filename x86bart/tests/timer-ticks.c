@@ -21,27 +21,27 @@ static uint64_t real_time(void* opaque) {
 	return real_ns;
 }
 
-static void request(void* opaque, PicState2* pic) {
+static void pic_request_interrupt(void* opaque, PicState2* pic) {
 	(void)opaque;
 	(void)pic;
 	requested = true;
 }
 
-static void line(void* pic, int irq, int level) { i8259_set_irq(pic, irq, level); }
+static void pic_set_line(void* pic, int irq, int level) { i8259_set_irq(pic, irq, level); }
 
 static bool stalled_guest(uint64_t stall_ns) {
 	long counter = 0;
 	GuestClock clock = {.counter = &counter, .sample = real_time};
 	real_ns = 0;
 	requested = false;
-	PicState2* pic = i8259_init(request, NULL);
+	PicState2* pic = i8259_init(pic_request_interrupt, NULL);
 	i8259_ioport_write(pic, 0x20, 0x11);
 	i8259_ioport_write(pic, 0x21, 8);
 	i8259_ioport_write(pic, 0x21, 4);
 	i8259_ioport_write(pic, 0x21, 1);
 	i8259_ioport_write(pic, 0x21, 0xfe);
 	i8259_ioport_write(pic, 0x20, 0x0b);
-	PITState* pit = i8254_init(0, pic, line, &clock);
+	PITState* pit = i8254_init(0, pic, pic_set_line, &clock);
 	i8254_ioport_write(pit, 0x43, 0x36);
 	i8254_ioport_write(pit, 0x40, COUNT & 255);
 	i8254_ioport_write(pit, 0x40, COUNT >> 8);

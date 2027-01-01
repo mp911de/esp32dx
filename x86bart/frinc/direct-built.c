@@ -103,7 +103,7 @@ void print_built(FILE *out)
         fprintf(out, "lw t3,%d(s0)\nsub t3,t3,a6\nsub a0,a5,a6\nj 5b\n", base);
     }
     fprintf(out, "7:\n");
-    if (timed) print_charge(out, CLOCK_BUILT);
+    if (timer_clock) print_charge(out, BARTFILE_CHARGE_BUILT);
     else fprintf(out, "lw a0,%d(s0)\nsub a0,a0,a3\nsub s10,s10,a0\n", AT_COUNT);
     fprintf(out, "lw a0,%d(s0)\nsub a2,a2,s11\nsub a2,a2,a0\nsw a2,%d(s0)\nlw a0,%d(s0)\nandi a0,a0,-256\nor x%d,x%d,a0\n",
             state_offset(IR_ES_BASE + 1), state_offset(IR_EIP), AT_VALUE, value, value);

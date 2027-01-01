@@ -128,7 +128,7 @@ static __attribute__((noinline)) uint32_t head(const BartfileProgram *p, uint32_
         w = half(p->bank + *at);
         to = called(p, *at, w);
     }
-    if (p->timer) {
+    if (p->timer_clock) {
         uint32_t n = 0;
         unsigned part;
         do n += part = nibble(lengths); while (part == 15);
@@ -235,10 +235,10 @@ __attribute__((always_inline)) static inline bool skip(const BartfileProgram *p,
         }
         uint32_t n, h = half(at);
         bool counted = true;
-        if (!p->timer && h >> 7 == (32 | 26) && (h & 3) == 1) {
+        if (!p->timer_clock && h >> 7 == (32 | 26) && (h & 3) == 1) {
             n = 32 - (h >> 2 & 31);
             at += 2;
-        } else if (!p->timer && h == p->calls[INTERP]) {
+        } else if (!p->timer_clock && h == p->calls[INTERP]) {
             n = 1;
             counted = false;
         } else {
@@ -565,8 +565,8 @@ const char *bartfile_dos_join(const uint8_t *data, const uint8_t *bank, size_t s
     if (h->size != size || h->bank > size - sizeof *h || cle_crc32(cle_crc32(0, data + BARTFILE_CRC_START, size - h->bank - BARTFILE_CRC_START), bank, h->bank) != h->crc) return "checksum differs";
     if (h->ncover || h->nslot || h->flat32 || h->address != BARTFILE_ADDRESS) return "a Bartfile of the C back end";
     memcpy(&p->dos, data + sizeof *h, sizeof p->dos);
-    p->timer = p->dos.kind & BARTFILE_TIMER;
-    p->dos.kind &= ~(uint32_t)BARTFILE_TIMER;
+    p->timer_clock = p->dos.kind & BARTFILE_TIMER_CLOCK;
+    p->dos.kind &= ~(uint32_t)BARTFILE_TIMER_CLOCK;
     if (p->dos.kind >= BARTFILE_KINDS) return "the address kind is not known";
     if (!h->nsegment || h->nsegment >= 0x1000 || (p->dos.kind == BARTFILE_PARAGRAPH && h->nsegment != 1)) return "the segments do not fit";
     if (p->dos.kind != BARTFILE_PARAGRAPH && p->dos.base != 1) return "the first segment is not 1";

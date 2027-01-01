@@ -16,12 +16,12 @@ typedef struct {
 typedef struct {
     int first, last, low, bytes, begin, end;
     bool store;
-} Group;
+} AccessGroup;
 
 typedef struct {
     uint32_t root;
     int32_t offset;
-} Place;
+} AddrExpr;
 
 typedef struct {
     const Op *op;
@@ -33,11 +33,11 @@ typedef struct {
     int last[MAX_TEMPS];
     int scratch[16], nscratch;
     int offset[MAX_PARAMS], data;
-    Place temp[MAX_TEMPS], own[IR_REGS + 2];
+    AddrExpr temp[MAX_TEMPS], own[IR_REGS + 2];
     uint32_t roots;
     Access access[GROUP_MOST];
     int naccess;
-    Group group;
+    AccessGroup group;
     bool grouped;
 } State;
 
@@ -410,50 +410,50 @@ static void choose(const Op *o)
     else finish(d, r);
 }
 
-static Place *place_at(Val a)
+static AddrExpr *addr_slot(Val a)
 {
     return a.kind == V_TEMP ? &g.temp[a.v] : (a.kind == V_REG || a.kind == V_LOW) && a.v < IR_REGS + 2 ? &g.own[a.v] : NULL;
 }
 
-static Place place_of(Val a)
+static AddrExpr addr_expr_of(Val a)
 {
-    Place *const p = place_at(a);
-    if (!p) return (Place){ .root = ++g.roots };
-    if (!p->root) *p = (Place){ .root = ++g.roots };
+    AddrExpr *const p = addr_slot(a);
+    if (!p) return (AddrExpr){ .root = ++g.roots };
+    if (!p->root) *p = (AddrExpr){ .root = ++g.roots };
     return *p;
 }
 
-static void follow(const Op *o)
+static void track_address(const Op *o)
 {
-    Place *const d = place_at(o->d);
+    AddrExpr *const d = addr_slot(o->d);
     if (!d) return;
     const bool add = o->code == O_ADD, sub = o->code == O_SUB, turned = add && o->s[0].kind == V_CONST;
     const Val by = o->s[!turned];
-    if (o->code == O_MOV && o->d.kind != V_LOW && o->s[0].kind != V_LOW) *d = place_of(o->s[0]);
+    if (o->code == O_MOV && o->d.kind != V_LOW && o->s[0].kind != V_LOW) *d = addr_expr_of(o->s[0]);
     else if ((add || sub) && by.kind == V_CONST && o->d.kind != V_LOW && o->s[turned].kind != V_LOW) {
-        const Place from = place_of(o->s[turned]);
-        *d = (Place){ from.root, (int32_t)((uint32_t)from.offset + (sub ? 0u - by.v : by.v)) };
-    } else *d = (Place){ .root = ++g.roots };
+        const AddrExpr from = addr_expr_of(o->s[turned]);
+        *d = (AddrExpr){ from.root, (int32_t)((uint32_t)from.offset + (sub ? 0u - by.v : by.v)) };
+    } else *d = (AddrExpr){ .root = ++g.roots };
 }
 
 static bool is_access(const Op *o) { return o->code == O_LOAD || o->code == O_LOAD_RMW || o->code == O_STORE; }
 
-static bool stays(const Op *o) { return (o->code >= O_MOV && o->code <= O_SETCOND) || (o->code >= O_GETENV && o->code <= O_SETENV) || o->code == O_GETX || o->code == O_SETX || is_access(o); }
+static bool is_groupable(const Op *o) { return (o->code >= O_MOV && o->code <= O_SETCOND) || (o->code >= O_GETENV && o->code <= O_SETENV) || o->code == O_GETX || o->code == O_SETX || is_access(o); }
 
 static bool find_group(void)
 {
     if (!full_registers || !g.body || !is_access(&g.op[g.at]) || (g.op[g.at].sub && g.op[g.at].sub != 1 + STACK)) return false;
-    Place temp[MAX_TEMPS], own[IR_REGS + 2];
+    AddrExpr temp[MAX_TEMPS], own[IR_REGS + 2];
     const uint32_t roots = g.roots;
     memcpy(temp, g.temp, sizeof temp);
     memcpy(own, g.own, sizeof own);
-    const Place first = place_of(g.op[g.at].s[g.op[g.at].code == O_STORE]);
+    const AddrExpr first = addr_expr_of(g.op[g.at].s[g.op[g.at].code == O_STORE]);
     int low = first.offset, high = low, n = 0;
-    Group found = { .first = g.at, .last = g.at };
-    for (int i = g.at; i < g.n && stays(&g.op[i]); i++) {
+    AccessGroup found = { .first = g.at, .last = g.at };
+    for (int i = g.at; i < g.n && is_groupable(&g.op[i]); i++) {
         const Op *o = &g.op[i];
         if (is_access(o)) {
-            const Place p = place_of(o->s[o->code == O_STORE]);
+            const AddrExpr p = addr_expr_of(o->s[o->code == O_STORE]);
             const int end = p.offset + (int)o->aux / 8;
             if (o->sub != g.op[g.at].sub || p.root != first.root || n == GROUP_MOST || (end > high ? end : high) - (p.offset < low ? p.offset : low) > GROUP_BYTES) break;
             if (p.offset < low) low = p.offset;
@@ -462,7 +462,7 @@ static bool find_group(void)
             found.last = i;
             n++;
         }
-        follow(o);
+        track_address(o);
     }
     memcpy(g.temp, temp, sizeof temp);
     memcpy(g.own, own, sizeof own);
@@ -473,7 +473,7 @@ static bool find_group(void)
     return n >= GROUP_LEAST;
 }
 
-static int holder(uint32_t root, int32_t *offset)
+static int base_register(uint32_t root, int32_t *offset)
 {
     for (int i = 0; i < IR_REGS + 2; i++)
         if (g.own[i].root == root && is_fixed(val(V_REG, (uint32_t)i))) return *offset = g.own[i].offset, fixed_register((uint32_t)i);
@@ -486,14 +486,14 @@ static bool begin_group(void)
 {
     const Op *o = &g.op[g.at];
     const Val a = o->s[o->code == O_STORE];
-    const Place p = place_of(a);
+    const AddrExpr p = addr_expr_of(a);
     int32_t offset = 0;
-    int reg = holder(p.root, &offset);
+    int reg = base_register(p.root, &offset);
     const bool again = a.kind == V_TEMP && g.home[a.v] == REG_A0 && reg;
     if (!again && !is_free(REG_A0)) {
         evict(REG_A0);
         give(REG_A0);
-        reg = holder(p.root, &offset);
+        reg = base_register(p.root, &offset);
     }
     if (!reg || !fits(g.group.low - offset, 12) || !fits(p.offset - offset, 12)) return false;
     const int slow = g.labels + 1;
@@ -519,9 +519,9 @@ static int memory_symbol(const Op *o)
     return SYM_MEMORY + o->sub * MEMORY_ROUTINES + (o->code == O_LOAD ? 0 : o->code == O_LOAD_RMW ? 3 : 6) + width;
 }
 
-static void accessed(const Op *o, int from, int reg)
+static void record_access(const Op *o, int from, int reg)
 {
-    if (g.grouped) g.access[g.naccess++] = (Access){ .from = from, .to = g.lines, .offset = place_of(o->s[o->code == O_STORE]).offset, .reg = (uint8_t)reg, .bits = (uint8_t)o->aux, .load = o->code != O_STORE };
+    if (g.grouped) g.access[g.naccess++] = (Access){ .from = from, .to = g.lines, .offset = addr_expr_of(o->s[o->code == O_STORE]).offset, .reg = (uint8_t)reg, .bits = (uint8_t)o->aux, .load = o->code != O_STORE };
 }
 
 static void load(const Op *o)
@@ -536,11 +536,11 @@ static void load(const Op *o)
         put(R_LABEL, 0, 0, 0, label);
         put(R_ADD, REG_A0, REG_A0, REG_S11, 0);
         put(o->aux == 8 ? R_LBU : o->aux == 16 ? R_LHU : R_LW, r, REG_A0, 0, 0);
-        accessed(o, from, r);
+        record_access(o, from, r);
         if (r != REG_A0) return;
     } else {
         call(memory_symbol(o));
-        accessed(o, from, REG_A0);
+        record_access(o, from, REG_A0);
     }
     if (o->d.kind == V_TEMP && g.last[o->d.v] < 0) {
         unscratch(REG_A0);
@@ -566,7 +566,7 @@ static void store(const Op *o)
             put(R_LABEL, 0, 0, 0, end);
             put(R_ADD, REG_A0, REG_A0, REG_S11, 0);
             put(o->aux == 8 ? R_SB : o->aux == 16 ? R_SH : R_SW, from, REG_A0, 0, 0);
-            accessed(o, line, from);
+            record_access(o, line, from);
             return;
         }
         move_to(REG_A1, v);
@@ -584,7 +584,7 @@ static void store(const Op *o)
         put(R_LABEL, 0, 0, 0, end);
         put(R_ADD, REG_A0, REG_A0, REG_S11, 0);
         put(o->aux == 8 ? R_SB : o->aux == 16 ? R_SH : R_SW, REG_A1, REG_A0, 0, 0);
-        accessed(o, line, REG_A1);
+        record_access(o, line, REG_A1);
         return;
     } else if (v.kind == V_TEMP && g.home[v.v] == REG_A0 && !(a.kind == V_TEMP && g.home[a.v] == REG_A1)) {
         move_to(REG_A1, v);
@@ -595,7 +595,7 @@ static void store(const Op *o)
     }
     const int line = g.lines;
     call(memory_symbol(o));
-    accessed(o, line, REG_A1);
+    record_access(o, line, REG_A1);
 }
 
 static bool is_home(Val a, uint32_t reg) { return a.kind == V_REG && a.v == reg; }
@@ -905,7 +905,7 @@ static bool move_up(int line)
     return true;
 }
 
-static void return_bytes(void)
+static void mark_video_byte_loads(void)
 {
     for (int i = 0; i + 3 < g.lines; i++) {
         Rv *const v = &out[i];
@@ -955,7 +955,7 @@ Code generate(const Op *op, int n, const uint8_t *param, int params, bool body, 
         g.nscratch = 0;
         if (!g.grouped && find_group()) begin_group();
         translate(&g.op[g.at]);
-        follow(&g.op[g.at]);
+        track_address(&g.op[g.at]);
         for (int i = 0; i < g.nscratch; i++) give(g.scratch[i]);
         for (int t = 0; t < MAX_TEMPS; t++)
             if (g.home[t] && g.last[t] <= g.at) {
@@ -965,7 +965,7 @@ Code generate(const Op *op, int n, const uint8_t *param, int params, bool body, 
         if (g.grouped && g.at == g.group.last) end_group();
     }
     tidy();
-    if (!full_registers) return_bytes();
+    if (!full_registers) mark_video_byte_loads();
     if (g.body && !(g.lines && out[g.lines - 1].code == R_LEAVE)) {
         if (g.lines && out[g.lines - 1].code == R_LINK_T0) {
             const int symbol = out[--g.lines].imm;
@@ -1049,12 +1049,12 @@ const char *symbol_name(int symbol, char name[48])
     else if (id == SYM_VIDEO || id == SYM_VIDEO + 1) sprintf(name, "v_%d", id - SYM_VIDEO + 6);
     else if (id == SYM_DRAWN) strcpy(name, "x_drawn");
     else if (id == SYM_NEAR_STACK || id == SYM_NEAR_STACK + 1) {
-        near_used[id - SYM_NEAR_STACK] = true;
+        near_stack_used[id - SYM_NEAR_STACK] = true;
         strcpy(name, id == SYM_NEAR_STACK ? "near_load_ss" : "near_store_ss");
     } else if (id >= SYM_HELPER) snprintf(name, 48, "c_%s", helper_name(id - SYM_HELPER, helper));
     else {
         memory_used[id] = true;
-        if (symbol & SYM_BYTE) byte_used[id % MEMORY_ROUTINES / 3] = true;
+        if (symbol & SYM_BYTE) byte_load_used[id % MEMORY_ROUTINES / 3] = true;
         snprintf(name, 48, "%s%s%s", symbol & SYM_BYTE ? "b_" : symbol & SYM_INLINE ? "i_" : "", memory[id % MEMORY_ROUTINES], segment[id / MEMORY_ROUTINES]);
     }
     if (symbol & SYM_KEEP_RA) strcat(name, "_r");
@@ -1063,13 +1063,13 @@ const char *symbol_name(int symbol, char name[48])
 
 void print_charge(FILE *f, int count)
 {
-    if (timed) fprintf(f, "771:\n.pushsection .clock,\"aR\"\n.word 771b,%d\n.popsection\n", count);
+    if (timer_clock) fprintf(f, "771:\n.pushsection .charge,\"aR\"\n.word 771b,%d\n.popsection\n", count);
     else fprintf(f, "addi s10,s10,-%d\n", count);
 }
 
 void print_uncharged(FILE *f)
 {
-    if (timed) fprintf(f, "772:\n.pushsection .clock,\"aR\"\n.word 772b,%d\n.popsection\n", CLOCK_PASS);
+    if (timer_clock) fprintf(f, "772:\n.pushsection .charge,\"aR\"\n.word 772b,%d\n.popsection\n", BARTFILE_CHARGE_PASS);
 }
 
 void print_rv(FILE *f, const Rv *rv, const char *scope, int id)

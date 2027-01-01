@@ -95,6 +95,12 @@ bool windows_probe_bits(Call* call, const Surface* surface, Rect box,
 	return call->status == STATUS_DONE;
 }
 
+void windows_read_cells(Call* call, const Surface* surface, int x, int y,
+						int count, void* cells) {
+	const Span span = span_of(surface, x, y, count);
+	windows_far_read(call, span.far, cells, span.size);
+}
+
 void windows_read_pixels(Call* call, const Surface* surface, int x, int y,
 						 int count, Pixel* pixels) {
 	const Format* format = surface->format;

@@ -27,6 +27,8 @@ void framebuffer_init(Framebuffer* framebuffer, uint16_t* canvas,
 	framebuffer->flush = NULL;
 	framebuffer->convert = NULL;
 	framebuffer->move = NULL;
+	framebuffer->fill_rect = NULL;
+	framebuffer->blit_rect = NULL;
 	framebuffer->overlay = NULL;
 	atomic_init(&framebuffer->overlay_shape, 0);
 	atomic_init(&framebuffer->overlay_changes, 0);

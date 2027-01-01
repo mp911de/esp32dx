@@ -22,7 +22,8 @@ typedef struct {
 	u8 op, rd, a, b;
 	u8 size, known;
 	u32 imm;
-	uint16_t clock;
+	uint16_t charge;
+	bool charge_pass;
 } RvOp;
 typedef struct {
 	u32 base, size;
@@ -40,9 +41,9 @@ typedef struct BartRv {
 	void* context;
 	bool allow_misaligned;
 	bool (*call)(struct BartRv*, u32 pc);
-	void (*charge)(struct BartRv*, u32 clock);
+	void (*charge)(struct BartRv*, u32 charge);
 	u32 (*cycle)(const struct BartRv*);
-	bool passed;
+	bool charge_passed;
 	u32 pc;
 } BartRv;
 unsigned long long bart_rv_retired;
@@ -238,7 +239,7 @@ static u8* rv_at(BartRv* m, u32 address, u32 width, bool write) {
 static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 	u32* x = m->x;
 	unsigned done = 0;
-	bool ended = false, passed = m->passed;
+	bool ended = false, charge_passed = m->charge_passed;
 	while (done < budget) {
 		m->pc = pc;
 		const u32 at = pc - RV_SLOT;
@@ -251,12 +252,12 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 				break;
 			}
 			pc = x[1];
-			passed = false;
+			charge_passed = false;
 			continue;
 		}
 		RvOp now = {0}, *o = m->ops ? &m->ops[at >> 1] : &now;
 		if (!m->ops || !o->known) {
-			const uint16_t clock = o->clock;
+			const RvOp old = *o;
 			uint16_t low;
 			memcpy(&low, m->payload + at, 2);
 			if ((low & 3) != 3) {
@@ -266,10 +267,11 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 			} else {
 				break;
 			}
-			o->clock = clock;
+			o->charge = old.charge;
+			o->charge_pass = old.charge_pass;
 		}
-		if (o->clock && !passed) m->charge(m, o->clock & 0x7fff);
-		passed = o->clock >> 15;
+		if (o->charge && !charge_passed) m->charge(m, o->charge);
+		charge_passed = o->charge_pass;
 		const u32 a = x[o->a], b = x[o->b], imm = o->imm;
 		u32 to = 0, next = pc + o->size;
 		u8 rd = o->rd;
@@ -361,7 +363,7 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 	}
 out:
 	m->pc = pc;
-	m->passed = passed;
+	m->charge_passed = charge_passed;
 	bart_rv_retired += done;
 	return ended;
 }

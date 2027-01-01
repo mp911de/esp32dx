@@ -41,7 +41,7 @@ typedef struct {
 
 bool value_is_word(const Value *v, uint16_t *plus);
 int value_origin(const Value *v, int bytes);
-bool value_compare(uint64_t condition, uint32_t a, uint32_t b);
+bool ir_condition_holds(uint64_t condition, uint32_t a, uint32_t b);
 Value value_mixed(void);
 Value value_new_source(State *s, int bytes);
 Value value_new_base(State *s);

@@ -222,11 +222,11 @@ typedef struct {
 
 _Noreturn void give_up(const char *format, ...);
 void *take(size_t size);
-void *resize(void *old, size_t size);
+void *xrealloc(void *old, size_t size);
 void push(Ops *list, Op op);
-void recycle(const Ops *list);
-void forget_lowering(void);
-void forget_traces(void);
+void ops_recycle(const Ops *list);
+void lower_reset(void);
+void trace_reset(void);
 
 typedef struct {
     Code body, stub;
@@ -269,8 +269,8 @@ int lower_block(const Ir *ir, const IrBlock *in, Block **out);
 int position(const Ir *ir, uint32_t key);
 bool find_built(const IrBlock *b);
 void print_built(FILE *out);
-extern bool full_registers, segmented, paged, timed;
-extern bool memory_used[NO_SEGMENT * MEMORY_ROUTINES], near_used[2], byte_used[2];
+extern bool full_registers, segmented, paged, timer_clock;
+extern bool memory_used[NO_SEGMENT * MEMORY_ROUTINES], near_stack_used[2], byte_load_used[2];
 extern unsigned flat_segments;
 extern bool own_stack;
 extern const uint8_t *const *segment_image;

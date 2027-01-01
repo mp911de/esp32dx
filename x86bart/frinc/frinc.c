@@ -23,10 +23,10 @@ static const char *const abi[] = { ABI(aot_read8), ABI(aot_read16), ABI(aot_read
 _Static_assert(sizeof abi / sizeof *abi == ABI_FUNCTIONS && ABI_FUNCTIONS <= BARTFILE_ABI_SLOTS, "Runtime ABI table");
 static const char *const target_flags[] = { "-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f" };
 
-static const char *input[2], *output, *work, *backend, *jobs, *most, *timing;
-static bool verbose, dry, timer;
+static const char *input[2], *output, *work, *backend, *jobs, *most, *clock_name;
+static bool verbose, dry, timer_clock;
 static const CliOption option[] = { { "-o", &output, NULL }, { "-w", &work, NULL }, { "--backend", &backend, NULL },
-                                    { "-j", &jobs, NULL }, { "--most", &most, NULL }, { "--clock", &timing, NULL }, { "-n", NULL, &dry }, { "-v", NULL, &verbose }, { 0 } };
+                                    { "-j", &jobs, NULL }, { "--most", &most, NULL }, { "--clock", &clock_name, NULL }, { "-n", NULL, &dry }, { "-v", NULL, &verbose }, { 0 } };
 static const Cli cli = {
     .tool = "frinc",
     .usage = "frinc [options] FILE.cle FILE.ir",
@@ -349,7 +349,7 @@ static const char *pack(const struct cle_file *c, const Ir *ir, uint8_t **out, c
         while (f < nfunction && ir_segment(ir, ir->block[first[f]].key) <= i) f++;
         row[i] = (BartfileRow){ cle_u32(c->segment + 4 * i), f };
     }
-    BartfileDos dos = { .kind = (c->layout == CLE_LAYOUT_REAL_MODE ? BARTFILE_PARAGRAPH : c->layout == CLE_LAYOUT_FLAT32 ? BARTFILE_FLAT : BARTFILE_SELECTOR) | (map->timer ? BARTFILE_TIMER : 0), .base = c->layout != CLE_LAYOUT_REAL_MODE ? 1 : ir->base, .nblock = map->nblock, .ninsn = map->ninsn };
+    BartfileDos dos = { .kind = (c->layout == CLE_LAYOUT_REAL_MODE ? BARTFILE_PARAGRAPH : c->layout == CLE_LAYOUT_FLAT32 ? BARTFILE_FLAT : BARTFILE_SELECTOR) | (map->timer_clock ? BARTFILE_TIMER_CLOCK : 0), .base = c->layout != CLE_LAYOUT_REAL_MODE ? 1 : ir->base, .nblock = map->nblock, .ninsn = map->ninsn };
     size_t total = sizeof head + sizeof dos + head.nsegment * sizeof *row + nfunction * sizeof *crc;
     for (int i = 0; i < BARTFILE_STREAMS; i++) total += dos.stream[i] = map->stream[i].size;
     const uint8_t even = 0;
@@ -390,7 +390,7 @@ static const char *build_direct_within(const struct cle_file *c, Ir *ir, uint8_t
     uint8_t *start = calloc(ir->nblock + 1, 1);
     const uint32_t nfunction = (uint32_t)qgen_layout(ir, owner, start, first);
     if (!nfunction || nfunction > 0xffff) return "the number of functions is not valid";
-    DirectMap map = { .timer = timer };
+    DirectMap map = { .timer_clock = timer_clock };
     const uint8_t **image = calloc(c->nsegment + 1, sizeof *image);
     for (uint32_t i = 0, at = 0; i < c->nsegment; at += cle_u32(c->segment + 4 * i++)) image[i] = c->image + at;
     const char *why = dry ? NULL : direct_emit(ir, image, owner, work, room, spare, &map);
@@ -416,12 +416,12 @@ static const char *build_direct_within(const struct cle_file *c, Ir *ir, uint8_t
     link[n++] = "-lgcc";
     start_job(link);
     if (finish()) return "the linker failed";
-    char *copy[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-R", ".bodies", "-R", ".clock", "frinc.elf", "frinc.bin", NULL };
+    char *copy[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-R", ".bodies", "-R", ".charge", "frinc.elf", "frinc.bin", NULL };
     char *sizes[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-j", ".bodies", "frinc.elf", "frinc.bodies", NULL };
-    char *counts[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-j", ".clock", "frinc.elf", "frinc.clock", NULL };
+    char *counts[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-j", ".charge", "frinc.elf", "frinc.charge", NULL };
     start_job(copy);
     start_job(sizes);
-    if (timer) start_job(counts);
+    if (timer_clock) start_job(counts);
     if (finish()) return "objcopy failed";
     if (dry) return NULL;
 
@@ -568,9 +568,9 @@ int frinc(int argc, char **argv)
     double started = cli_clock();
     const bool direct = backend && !strcmp(backend, "direct");
     if (backend && !direct && strcmp(backend, "c")) return cli_fail(&cli, backend, "--backend takes c or direct");
-    timer = timing && !strcmp(timing, "timer");
-    if (timing && !timer && strcmp(timing, "counted")) return cli_fail(&cli, timing, "--clock takes counted or timer");
-    if (timer && !direct) return cli_fail(&cli, timing, "--clock=timer needs --backend=direct");
+    timer_clock = clock_name && !strcmp(clock_name, "timer");
+    if (clock_name && !timer_clock && strcmp(clock_name, "counted")) return cli_fail(&cli, clock_name, "--clock takes counted or timer");
+    if (timer_clock && !direct) return cli_fail(&cli, clock_name, "--clock=timer needs --backend=direct");
     if (jobs && (limit = atoi(jobs)) < 1) return cli_fail(&cli, jobs, "-j takes a number from 1");
     const int times = most ? atoi(most) : 2;
     if (times < 1) return cli_fail(&cli, most, "--most takes a number from 1");

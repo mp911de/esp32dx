@@ -1,5 +1,5 @@
 function(bart_tiny386 tree)
-    set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/arm64/tiny386-calls-translations.patch")
+    set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tiny386-calls-translations.patch")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
     file(READ "${ESP386_DEPS}/tiny386.stamp" key)
     file(SHA256 "${patch}" digest)

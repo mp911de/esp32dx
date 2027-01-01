@@ -42,7 +42,7 @@ static bool test_passes(const Test *t, uint32_t source)
     if (t->value.sum) v = (v & 0xffff0000u) | ((source + t->value.plus) & 0xffff);
     else for (int i = 0; i < 4; i++)
         if (t->value.from[i]) v = (v & ~(0xffu << 8 * i)) | (source >> 8 * (t->value.copy[i] - 1) & 0xff) << 8 * i;
-    return value_compare(t->condition, v, t->with) == t->taken;
+    return ir_condition_holds(t->condition, v, t->with) == t->taken;
 }
 
 static void apply_test(State *s, const IrOp *op, bool taken, int phase)
@@ -52,7 +52,7 @@ static void apply_test(State *s, const IrOp *op, bool taken, int phase)
     int from = value_origin(&a, 4);
     if (op->args[0].value != 32 || a.kind || from == MIXED || op->args[3].kind != IR_ARG_CONST) return;
     uint32_t b = (uint32_t)op->args[3].value;
-    bool holding = value_compare(condition, a.number, b) == taken;
+    bool holding = ir_condition_holds(condition, a.number, b) == taken;
     if (from == FREE && !holding) s->path = PATH_IMPOSSIBLE;
     if (from == FREE || SOURCE(from) != s->source) return;
     if (phase == TRY_VALUES) {

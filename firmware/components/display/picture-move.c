@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "pixel-sync.h"
 #include "soc/dma2d_channel.h"
 
 enum {
@@ -89,14 +90,6 @@ static dma2d_descriptor_t descriptor(uint16_t* pixels, size_t stride,
 								.next = next};
 }
 
-static esp_err_t sync(const uint16_t* pixels, size_t count, int flags) {
-	const uintptr_t line = CONFIG_CACHE_L2_CACHE_LINE_SIZE;
-	const uintptr_t first = (uintptr_t)pixels & ~(line - 1U);
-	const uintptr_t end =
-		((uintptr_t)(pixels + count) + line - 1U) & ~(line - 1U);
-	return esp_cache_msync((void*)first, end - first, flags);
-}
-
 static Block block_of(const Framebuffer* framebuffer, FramebufferRect to, int x,
 					  int y) {
 	if (!framebuffer_panel_granted(framebuffer)) {
@@ -173,7 +166,7 @@ static bool transfer(Framebuffer* framebuffer, const Block* block,
 	const size_t span = (block->height - 1U) * block->stride + block->width;
 	const int out =
 		ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE;
-	if (sync(first, span + (size_t)labs(source), out) != ESP_OK ||
+	if (pixel_sync(first, span + (size_t)labs(source), out) != ESP_OK ||
 		esp_cache_msync(list, sizeof(*list), out) != ESP_OK ||
 		dma2d_enqueue(pool, &job, transaction) != ESP_OK) {
 		return false;
@@ -188,7 +181,7 @@ static bool transfer(Framebuffer* framebuffer, const Block* block,
 		bool yield = false;
 		(void)dma2d_force_end(transaction, &yield);
 	}
-	(void)sync(block->pixels, span, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+	(void)pixel_sync(block->pixels, span, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 	return true;
 }
 

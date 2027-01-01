@@ -10,7 +10,7 @@ typedef struct {
 } Stream;
 
 typedef struct {
-    bool timer;
+    bool timer_clock;
     uint32_t nblock, ninsn, nbody;
     long grown;
     Stream stream[BARTFILE_STREAMS];

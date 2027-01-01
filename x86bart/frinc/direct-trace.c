@@ -80,7 +80,7 @@ static int nline, nlabel;
 static jmp_buf stop;
 
 static _Noreturn void cut(void) { _longjmp(stop, 1); }
-void forget_traces(void) { kept = NULL; }
+void trace_reset(void) { kept = NULL; }
 
 static const Lin NOTHING = { -1, -1, 0 };
 static Lin fixed(uint32_t c) { return (Lin){ -1, -1, c }; }
@@ -286,33 +286,33 @@ static Lin zext8(Lin a)
     return of(make_node(O_ZEXT8, 0, 0, 0, 1, &s, false));
 }
 
-static bool vanishes;
+static bool mask_folded_to_zero;
 
-static Lin moved(Lin v, int by) { return !by ? v : calc(by > 0 ? O_SHL : O_SHR, v, fixed((uint32_t)(by > 0 ? by : -by))); }
+static Lin shifted(Lin v, int by) { return !by ? v : calc(by > 0 ? O_SHL : O_SHR, v, fixed((uint32_t)(by > 0 ? by : -by))); }
 
-static Lin field(Arg x, uint32_t mask, int by)
+static Lin masked_shift(Arg x, uint32_t mask, int by)
 {
     const uint32_t full = fill(most_of(x));
     mask &= full & (by >= 0 ? ~0u >> by : ~0u << -by);
-    vanishes |= !mask;
+    mask_folded_to_zero |= !mask;
     if (!mask) return fixed(0);
     if (x.n < 0) return fixed(by >= 0 ? (x.c & mask) << by : (x.c & mask) >> -by);
     const Node o = node[x.n];
     const bool known = o.n > 1 && o.s[1].n < 0;
-    if (o.code == O_OR) return calc(O_OR, field(o.s[0], mask, by), field(o.s[1], mask, by));
-    if (o.code == O_SHL && known) return field(o.s[0], mask >> o.s[1].c, by + (int)o.s[1].c);
-    if (o.code == O_SHR && known) return field(o.s[0], mask << o.s[1].c, by - (int)o.s[1].c);
-    if (o.code == O_AND && known) return field(o.s[0], mask & o.s[1].c, by);
+    if (o.code == O_OR) return calc(O_OR, masked_shift(o.s[0], mask, by), masked_shift(o.s[1], mask, by));
+    if (o.code == O_SHL && known) return masked_shift(o.s[0], mask >> o.s[1].c, by + (int)o.s[1].c);
+    if (o.code == O_SHR && known) return masked_shift(o.s[0], mask << o.s[1].c, by - (int)o.s[1].c);
+    if (o.code == O_AND && known) return masked_shift(o.s[0], mask & o.s[1].c, by);
     const int low = __builtin_ctz(mask), high = 31 - __builtin_clz(mask);
     const uint32_t kept = by >= 0 ? mask << by : mask >> -by;
     const bool below = full & ((1u << low) - 1) && low + by > 0, above = high < 31 && full >> (high + 1) && high + by < 31;
     const bool holes = (mask >> low) & ((mask >> low) + 1);
-    if (!below && !above && !holes) return moved(loose(x), by);
-    if (kept < 2048) return of(binary(O_AND, solid(moved(loose(x), by)), (Arg){ -1, kept }));
-    if (holes) return moved(of(binary(O_AND, x, (Arg){ -1, mask })), by);
-    if (!above) return moved(moved(loose(x), -low), low + by);
-    const Lin top = moved(loose(x), 31 - high);
-    return below ? moved(moved(top, high - low - 31), low + by) : moved(top, high + by - 31);
+    if (!below && !above && !holes) return shifted(loose(x), by);
+    if (kept < 2048) return of(binary(O_AND, solid(shifted(loose(x), by)), (Arg){ -1, kept }));
+    if (holes) return shifted(of(binary(O_AND, x, (Arg){ -1, mask })), by);
+    if (!above) return shifted(shifted(loose(x), -low), low + by);
+    const Lin top = shifted(loose(x), 31 - high);
+    return below ? shifted(shifted(top, high - low - 31), low + by) : shifted(top, high + by - 31);
 }
 
 static Lin calc(OpCode code, Lin a, Lin b)
@@ -353,9 +353,9 @@ static Lin calc(OpCode code, Lin a, Lin b)
         if (code == O_AND && b.c == 0xff) return zext8(a);
         if (code == O_AND && b.c == ~0u) return a;
         if (code == O_AND && a.base >= 0 && a.seg < 0 && !a.c && (node[a.base].code == O_OR || node[a.base].code == O_SHL || node[a.base].code == O_SHR)) {
-            vanishes = false;
-            const Lin part = field((Arg){ a.base, 0 }, b.c, 0);
-            if (vanishes) return part;
+            mask_folded_to_zero = false;
+            const Lin part = masked_shift((Arg){ a.base, 0 }, b.c, 0);
+            if (mask_folded_to_zero) return part;
         }
         if (code == O_MUL && !(b.c & (b.c - 1))) return calc(O_SHL, a, fixed((uint32_t)__builtin_ctz(b.c)));
         if (shift && code == O_SHR && most_of(solid(a)) >> b.c == 0) return fixed(0);
@@ -725,14 +725,14 @@ static bool in_pool(int r)
     return false;
 }
 
-static uint32_t touched, idle, lasting;
+static uint32_t regs_touched, regs_idle, regs_reserved;
 
 static int grab(void)
 {
     for (size_t i = 0; i < sizeof pool; i++)
         if (f.who[pool[i]] < 0 && !(f.held >> pool[i] & 1) && !(sharing && pool[i] == REG_RA)) {
             f.held |= 1u << pool[i];
-            touched |= 1u << pool[i];
+            regs_touched |= 1u << pool[i];
             return pool[i];
         }
     cut();
@@ -744,8 +744,8 @@ static void settle(int n, int r)
 {
     f.who[r] = (int16_t)n;
     f.loc[n] = (uint8_t)r;
-    f.held = (f.held & ~(1u << r)) | lasting;
-    touched |= 1u << r;
+    f.held = (f.held & ~(1u << r)) | regs_reserved;
+    regs_touched |= 1u << r;
 }
 
 static void add_number(int d, int a, uint32_t c, int t)
@@ -1057,7 +1057,7 @@ static void assign(const Env *e)
             if (f.who[d] >= 0) f.loc[f.who[d]] = 0;
             f.who[d] = -1;
             if (in_pool(d)) f.held |= 1u << d;
-            touched |= 1u << d;
+            regs_touched |= 1u << d;
             const Lin v = e->home[i];
             if (v.base >= 0 && v.seg < 0 && !v.c && !f.loc[v.base]) {
                 f.loc[v.base] = (uint8_t)d;
@@ -1159,7 +1159,7 @@ static int32_t steps_by(int base)
     return step >= -LONGEST_STEP && step <= LONGEST_STEP ? step : 0;
 }
 
-static bool films(const Group *g) { return filming && video_group(g) && steps_by(g->base) && g->high - g->low <= 500; }
+static bool is_filmed_group(const Group *g) { return filming && video_group(g) && steps_by(g->base) && g->high - g->low <= 500; }
 
 static int find_holds(const Block *b)
 {
@@ -1172,7 +1172,7 @@ static int find_holds(const Block *b)
     for (int i = 0; i < ngroup; i++) {
         const Group *g = &group[i];
         if (!node[g->host].hot) continue;
-        if (films(g)) {
+        if (is_filmed_group(g)) {
             int *const own[] = { &hold_cell[i], &limit_cell[i], &start_cell[i] };
             int found = 0, left = cell;
             while (found < 3) {
@@ -1481,19 +1481,19 @@ static int next_idle(void)
 {
     enum { FIRST = 4 };
     for (size_t i = FIRST; i < sizeof pool; i++)
-        if (idle >> pool[i] & 1 && !(lasting >> pool[i] & 1)) {
-            lasting |= 1u << pool[i];
+        if (regs_idle >> pool[i] & 1 && !(regs_reserved >> pool[i] & 1)) {
+            regs_reserved |= 1u << pool[i];
             return pool[i];
         }
     for (size_t i = 0; i < sizeof borrowed; i++)
-        if (idle & ~lasting & 1u << borrowed[i]) {
-            lasting |= 1u << borrowed[i];
+        if (regs_idle & ~regs_reserved & 1u << borrowed[i]) {
+            regs_reserved |= 1u << borrowed[i];
             return borrowed[i];
         }
     return 0;
 }
 
-static bool names(const Rv *rv, int r) { return rv->code != R_SLOW && rv->code != R_AGAIN && (rv->a == r || rv->b == r || rv->c == r); }
+static bool rv_uses_register(const Rv *rv, int r) { return rv->code != R_SLOW && rv->code != R_AGAIN && (rv->a == r || rv->b == r || rv->c == r); }
 
 static void pick_registers(void)
 {
@@ -1505,11 +1505,11 @@ static void pick_registers(void)
 
 static bool loads_last(int reg) { return reg == REG_T0 || (reg && !in_pool(reg)); }
 
-static void keep(int reg, int cell, int from)
+static void store_hold(int reg, int cell, int from)
 {
     if (!reg || loads_last(reg)) put(R_SW, from, REG_S0, 0, cell);
     else put(R_MV, reg, from, 0, 0);
-    f.held |= 1u << reg & lasting;
+    f.held |= 1u << reg & regs_reserved;
 }
 
 static void load_last(void)
@@ -1518,7 +1518,7 @@ static void load_last(void)
         if (loads_last(hold_reg[i])) put(R_LW, hold_reg[i], REG_S0, 0, hold_cell[i]);
         if (loads_last(limit_reg[i])) put(R_LW, limit_reg[i], REG_S0, 0, limit_cell[i]);
     }
-    touched = 0;
+    regs_touched = 0;
 }
 
 static bool same_rows(int i, int k)
@@ -1545,12 +1545,12 @@ static void begin_video(int i)
     if (steps_by(g->base) > 0) {
         put(R_LI, y, 0, 0, 0xa0000 - g->low - last);
         put(R_ADD, y, y, z, 0);
-        keep(limit_reg[i], limit_cell[i], y);
+        store_hold(limit_reg[i], limit_cell[i], y);
     }
     put(R_LW, z, w, 0, BARTFILE_WINDOW_SPOT);
     put(R_LI, y, 0, 0, 4 * (g->low - 0xa0000));
     put(R_ADD, y, y, z, 0);
-    keep(hold_reg[i], hold_cell[i], y);
+    store_hold(hold_reg[i], hold_cell[i], y);
     drop(z);
     drop(w);
     drop(y);
@@ -1588,8 +1588,8 @@ static void put_drawn(void)
         put(R_LI, LAST, 0, 0, last_of(&group[i]));
         put(R_LINK_T0, 0, 0, 0, SYM_DRAWN);
     }
-    if (lasting >> REG_A4 & 1) put(R_LI, REG_A4, 0, 0, 0xffff);
-    if (lasting >> REG_T3 & 1) put(R_LW, REG_T3, REG_S0, 0, BARTFILE_WORDS_MASK);
+    if (regs_reserved >> REG_A4 & 1) put(R_LI, REG_A4, 0, 0, 0xffff);
+    if (regs_reserved >> REG_T3 & 1) put(R_LW, REG_T3, REG_S0, 0, BARTFILE_WORDS_MASK);
     put(R_RET, 0, 0, 0, 0);
 }
 
@@ -1632,7 +1632,7 @@ static void begin_hold(int i)
         } else {
             find_open(g, a, y, span, hold[i] == HOLD_DELTA);
             if (hold[i] == HOLD_HOST) put(R_ADD, y, a, y, 0);
-            keep(hold_reg[i], hold_cell[i], y);
+            store_hold(hold_reg[i], hold_cell[i], y);
         }
         drop(x);
         drop(y);
@@ -1649,7 +1649,7 @@ static void begin_hold(int i)
         test_row(g, y);
     } else {
         if (hold[i] == HOLD_HOST) put(R_ADD, y, a, y, 0);
-        keep(hold_reg[i], hold_cell[i], y);
+        store_hold(hold_reg[i], hold_cell[i], y);
     }
     drop(x);
     drop(y);
@@ -1871,7 +1871,7 @@ static void split_stores(void)
 {
     for (int i = 0; i < nitem; i++) {
         Item_ *it = &item[i];
-        if (it->what != I_STORE || it->size != 2 || it->value.n < 0 || node[it->value.n].code != O_DEPOSIT8_HIGH || !films(&group[it->group])) continue;
+        if (it->what != I_STORE || it->size != 2 || it->value.n < 0 || node[it->value.n].code != O_DEPOSIT8_HIGH || !is_filmed_group(&group[it->group])) continue;
         if (nitem == ITEMS) cut();
         memmove(it + 1, it, (size_t)(nitem++ - i) * sizeof *it);
         const Node *o = &node[it->value.n];
@@ -1890,7 +1890,7 @@ static void produce(const Block *b, int from, int to, Trace *out)
     for (int e = 0; e < nkept; e++) trim(&kept[e], kept_insn[e]);
     nline = nlabel = nstub = nfar = before_loop = 0;
     lines = line;
-    lasting = 0;
+    regs_reserved = 0;
     memset(&f, 0, sizeof f);
     memset(f.who, -1, sizeof f.who);
     if (filming) split_stores();
@@ -2001,7 +2001,7 @@ static void produce(const Block *b, int from, int to, Trace *out)
                 p->value = (uint8_t)v;
                 p->off = off;
                 for (int r = 1; r < 32; r++) if (f.who[r] >= 0 && node[f.who[r]].last > i) p->live |= 1u << r;
-                p->live |= lasting;
+                p->live |= regs_reserved;
                 branch(R_BLTU, h, REG_A4, p->label);
             }
             put(it->size == 1 ? R_SB : it->size == 2 ? R_SH : R_SW, v, h, 0, off);
@@ -2015,7 +2015,7 @@ static void produce(const Block *b, int from, int to, Trace *out)
     if (to < b->nip && !sharing) put(R_SLOW, to & 255, to >> 8, 0, (int32_t)out->block);
     out->hot = nline - before_loop + before_loop / HOLD_PASSES;
     for (int i = before_loop; i < nline; i++) out->hot += line[i].code == R_LABEL ? -1 : line[i].code == R_LINK_T0 ? line[i].imm == SYM_NEAR_STORE ? 19 : 16 : 0;
-    for (size_t i = 0; i < sizeof pool; i++) if (looping && !(touched >> pool[i] & 1)) idle |= 1u << pool[i];
+    for (size_t i = 0; i < sizeof pool; i++) if (looping && !(regs_touched >> pool[i] & 1)) regs_idle |= 1u << pool[i];
     Rv *body = take((size_t)nline * sizeof *body);
     memcpy(body, line, (size_t)nline * sizeof *body);
     out->body = (Code){ .rv = body, .n = nline };
@@ -2026,7 +2026,7 @@ static void produce(const Block *b, int from, int to, Trace *out)
     }
     for (int i = 0; i < nstub; i++) {
         f = stub[i].f;
-        f.held &= ~lasting;
+        f.held &= ~regs_reserved;
         put(R_LABEL, 0, 0, 0, stub[i].label);
         assign(&kept[stub[i].env]);
         put(R_SLOW, stub[i].insn & 255, stub[i].insn >> 8, filming, (int32_t)out->block);
@@ -2037,9 +2037,9 @@ static void produce(const Block *b, int from, int to, Trace *out)
     memcpy(rest, line, (size_t)nline * sizeof *rest);
     for (size_t i = 0; filming && i < sizeof borrowed; i++) {
         bool free = true;
-        for (int k = 0; k < out->body.n; k++) free &= !names(&body[k], borrowed[i]);
-        for (int k = 0; k < nline; k++) free &= !names(&rest[k], borrowed[i]);
-        idle |= (uint32_t)free << borrowed[i];
+        for (int k = 0; k < out->body.n; k++) free &= !rv_uses_register(&body[k], borrowed[i]);
+        for (int k = 0; k < nline; k++) free &= !rv_uses_register(&rest[k], borrowed[i]);
+        regs_idle |= (uint32_t)free << borrowed[i];
     }
     out->stub = (Code){ .rv = rest, .n = nline };
     for (int i = 0; i < out->body.n; i++) out->body.size += text_size(&body[i]);
@@ -2054,8 +2054,8 @@ static bool find_loop(const Block *b, int block, Trace *out)
     static volatile bool found;
     found = false;
     looping = true;
-    idle = 0;
-    for (volatile int round = 0; round < 2 && (!round || idle); round++) {
+    regs_idle = 0;
+    for (volatile int round = 0; round < 2 && (!round || regs_idle); round++) {
         Trace t = { .block = block, .to = b->nip };
         if (_setjmp(stop)) break;
         memset(marked, 0, sizeof marked);
@@ -2070,7 +2070,7 @@ static bool find_loop(const Block *b, int block, Trace *out)
         found = true;
     }
     looping = false;
-    lasting = idle = 0;
+    regs_reserved = regs_idle = 0;
     return found;
 }
 

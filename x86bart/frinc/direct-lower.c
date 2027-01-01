@@ -27,8 +27,8 @@ static Val *stand;
 static int temps, room, nkind, nstand;
 static uint32_t at_key;
 static bool goes_on;
-bool full_registers, segmented, paged, timed;
-bool memory_used[NO_SEGMENT * MEMORY_ROUTINES], near_used[2], byte_used[2];
+bool full_registers, segmented, paged, timer_clock;
+bool memory_used[NO_SEGMENT * MEMORY_ROUTINES], near_stack_used[2], byte_load_used[2];
 unsigned flat_segments;
 bool own_stack;
 const uint8_t *const *segment_image;
@@ -1369,7 +1369,7 @@ static int64_t lazy_flags(Ops *insn, uint32_t *lazy, int n, int64_t real)
     return real;
 }
 
-void forget_lowering(void)
+void lower_reset(void)
 {
     flat = spare = (Flat){ 0 };
     room = nkind = nstand = 0;
@@ -1595,7 +1595,7 @@ static void find_live(void)
                 written[o.d.v] = true;
                 if (p->live[o.d.v]) push(&now, with(OP(O_SETX, NONE, o.d), 0, (uint32_t)cells[o.d.v]));
             }
-            recycle(&p->insn[k]);
+            ops_recycle(&p->insn[k]);
             p->insn[k] = now;
         }
     }
@@ -1631,7 +1631,7 @@ static bool break_up(Piece *p, const Block *b)
             if (k == (from + to) / 2) push(&now, make(O_SPLIT, NONE, 0, NULL));
             push(&now, insn->op[k]);
         }
-        recycle(insn);
+        ops_recycle(insn);
         *insn = now;
         broken = true;
     }
@@ -1707,7 +1707,7 @@ int lower_block(const Ir *ir, const IrBlock *in, Block **out)
         if (b->term.taken.inner) b->term.taken.to = (uint32_t)place[b->term.taken.to];
         if (b->term.next.inner) b->term.next.to = (uint32_t)place[b->term.next.to];
     }
-    for (int i = 0; i < npiece; i++) for (int k = 0; k < piece[i].n; k++) recycle(&piece[i].insn[k]);
+    for (int i = 0; i < npiece; i++) for (int k = 0; k < piece[i].n; k++) ops_recycle(&piece[i].insn[k]);
     free(piece);
     return n;
 }

@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "hal/ppa_ll.h"
+#include "pixel-sync.h"
 #include "soc/dma2d_channel.h"
 
 enum {
@@ -200,15 +201,6 @@ static bool convert(Framebuffer* framebuffer,
 	return true;
 }
 
-static void read_back(void) {
-	const uintptr_t line = CONFIG_CACHE_L2_CACHE_LINE_SIZE;
-	const uintptr_t first = (uintptr_t)picture.to & ~(line - 1U);
-	const uintptr_t end =
-		((uintptr_t)(picture.to + span(stride)) + line - 1U) & ~(line - 1U);
-	(void)esp_cache_msync((void*)first, end - first,
-						  ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-}
-
 static void convert_by_cpu(void) {
 	for (unsigned int y = 0; y < picture.height; y++) {
 		const uint8_t* from = picture.from + y * picture.from_stride;
@@ -230,7 +222,7 @@ bool palette_finish(Framebuffer* framebuffer, unsigned int timeout_ms) {
 				  dma2d_force_end(transaction, &yield) != ESP_OK)) {
 		return false;
 	}
-	read_back();
+	(void)pixel_sync(picture.to, span(stride), ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 	if (!done) {
 		framebuffer->convert = NULL;
 		ESP_LOGE(tag, "Colors stay on the CPU: %ux%u never finished",

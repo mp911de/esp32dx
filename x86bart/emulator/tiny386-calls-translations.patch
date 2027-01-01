@@ -218,7 +218,7 @@ diff --git a/fast/fast_ops.h b/fast/fast_ops.h
 diff --git a/i386.c b/i386.c
 --- a/i386.c
 +++ b/i386.c
-@@ -241,10 +241,125 @@
+@@ -241,10 +241,126 @@
  static inline u8 pload8(CPUI386 *cpu, uword addr)
  {
  	return cpu->phys_mem[addr];
@@ -278,41 +278,42 @@ diff --git a/i386.c b/i386.c
 +}
 +
 +enum { BART_MOVE_FROM = 0x110, BART_MOVE_PAGES = 4096 };
-+static BART_COLD u16 bart_host_page[BART_MOVE_PAGES], bart_guest_page[BART_MOVE_PAGES];
-+static bool bart_moved, bart_stays;
-+static u32 bart_moves;
++static BART_COLD u16 bart_page_to_host[BART_MOVE_PAGES], bart_page_to_guest[BART_MOVE_PAGES];
++static bool bart_pages_swapped, bart_page_moves_off;
++static u32 bart_page_swap_count;
 +
-+uint32_t cpui386_host(uint32_t addr)
++uint32_t cpui386_phys_to_host(uint32_t addr)
 +{
-+    return unlikely(bart_moved) && addr >> 12 < BART_MOVE_PAGES ? (uint32_t)bart_host_page[addr >> 12] << 12 | (addr & 4095) : addr;
++    return unlikely(bart_pages_swapped) && addr >> 12 < BART_MOVE_PAGES ? (uint32_t)bart_page_to_host[addr >> 12] << 12 | (addr & 4095) : addr;
 +}
 +
-+static inline u32 bart_guest_of(u32 page) { return bart_moved && page < BART_MOVE_PAGES ? bart_guest_page[page] : page; }
++static inline u8 *bart_phys(const CPUI386 *cpu, u32 addr) { return cpu->phys_mem + cpui386_phys_to_host(addr); }
++static inline u32 bart_page_guest_of(u32 page) { return bart_pages_swapped && page < BART_MOVE_PAGES ? bart_page_to_guest[page] : page; }
 +
-+static noinline void bart_swap_pages(CPUI386 *cpu, u32 a, u32 b)
++static noinline void bart_page_swap(CPUI386 *cpu, u32 a, u32 b)
 +{
 +    u32 *const x = (u32 *)(cpu->phys_mem + (a << 12)), *const y = (u32 *)(cpu->phys_mem + (b << 12));
-+    if (!bart_moved) for (u32 i = 0; i < BART_MOVE_PAGES; i++) bart_host_page[i] = bart_guest_page[i] = (u16)i;
-+    bart_moved = true;
-+    bart_moves++;
++    if (!bart_pages_swapped) for (u32 i = 0; i < BART_MOVE_PAGES; i++) bart_page_to_host[i] = bart_page_to_guest[i] = (u16)i;
++    bart_pages_swapped = true;
++    bart_page_swap_count++;
 +    for (u32 i = 0; i < 1024; i++) {
 +        const u32 v = x[i];
 +        x[i] = y[i];
 +        y[i] = v;
 +    }
-+    const u16 page = bart_guest_page[a];
-+    bart_guest_page[a] = bart_guest_page[b];
-+    bart_guest_page[b] = page;
-+    bart_host_page[bart_guest_page[a]] = (u16)a;
-+    bart_host_page[bart_guest_page[b]] = (u16)b;
++    const u16 page = bart_page_to_guest[a];
++    bart_page_to_guest[a] = bart_page_to_guest[b];
++    bart_page_to_guest[b] = page;
++    bart_page_to_host[bart_page_to_guest[a]] = (u16)a;
++    bart_page_to_host[bart_page_to_guest[b]] = (u16)b;
 +}
 +
-+static void bart_pages_back(CPUI386 *cpu)
++static void bart_page_swaps_undo(CPUI386 *cpu)
 +{
-+    if (!bart_moved) return;
-+    for (u32 i = BART_MOVE_FROM; i < BART_MOVE_PAGES; i++) if (bart_host_page[i] != i) bart_swap_pages(cpu, i, bart_host_page[i]);
-+    bart_moved = false;
-+    bart_stays = true;
++    if (!bart_pages_swapped) return;
++    for (u32 i = BART_MOVE_FROM; i < BART_MOVE_PAGES; i++) if (bart_page_to_host[i] != i) bart_page_swap(cpu, i, bart_page_to_host[i]);
++    bart_pages_swapped = false;
++    bart_page_moves_off = true;
 +}
 +
 +static inline void bart_note_code_write(uword addr, unsigned size)
@@ -344,7 +345,7 @@ diff --git a/i386.c b/i386.c
  	cpu->phys_mem[addr] = val;
  }
  
-@@ -269,6 +384,7 @@
+@@ -269,6 +385,7 @@
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
@@ -352,7 +353,7 @@ diff --git a/i386.c b/i386.c
  	struct { u16 v; } __attribute__((packed))
  		*q = (void *) &(cpu->phys_mem[addr]);
  	q->v = val;
-@@ -276,6 +392,7 @@
+@@ -276,6 +393,7 @@
  
  static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
  {
@@ -360,7 +361,7 @@ diff --git a/i386.c b/i386.c
  	struct { u32 v; } __attribute__((packed))
  		*q = (void *) &(cpu->phys_mem[addr]);
  	q->v = val;
-@@ -293,11 +410,13 @@
+@@ -293,11 +411,13 @@
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
@@ -374,7 +375,7 @@ diff --git a/i386.c b/i386.c
  	*(u32 *)&(cpu->phys_mem[addr]) = val;
  }
  #endif
-@@ -317,12 +436,14 @@
+@@ -317,12 +437,14 @@
  
  static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
  {
@@ -389,7 +390,7 @@ diff --git a/i386.c b/i386.c
  	cpu->phys_mem[addr] = val;
  	cpu->phys_mem[addr + 1] = val >> 8;
  	cpu->phys_mem[addr + 2] = val >> 16;
-@@ -508,7 +629,11 @@
+@@ -508,7 +630,11 @@
  			return (cpu->cc.src1 >> (sizeof(uword) * 8 - 1));
  		case CC_SHLD:
  		case CC_SHRD:
@@ -401,7 +402,7 @@ diff --git a/i386.c b/i386.c
  		case CC_BSF:
  		case CC_BSR:
  			return 0;
-@@ -566,6 +691,8 @@
+@@ -566,6 +692,8 @@
  } OptAddr;
  
  static unsigned tlb_gen; /* counts TLB clears (fast/fast.h keeps a TLB of its own) */
@@ -410,29 +411,29 @@ diff --git a/i386.c b/i386.c
  
  void cpui386_unmap_iomem(CPUI386 *cpu)
  {
-@@ -605,6 +732,7 @@
+@@ -605,6 +733,7 @@
  	uword j = lpgno & 1023;
  	if (base_addr >= (uword) cpu->phys_mem_size)
  		return 0;
-+	base_addr = cpui386_host(base_addr);
++	base_addr = cpui386_phys_to_host(base_addr);
  	uword dir = pload32(cpu, base_addr + i * 4);
  	if (!(dir & 1))
  		return 0;
-@@ -612,11 +740,12 @@
+@@ -612,11 +741,12 @@
  	uword base_addr2 = dir & ~0xfff;
  	if (base_addr2 >= (uword) cpu->phys_mem_size)
  		return 0;
-+	base_addr2 = cpui386_host(base_addr2);
++	base_addr2 = cpui386_phys_to_host(base_addr2);
  	uword table = pload32(cpu, base_addr2 + j * 4);
  	if (!(table & 1))
  		return 0;
  	*pte = &mem[base_addr2 + j * 4];
 -	*frame = table & ~0xfff;
-+	*frame = cpui386_host(table & ~0xfff);
++	*frame = cpui386_phys_to_host(table & ~0xfff);
  	*lookup = pte_lookup[!!(cpu->cr0 & CR0_WP)][((table & dir) >> 1) & 3];
  	return (*lookup)[cpl == 3][rwm > 1] ? 1 : -1;
  }
-@@ -738,6 +867,7 @@
+@@ -738,6 +868,7 @@
  	s->direct[0] = s->ok[0][2] < n ? s->ok[0][2] : n;
  	s->direct[1] = s->ok[1][2] < n ? s->ok[1][2] : n;
  	s->host = cpu->phys_mem + s->base;
@@ -440,15 +441,15 @@ diff --git a/i386.c b/i386.c
  }
  
  static void seg_bounds(CPUI386 *cpu, int seg)
-@@ -766,6 +896,7 @@
+@@ -766,6 +897,7 @@
  static void direct_bounds(CPUI386 *cpu)
  {
  	uword top = 0xa0000;
-+	if (!(cpu->cr0 & CR0_PG)) bart_pages_back(cpu);
++	if (!(cpu->cr0 & CR0_PG)) bart_page_swaps_undo(cpu);
  	if (cpu->rom_end && cpu->rom_start < top)
  		top = cpu->rom_start & ~4095u;
  	if (cpu->phys_mem_size < top)
-@@ -1498,6 +1629,7 @@
+@@ -1498,6 +1630,7 @@
  			cpu->seg[seg] = d->seg;
  			cpu->seg[seg].sel = sel;
  			cpu->seg[seg].host = cpu->phys_mem + d->seg.base;
@@ -456,7 +457,7 @@ diff --git a/i386.c b/i386.c
  		}
  	} else {
  		if ((sel & ~0x3) || seg >= SEG_LDT)
-@@ -2104,7 +2236,7 @@
+@@ -2104,7 +2237,7 @@
  #define LOP0_helper(NAME, BIT, OP, a, b, la, sa, lb, sb) \
  	cpu->cc.dst = sext ## BIT(la(a) OP lb(b)); \
  	cpu->cc.op = CC_ ## NAME; \
@@ -465,7 +466,7 @@ diff --git a/i386.c b/i386.c
  
  #define AOP_helper(NAME1, BIT, OP, a, b, la, sa, lb, sb) \
  	AOP0_helper(NAME1, BIT, OP, a, b, la, sa, lb, sb) \
-@@ -2131,6 +2263,9 @@
+@@ -2131,6 +2264,9 @@
  
  noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
  {
@@ -475,7 +476,7 @@ diff --git a/i386.c b/i386.c
  	if (likely(cpu->ifetch.paddr)) {
  		u8 op = pload8(cpu, cpu->ifetch.paddr);
  		// catches ~60%
-@@ -2199,7 +2334,7 @@
+@@ -2199,7 +2335,7 @@
  		cpu->cc.dst = sext ## BIT(x << y); \
  		cpu->cc.dst2 = ((x >> (BIT - y)) & 1); \
  		cpu->cc.op = CC_SHL; \
@@ -484,7 +485,7 @@ diff --git a/i386.c b/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2285,15 +2420,20 @@
+@@ -2285,15 +2421,20 @@
  #define RORw(...) ROR_helper(16, __VA_ARGS__)
  #define RORd(...) ROR_helper(32, __VA_ARGS__)
  
@@ -507,7 +508,7 @@ diff --git a/i386.c b/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2318,7 +2458,7 @@
+@@ -2318,7 +2459,7 @@
  			cpu->cc.dst2 = sext ## BIT((x << (count - 1)) | (count == 1 ? 0 : (y >> (BIT - (count - 1))))); \
  		} \
  		cpu->cc.op = CC_SHLD; \
@@ -516,7 +517,7 @@ diff --git a/i386.c b/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2342,7 +2482,7 @@
+@@ -2342,7 +2483,7 @@
  			cpu->cc.dst2 = sext ## BIT((x >> (count - 1)) | (y << (BIT - (count - 1)))); \
  		} \
  		cpu->cc.op = CC_SHRD; \
@@ -525,7 +526,7 @@ diff --git a/i386.c b/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -2357,7 +2497,7 @@
+@@ -2357,7 +2498,7 @@
  		cpu->cc.dst = x >> y; \
  		cpu->cc.dst2 = (x >> (y - 1)) & 1; \
  		cpu->cc.op = CC_SAR; \
@@ -534,7 +535,7 @@ diff --git a/i386.c b/i386.c
  		sa(a, cpu->cc.dst); \
  	}
  
-@@ -3388,6 +3528,7 @@
+@@ -3388,6 +3529,7 @@
  			if (count > cx - stop_cx) count = cx - stop_cx; \
  			if (ABIT == 16 && offset + count * dir > 65536) count = (65536 - offset + dir - 1) / dir; \
  			done = cpu->cb.io_read_string(cpu->cb.io, lreg16(2), cpu->phys_mem + addr, dir, count); \
@@ -542,7 +543,7 @@ diff --git a/i386.c b/i386.c
  		} \
  		if (done > 0) { \
  			COUNT_STEPS(done * each); \
-@@ -4492,6 +4633,14 @@
+@@ -4492,6 +4634,14 @@
  	return true;
  }
  
@@ -557,7 +558,7 @@ diff --git a/i386.c b/i386.c
  static bool IRAM_ATTR_CPU_EXEC1 cpu_exec1(CPUI386 *cpu, int stepcount, unsigned long deadline)
  {
  #ifndef I386_OPT2
-@@ -4522,6 +4671,7 @@
+@@ -4522,6 +4672,7 @@
  
  	cpu->ip = cpu->next_ip;
  	TRY(fetch8pf(cpu, &b1));
@@ -565,7 +566,7 @@ diff --git a/i386.c b/i386.c
  	COUNT_STEPS(1);
  
  #ifndef I386_OPT1
-@@ -4928,6 +5078,7 @@
+@@ -4928,6 +5079,7 @@
  		else {
  			int seg = i == count ? SEG_LDT : i - TASK_SEG;
  			cpu->seg[seg] = (struct I386Segment){ .sel = value };
@@ -573,7 +574,7 @@ diff --git a/i386.c b/i386.c
  		}
  	}
  	bool trap = false;
-@@ -4942,6 +5093,7 @@
+@@ -4942,6 +5094,7 @@
  		}
  	} else {
  		cpu->seg[SEG_FS] = cpu->seg[SEG_GS] = (struct I386Segment){ 0 };
@@ -581,7 +582,7 @@ diff --git a/i386.c b/i386.c
  	}
  	cpu->cpl = cpu->flags & VM ? 3 : cpu->seg[SEG_CS].sel & 3;
  	TRY(load_task_segments(cpu));
-@@ -5072,6 +5224,7 @@
+@@ -5072,6 +5225,7 @@
  			struct I386Segment newseg = cpu->seg[SEG_SS];
  			uword newmask = cpu->sp_mask;
  			cpu->seg[SEG_SS] = oldseg;
@@ -589,7 +590,7 @@ diff --git a/i386.c b/i386.c
  			cpu->sp_mask = oldmask;
  			REGi(4) = oldsp;
  			if (!gate16) {
-@@ -5088,6 +5241,7 @@
+@@ -5088,6 +5242,7 @@
  				}
  			}
  			cpu->seg[SEG_SS] = newseg;
@@ -597,7 +598,7 @@ diff --git a/i386.c b/i386.c
  			cpu->sp_mask = newmask;
  			REGi(4) = newsp;
  			uword frame[35];
-@@ -5197,6 +5351,7 @@
+@@ -5197,6 +5352,7 @@
  {
  	struct I386Segment oldss = cpu->seg[SEG_SS];
  	uword oldmask = cpu->sp_mask, oldflags = cpu->flags;
@@ -605,7 +606,7 @@ diff --git a/i386.c b/i386.c
  	cpu->flags &= ~VM;
  	if (!stack_seg(cpu, ss, pl, EX_TS)) {
  		if (cpu->excno != EX_PF)
-@@ -5208,6 +5363,7 @@
+@@ -5208,6 +5364,7 @@
  		uword addr = (sp - width * (i + 1)) & cpu->sp_mask;
  		if (!translate(cpu, &slots[i], 2, SEG_SS, addr, width, 0)) {
  			cpu->seg[SEG_SS] = oldss;
@@ -613,11 +614,11 @@ diff --git a/i386.c b/i386.c
  			cpu->sp_mask = oldmask;
  			cpu->flags = oldflags;
  			return false;
-@@ -5897,6 +6053,7 @@
+@@ -5897,6 +6054,7 @@
  
  	cpu->cr0 = cpu->fpu ? 0x10 : 0;
  	direct_bounds(cpu);
-+	bart_stays = false;
++	bart_page_moves_off = false;
  	cpu->cr2 = 0;
  	cpu->cr3 = 0;
  	for (int i = 0; i < 8; i++)
@@ -628,7 +629,7 @@ diff --git a/i386.h b/i386.h
  void cpui386_unmap_iomem(CPUI386 *cpu);
  void cpui386_watch_faults(CPUI386 *cpu, void (*fault)(void *, const CPUI386_Fault *), void *data);
  
-+uint32_t cpui386_host(uint32_t addr);
++uint32_t cpui386_phys_to_host(uint32_t addr);
  CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb);
  void cpui386_delete(CPUI386 *cpu);
  void cpui386_enable_fpu(CPUI386 *cpu);
@@ -648,7 +649,7 @@ diff --git a/i8257.c b/i8257.c
          hwaddr addr = i8257_address(d, r, pos + i);
          if (addr < d->phys_mem_size)
 -            p[i] = d->phys_mem[addr];
-+            p[i] = d->phys_mem[cpui386_host(addr)];
++            p[i] = d->phys_mem[cpui386_phys_to_host(addr)];
      }
  
      return len;
@@ -668,7 +669,7 @@ diff --git a/i8257.c b/i8257.c
          hwaddr addr = i8257_address(d, r, pos + i);
          if (addr < d->phys_mem_size)
 -            d->phys_mem[addr] = p[i];
-+            d->phys_mem[cpui386_host(addr)] = p[i];
++            d->phys_mem[cpui386_phys_to_host(addr)] = p[i];
      }
  
      return len;

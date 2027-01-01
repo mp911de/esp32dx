@@ -19,7 +19,7 @@ enum {
 
 #define LABELS 8
 
-enum { TERMINATE = 0x20, DOS = 0x21, KEEP = 0x27 };
+enum { TERMINATE = 0x20, DOS = 0x21, INT_DOS_KEEP = 0x27 };
 enum { DOS_TERMINATE = 0x00, DOS_SET_VECTOR = 0x25, DOS_KEEP = 0x31, DOS_EXIT = 0x4c };
 
 enum { PLACES = IR_REGS + IR_FIELDS };
@@ -297,15 +297,15 @@ static void record_exit(Block *k, const State *s, uint32_t key, bool sure)
     for (int i = 0; i < PLACES; i++) to->at[i] = pack(i < IR_REGS ? &s->reg[i] : &s->env[i - IR_REGS]);
 }
 
-static bool decide(const State *s, const IrOp *op, bool *taken)
+static bool branch_is_decided(const State *s, const IrOp *op, bool *taken)
 {
     Value a = state_get(s, &op->args[2]), b = state_get(s, &op->args[3]);
     if (op->args[0].value != 32 || a.kind || b.kind || value_origin(&a, 4) || value_origin(&b, 4)) return false;
-    *taken = value_compare(op->args[1].value, a.number, b.number);
+    *taken = ir_condition_holds(op->args[1].value, a.number, b.number);
     return true;
 }
 
-static void read_code(State *s, const IrOp *op, uint32_t key, ReadWord word)
+static void fold_code_word_load(State *s, const IrOp *op, uint32_t key, ReadWord word)
 {
     for (int i = 0; i <= IR_SEL5; i++) if (s->env[i].kind == SELF) s->reg[IR_ES_BASE + i] = (Value){ .kind = CODE };
     if (op->code != IR_OP_LOAD || op->args[1].kind != IR_ARG_TEMP || op->args[1].value >= IR_MAX_TEMPS) return;
@@ -339,7 +339,7 @@ static void run_block(Block *k, const IrBlock *b, ReadWord word)
             break;
         case IR_OP_BR: case IR_OP_BRCOND: {
             int to = (int)op->args[op->code == IR_OP_BR ? 0 : 4].value;
-            bool taken = true, decided = op->code == IR_OP_BR || (word && decide(&s, op, &taken));
+            bool taken = true, decided = op->code == IR_OP_BR || (word && branch_is_decided(&s, op, &taken));
             if (!live) break;
             sure &= decided;
             for (slot = 0; slot < labels && label[slot] != to; slot++) { }
@@ -364,7 +364,7 @@ static void run_block(Block *k, const IrBlock *b, ReadWord word)
             break;
         default:
             state_step(&s, op);
-            if (word) read_code(&s, op, b->key, word);
+            if (word) fold_code_word_load(&s, op, b->key, word);
         }
     }
 }
@@ -481,7 +481,7 @@ static Flow analyze(const Ir *ir, const uint8_t *calls, uint8_t *open)
     return f;
 }
 
-static int interrupt(const IrBlock *b)
+static int block_int_vector(const IrBlock *b)
 {
     int at = 0;
     while (at < b->nop && b->op[at].code == IR_OP_INSN) at++;
@@ -493,12 +493,12 @@ static int interrupt(const IrBlock *b)
 
 static int dos_function(const Flow *f, int block)
 {
-    const int vector = interrupt(&f->ir->block[block]);
+    const int vector = block_int_vector(&f->ir->block[block]);
     Value entry = unpack(f->entry[block].at[IR_EAX]);
     const Value *eax = &entry;
     if (!f->entry[block].reached) return -1;
     if (vector == TERMINATE) return DOS_TERMINATE;
-    if (vector == KEEP) return DOS_KEEP;
+    if (vector == INT_DOS_KEEP) return DOS_KEEP;
     if (vector != DOS || eax->kind != NUMBER || eax->from[1] != FREE) return -1;
     return eax->number >> 8 & 0xff;
 }
@@ -606,13 +606,13 @@ static uint8_t *lead_to_unknown_handler(const Flow *f)
     for (int i = 0; i < ir->nblock; i++) {
         const Value offset = unpack(f->entry[i].at[IR_EDX]);
         const int function = dos_function(f, i);
-        leads[i] = interrupt(&ir->block[i]) == DOS && (function < 0 || (function == DOS_SET_VECTOR && !known(&offset)));
+        leads[i] = block_int_vector(&ir->block[i]) == DOS && (function < 0 || (function == DOS_SET_VECTOR && !known(&offset)));
     }
     for (bool more = true; more;) {
         more = false;
         for (int i = ir->nblock - 1; i >= 0; i--) {
             if (leads[i] || f->calls[i]) continue;
-            int jumps, next = interrupt(&ir->block[i]) == DOS ? qgen_find(ir, ir->block[i].next) : -1;
+            int jumps, next = block_int_vector(&ir->block[i]) == DOS ? qgen_find(ir, ir->block[i].next) : -1;
             const QgenJump *jump = qgen_jumps(ir, i, &jumps);
             leads[i] = next >= 0 && leads[next];
             for (int j = 0; j < jumps && !leads[i]; j++) {
@@ -630,9 +630,9 @@ static void walk_step(const Flow *f, Walk *w, const uint8_t *leads, ReadWord wor
     const Step step = w->step[--w->steps];
     const IrBlock *b = &f->ir->block[step.block];
     if (!b->nop || f->calls[step.block]) return;
-    if (interrupt(b) >= 0) {
+    if (block_int_vector(b) >= 0) {
         const Value eax = unpack(step.at[IR_EAX]), segment = unpack(step.at[IR_REGS + IR_SEL3]), offset = unpack(step.at[IR_EDX]);
-        if (interrupt(b) != DOS || eax.kind != NUMBER || eax.from[1] || (eax.number >> 8 & 0xff) != DOS_SET_VECTOR) return;
+        if (block_int_vector(b) != DOS || eax.kind != NUMBER || eax.from[1] || (eax.number >> 8 & 0xff) != DOS_SET_VECTOR) return;
         install(eax.from[0] ? ANY_VECTOR : (int)(eax.number & 0xff), &segment, &offset, b->key, start);
         const int next = qgen_find(f->ir, b->next);
         if (next >= 0 && leads[next]) add_step(w, next, step.at);

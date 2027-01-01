@@ -997,7 +997,7 @@ static bool aot_out_of_reach(const CPUI386 *cpu, const u32 *page, u32 n)
 		if (page[i] > hi) hi = page[i];
 	}
 	if (!(cpu->cr0 & 0x80000000u)) return lo >= AOT_REAL_END >> 12;
-	const u32 *const table = (const u32 *)(cpu->phys_mem + cpui386_host(page[n - 1] << 12)), from = lo << 12, bytes = (hi - lo + 1) << 12;
+	const u32 *const table = (const u32 *)bart_phys(cpu, page[n - 1] << 12), from = lo << 12, bytes = (hi - lo + 1) << 12;
 #pragma GCC unroll 8
 	for (u32 i = 0; i < AOT_REAL_END >> 12; i++) {
 		if (likely(table[i] - from >= bytes) || (table[i] & 7) != 7) continue;
@@ -1006,14 +1006,14 @@ static bool aot_out_of_reach(const CPUI386 *cpu, const u32 *page, u32 n)
 	return true;
 }
 
-static bool aot_ports_free(const CPUI386 *cpu) { return !(cpu->cr0 & 1) || (!(cpu->flags & VM) && cpu->cpl <= get_IOPL(cpu)); }
+static bool aot_io_is_unrestricted(const CPUI386 *cpu) { return !(cpu->cr0 & 1) || (!(cpu->flags & VM) && cpu->cpl <= get_IOPL(cpu)); }
 
 static u32 aot_vga_ports(CPUI386 *cpu)
 {
 #if defined(AOT_VERIFY) && !(defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS))
 	return 0;
 #endif
-	if (aot_ports_free(cpu)) return 0xffffffff;
+	if (aot_io_is_unrestricted(cpu)) return 0xffffffff;
 	const struct I386Segment *task = &cpu->seg[SEG_TR];
 	const u8 *const base = task->limit < 103 ? NULL : aot_task_word(cpu, task->base + 102);
 	if (!base) return 0;
@@ -1021,11 +1021,11 @@ static u32 aot_vga_ports(CPUI386 *cpu)
 	const u8 *const low = at + 3 < task->limit ? aot_task_word(cpu, task->base + at) : NULL;
 	const u8 *const high = low ? aot_task_word(cpu, task->base + at + 2) : NULL;
 	if (!high) return 0;
-	u32 page[] = { bart_guest_of((base - cpu->phys_mem) >> 12), bart_guest_of((low - cpu->phys_mem) >> 12), bart_guest_of((high - cpu->phys_mem) >> 12), 0, 0 }, n = 3;
+	u32 page[] = { bart_page_guest_of((base - cpu->phys_mem) >> 12), bart_page_guest_of((low - cpu->phys_mem) >> 12), bart_page_guest_of((high - cpu->phys_mem) >> 12), 0, 0 }, n = 3;
 	if (cpu->cr0 & 0x80000000u) {
 		const u32 directory = cpu->cr3 & ~4095u;
 		if (directory >= (u32)cpu->phys_mem_size) return 0;
-		const u32 table = AOT_M32(cpu->phys_mem + cpui386_host(directory));
+		const u32 table = AOT_M32(bart_phys(cpu, directory));
 		if ((table & 0x81) != 1 || table >= (u32)cpu->phys_mem_size) return 0;
 		page[n++] = directory >> 12;
 		page[n++] = table >> 12;
@@ -1041,7 +1041,7 @@ static noinline void aot_vga_count(CPUI386 *cpu)
 		aot_vga.writes = i8257_memory_writes;
 		aot_vga.vga = pc_vga(cpu->cb.io, &aot_vga.clock);
 	}
-	if (aot_vga.checked == VGA_PORT_CHECKS - 1 || (aot_vga.checked == 1 && aot_ports_free(cpu))) {
+	if (aot_vga.checked == VGA_PORT_CHECKS - 1 || (aot_vga.checked == 1 && aot_io_is_unrestricted(cpu))) {
 		aot_vga.checked = VGA_PORT_CHECKS;
 		aot_vga.open = aot_vga_ports(cpu);
 		aot_vga.pair = aot_vga.open & aot_vga.open >> 1;
@@ -1075,7 +1075,7 @@ static bool aot_port(AotState *s, u32 port, u32 size)
 #if defined(AOT_VERIFY) && !(defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS))
 	return false;
 #endif
-	if (!aot_ports_free(cpu) && !aot_port_open(cpu, port, size) && !fast_port(cpu, port, size * 8)) return AOT_REFUSED(REFUSED_PORT), false;
+	if (!aot_io_is_unrestricted(cpu) && !aot_port_open(cpu, port, size) && !fast_port(cpu, port, size * 8)) return AOT_REFUSED(REFUSED_PORT), false;
 	cpu->cycle = aot_deadline - s->steps;
 	return true;
 }
