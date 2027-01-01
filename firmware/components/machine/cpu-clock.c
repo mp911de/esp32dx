@@ -181,7 +181,7 @@ void cpu_run_slice(void* argument) {
 		machine->cpu.step_end = end;
 		machine->cpu.step_clock = machine->cpu.cycles;
 		machine->cpu.timers.start = (uint32_t)*machine->cpu.timers.counter;
-		machine->cpu.timers.held_ticks = 0;
+		clock_release(&machine->cpu.timers);
 		update_cpu_clock_limit(&machine->cpu);
 #ifndef MACHINE_TIME_FROM_STEPS
 		const uint64_t began_us = machine_clock_us();

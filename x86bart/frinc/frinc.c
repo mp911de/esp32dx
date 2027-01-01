@@ -23,10 +23,10 @@ static const char *const abi[] = { ABI(aot_read8), ABI(aot_read16), ABI(aot_read
 _Static_assert(sizeof abi / sizeof *abi == ABI_FUNCTIONS && ABI_FUNCTIONS <= BARTFILE_ABI_SLOTS, "Runtime ABI table");
 static const char *const target_flags[] = { "-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f" };
 
-static const char *input[2], *output, *work, *backend, *jobs, *most;
-static bool verbose, dry;
+static const char *input[2], *output, *work, *backend, *jobs, *most, *timing;
+static bool verbose, dry, timer;
 static const CliOption option[] = { { "-o", &output, NULL }, { "-w", &work, NULL }, { "--backend", &backend, NULL },
-                                    { "-j", &jobs, NULL }, { "--most", &most, NULL }, { "-n", NULL, &dry }, { "-v", NULL, &verbose }, { 0 } };
+                                    { "-j", &jobs, NULL }, { "--most", &most, NULL }, { "--clock", &timing, NULL }, { "-n", NULL, &dry }, { "-v", NULL, &verbose }, { 0 } };
 static const Cli cli = {
     .tool = "frinc",
     .usage = "frinc [options] FILE.cle FILE.ir",
@@ -38,6 +38,8 @@ static const Cli cli = {
             "  --backend=NAME   c (default, the cross compiler) or direct\n"
             "  --most=N         the direct back end may fill N times the size of the\n"
             "                   program, default 2\n"
+            "  --clock=NAME     counted (default, the code counts Guest instructions) or\n"
+            "                   timer (it only tests whether it was asked to leave)\n"
             "  -j N             run N compile jobs\n"
             "  -n               print the steps and run nothing\n"
             "  -v               print each step, how long it took, and each file written\n"
@@ -295,7 +297,7 @@ static bool add_sites(const struct cle_file *c, const uint8_t *covered, Stream *
     return true;
 }
 
-static const char *pack(const struct cle_file *c, const Ir *ir, const char *out, const int *owner, const int *first, uint32_t nfunction, DirectMap *map, uint8_t *code, size_t bank,
+static const char *pack(const struct cle_file *c, const Ir *ir, uint8_t **out, const int *owner, const int *first, uint32_t nfunction, DirectMap *map, uint8_t *code, size_t bank,
                         bool tiles, size_t *written)
 {
     size_t nlive;
@@ -347,7 +349,7 @@ static const char *pack(const struct cle_file *c, const Ir *ir, const char *out,
         while (f < nfunction && ir_segment(ir, ir->block[first[f]].key) <= i) f++;
         row[i] = (BartfileRow){ cle_u32(c->segment + 4 * i), f };
     }
-    BartfileDos dos = { .kind = c->layout == CLE_LAYOUT_REAL_MODE ? BARTFILE_PARAGRAPH : c->layout == CLE_LAYOUT_FLAT32 ? BARTFILE_FLAT : BARTFILE_SELECTOR, .base = c->layout != CLE_LAYOUT_REAL_MODE ? 1 : ir->base, .nblock = map->nblock, .ninsn = map->ninsn };
+    BartfileDos dos = { .kind = (c->layout == CLE_LAYOUT_REAL_MODE ? BARTFILE_PARAGRAPH : c->layout == CLE_LAYOUT_FLAT32 ? BARTFILE_FLAT : BARTFILE_SELECTOR) | (map->timer ? BARTFILE_TIMER : 0), .base = c->layout != CLE_LAYOUT_REAL_MODE ? 1 : ir->base, .nblock = map->nblock, .ninsn = map->ninsn };
     size_t total = sizeof head + sizeof dos + head.nsegment * sizeof *row + nfunction * sizeof *crc;
     for (int i = 0; i < BARTFILE_STREAMS; i++) total += dos.stream[i] = map->stream[i].size;
     const uint8_t even = 0;
@@ -369,18 +371,18 @@ static const char *pack(const struct cle_file *c, const Ir *ir, const char *out,
     const char *why = bartfile_dos_read(file, total, &back);
     bartfile_dos_free(&back);
     if (why) return why;
-    const bool ok = write_file(out, file, total);
-    free(file);
+    free(*out);
+    *out = file;
     free(row);
     free(covered);
     free(live);
     free(cover);
     free(crc);
     free(code);
-    return ok ? NULL : "cannot write the Bartfile";
+    return NULL;
 }
 
-static const char *build_direct_within(const struct cle_file *c, Ir *ir, const char *out, long room, long spare, size_t *written, long *grown)
+static const char *build_direct_within(const struct cle_file *c, Ir *ir, uint8_t **out, long room, long spare, size_t *written, long *grown)
 {
     static const char *const source[] = { "direct.S", "direct_help.c", "direct_pure.c", FRINC_RUNTIME "/aot_rt.c" };
     enum { SOURCES = sizeof source / sizeof *source };
@@ -388,7 +390,7 @@ static const char *build_direct_within(const struct cle_file *c, Ir *ir, const c
     uint8_t *start = calloc(ir->nblock + 1, 1);
     const uint32_t nfunction = (uint32_t)qgen_layout(ir, owner, start, first);
     if (!nfunction || nfunction > 0xffff) return "the number of functions is not valid";
-    DirectMap map = { 0 };
+    DirectMap map = { .timer = timer };
     const uint8_t **image = calloc(c->nsegment + 1, sizeof *image);
     for (uint32_t i = 0, at = 0; i < c->nsegment; at += cle_u32(c->segment + 4 * i++)) image[i] = c->image + at;
     const char *why = dry ? NULL : direct_emit(ir, image, owner, work, room, spare, &map);
@@ -414,10 +416,12 @@ static const char *build_direct_within(const struct cle_file *c, Ir *ir, const c
     link[n++] = "-lgcc";
     start_job(link);
     if (finish()) return "the linker failed";
-    char *copy[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-R", ".bodies", "frinc.elf", "frinc.bin", NULL };
+    char *copy[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-R", ".bodies", "-R", ".clock", "frinc.elf", "frinc.bin", NULL };
     char *sizes[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-j", ".bodies", "frinc.elf", "frinc.bodies", NULL };
+    char *counts[] = { "riscv32-esp-elf-objcopy", "-O", "binary", "-j", ".clock", "frinc.elf", "frinc.clock", NULL };
     start_job(copy);
     start_job(sizes);
+    if (timer) start_job(counts);
     if (finish()) return "objcopy failed";
     if (dry) return NULL;
 
@@ -481,7 +485,7 @@ static const char *leave_out(uint8_t *left, uint32_t nfunction, size_t excess)
     return why;
 }
 
-static const char *build_compiled(const struct cle_file *c, Ir *ir, const char *out)
+static const char *build_compiled(const struct cle_file *c, Ir *ir, uint8_t **out, size_t *written)
 {
     int *first = calloc(ir->nblock + 1, sizeof *first), *owner = calloc(ir->nblock + 1, sizeof *owner);
     uint8_t *start = calloc(ir->nblock + 1, 1);
@@ -515,7 +519,7 @@ static const char *build_compiled(const struct cle_file *c, Ir *ir, const char *
     if (!work_path(path, "frinc.bin")) return "the working folder is too long";
     for (;;) {
         DirectMap map = { 0 };
-        size_t bank, size;
+        size_t bank;
         if (!dry && (why = compiled_enter(ir, owner, start, first, left, work, &map))) return why;
         start_job(link);
         if (finish()) return "the linker failed";
@@ -528,7 +532,7 @@ static const char *build_compiled(const struct cle_file *c, Ir *ir, const char *
             uint32_t n_left = 0;
             for (uint32_t f = 0; f < nfunction; f++) n_left += left[f];
             if (n_left) fprintf(stderr, "frinc: %u of %u functions stay with the interpreter, the Bank is full\n", (unsigned)n_left, (unsigned)nfunction);
-            why = pack(c, ir, out, owner, first, nfunction, &map, code, bank, true, &size);
+            why = pack(c, ir, out, owner, first, nfunction, &map, code, bank, true, written);
             break;
         }
         free(code);
@@ -544,18 +548,17 @@ static const char *build_compiled(const struct cle_file *c, Ir *ir, const char *
 
 enum { FAST_SHARE = 4 };
 
-static const char *build_direct(const struct cle_file *c, Ir *ir, const char *out, long times)
+static const char *build_direct(const struct cle_file *c, Ir *ir, uint8_t **out, size_t *written, long times)
 {
     const long most = times * (long)c->size;
-    size_t size = 0;
     long grown = 0;
-    const char *why = build_direct_within(c, ir, out, 0, 0, &size, &grown);
+    const char *why = build_direct_within(c, ir, out, 0, 0, written, &grown);
     const long quick = (long)c->size / FAST_SHARE;
-    for (long room = most - (long)size; !why && !dry && room > 0; room = grown - ((long)size - most)) {
-        why = build_direct_within(c, ir, out, room < quick ? room : quick, room, &size, &grown);
-        if ((long)size <= most) return why;
+    for (long room = most - (long)*written; !why && !dry && room > 0; room = grown - ((long)*written - most)) {
+        why = build_direct_within(c, ir, out, room < quick ? room : quick, room, written, &grown);
+        if ((long)*written <= most) return why;
     }
-    return why || dry || !grown ? why : build_direct_within(c, ir, out, 0, 0, &size, &grown);
+    return why || dry || !grown ? why : build_direct_within(c, ir, out, 0, 0, written, &grown);
 }
 
 int frinc(int argc, char **argv)
@@ -565,6 +568,9 @@ int frinc(int argc, char **argv)
     double started = cli_clock();
     const bool direct = backend && !strcmp(backend, "direct");
     if (backend && !direct && strcmp(backend, "c")) return cli_fail(&cli, backend, "--backend takes c or direct");
+    timer = timing && !strcmp(timing, "timer");
+    if (timing && !timer && strcmp(timing, "counted")) return cli_fail(&cli, timing, "--clock takes counted or timer");
+    if (timer && !direct) return cli_fail(&cli, timing, "--clock=timer needs --backend=direct");
     if (jobs && (limit = atoi(jobs)) < 1) return cli_fail(&cli, jobs, "-j takes a number from 1");
     const int times = most ? atoi(most) : 2;
     if (times < 1) return cli_fail(&cli, most, "--most takes a number from 1");
@@ -587,7 +593,11 @@ int frinc(int argc, char **argv)
     if (!ir->has_cle || ir->cle_crc != c.crc) return cli_fail(&cli, input[1], "the Translation IR was not made from this CLE file");
     if (ir->segments != c.nsegment || (ir->addressing == IR_FLAT32) != (c.layout == CLE_LAYOUT_FLAT32))
         return cli_fail(&cli, input[1], "the Translation IR does not fit the CLE file");
-    why = direct ? build_direct(&c, ir, output, times) : build_compiled(&c, ir, output);
+    uint8_t *file = NULL;
+    size_t written = 0;
+    why = direct ? build_direct(&c, ir, &file, &written, times) : build_compiled(&c, ir, &file, &written);
+    if (!why && !dry && !write_file(output, file, written)) why = "cannot write the Bartfile";
+    free(file);
     ir_free(ir);
     free(data);
     if (why) return cli_fail(&cli, input[1], why);

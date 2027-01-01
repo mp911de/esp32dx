@@ -8,6 +8,7 @@
 #define VALUES 0x10000u
 #define DEPTH 64
 #define PATHS 4096
+#define MASKED 64
 
 enum { ABSOLUTE_READ = 0x25, ABSOLUTE_WRITE = 0x26, DOS_CRITICAL = 0x2a, END_ALL_SECTIONS = 0x82 };
 
@@ -22,26 +23,9 @@ typedef struct {
     Edge *edge;
     int *first;
     int path[DEPTH], exit[DEPTH], length, paths;
-    bool back[DEPTH], bounded;
+    bool back[DEPTH], bounded, compared;
     uint8_t *used, *path_used;
 } Search;
-
-static bool condition_holds(uint64_t condition, uint32_t a, uint32_t b)
-{
-    switch (condition) {
-    case IR_EQ: return a == b;
-    case IR_NE: return a != b;
-    case IR_LTU: return a < b;
-    case IR_GEU: return a >= b;
-    case IR_LEU: return a <= b;
-    case IR_GTU: return a > b;
-    case IR_LT: return (int32_t)a < (int32_t)b;
-    case IR_GE: return (int32_t)a >= (int32_t)b;
-    case IR_LE: return (int32_t)a <= (int32_t)b;
-    case IR_GT: return (int32_t)a > (int32_t)b;
-    default: return condition == IR_ALWAYS;
-    }
-}
 
 static bool is_direct(const Value *v)
 {
@@ -58,7 +42,7 @@ static bool test_passes(const Test *t, uint32_t source)
     if (t->value.sum) v = (v & 0xffff0000u) | ((source + t->value.plus) & 0xffff);
     else for (int i = 0; i < 4; i++)
         if (t->value.from[i]) v = (v & ~(0xffu << 8 * i)) | (source >> 8 * (t->value.copy[i] - 1) & 0xff) << 8 * i;
-    return condition_holds(t->condition, v, t->with) == t->taken;
+    return value_compare(t->condition, v, t->with) == t->taken;
 }
 
 static void apply_test(State *s, const IrOp *op, bool taken, int phase)
@@ -68,7 +52,7 @@ static void apply_test(State *s, const IrOp *op, bool taken, int phase)
     int from = value_origin(&a, 4);
     if (op->args[0].value != 32 || a.kind || from == MIXED || op->args[3].kind != IR_ARG_CONST) return;
     uint32_t b = (uint32_t)op->args[3].value;
-    bool holding = condition_holds(condition, a.number, b) == taken;
+    bool holding = value_compare(condition, a.number, b) == taken;
     if (from == FREE && !holding) s->path = PATH_IMPOSSIBLE;
     if (from == FREE || SOURCE(from) != s->source) return;
     if (phase == TRY_VALUES) {
@@ -184,7 +168,7 @@ typedef struct Known {
     struct Known *more;
     uint64_t hash;
     int length, count;
-    bool good, bounded;
+    bool good, bounded, compared;
     Step *step;
     uint16_t *used;
 } Known;
@@ -230,7 +214,7 @@ static bool enumerate_targets(Search *f, int from, int mask, uint32_t limit, con
     return count <= limit;
 }
 
-static bool read_path(Search *f, bool *bounded)
+static bool read_path(Search *f, bool *bounded, bool *compared)
 {
     static State s;
     memset(f->path_used, 0, VALUES);
@@ -241,8 +225,9 @@ static bool read_path(Search *f, bool *bounded)
         f->path_used[s.reg[IR_EIP].number & 0xffff] = 1;
         return true;
     }
-    if (from == MIXED || !run_path(&s, f, FIND_LIMIT, SOURCE(from), 0) || s.path != PATH_BOUNDED) return false;
-    *bounded = enumerate_targets(f, from, s.mask | (from & 15), s.limit, &s.test);
+    if (from == MIXED || !run_path(&s, f, FIND_LIMIT, SOURCE(from), 0) || (s.path != PATH_BOUNDED && (s.path != PATH_OPEN || !s.masked))) return false;
+    *compared = s.path == PATH_BOUNDED;
+    *bounded = enumerate_targets(f, from, s.mask | (from & 15), *compared ? s.limit : MASKED, &s.test);
     return *bounded;
 }
 
@@ -258,7 +243,7 @@ static const Known *evaluate_path_cached(Search *f)
     memcpy(k->step, step, size);
     k->hash = hash;
     k->length = f->length;
-    k->good = read_path(f, &k->bounded);
+    k->good = read_path(f, &k->bounded, &k->compared);
     for (uint32_t i = 0; k->good && i < VALUES; i++) k->count += f->path_used[i];
     k->used = malloc(((size_t)k->count + 1) * sizeof *k->used);
     if (!k->used) abort();
@@ -272,13 +257,14 @@ static bool merge_path_targets(Search *f)
     const Known *k = evaluate_path_cached(f);
     for (int i = 0; i < k->count; i++) f->used[k->used[i]] = 1;
     f->bounded |= k->bounded;
+    f->compared |= k->compared;
     return k->good;
 }
 
 static bool search(Search *f)
 {
     if (++f->paths > PATHS) return false;
-    if (f->length > 1 && merge_path_targets(f)) return true;
+    if (merge_path_targets(f)) return true;
     int block = f->path[f->length - 1];
     if (f->length == DEPTH || f->open[block] & UNKNOWN || f->first[block] == f->first[block + 1]) return false;
     for (int i = f->first[block]; i < f->first[block + 1]; i++) {
@@ -329,7 +315,7 @@ static void find_edges(Search *f)
     for (int i = 0; i < ir->nblock; i++) f->first[i + 1] += f->first[i];
 }
 
-void qgen_tables(const Ir *ir, const uint8_t *calls, uint8_t *open, void (*found)(const Ir *ir, int block, const uint8_t *used))
+void qgen_tables(const Ir *ir, const uint8_t *calls, uint8_t *open, void (*found)(const Ir *ir, int block, const uint8_t *used, bool compared))
 {
     static uint8_t used[VALUES], path_used[VALUES];
     static State s;
@@ -345,10 +331,10 @@ void qgen_tables(const Ir *ir, const uint8_t *calls, uint8_t *open, void (*found
         if (!run_path(&s, &f, FIND_SOURCE, 0, 0)) continue;
         memset(used, 0, VALUES);
         f.paths = 0;
-        f.bounded = false;
+        f.bounded = f.compared = false;
         if (!search(&f) || !f.bounded) continue;
         for (uint32_t at = 0; at + 1 < VALUES; at++) if (used[at]) used[++at] = 0;
-        found(ir, i, used);
+        found(ir, i, used, f.compared);
     }
     free(f.edge);
     free(f.first);

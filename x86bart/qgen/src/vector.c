@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../runtime/aot_system.h"
 #include "value.h"
 #include "qgen.h"
 
@@ -18,7 +19,7 @@ enum {
 
 #define LABELS 8
 
-enum { TERMINATE = 0x20, DOS = 0x21 };
+enum { TERMINATE = 0x20, DOS = 0x21, KEEP = 0x27 };
 enum { DOS_TERMINATE = 0x00, DOS_SET_VECTOR = 0x25, DOS_KEEP = 0x31, DOS_EXIT = 0x4c };
 
 enum { PLACES = IR_REGS + IR_FIELDS };
@@ -41,8 +42,11 @@ typedef struct {
 
 typedef struct {
     uint32_t key;
+    bool sure;
     Packed at[PLACES];
 } Leave;
+
+typedef bool (*ReadWord)(uint32_t key, uint16_t *value);
 
 typedef struct {
     const IrOp *op;
@@ -284,19 +288,39 @@ static void record_write(Block *k, const State *s, const IrOp *op)
     k->write[k->writes++] = (Write){ .vector = (int)at.number / 4, .segment = at.number & 2, .value = state_get(s, &op->args[1]) };
 }
 
-static void record_exit(Block *k, const State *s, uint32_t key)
+static void record_exit(Block *k, const State *s, uint32_t key, bool sure)
 {
     k->leave = grow(k->leave, k->leaves, &k->leave_room, sizeof *k->leave);
     Leave *to = &k->leave[k->leaves++];
     to->key = key;
+    to->sure = sure;
     for (int i = 0; i < PLACES; i++) to->at[i] = pack(i < IR_REGS ? &s->reg[i] : &s->env[i - IR_REGS]);
 }
 
-static void run_block(Block *k, const IrBlock *b)
+static bool decide(const State *s, const IrOp *op, bool *taken)
+{
+    Value a = state_get(s, &op->args[2]), b = state_get(s, &op->args[3]);
+    if (op->args[0].value != 32 || a.kind || b.kind || value_origin(&a, 4) || value_origin(&b, 4)) return false;
+    *taken = value_compare(op->args[1].value, a.number, b.number);
+    return true;
+}
+
+static void read_code(State *s, const IrOp *op, uint32_t key, ReadWord word)
+{
+    for (int i = 0; i <= IR_SEL5; i++) if (s->env[i].kind == SELF) s->reg[IR_ES_BASE + i] = (Value){ .kind = CODE };
+    if (op->code != IR_OP_LOAD || op->args[1].kind != IR_ARG_TEMP || op->args[1].value >= IR_MAX_TEMPS) return;
+    Value *to = &s->temp[op->args[1].value];
+    uint16_t value;
+    if (to->kind != ENTRY) return;
+    if (!value_origin(to, 4) && to->number < 0xffff && word((key & 0xffff0000u) | to->number, &value)) *to = (Value){ .number = value };
+    else *to = value_mixed();
+}
+
+static void run_block(Block *k, const IrBlock *b, ReadWord word)
 {
     static State s, saved[LABELS];
     int label[LABELS], labels = 0, temp = k->temp;
-    bool live = true;
+    bool came[LABELS], live = true, sure = true;
     memset(s.temp, 0, (size_t)temp * sizeof *s.temp);
     memset(&s.cells, 0, sizeof s - offsetof(State, cells));
     for (int i = 0; i < PLACES; i++) *(i < IR_REGS ? &s.reg[i] : &s.env[i - IR_REGS]) = unpack(k->at[i]);
@@ -308,29 +332,39 @@ static void run_block(Block *k, const IrBlock *b)
         case IR_OP_LABEL:
             for (slot = 0; slot < labels && label[slot] != (int)op->args[0].value; slot++) { }
             if (slot == labels) forget(&s, temp);
+            else if (!came[slot]) break;
             else if (live) merge(&s, &saved[slot], temp);
             else copy(&s, &saved[slot], temp);
             live = true;
             break;
         case IR_OP_BR: case IR_OP_BRCOND: {
             int to = (int)op->args[op->code == IR_OP_BR ? 0 : 4].value;
+            bool taken = true, decided = op->code == IR_OP_BR || (word && decide(&s, op, &taken));
+            if (!live) break;
+            sure &= decided;
             for (slot = 0; slot < labels && label[slot] != to; slot++) { }
-            if (slot < labels) merge(&saved[slot], &s, temp);
-            else if (labels < LABELS) {
+            if (slot == labels && labels < LABELS) {
                 label[labels] = to;
-                copy(&saved[labels++], &s, temp);
+                came[labels++] = false;
             }
-            live &= op->code == IR_OP_BRCOND;
+            if (slot < labels && taken) {
+                if (came[slot]) merge(&saved[slot], &s, temp);
+                else copy(&saved[slot], &s, temp);
+                came[slot] = true;
+            }
+            live = !decided || !taken;
             break; }
         case IR_OP_JUMP:
-            record_exit(k, &s, (uint32_t)op->args[0].value);
+            if (live) record_exit(k, &s, (uint32_t)op->args[0].value, sure);
             live = false;
             break;
         case IR_OP_LEAVE: live = false; break;
         case IR_OP_STORE:
             if (live) record_write(k, &s, op);
             break;
-        default: state_step(&s, op);
+        default:
+            state_step(&s, op);
+            if (word) read_code(&s, op, b->key, word);
         }
     }
 }
@@ -344,7 +378,7 @@ static void visit(Flow *f, int block)
     const Packed *at = f->entry[block].at;
     if (!k->done || memcmp(k->at, at, sizeof k->at)) {
         memcpy(k->at, at, sizeof k->at);
-        run_block(k, b);
+        run_block(k, b, NULL);
         k->done = true;
     }
     for (int i = 0; i < k->leaves && !f->calls[block]; i++) leave_to(f, &k->leave[i], b->key);
@@ -447,14 +481,25 @@ static Flow analyze(const Ir *ir, const uint8_t *calls, uint8_t *open)
     return f;
 }
 
+static int interrupt(const IrBlock *b)
+{
+    int at = 0;
+    while (at < b->nop && b->op[at].code == IR_OP_INSN) at++;
+    if (at == b->nop) return -1;
+    const IrOp *op = &b->op[at];
+    if (op->code == IR_OP_NATIVE_INT) return (int)op->args[0].value;
+    return op->code == IR_OP_SYSTEM && op->args[0].value == AOT_SYSTEM_INT ? (int)op->args[1].value : -1;
+}
+
 static int dos_function(const Flow *f, int block)
 {
-    const IrBlock *b = &f->ir->block[block];
+    const int vector = interrupt(&f->ir->block[block]);
     Value entry = unpack(f->entry[block].at[IR_EAX]);
     const Value *eax = &entry;
-    if (!f->entry[block].reached || !b->nop || b->op[0].code != IR_OP_NATIVE_INT) return -1;
-    if (b->op[0].args[0].value == TERMINATE) return DOS_TERMINATE;
-    if (b->op[0].args[0].value != DOS || eax->kind != NUMBER || eax->from[1] != FREE) return -1;
+    if (!f->entry[block].reached) return -1;
+    if (vector == TERMINATE) return DOS_TERMINATE;
+    if (vector == KEEP) return DOS_KEEP;
+    if (vector != DOS || eax->kind != NUMBER || eax->from[1] != FREE) return -1;
     return eax->number >> 8 & 0xff;
 }
 
@@ -462,7 +507,7 @@ void qgen_ends(const Ir *ir, const uint8_t *calls, uint8_t *open, void (*end)(ui
 {
     Flow f = analyze(ir, calls, open);
     for (int i = 0; i < ir->nblock; i++)
-        switch (dos_function(&f, i)) {
+        if (ir->block[i].nop && ir->block[i].op[0].code == IR_OP_NATIVE_INT) switch (dos_function(&f, i)) {
         case DOS_TERMINATE: case DOS_EXIT: case DOS_KEEP: end(ir->block[i].key);
         }
     drop(&f);
@@ -503,10 +548,130 @@ static void read_dos(const Flow *f, void (*start)(uint32_t key))
     }
 }
 
-void qgen_vectors(const Ir *ir, const uint8_t *calls, uint8_t *open, void (*start)(uint32_t key))
+enum { STEPS = 4096 };
+
+typedef struct {
+    int block;
+    Packed at[PLACES];
+} Step;
+
+typedef struct {
+    Step *step;
+    uint64_t *seen;
+    Block run;
+    int steps, room;
+    size_t count, size;
+} Walk;
+
+static bool first_visit(Walk *w, const Step *step)
+{
+    uint64_t hash = 14695981039346656037u ^ (uint64_t)step->block;
+    for (int i = 0; i < PLACES; i++)
+        hash = (hash * 1099511628211u ^ step->at[i].number) * 1099511628211u ^ ((uint64_t)step->at[i].kind << 16 | step->at[i].mixed);
+    hash |= !hash;
+    if (2 * (w->count + 1) > w->size) {
+        uint64_t *old = w->seen;
+        size_t size = w->size;
+        w->size = size ? 2 * size : STEPS;
+        w->seen = calloc(w->size, sizeof *w->seen);
+        if (!w->seen) abort();
+        for (size_t i = 0; i < size; i++) {
+            size_t at = old[i] >> 20;
+            if (!old[i]) continue;
+            while (w->seen[at & (w->size - 1)]) at++;
+            w->seen[at & (w->size - 1)] = old[i];
+        }
+        free(old);
+    }
+    size_t at = hash >> 20;
+    for (; w->seen[at & (w->size - 1)]; at++) if (w->seen[at & (w->size - 1)] == hash) return false;
+    w->seen[at & (w->size - 1)] = hash;
+    w->count++;
+    return true;
+}
+
+static void add_step(Walk *w, int block, const Packed *at)
+{
+    w->step = grow(w->step, w->steps, &w->room, sizeof *w->step);
+    w->step[w->steps].block = block;
+    memcpy(w->step[w->steps].at, at, sizeof w->step->at);
+    if (first_visit(w, &w->step[w->steps])) w->steps++;
+}
+
+static uint8_t *lead_to_unknown_handler(const Flow *f)
+{
+    const Ir *ir = f->ir;
+    uint8_t *leads = calloc((size_t)ir->nblock + 1, 1);
+    if (!leads) abort();
+    for (int i = 0; i < ir->nblock; i++) {
+        const Value offset = unpack(f->entry[i].at[IR_EDX]);
+        const int function = dos_function(f, i);
+        leads[i] = interrupt(&ir->block[i]) == DOS && (function < 0 || (function == DOS_SET_VECTOR && !known(&offset)));
+    }
+    for (bool more = true; more;) {
+        more = false;
+        for (int i = ir->nblock - 1; i >= 0; i--) {
+            if (leads[i] || f->calls[i]) continue;
+            int jumps, next = interrupt(&ir->block[i]) == DOS ? qgen_find(ir, ir->block[i].next) : -1;
+            const QgenJump *jump = qgen_jumps(ir, i, &jumps);
+            leads[i] = next >= 0 && leads[next];
+            for (int j = 0; j < jumps && !leads[i]; j++) {
+                const int to = jump[j].key >> 16 == ir->block[i].key >> 16 ? qgen_find(ir, jump[j].key) : -1;
+                leads[i] = to >= 0 && leads[to];
+            }
+            more |= leads[i];
+        }
+    }
+    return leads;
+}
+
+static void walk_step(const Flow *f, Walk *w, const uint8_t *leads, ReadWord word, void (*start)(uint32_t key))
+{
+    const Step step = w->step[--w->steps];
+    const IrBlock *b = &f->ir->block[step.block];
+    if (!b->nop || f->calls[step.block]) return;
+    if (interrupt(b) >= 0) {
+        const Value eax = unpack(step.at[IR_EAX]), segment = unpack(step.at[IR_REGS + IR_SEL3]), offset = unpack(step.at[IR_EDX]);
+        if (interrupt(b) != DOS || eax.kind != NUMBER || eax.from[1] || (eax.number >> 8 & 0xff) != DOS_SET_VECTOR) return;
+        install(eax.from[0] ? ANY_VECTOR : (int)(eax.number & 0xff), &segment, &offset, b->key, start);
+        const int next = qgen_find(f->ir, b->next);
+        if (next >= 0 && leads[next]) add_step(w, next, step.at);
+        return;
+    }
+    w->run.temp = blocks[cached_block[step.block]].temp;
+    memcpy(w->run.at, step.at, sizeof step.at);
+    run_block(&w->run, b, word);
+    for (int i = 0; i < w->run.leaves; i++) {
+        const Leave *leave = &w->run.leave[i];
+        const int to = leave->key >> 16 == b->key >> 16 && (leave->sure || leave->key > b->key) ? qgen_find(f->ir, leave->key) : -1;
+        if (to >= 0 && leads[to]) add_step(w, to, leave->at);
+    }
+}
+
+static void walk_to_handlers(const Flow *f, ReadWord word, void (*start)(uint32_t key))
+{
+    Walk w = { 0 };
+    Entry open;
+    uint8_t *leads = lead_to_unknown_handler(f);
+    open_entry(&open);
+    for (int i = 0; i < f->ir->nblock; i++) {
+        if (!leads[i] || !f->open[i]) continue;
+        w.steps = 0;
+        add_step(&w, i, open.at);
+        for (int n = 0; w.steps && n < STEPS; n++) walk_step(f, &w, leads, word, start);
+    }
+    free(leads);
+    free(w.step);
+    free(w.seen);
+    free(w.run.leave);
+    free(w.run.write);
+}
+
+void qgen_vectors(const Ir *ir, const uint8_t *calls, uint8_t *open, bool (*word)(uint32_t key, uint16_t *value), void (*start)(uint32_t key))
 {
     Flow f = analyze(ir, calls, open);
     read_stores(&f, start);
     read_dos(&f, start);
+    walk_to_handlers(&f, word, start);
     drop(&f);
 }

@@ -27,7 +27,8 @@ list(TRANSFORM TINY386_DEVICE_SOURCES PREPEND "${tree}/" OUTPUT_VARIABLE core_fi
 list(REMOVE_ITEM core_files "${tree}/adlib.c")
 list(APPEND core_files "${tree}/${TINY386_FAST_SOURCE}")
 set(core_features ${TINY386_FEATURES})
-set(host_definitions USE_FAST TINY386_MIXER_FRAMES=1024 MACHINE_SLICE_US=2048 MACHINE_TIME_FROM_STEPS)
+set(host_definitions USE_FAST TINY386_MIXER_FRAMES=1024 MACHINE_SLICE_US=2048 MACHINE_TIME_FROM_STEPS
+        FLAGS_LIKE_TRANSLATIONS)
 set(machine_files machine audio fm cpu-clock core-guard faults pointer ps2 sound-card video guest-timer allocation vga-text cp437
         windows-bitmap windows-color windows-cursor windows-display windows-draw windows-far windows-object windows-shape
         windows-surface windows-text)
@@ -122,6 +123,15 @@ target_compile_options(vga-writes PRIVATE -std=gnu17 -O2 -w -fno-strict-aliasing
 target_include_directories(vga-writes PRIVATE "${tree}" "${config}" ${component_folders})
 target_link_options(vga-writes PRIVATE -Wl,-dead_strip)
 add_test(NAME vga-writes COMMAND vga-writes)
+add_executable(timer-ticks "${BART}/tests/timer-ticks.c" "${COMPONENTS}/machine/guest-timer.c" "${tree}/i8254.c" "${tree}/i8259.c")
+add_dependencies(timer-ticks emulator-sources)
+add_dependencies(runtime-tests timer-ticks)
+target_compile_options(timer-ticks PRIVATE -std=gnu23 -O2 -w)
+target_include_directories(timer-ticks PRIVATE "${tree}" "${COMPONENTS}/machine")
+add_test(NAME timer-ticks COMMAND timer-ticks)
+add_executable(mouse-command "${BART}/tests/mouse-command.c")
+add_dependencies(mouse-command emulator-bios emulator)
+add_test(NAME mouse-command COMMAND mouse-command $<TARGET_FILE:emulator> "${CMAKE_BINARY_DIR}/bios.bin" "${CMAKE_BINARY_DIR}/vgabios.bin")
 foreach(name enter smc-notify le-patch glue)
     target_compile_definitions(${name} PRIVATE BART_PRIMARY_RV32)
     target_sources(${name} PRIVATE "${BART}/frinc/bartfile-dos.c" "${BART}/cle/cle-file.c")

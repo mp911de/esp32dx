@@ -155,16 +155,12 @@ bool cle_is_pklite_image(const struct cle_image *in)
     return stub.code[stub.code[0] == 0x50] == 0xb8 && descramble(&stub) && stream_start(&stub, &setup, &start);
 }
 
-static const char *unpack(const uint8_t *data, size_t size, size_t header, struct cle_image *out)
+static const char *expand(const uint8_t *packed, size_t length, size_t entry, unsigned version, Stream *s, bool *swapped, struct cle_image *out)
 {
     static const uint8_t table_end[] = {
         0x01, 0x02, 0, 0, 0x03, 0x04, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
     };
-    unsigned version = cle_u16(data + 28);
     if (version & 0xc000) return "unsupported PKLITE version or flags";
-    size_t length = size - header, entry = (cle_u16(data + 22) * 16u + cle_u16(data + 20)) & 0xfffff;
-    if (cle_u16(data + 20) != 0x100 || entry >= length) return "unsupported PKLITE DOS entry";
-    const uint8_t *packed = data + header;
     Stub stub = copy_stub(packed + entry, length - entry);
     size_t setup = 0, start = 0;
     if (entry) {
@@ -184,11 +180,11 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
         if (!locate(&stub, setup, "\x80\xeb\x21\x86\xdf\xfe\xc7\xac\x8a\xd8", 10)
             || !locate(&stub, setup, large ? "\xb1\x14\xac\x02\xc8" : "\xb1\x0a\xac\x02\xc8", 5))
             return "unsupported PKLITE codebook";
-    } else if ((!entry && (table + sizeof table_end + 15) / 16 * 16 != start) || stub.code[table - 1] != (large ? 24 : 9))
+    } else if ((!entry && (start < table + sizeof table_end || start - table - sizeof table_end > 15)) || stub.code[table - 1] != (large ? 24 : 9))
         return "unsupported PKLITE codebook";
     if (extra != (locate(&stub, setup, "\xac\x32\xc2\xaa", 4) != 0))
         return "PKLITE literal decoder disagrees with flags";
-    bool swapped = extra && locate(&stub, setup, "\xad\x86\xe0\x97", 4);
+    *swapped = extra && locate(&stub, setup, "\xad\x86\xe0\x97", 4);
     Table lengths, high_bytes;
     if (dense && large) {
         fill_length_codes(&lengths, "10 11 000 0101 0110 00110 00111 001000 001001 0100000 0100001 0100010 0100011 "
@@ -206,29 +202,29 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
     else
         fill_length_codes(&lengths, "010 00 100 101 1100 1101 1110 1111 011", 2, 9);
     fill_offset_codes(&high_bytes, dense);
-    Stream s = { .data = packed, .size = length, .at = start };
-    cle_load_word(&s);
+    *s = (Stream){ .data = packed, .size = length, .at = start };
+    cle_load_word(s);
     out->data = cle_alloc(CLE_CONVENTIONAL + 0x200);
     size_t n = 0;
     for (enum token token = LITERAL; token != END;) {
         if (n > CLE_CONVENTIONAL) return "PKLITE output exceeds conventional DOS memory";
         unsigned run = 0, high = 1;
-        token = next_token(&s, &lengths, large, !large ? 10 : dense ? 20 : 25, &run);
-        unsigned low = token == LITERAL ? cle_byte(&s) : 0;
-        if (cle_truncated(&s)) return "truncated PKLITE stream";
+        token = next_token(s, &lengths, large, !large ? 10 : dense ? 20 : 25, &run);
+        unsigned low = token == LITERAL ? cle_byte(s) : 0;
+        if (cle_truncated(s)) return "truncated PKLITE stream";
         switch (token) {
         case LITERAL:
-            out->data[n++] = (uint8_t)(low ^ (extra ? s.remaining : 0));
+            out->data[n++] = (uint8_t)(low ^ (extra ? s->remaining : 0));
             break;
         case ZERO:
             out->data[n++] = 0;
             break;
         case MATCH:
-            high = run == 2 ? 0 : decode(&s, &high_bytes);
+            high = run == 2 ? 0 : decode(s, &high_bytes);
             __attribute__((fallthrough));
         case FAR_PAIR: {
-            size_t distance = high * 256u + cle_byte(&s);
-            if (cle_truncated(&s)) return "truncated PKLITE stream";
+            size_t distance = high * 256u + cle_byte(s);
+            if (cle_truncated(s)) return "truncated PKLITE stream";
             if (!distance || distance > n + ((version & 0xfff) == 0x100)) return "invalid PKLITE match distance";
             if (run > CLE_CONVENTIONAL + 0x200 - n) return "PKLITE output exceeds conventional DOS memory";
             for (; run; run--, n++) out->data[n] = distance > n ? 0 : out->data[n - distance];
@@ -242,6 +238,19 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
         }
     }
     out->size = n;
+    return NULL;
+}
+
+static const char *unpack(const uint8_t *data, size_t size, size_t header, struct cle_image *out)
+{
+    unsigned version = cle_u16(data + 28);
+    size_t length = size - header, entry = (cle_u16(data + 22) * 16u + cle_u16(data + 20)) & 0xfffff;
+    if (cle_u16(data + 20) != 0x100 || entry >= length) return "unsupported PKLITE DOS entry";
+    Stream s;
+    bool swapped, extra = version & 0x1000;
+    const char *what = expand(data + header, length, entry, version, &s, &swapped, out);
+    if (what) return what;
+    const size_t n = out->size;
     uint32_t segment = 0;
     unsigned count = 0;
     for (enum cle_walk walk = CLE_WALK_SEGMENT; walk != CLE_WALK_END;) {
@@ -289,6 +298,23 @@ static const char *unpack(const uint8_t *data, size_t size, size_t header, struc
 enum cle_unpack_result cle_unpack_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR])
 {
     const char *what = size < 30 ? "unsupported PKLITE version or flags" : unpack(data, size, header, out);
+    if (!what) return CLE_UNPACKED;
+    cle_image_free(out);
+    cle_fail(error, what);
+    return CLE_UNPACK_REJECTED;
+}
+
+enum cle_unpack_result cle_unpack_pklite_com(const uint8_t *data, size_t size, struct cle_image *out, char error[CLE_ERROR])
+{
+    const size_t searched = size < 0x60 ? size : 0x60;
+    size_t name = find(data, 5, searched, (const uint8_t *)"PKLITE", 6);
+    if (!name) name = find(data, 5, searched, (const uint8_t *)"PKlite", 6);
+    if (!name || data[data[0] == 0x50] != 0xb8) return CLE_NOT_PACKED;
+    Stream s;
+    bool swapped;
+    const char *what = expand(data, size, 0, cle_u16(data + name - 2), &s, &swapped, out);
+    if (!what && out->size > 0xff00) what = "PKLITE output does not fit a COM segment";
+    out->ip = 0x100;
     if (!what) return CLE_UNPACKED;
     cle_image_free(out);
     cle_fail(error, what);

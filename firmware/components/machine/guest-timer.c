@@ -58,6 +58,7 @@ void timer_mod(GuestTimer* timer, uint64_t due_ns) {
 void timer_dispatch(GuestClock* clock) {
 	uint64_t now = clock_now(clock);
 	GuestTimer* running = clock->running;
+	clock->present = now;
 	while (clock->head && clock->head->due <= now) {
 		GuestTimer* timer = clock->head;
 		clock->head = timer->next;

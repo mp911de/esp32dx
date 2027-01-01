@@ -9,9 +9,9 @@
 #define BART_COLD
 #endif
 
-enum { PROGRAM_IDLE = 1 << 22, PROGRAM_COPIES = 3, PROGRAM_WAIT = 1 << 20, PROGRAM_SLEEP = 1 << 20, PROGRAM_BURST = 64, PROGRAM_KNOWN = 32, PROGRAM_LEAST = 8, PROGRAM_SIGNS = 32, PROGRAM_TRIES = 16, PROGRAM_PAUSE = 256, PROGRAM_PATCHES = 4, PROGRAM_OWNERS = 6, PROGRAM_PATCH = 128 };
+enum { PROGRAM_IDLE = 1 << 22, PROGRAM_COPIES = 3, PROGRAM_WAIT = 1 << 20, PROGRAM_SLEEP = 1 << 20, PROGRAM_BURST = 64, PROGRAM_KNOWN = 32, PROGRAM_LEAST = 8, PROGRAM_SIGNS = 32, PROGRAM_TRIES = 16, PROGRAM_PAUSE = 256, PROGRAM_PATCHES = 4, PROGRAM_OWNERS = 6, PROGRAM_PATCH = 128, PROGRAM_PROOFS = 256, PROGRAM_PROOF_WAYS = 4, PROGRAM_PROOF_SHARE = 4, PROGRAM_PRICE = 4, PROGRAM_LOST = 8 };
 enum { PROGRAM_MARKS = 512, PROGRAM_MARK_LEAST = 5, PROGRAM_MARK_MOST = 256, PROGRAM_AGAIN = 1 << 16, PROGRAM_WINDOW = 0x400000 };
-enum { PROGRAM_SLOTS = 24, PROGRAM_SELECTORS = 256, PROGRAM_SPANS = 256, PROGRAM_MISSES = 256, PROGRAM_PLAIN_SETS = 64, PROGRAM_PLAIN_WAYS = 4, PROGRAM_SEEN = 64, PROGRAM_LATELY = 1 << 22, PROGRAM_PRICE = 24, PROGRAM_WANTS = 4, PROGRAM_STORES = 8, PROGRAM_TABLES = 4, PROGRAM_GAPS = 32, PROGRAM_HOMES = 32, PROGRAM_HOME = 6 };
+enum { PROGRAM_SLOTS = 24, PROGRAM_SELECTORS = 128, PROGRAM_SPANS = 256, PROGRAM_MISSES = 256, PROGRAM_PLAIN_SETS = 64, PROGRAM_PLAIN_WAYS = 4, PROGRAM_SEEN = 64, PROGRAM_LATELY = 1 << 22, PROGRAM_TRUST = 1 << 12, PROGRAM_MEMORY = 1 << 30, PROGRAM_WANTS = 4, PROGRAM_STORES = 8, PROGRAM_APARTS = 80, PROGRAM_GAPS = 32, PROGRAM_HOMES = 32, PROGRAM_HOME = 6, PROGRAM_SPARE = 64, PROGRAM_ROWS = BARTFILE_KNOWN_ENTRIES + 2 * PROGRAM_APARTS };
 
 typedef struct {
     u32 from, crc, size;
@@ -25,17 +25,24 @@ typedef struct {
 } ProgramPatch;
 
 typedef struct {
-    u32 origin, start, size, gen, turn, frame, function, functions, object[BARTFILE_OBJECTS];
+    u16 function, first, last;
+    u8 tries;
+} ProgramProof;
+
+typedef struct {
+    u32 origin, start, size, limit, gen, turn, frame, function, functions, known, known_turn, object[BARTFILE_OBJECTS];
     bool placed, user;
 } ProgramPlace;
 
 typedef struct DosProgram {
-    struct DosProgram *next, *flat;
+    struct DosProgram *next;
     struct ProgramSlot *slot;
+    struct { u32 lo, n; } want[PROGRAM_WANTS];
+    u32 ran, lately, native, missed;
+    struct DosProgram *flat;
     char path[96];
     BartfileHeader head;
-    u32 tried, wait, kind, base, size, nblock, nfunction, nsign, code, room, ran, lately, owed, wants, stride, ask;
-    struct { u32 lo, n; } want[PROGRAM_WANTS];
+    u32 tried, wait, kind, base, size, nblock, nfunction, nsign, code, room, price, wants, stride, ask;
     unsigned long long retired, since;
     u8 index;
     const ProgramSign *met;
@@ -46,19 +53,23 @@ typedef struct ProgramSlot {
     BartfileProgram file;
     DosProgram *owner;
     ProgramPatch *patch;
-    u8 *accepted, *tries;
-    u16 *first, *last;
+    u8 *accepted;
+    ProgramProof *proof;
     ProgramPlace *place;
     u32 *frame;
     struct ProgramSlot *first_slot;
     struct { u16 from, to; } *owner_of;
-    u32 rs, epoch, used, origin, segment, lo, n, turn, copies, pages[8], places, *patched;
-    bool awake;
+    u32 rs, epoch, used, origin, segment, lo, n, turn, copies, dropped, losts, proven, beside, paid, pages[8], places, *patched, *reach, reach_gen, reach_cpl;
+    u64 reached;
+    struct { u16 from, to; } lost[PROGRAM_LOST + 1];
+    bool awake, stored;
 } ProgramSlot;
 
 typedef struct {
-    u32 base, limit, cr3, tried;
+    u32 base, limit, cr3, tried, wait, scanned, at, seen;
     ProgramSlot *slot;
+    DosProgram *owner;
+    const ProgramSign *sign;
     u16 sel, segment : 15, known : 1;
 } ProgramSelector;
 
@@ -74,6 +85,8 @@ typedef struct {
 
 typedef struct {
     u32 key, seen;
+    DosProgram *owner;
+    const ProgramSign *sign;
 } ProgramPlain;
 
 static DosProgram *programs, *program_flats, *program_active;
@@ -114,6 +127,7 @@ static void program_place(ProgramTables *t)
 }
 
 #ifdef BUILD_ESP32
+_Static_assert(offsetof(DosProgram, missed) < 64, "a pass reads one line of a known program");
 _Static_assert(sizeof(ProgramTables) <= ARENA_PAGE / 2, "the tables fit beside the arena");
 size_t bart_tables_size(void) { return sizeof(ProgramTables); }
 void bart_tables_bind(void *memory, void *linear)
@@ -135,6 +149,13 @@ static __attribute__((constructor)) void program_tables_bind(void)
 
 static bool program_recent(u32 now, u32 then, u32 cycles) { return now - then + 1 <= cycles; }
 
+static ProgramSelector *program_selector_of(u32 sel, bool real)
+{
+    ProgramSelector *const k = &program_selector[(real ? sel ^ sel >> 8 : sel >> 3) & (PROGRAM_SELECTORS - 1)], *const other = &program_selector[(sel * 0x9e3779b1u >> 16) & (PROGRAM_SELECTORS - 1)];
+    if (k->sel == sel && !k->limit == real) return k;
+    return (other->sel == sel && !other->limit == real) || k->known ? other : k;
+}
+
 static bool program_waits(const DosProgram *c, u32 now) { return c->tried && program_recent(now, c->tried, c->wait); }
 
 static u32 program_until(const DosProgram *c, u32 now, u32 most)
@@ -145,7 +166,7 @@ static u32 program_until(const DosProgram *c, u32 now, u32 most)
 
 static void program_ask_again(void)
 {
-    for (int i = 0; i < PROGRAM_SELECTORS; i++) if (!program_selector[i].slot) program_selector[i].known = false;
+    for (int i = 0; i < PROGRAM_SELECTORS; i++) if (!program_selector[i].slot) program_selector[i] = (ProgramSelector){ 0 };
     memset(program_miss, 0, PROGRAM_MISSES * sizeof *program_miss);
     memset(program_plain, 0, PROGRAM_PLAIN_SETS * PROGRAM_PLAIN_WAYS * sizeof *program_plain);
     for (DosProgram *c = programs; c; c = c->next) c->tried = 0;
@@ -185,7 +206,11 @@ static void program_want(DosProgram *c, u32 lo, u32 n)
     c->want[c->wants++ % PROGRAM_WANTS].n = n;
 }
 
-static u32 program_worth(const DosProgram *c) { return c->ran + c->lately; }
+static u32 program_worth(const DosProgram *c)
+{
+    const unsigned long long work = c->ran + c->lately, good = c->native + PROGRAM_TRUST;
+    return c->slot ? (u32)work : (u32)(work * good / (good + c->missed));
+}
 
 static void program_sample(CPUI386 *cpu, u32 at, u32 steps)
 {
@@ -194,10 +219,10 @@ static void program_sample(CPUI386 *cpu, u32 at, u32 steps)
     bart.live.interpreted += left;
     program_native = 0;
     for (DosProgram *c = left ? programs : NULL; c; c = c->next)
-        for (u32 i = 0; !c->slot && i < PROGRAM_WANTS; i++) {
+        for (u32 i = 0; i < PROGRAM_WANTS; i++) {
             if (at - c->want[i].lo >= c->want[i].n) continue;
-            c->ran += left;
-            c->owed -= c->owed < left ? c->owed : left;
+            if (c->slot) c->missed += left;
+            else c->ran += left;
             break;
         }
     if ((u32)cpu->cycle - program_tick < PROGRAM_LATELY) return;
@@ -205,6 +230,9 @@ static void program_sample(CPUI386 *cpu, u32 at, u32 steps)
     for (DosProgram *c = programs; c; c = c->next) {
         c->lately = (c->lately + c->ran) / 2;
         c->ran = 0;
+        if (c->native < PROGRAM_MEMORY && c->missed < PROGRAM_MEMORY) continue;
+        c->native /= 2;
+        c->missed /= 2;
     }
 }
 
@@ -236,10 +264,11 @@ static void program_unmark(const ProgramSlot *own, ProgramPlace *place)
     }
 }
 
-typedef struct { const ProgramSlot *slot; u32 segment, row[BARTFILE_KNOWN_BYTES / 4], link[BARTFILE_LINK_WORDS]; } ProgramRows;
-static ProgramRows program_rows[PROGRAM_TABLES], *program_known_rows = program_rows;
+_Static_assert(BARTFILE_SLOTS_LINKED == PROGRAM_SLOTS && BARTFILE_LINK_WORDS == 8 && BARTFILE_REACH_WORDS == 8, "x_across finds a record by its number");
+static struct { u32 row[2 * PROGRAM_ROWS], link[PROGRAM_SLOTS][BARTFILE_LINK_WORDS]; } program_rows;
+static u32 program_rows_turn = 1, program_rows_apart = PROGRAM_APARTS;
 
-static void program_unlearn(const ProgramSlot *s) { for (ProgramRows *r = program_rows; r < program_rows + PROGRAM_TABLES; r++) if (r->slot == s) r->slot = NULL; }
+static void program_rows_drop(void) { bartfile_forget(program_rows.row, PROGRAM_ROWS); }
 
 static struct { const ProgramSlot *slot; unsigned changes; u32 segment, cr0, flags; } program_kept;
 
@@ -250,6 +279,15 @@ static void program_span_drop(const ProgramSlot *slot, u32 segment)
     for (u32 i = 0; i < program_spans; i++)
         if (program_span[i].slot != slot || (segment && program_span[i].segment != segment)) program_span[n++] = program_span[i];
     program_spans = n;
+}
+
+static void program_unplace(ProgramSlot *s, u32 segment)
+{
+    ProgramPlace *const place = &s->place[segment - 1];
+    place->placed = false;
+    memset(s->accepted + place->function, 0, place->functions);
+    program_rows_drop();
+    program_span_drop(s, segment);
 }
 
 static void program_release(ProgramSlot *s)
@@ -292,13 +330,21 @@ static void program_owners_find(ProgramSlot *s, u32 pages)
         }
 }
 
+static bool program_shares(const ProgramSlot *s) { return s->file.dos.kind >= BARTFILE_FLAT && s->file.head.nsegment <= BARTFILE_REACHES; }
+
+static u32 program_proofs(const ProgramSlot *s)
+{
+    const u32 functions = s->file.head.nfunction;
+    u32 n = 2 * PROGRAM_PROOF_WAYS;
+    while (n < PROGRAM_PROOFS ? n < functions : 2 * PROGRAM_PROOF_SHARE * n <= functions) n *= 2;
+    return n;
+}
+
 static void program_tables(ProgramSlot *s)
 {
     const u32 n = s->file.head.nfunction, copies = program_system(s->file.dos.kind) ? 1 : PROGRAM_COPIES;
-    s->accepted = bart_calloc(n, 2 * copies);
-    s->first = bart_calloc(n, 2 * copies * sizeof *s->first);
-    s->tries = s->accepted + n;
-    s->last = s->first + n;
+    s->accepted = bart_calloc(n, copies);
+    s->proof = bart_calloc(program_proofs(s) * copies, sizeof *s->proof);
     s->patch = bart_calloc(PROGRAM_PATCHES * copies, sizeof *s->patch);
     if (s->file.dos.kind != BARTFILE_SELECTOR) s->patched = bart_calloc(2 * BARTFILE_PATCHES * copies, 4);
     if (!program_system(s->file.dos.kind)) {
@@ -320,6 +366,7 @@ static void program_tables(ProgramSlot *s)
         pages += place->size / 4096 + 2;
     }
     s->frame = bart_calloc(pages, sizeof *s->frame);
+    if (program_shares(s)) s->reach = bart_calloc(s->file.head.nsegment, 4 * BARTFILE_REACH_WORDS);
     program_owners_find(s, pages);
 }
 
@@ -352,6 +399,17 @@ static bool program_moves(const BartfileProgram *p, u32 from, u32 bytes)
     return false;
 }
 
+static u32 program_zeros(u32 bytes)
+{
+    static const u8 zero[64];
+    u32 crc = 0;
+    for (u32 n; bytes; bytes -= n) {
+        n = bytes < sizeof zero ? bytes : sizeof zero;
+        crc = cle_crc32(crc, zero, n);
+    }
+    return crc;
+}
+
 static DosProgram *program_remember_system(const char *path, const BartfileProgram *p)
 {
     const bool flat = p->dos.kind >= BARTFILE_FLAT;
@@ -369,7 +427,7 @@ static DosProgram *program_remember_system(const char *path, const BartfileProgr
             BartfileRanges r = bartfile_dos_ranges(p, f);
             if ((flat && (f - f0) % apart && apart > 4) || !bartfile_dos_range(&r, &from, &bytes) || bytes > 0xffff || bartfile_dos_range(&r, &more, &n) || (flat && program_moves(p, from, bytes))) continue;
             const ProgramSign now = { from - start, bartfile_dos_crc(p, f), size, (u16)(i + p->dos.base), (u16)bytes };
-            if (flat && bytes >= PROGRAM_MARK_LEAST && bytes <= PROGRAM_MARK_MOST && c->nsign < before + PROGRAM_MARKS) c->sign[c->nsign++] = now;
+            if (flat && bytes >= PROGRAM_MARK_LEAST && bytes <= PROGRAM_MARK_MOST && c->nsign < before + PROGRAM_MARKS && now.crc != program_zeros(bytes)) c->sign[c->nsign++] = now;
             else if (!flat && bytes >= 8 && (c->nsign == before || bytes > c->sign[before].bytes)) {
                 c->sign[before] = now;
                 c->nsign = before + 1;
@@ -412,7 +470,7 @@ static DosProgram *program_remember(const char *path, const BartfileProgram *p)
             u32 from, bytes, more, n;
             BartfileRanges r = bartfile_dos_ranges(p, b.function);
             if (here == most || !bartfile_dos_range(&r, &from, &bytes) || bytes < least || bytes > 0xffff || bartfile_dos_range(&r, &more, &n)) continue;
-            if (program_moves(p, from, bytes)) continue;
+            if (program_moves(p, from, bytes) || bartfile_dos_crc(p, b.function) == program_zeros(bytes)) continue;
             c->sign[c->nsign++] = (ProgramSign){ from, bartfile_dos_crc(p, b.function), 0, (u16)last, (u16)bytes };
             here++;
         }
@@ -511,9 +569,85 @@ static bool program_covers(u32 function, u32 from, u32 to)
     return false;
 }
 
+static ProgramProof *program_proof_set(const ProgramSlot *s, u32 function)
+{
+    return &s->proof[(function & (program_proofs(s) / PROGRAM_PROOF_WAYS - 1)) * PROGRAM_PROOF_WAYS];
+}
+
+static ProgramProof *program_proof(const ProgramSlot *s, u32 function)
+{
+    ProgramProof *const set = program_proof_set(s, function);
+    for (int i = 0; i < PROGRAM_PROOF_WAYS; i++) if (set[i].function == function && (set[i].first || set[i].tries)) return &set[i];
+    return NULL;
+}
+
+static ProgramProof program_bounds(const ProgramSlot *s, u32 function);
+
+static void program_lost(ProgramSlot *s, u32 function)
+{
+    if (program_system(s->file.dos.kind)) return;
+    const ProgramProof p = program_bounds(s, function);
+    u32 i = s->losts++;
+    for (; i && s->lost[i - 1].from > p.first - 1; i--) s->lost[i] = s->lost[i - 1];
+    s->lost[i].from = p.first - 1;
+    s->lost[i].to = p.last;
+    for (;;) {
+        u32 near = 0, least = ~0u;
+        for (i = 1; i < s->losts; i++) {
+            const u32 end = s->lost[i - 1].to + 1u, gap = s->lost[i].from > end ? s->lost[i].from - end : 0;
+            if (gap < least) least = gap, near = i;
+        }
+        if (least && s->losts <= PROGRAM_LOST) return;
+        if (s->lost[near].to > s->lost[near - 1].to) s->lost[near - 1].to = s->lost[near].to;
+        s->losts--;
+        memmove(&s->lost[near], &s->lost[near + 1], (s->losts - near) * sizeof *s->lost);
+    }
+}
+
+static ProgramProof *program_proof_new(ProgramSlot *s, u32 function)
+{
+    ProgramProof *const set = program_proof_set(s, function), *to = program_proof(s, function);
+    if (to) return to;
+    for (int i = 0; !to && i < PROGRAM_PROOF_WAYS; i++) if (!set[i].first && !set[i].tries) to = &set[i];
+    for (int i = 0; !to && i < PROGRAM_PROOF_WAYS; i++) if (!s->accepted[set[i].function]) to = &set[i];
+    if (!to) {
+        to = &set[s->dropped++ % PROGRAM_PROOF_WAYS];
+        program_lost(s, to->function);
+    }
+    *to = (ProgramProof){ .function = (u16)function };
+    return to;
+}
+
+static void program_proofs_forget(ProgramSlot *s, u32 function, u32 functions, bool ranges)
+{
+    for (ProgramProof *p = s->proof; p < s->proof + program_proofs(s); p++) {
+        if (p->function - function >= functions) continue;
+        p->tries = 0;
+        if (ranges) p->first = 0;
+    }
+}
+
+static ProgramProof program_bounds(const ProgramSlot *s, u32 function)
+{
+    const ProgramProof *const p = program_proof(s, function);
+    if ((p && p->first) || !s->accepted[function]) return p ? *p : (ProgramProof){ 0 };
+    u32 at, bytes, low = 0xffffffff, high = 0;
+    for (BartfileRanges r = bartfile_dos_ranges(&s->file, function); bartfile_dos_range(&r, &at, &bytes);) {
+        if (at < low) low = at;
+        if (at + bytes > high) high = at + bytes;
+    }
+    return high ? (ProgramProof){ .first = (u16)(1 + (low >> 4)), .last = (u16)((high - 1) >> 4) } : (ProgramProof){ .first = 1 };
+}
+
 static bool program_touched(u32 function, u32 from, u32 to)
 {
-    return program->first[function] && ((to - 1) >> 4) + 1 >= program->first[function] && from >> 4 <= program->last[function];
+    if (!program_system(program->file.dos.kind) && !program_proof(program, function)) {
+        u32 i = 0;
+        while (i < program->losts && ((to - 1) >> 4 < program->lost[i].from || from >> 4 > program->lost[i].to)) i++;
+        if (i == program->losts) return false;
+    }
+    const ProgramProof p = program_bounds(program, function);
+    return p.first && ((to - 1) >> 4) + 1 >= p.first && from >> 4 <= p.last;
 }
 
 static const u8 *program_real_page(CPUI386 *cpu, u32 lin, u32 n)
@@ -586,7 +720,7 @@ static void program_unpatch(u32 from, u32 to)
     }
 }
 
-typedef struct { u32 from, to, places; bool covered; } ProgramGap;
+typedef struct { u32 from, to, places, stores; bool covered; } ProgramGap;
 static ProgramGap program_gap[PROGRAM_GAPS], program_around;
 
 static void program_gap_drop(u32 from, u32 to)
@@ -623,6 +757,30 @@ static const u8 *program_code(CPUI386 *cpu, u32 lin, u32 n)
     return p && program_mark(cpu, lin, p) ? p : NULL;
 }
 
+typedef const u8 *ProgramBytes(CPUI386 *cpu, u32 lin, u32 n);
+
+static bool program_sum_at(CPUI386 *cpu, const BartfileProgram *file, u32 lin, const u32 *object, u32 from, u32 bytes, u32 *crc, ProgramBytes *read)
+{
+    for (u32 n; bytes; from += n, bytes -= n) {
+        n = 4096 - ((lin + from) & 4095);
+        if (n > bytes) n = bytes;
+        const u8 *p = read(cpu, lin + from, n);
+        const u32 cut = n < bytes && file->dos.kind >= BARTFILE_FLAT ? bartfile_dos_split(file, from + n) : 0;
+        u8 both[4];
+        if (!p) return false;
+        if (cut && cut == n) {
+            const u8 *more = read(cpu, lin + from + n, 4 - n);
+            if (!more) return false;
+            memcpy(both, p, n);
+            memcpy(both + n, more, 4 - n);
+            p = both;
+            n = 4;
+        } else n -= cut;
+        *crc = bartfile_dos_sum(file, *crc, from, n, p - from, object);
+    }
+    return true;
+}
+
 static bool program_sum(CPUI386 *cpu, u32 from, u32 bytes, u32 *crc)
 {
     const u32 lin = program->origin;
@@ -634,25 +792,7 @@ static bool program_sum(CPUI386 *cpu, u32 from, u32 bytes, u32 *crc)
         if (p) *crc = bartfile_dos_sum(&program->file, *crc, from, bytes, p - from, (u32[]){ program_moved() });
         return p;
     }
-    const u32 *object = program->place[program->segment - 1].object;
-    for (u32 n; bytes; from += n, bytes -= n) {
-        n = 4096 - ((lin + from) & 4095);
-        if (n > bytes) n = bytes;
-        const u8 *p = program_code(cpu, lin + from, n);
-        const u32 cut = n < bytes && program_flat() ? bartfile_dos_split(&program->file, from + n) : 0;
-        u8 both[4];
-        if (!p) return false;
-        if (cut && cut == n) {
-            const u8 *more = program_code(cpu, lin + from + n, 4 - n);
-            if (!more) return false;
-            memcpy(both, p, n);
-            memcpy(both + n, more, 4 - n);
-            p = both;
-            n = 4;
-        } else n -= cut;
-        *crc = bartfile_dos_sum(&program->file, *crc, from, n, p - from, object);
-    }
-    return true;
+    return program_sum_at(cpu, &program->file, lin, program->place[program->segment - 1].object, from, bytes, crc, program_code);
 }
 
 static bool program_objects(CPUI386 *cpu, const ProgramSlot *s, u32 segment, u32 origin, u32 *object)
@@ -677,9 +817,9 @@ static bool program_moved_again(CPUI386 *cpu)
     u32 object[BARTFILE_OBJECTS];
     if (!program_flat() || !program_objects(cpu, program, program->segment, program->origin, object) || !memcmp(object, place->object, sizeof object)) return false;
     memcpy(place->object, object, sizeof object);
-    program_unlearn(program);
+    program_rows_drop();
     memset(program->accepted + place->function, 0, place->functions);
-    memset(program->tries + place->function, 0, place->functions);
+    program_proofs_forget(program, place->function, place->functions, false);
     return true;
 }
 
@@ -697,23 +837,25 @@ static bool program_same(CPUI386 *cpu, u32 function)
         same = same && program_sum(cpu, from, bytes, &crc);
         if (!same) return false;
     }
+    ProgramProof *const proof = program_proof_new(program, function);
     if (high) {
-        for (u32 page = (program->origin + low) >> 12; !program->first[function] && page <= (program->origin + high - 1) >> 12; page++) {
+        for (u32 page = (program->origin + low) >> 12; !proof->first && page <= (program->origin + high - 1) >> 12; page++) {
             const u32 frame = *program_frame(page) << 12, from = program->origin + low, to = program->origin + high;
             const u32 a = frame | (from >> 12 == page ? from & 4095 : 0), b = frame + (to >> 12 == page ? to & 4095 : 4096);
             for (ProgramGap *g = program_gap; g < program_gap + PROGRAM_GAPS; g++) if (!g->covered && a < g->to && b > g->from) g->places = 0;
             program_unpatch(a, b);
         }
-        program->first[function] = (u16)(1 + (low >> 4));
-        program->last[function] = (u16)((high - 1) >> 4);
+        proof->first = (u16)(1 + (low >> 4));
+        proof->last = (u16)((high - 1) >> 4);
         const u32 end = program->origin + high;
         if (!program_system(program->file.dos.kind) && end <= 0xa0000) program_room_known = false;
         for (u32 at = low >> 12; at <= (high - 1) >> 12; at++) program->pages[at >> 5] |= 1u << (at & 31);
-    } else program->first[function] = 1;
+    } else proof->first = 1;
     PROF_OUT(7);
-    same = same && crc == bartfile_dos_crc(&program->file, function);
+    same = same && high <= program->place[program->segment - 1].limit && crc == bartfile_dos_crc(&program->file, function);
     if (!same && program_moved_again(cpu)) return program_same(cpu, function);
     program_proven(cpu, function, same);
+    program->proven += same;
     return program->accepted[function] = same;
 }
 
@@ -751,7 +893,7 @@ static bool program_choose(const DosProgram *c, u32 *room, u32 *gone)
         *room = from;
         *gone = out;
     }
-    return least != ~0ull && (!*gone || (!c->owed && program_worth(c) > least + least / 4));
+    return least != ~0ull && (!*gone || program_worth(c) > least + least / 4 + c->price);
 }
 
 static bool program_yield(CPUI386 *cpu)
@@ -771,10 +913,7 @@ static void program_open(CPUI386 *cpu, DosProgram *c)
     u32 room, gone;
     if (program_loading || !program_choose(c, &room, &gone)) return;
     for (u32 i = 0; i < PROGRAM_SLOTS; i++) {
-        if (!(gone >> i & 1)) continue;
-        DosProgram *old = program_slot[i].owner;
-        old->owed = (old->room + old->code) * PROGRAM_PRICE;
-        program_release(&program_slot[i]);
+        if (gone >> i & 1) program_release(&program_slot[i]);
     }
     for (s = program_slot; s->owner; s++);
     program = program_slot;
@@ -786,6 +925,18 @@ static void program_open(CPUI386 *cpu, DosProgram *c)
     bartfile_begin(c->path, &s->file);
 }
 
+static void program_drop(DosProgram *c)
+{
+    DosProgram **p = &programs;
+    while (*p != c) p = &(*p)->next;
+    *p = c->next;
+    for (p = &program_flats; *p && *p != c;) p = &(*p)->flat;
+    if (*p) *p = c->flat;
+    for (ProgramSelector *k = program_selector; k < program_selector + PROGRAM_SELECTORS; k++) if (k->owner == c) *k = (ProgramSelector){ 0 };
+    for (ProgramPlain *k = program_plain; k < program_plain + PROGRAM_PLAIN_SETS * PROGRAM_PLAIN_WAYS; k++) if (k->owner == c) *k = (ProgramPlain){ 0 };
+    bart_free(c);
+}
+
 static void program_arrive(CPUI386 *cpu)
 {
     static const void *const abi[] = {
@@ -795,18 +946,21 @@ static void program_arrive(CPUI386 *cpu)
     DosProgram *const c = s->owner;
     program_loading = NULL;
     s->used = (u32)cpu->cycle;
-    if (bartfile_take(&s->file) && !memcmp(&s->file.head, &c->head, sizeof c->head)) program_tables(s);
-    if (!s->accepted || !s->first || !s->patch || !s->place || !s->frame || !s->owner_of || !bartfile_map(&s->file, program_edge() + s->file.room + s->file.rooms, abi, sizeof abi / sizeof *abi)) {
+    const bool read = bartfile_take(&s->file), same = read && !memcmp(&s->file.head, &c->head, sizeof c->head);
+    if (same) program_tables(s);
+    if (!s->accepted || !s->proof || !s->patch || !s->place || !s->frame || !s->owner_of || (program_shares(s) && !s->reach) || !bartfile_map(&s->file, program_edge() + s->file.room + s->file.rooms, abi, sizeof abi / sizeof *abi)) {
+        if (read) printf("BART refused %s: %s\n", c->path, same ? "it does not fit the arena" : "the file changed after the reset");
         program_release(s);
-        program_refuse(cpu, c);
+        program_drop(c);
         bart.live.refused++;
         return;
     }
     bart.live.load_us += (u32)(bart_us() - program_began);
     bart.live.read_bytes += s->file.head.size;
     c->slot = s;
+    c->price = c->head.size * PROGRAM_PRICE;
     s->epoch = aot_code_check_epoch;
-    program_unlearn(s);
+    program_rows_drop();
     program_ask_waiting();
     for (int i = 0; i < PROGRAM_WANTS; i++) program_ask_range(c->want[i].lo, c->want[i].n);
     bart_event("BART loaded %s at=%x\n", c->path, (unsigned)s->file.at);
@@ -815,17 +969,19 @@ static void program_arrive(CPUI386 *cpu)
 static void program_clear(void)
 {
     program_room_known = false;
+    program->losts = program->proven = program->beside = 0;
     memset(program->accepted, 0, program->file.head.nfunction);
-    memset(program->first, 0, 4 * program->file.head.nfunction);
+    for (ProgramProof *p = program->proof; p < program->proof + program_proofs(program); p++) p->first = 0;
     memset(program->pages, 0, sizeof program->pages);
     memset(program->patch, 0, PROGRAM_PATCHES * sizeof *program->patch);
+    program_rows_drop();
 }
 
 _Static_assert(FTLB_N == BARTFILE_PAGE_TAGS && sizeof(struct ftlb_entry) == 16 && offsetof(struct ftlb_entry, wtag) == 4 && offsetof(struct ftlb_entry, delta) == 8, "pages");
-_Static_assert(BARTFILE_WINDOW_WRITE == offsetof(VgaWindow, size) && BARTFILE_WINDOW_READ == offsetof(VgaWindow, read) && BARTFILE_WINDOW_CELLS == offsetof(VgaWindow, cells) && BARTFILE_WINDOW_MASK == offsetof(VgaWindow, mask) && BARTFILE_WINDOW_PLANE == offsetof(VgaWindow, plane) && BARTFILE_WINDOW_LATCH == offsetof(VgaWindow, latch) && BARTFILE_WINDOW_ONE == offsetof(VgaWindow, one) && BARTFILE_WINDOW_SPOT == offsetof(VgaWindow, spot) && BARTFILE_WINDOW_MASKED == offsetof(VgaWindow, masked) && BARTFILE_WINDOW_BITS == offsetof(VgaWindow, bits) && BARTFILE_WINDOW_SET_MASK == offsetof(VgaWindow, set_mask) && BARTFILE_WINDOW_SET_VALUE == offsetof(VgaWindow, set_value) && BARTFILE_WINDOW_COLORS == offsetof(VgaWindow, colors) && BARTFILE_WINDOW_PLAIN == offsetof(VgaWindow, plain) && BARTFILE_WINDOW_OPEN_BITS == offsetof(VgaWindow, open_bits) && BARTFILE_WINDOW_SINGLE == offsetof(VgaWindow, single) && BARTFILE_WINDOW_INDEX == offsetof(VgaWindow, gr_index) && BARTFILE_WINDOW_GRAPHICS == offsetof(VgaWindow, gr) && BARTFILE_WINDOW_SEQUENCER_INDEX == offsetof(VgaWindow, sr_index) && BARTFILE_WINDOW_SEQUENCER == offsetof(VgaWindow, sr) && BARTFILE_WINDOW_MARKS == offsetof(VgaWindow, marks) && 4 << BARTFILE_WINDOW_PIECE == 1 << VGA_PIECE_SHIFT, "window");
+_Static_assert(BARTFILE_WINDOW_WRITE == offsetof(VgaWindow, size) && BARTFILE_WINDOW_READ == offsetof(VgaWindow, read) && BARTFILE_WINDOW_CELLS == offsetof(VgaWindow, cells) && BARTFILE_WINDOW_MASK == offsetof(VgaWindow, mask) && BARTFILE_WINDOW_PLANE == offsetof(VgaWindow, plane) && BARTFILE_WINDOW_LATCH == offsetof(VgaWindow, latch) && BARTFILE_WINDOW_ONE == offsetof(VgaWindow, one) && BARTFILE_WINDOW_SPOT == offsetof(VgaWindow, spot) && BARTFILE_WINDOW_MASKED == offsetof(VgaWindow, masked) && BARTFILE_WINDOW_BITS == offsetof(VgaWindow, bits) && BARTFILE_WINDOW_SET_MASK == offsetof(VgaWindow, set_mask) && BARTFILE_WINDOW_SET_VALUE == offsetof(VgaWindow, set_value) && BARTFILE_WINDOW_COLORS == offsetof(VgaWindow, colors) && BARTFILE_WINDOW_PLAIN == offsetof(VgaWindow, plain) && BARTFILE_WINDOW_OPEN_BITS == offsetof(VgaWindow, open_bits) && BARTFILE_WINDOW_SINGLE == offsetof(VgaWindow, single) && BARTFILE_WINDOW_INDEX == offsetof(VgaWindow, gr_index) && BARTFILE_WINDOW_GRAPHICS == offsetof(VgaWindow, gr) && BARTFILE_WINDOW_SEQUENCER_INDEX == offsetof(VgaWindow, sr_index) && BARTFILE_WINDOW_SEQUENCER == offsetof(VgaWindow, sr) && BARTFILE_WINDOW_STATUS == offsetof(VgaWindow, status) && BARTFILE_WINDOW_FLIP_FLOP == offsetof(VgaWindow, flip_flop) && BARTFILE_WINDOW_HOLD == offsetof(VgaWindow, hold) && BARTFILE_WINDOW_MARKS == offsetof(VgaWindow, marks) && 4 << BARTFILE_WINDOW_PIECE == 1 << VGA_PIECE_SHIFT, "window");
 _Static_assert(BARTFILE_REFUSED == AOT_INTERP, "status");
 _Static_assert(offsetof(AotState, ram_end) == BARTFILE_RAM_END && offsetof(AotState, store_from) == BARTFILE_STORE_FROM && offsetof(AotState, ok) == 128 && offsetof(AotState, object) == BARTFILE_OBJECT && sizeof ((AotState *)0)->object == 4 * BARTFILE_OBJECTS && offsetof(AotState, mem) == BARTFILE_MEM, "state shared with translated code");
-_Static_assert(BARTFILE_DIRECT == 292 && BARTFILE_PC == 488 && BARTFILE_ACCEPTED == 500 && BARTFILE_ENTRIES == 504 && BARTFILE_SETS == 508 && BARTFILE_PAGES == 512 && BARTFILE_VIDEO == 516 && BARTFILE_OPEN == 520 && BARTFILE_OPEN_BYTES == 524 && BARTFILE_OPEN_AT == 528 && BARTFILE_AWAY == 532 && BARTFILE_PATCHED == 536 && BARTFILE_FILLED == 664 && BARTFILE_KNOWN == 668 && BARTFILE_STORE_TO == 672 && BARTFILE_FROM == 676 && BARTFILE_ONLY == 680 && BARTFILE_AT_SLOT == 684 && BARTFILE_LINKS == 688 && BARTFILE_PORTS == 692, "state words of ABI.md");
+_Static_assert(BARTFILE_DIRECT == 292 && BARTFILE_PC == 488 && BARTFILE_ACCEPTED == 500 && BARTFILE_ENTRIES == 504 && BARTFILE_SETS == 508 && BARTFILE_PAGES == 512 && BARTFILE_VIDEO == 516 && BARTFILE_OPEN == 520 && BARTFILE_OPEN_BYTES == 524 && BARTFILE_OPEN_AT == 528 && BARTFILE_AWAY == 532 && BARTFILE_PATCHED == 536 && BARTFILE_FILLED == 664 && BARTFILE_KNOWN == 668 && BARTFILE_STORE_TO == 672 && BARTFILE_FROM == 676 && BARTFILE_ONLY == 680 && BARTFILE_AT_SLOT == 684 && BARTFILE_LINKS == 688 && BARTFILE_PORTS == 692 && BARTFILE_STATUS == 696 && BARTFILE_WORDS_MASK == 700, "state words of ABI.md");
 
 static void program_at(ProgramSlot *s, u32 segment)
 {
@@ -850,40 +1006,46 @@ static bool program_settle(CPUI386 *cpu, DosProgram *c, u32 segment, u32 base)
     }
     ProgramSlot *s = c->slot;
     ProgramPlace *place = &s->place[segment - 1];
-    if (!place->placed || place->origin != base - place->start) {
-        if (c->kind >= BARTFILE_FLAT && !program_objects(cpu, s, segment, base - place->start, place->object)) return place->placed = false;
+    const bool fresh = !place->placed || place->origin != base - place->start;
+    if (fresh) {
+        if (c->kind >= BARTFILE_FLAT && !program_objects(cpu, s, segment, base - place->start, place->object)) {
+            program_unplace(s, segment);
+            return false;
+        }
         program_unmark(s, place);
         memset(s->accepted + place->function, 0, place->functions);
-        memset(s->tries + place->function, 0, place->functions);
-        memset(s->first + place->function, 0, 2 * place->functions);
-        memset(s->last + place->function, 0, 2 * place->functions);
+        program_proofs_forget(s, place->function, place->functions, true);
         memset(s->patch, 0, PROGRAM_PATCHES * sizeof *s->patch);
         place->origin = base - place->start;
         place->gen = tlb_gen;
         place->placed = true;
-        program_unlearn(s);
+        program_rows_drop();
         program_places++;
         if (c->kind >= BARTFILE_FLAT) {
             const bool paging = cpu->cr0 & CR0_PG;
-            if (program_spans_paged != paging)
-                for (u32 i = program_spans; i--; program_spans = i) program_span[i].slot->place[program_span[i].segment - 1].placed = false;
+            while (program_spans_paged != paging && program_spans) program_unplace(program_span->slot, program_span->segment);
             program_spans_paged = paging;
             place->placed = true;
             program_places++;
             if (!paging) aot_code_check_epoch++;
             program_span_drop(s, segment);
-            u32 n = 0;
-            for (u32 i = 0; i < program_spans; i++)
-                if (program_span[i].lo - base >= place->size && base - program_span[i].lo >= program_span[i].n) program_span[n++] = program_span[i];
-                else program_span[i].slot->place[program_span[i].segment - 1].placed = false;
-            program_spans = n;
-            if (n == PROGRAM_SPANS) return place->placed = false;
-            u32 at = n;
+            for (u32 i = program_spans; i--;)
+                if (program_span[i].lo - base < place->size || base - program_span[i].lo < program_span[i].n) program_unplace(program_span[i].slot, program_span[i].segment);
+            if (program_spans == PROGRAM_SPANS) return place->placed = false;
+            u32 at = program_spans;
             for (; at && program_span[at - 1].lo > base; at--) program_span[at] = program_span[at - 1];
             program_span[at] = (ProgramSpan){ base, place->size, s, segment };
             program_spans++;
             bart_code_marks++;
         }
+    }
+    const u32 limit = c->kind == BARTFILE_SELECTOR ? place->start + cpu->seg[SEG_CS].limit + 1 : ~0u;
+    if (fresh) place->limit = limit;
+    else if (limit < place->limit) {
+        place->limit = limit;
+        memset(s->accepted + place->function, 0, place->functions);
+        program_proofs_forget(s, place->function, place->functions, true);
+        program_rows_drop();
     }
     program_at(s, segment);
     return true;
@@ -902,39 +1064,95 @@ static bool program_reads(CPUI386 *cpu, u32 lin, u32 bytes, u32 want)
     return crc == want;
 }
 
+static bool program_sized(const ProgramSign *g, u32 size)
+{
+    return size - g->size < PROGRAM_SPARE || (size < g->size && g->size - size <= g->size / 4 && g->from + g->bytes <= size);
+}
+
+static u32 program_plain_seen(CPUI386 *cpu, u32 at)
+{
+    u32 seen = 0, word;
+    const u8 *p = program_page(cpu, at, PROGRAM_SEEN);
+    for (u32 i = 0; p && i < PROGRAM_SEEN; i += sizeof word) {
+        memcpy(&word, p + i, sizeof word);
+        seen = ((seen << 5 | seen >> 27) ^ word) * 0x9e3779b1u;
+    }
+    return seen;
+}
+
+enum { PROGRAM_OTHER, PROGRAM_LATER, PROGRAM_PLACED };
+
+static int program_identify(CPUI386 *cpu, ProgramSelector *k, DosProgram *c, const ProgramSign *g)
+{
+    const u32 base = cpu->seg[SEG_CS].base, now = (u32)cpu->cycle;
+    bart_checks++;
+    if (!program_reads(cpu, base + g->from, g->bytes, g->crc)) return PROGRAM_OTHER;
+    const bool placed = !program_waits(c, now) && program_settle(cpu, c, g->segment, base);
+    k->known = true;
+    k->segment = g->segment;
+    k->slot = placed ? c->slot : NULL;
+    k->owner = placed ? NULL : c;
+    k->sign = placed ? NULL : g;
+    k->tried = now | 1;
+    k->wait = program_waits(c, now) ? program_until(c, now, PROGRAM_AGAIN) : PROGRAM_AGAIN;
+    return placed ? PROGRAM_PLACED : PROGRAM_LATER;
+}
+
 static bool program_by_selector(CPUI386 *cpu)
 {
     const struct I386Segment *cs = &cpu->seg[SEG_CS];
-    ProgramSelector *k = &program_selector[(cs->sel >> 3) & (PROGRAM_SELECTORS - 1)];
+    ProgramSelector *k = program_selector_of(cs->sel, false);
     const u32 now = (u32)cpu->cycle;
-    if (k->known && k->sel == cs->sel && k->base == cs->base && k->limit == cs->limit && k->cr3 == cpu->cr3 && (!k->tried || program_recent(now, k->tried, PROGRAM_AGAIN))) {
-        if (!k->slot) return false;
+    const bool same = k->sel == cs->sel && k->base == cs->base && k->limit == cs->limit && k->cr3 == cpu->cr3;
+    if (same && k->known && k->slot) {
         ProgramPlace *place = &k->slot->place[k->segment - 1];
         if (place->placed && place->origin + place->start == cs->base) {
             program_at(k->slot, k->segment);
             return true;
         }
+    } else if (same && !k->slot) {
+        if (k->known && program_recent(now, k->tried, k->wait)) return false;
+        const int is = k->sign ? program_identify(cpu, k, k->owner, k->sign) : PROGRAM_OTHER;
+        if (is != PROGRAM_OTHER) return is == PROGRAM_PLACED;
+        if (k->known && !k->segment && program_recent(now, k->scanned, PROGRAM_WAIT) && program_plain_seen(cpu, k->at) == k->seen) {
+            k->tried = now | 1;
+            return false;
+        }
     }
-    *k = (ProgramSelector){ .sel = cs->sel, .base = cs->base, .limit = cs->limit, .cr3 = cpu->cr3 };
-    u32 left = PROGRAM_AGAIN;
+    const u32 at = (cs->base + cpu->next_ip) & ~(PROGRAM_SEEN - 1);
+    *k = (ProgramSelector){ .sel = cs->sel, .base = cs->base, .limit = cs->limit, .cr3 = cpu->cr3, .tried = now | 1, .wait = PROGRAM_AGAIN, .scanned = now, .at = at, .seen = program_plain_seen(cpu, at) };
+    u32 owners = 0;
     for (DosProgram *c = programs; c; c = c->next) {
         if (c->kind != BARTFILE_SELECTOR) continue;
-        for (const ProgramSign *g = c->sign; !program_waits(c, now) && g < c->sign + c->nsign; g++) {
-            if (cs->limit + 1 - g->size >= 32) continue;
-            bart_checks++;
-            if (!program_reads(cpu, cs->base + g->from, g->bytes, g->crc) || !program_settle(cpu, c, g->segment, cs->base)) continue;
-            k->known = true;
-            k->slot = c->slot;
-            k->segment = g->segment;
-            return true;
-        }
-        if (!program_waits(c, now)) continue;
-        left = program_until(c, now, left);
-        k->segment = 1;
+        int is = PROGRAM_OTHER;
+        for (const ProgramSign *g = c->sign; is == PROGRAM_OTHER && g < c->sign + c->nsign; g++)
+            if (program_sized(g, cs->limit + 1)) is = program_identify(cpu, k, c, g);
+        if (is == PROGRAM_PLACED) return true;
+        owners += is == PROGRAM_LATER;
     }
     k->known = true;
-    k->tried = (now + left - PROGRAM_AGAIN) | 1;
+    if (owners > 1) k->owner = NULL, k->sign = NULL, k->wait = PROGRAM_AGAIN;
     return false;
+}
+
+static bool program_most(u32 good, u32 all) { return (good < 3 ? 2 : 4) * good > all; }
+
+static bool program_asks(CPUI386 *cpu, const ProgramSlot *s, u32 segment, u32 base)
+{
+    const ProgramPlace *const place = &s->place[segment - 1];
+    const u32 origin = base - place->start;
+    u32 object[BARTFILE_OBJECTS], good = 0, all = 0;
+    if (!program_objects(cpu, s, segment, origin, object)) return false;
+    for (u32 f = place->function; f < place->function + place->functions; f++) {
+        u32 from, bytes, size = 0, crc = 0;
+        bool same = true;
+        for (BartfileRanges r = bartfile_dos_ranges(&s->file, f); bartfile_dos_range(&r, &from, &bytes); size += bytes)
+            same = same && program_sum_at(cpu, &s->file, origin, object, from, bytes, &crc, program_page);
+        if (size < PROGRAM_MARK_LEAST || bartfile_dos_crc(&s->file, f) == program_zeros(size)) continue;
+        all++;
+        good += same && crc == bartfile_dos_crc(&s->file, f);
+    }
+    return program_most(good, all);
 }
 
 static bool program_fits_at(CPUI386 *cpu, const DosProgram *c, u32 segment, u32 base)
@@ -945,7 +1163,14 @@ static bool program_fits_at(CPUI386 *cpu, const DosProgram *c, u32 segment, u32 
             all++;
             good += program_reads(cpu, base + g->from, g->bytes, g->crc);
         }
-    return 2 * good > all;
+    return program_most(good, all) || (good > 1 && c->slot && program_asks(cpu, c->slot, segment, base));
+}
+
+static bool program_held(CPUI386 *cpu, u32 base, u32 size)
+{
+    for (const ProgramSpan *g = program_span; g < program_span + program_spans; g++)
+        if ((g->lo - base < size || base - g->lo < g->n) && program_fits_at(cpu, g->slot->owner, g->segment, g->lo)) return true;
+    return false;
 }
 
 static void program_neighbours(CPUI386 *cpu, DosProgram *c)
@@ -957,7 +1182,7 @@ static void program_neighbours(CPUI386 *cpu, DosProgram *c)
         for (u32 k = 0; k < s->file.head.nsegment; k++) {
             if (s->place[k].placed) continue;
             const u32 before = (base - s->place[k].size) & ~3u, at = program_fits_at(cpu, c, k + 1, end) ? end : program_fits_at(cpu, c, k + 1, before) ? before : 0;
-            if (!at || !program_settle(cpu, c, k + 1, at)) continue;
+            if (!at || program_held(cpu, at, s->place[k].size) || !program_settle(cpu, c, k + 1, at)) continue;
             program_neighbours(cpu, c);
             return;
         }
@@ -1022,6 +1247,20 @@ static const ProgramSpan *program_span_of(u32 lin)
     return NULL;
 }
 
+static bool program_again(CPUI386 *cpu, u32 ip)
+{
+    for (DosProgram *c = program_flats; c; c = c->flat) {
+        if (!c->slot) continue;
+        for (u32 i = 0; i < c->slot->file.head.nsegment; i++) {
+            const ProgramPlace *place = &c->slot->place[i];
+            const u32 base = place->origin + place->start;
+            if (place->placed || !place->origin || ip - base >= place->size || !program_fits_at(cpu, c, i + 1, base) || !program_settle(cpu, c, i + 1, base)) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool program_by_address(CPUI386 *cpu)
 {
     ProgramMiss *const miss = program_miss;
@@ -1036,6 +1275,7 @@ static bool program_by_address(CPUI386 *cpu)
     u32 room = 4096 - (ip & 4095);
     const u8 *p = program_page(cpu, ip, room);
     if (!p) return false;
+    if (program_again(cpu, ip)) return true;
     if (room > PROGRAM_MARK_MOST) room = PROGRAM_MARK_MOST;
     bart_checks++;
     for (DosProgram *c = program_flats; c; c = c->flat) c->ask = program_waits(c, now) ? c->nsign : 0;
@@ -1097,11 +1337,9 @@ static ProgramSlot *program_copy(CPUI386 *cpu, ProgramSlot *from)
     while (s == program_slot + PROGRAM_SLOTS && program_yield(cpu));
     if (s == program_slot + PROGRAM_SLOTS || !from->owner) return NULL;
     *s = (ProgramSlot){ .file = from->file, .owner = from->owner, .first_slot = from, .copies = k, .patch = from->patch + k * PROGRAM_PATCHES, .place = from->place + k, .frame = from->frame + k * pages, .owner_of = from->owner_of, .patched = from->patched ? from->patched + 2 * k * BARTFILE_PATCHES : NULL };
-    s->accepted = from->accepted + 2 * n * k;
-    s->tries = s->accepted + n;
-    s->first = from->first + 2 * n * k;
-    s->last = s->first + n;
-    memset(s->tries, 0, n);
+    s->accepted = from->accepted + n * k;
+    s->proof = from->proof + program_proofs(s) * k;
+    program_proofs_forget(s, 0, n, false);
     return s;
 }
 
@@ -1132,11 +1370,11 @@ static ProgramSlot *program_settle_real(CPUI386 *cpu, DosProgram *c, u32 rs)
     s->origin = (s->file.dos.base + rs) << 4;
     s->lo = s->origin + s->file.low;
     s->n = s->file.high - s->file.low;
-    *s->place = (ProgramPlace){ .origin = s->origin, .start = s->file.low, .size = s->n, .gen = tlb_gen, .functions = s->file.head.nfunction, .placed = true };
+    *s->place = (ProgramPlace){ .origin = s->origin, .start = s->file.low, .size = s->n, .limit = ~0u, .gen = tlb_gen, .functions = s->file.head.nfunction, .placed = true };
     s->epoch = aot_code_check_epoch;
     s->used = (u32)cpu->cycle;
     program_clear();
-    program_unlearn(s);
+    program_rows_drop();
     s->place->turn = ++program_places;
     program_ask_places(s);
     for (ProgramSelector *k = program_selector; k < program_selector + PROGRAM_SELECTORS; k++) if (k->slot && !k->limit && (k->slot->lo - s->lo < s->n || s->lo - k->slot->lo < k->slot->n)) *k = (ProgramSelector){ 0 };
@@ -1163,17 +1401,6 @@ static bool program_home(CPUI386 *cpu, u32 lo, u32 n)
     return home;
 }
 
-static u32 program_plain_seen(CPUI386 *cpu, u32 at)
-{
-    u32 seen = 0, word;
-    const u8 *p = program_page(cpu, at, PROGRAM_SEEN);
-    for (u32 i = 0; p && i < PROGRAM_SEEN; i += sizeof word) {
-        memcpy(&word, p + i, sizeof word);
-        seen = ((seen << 5 | seen >> 27) ^ word) * 0x9e3779b1u;
-    }
-    return seen;
-}
-
 static ProgramPlain *program_plain_of(CPUI386 *cpu, u32 sel, u32 lin, u32 now)
 {
     static u32 turn;
@@ -1186,10 +1413,10 @@ static ProgramPlain *program_plain_of(CPUI386 *cpu, u32 sel, u32 lin, u32 now)
     return free ? free : set + turn++ % PROGRAM_PLAIN_WAYS;
 }
 
-static void program_plain_keep(CPUI386 *cpu, ProgramPlain *plain, u32 sel, u32 lin, u32 now, u32 wait, bool waiting)
+static void program_plain_keep(CPUI386 *cpu, ProgramPlain *plain, u32 sel, u32 lin, u32 now, u32 wait, DosProgram *owner)
 {
-    const u32 part = wait ? waiting : (lin & 4095) / PROGRAM_SEEN;
-    *plain = (ProgramPlain){ (u32)!!wait << 31 | part << 25 | (lin >> 12) << 16 | sel, wait ? now + wait : program_plain_seen(cpu, (lin & ~4095u) + part * PROGRAM_SEEN) };
+    const u32 part = wait ? !!owner : (lin & 4095) / PROGRAM_SEEN;
+    *plain = (ProgramPlain){ (u32)!!wait << 31 | part << 25 | (lin >> 12) << 16 | sel, wait ? now + wait : program_plain_seen(cpu, (lin & ~4095u) + part * PROGRAM_SEEN), owner, owner ? owner->met : NULL };
 }
 
 static bool program_expected(u32 lin)
@@ -1221,7 +1448,7 @@ static bool program_by_paragraph(CPUI386 *cpu)
 {
     const struct I386Segment *cs = &cpu->seg[SEG_CS];
     const u32 now = (u32)cpu->cycle, lin = cs->base + cpu->next_ip;
-    ProgramSelector *k = &program_selector[(cs->sel ^ cs->sel >> 8) & (PROGRAM_SELECTORS - 1)];
+    ProgramSelector *k = program_selector_of(cs->sel, true);
     if (k->known && !k->limit && k->sel == cs->sel && k->slot && (lin - k->slot->lo < k->slot->n || !program_reaches(lin))) {
         if (lin - k->slot->lo >= k->slot->n || !program_home(cpu, k->slot->lo, k->slot->n)) return false;
         program = k->slot;
@@ -1232,9 +1459,10 @@ static bool program_by_paragraph(CPUI386 *cpu)
     ProgramPlain *plain = program_plain_of(cpu, cs->sel, lin, now);
     if (!plain) return false;
     u32 wait = 0;
-    bool waiting = false;
+    DosProgram *waiting = NULL;
     ProgramSlot *found = NULL, *newest = NULL;
     const bool expected = program_expected(lin);
+    if (plain->owner && (plain->key & 0x1ffffff) == ((lin >> 12) << 16 | cs->sel)) plain->owner->met = plain->sign;
     DosProgram *const met = expected ? NULL : program_met(cpu, cs->sel, lin);
     for (ProgramSlot *s = program_slot; !found && s < program_slot + PROGRAM_SLOTS; s++)
         if (s->owner && !program_system(s->file.dos.kind) && lin - s->lo < s->n) {
@@ -1249,7 +1477,7 @@ static bool program_by_paragraph(CPUI386 *cpu)
         if (program_system(c->kind) || (newest && newest->owner == c)) continue;
         for (const ProgramSign *g = met ? met->met : c->sign; g < c->sign + c->nsign; g++) {
             const u32 rs = cs->sel - g->segment;
-            if (newest && lin - ((c->base + rs) << 4) >= c->size) continue;
+            if (lin - ((c->base + rs) << 4) >= c->size) continue;
             bart_checks++;
             if (!program_reads(cpu, ((c->base + rs) << 4) + g->from, g->bytes, g->crc)) continue;
             if (!program_home(cpu, (c->base + rs) << 4, c->size)) {
@@ -1262,7 +1490,7 @@ static bool program_by_paragraph(CPUI386 *cpu)
                 break;
             }
             wait = program_until(c, now, wait ? wait : PROGRAM_WAIT);
-            waiting = true;
+            waiting = c;
             c->met = g;
             break;
         }
@@ -1300,27 +1528,37 @@ static bool program_owns(CPUI386 *cpu)
     return true;
 }
 
+static void program_besides_share(void);
+
 static bool program_check(CPUI386 *cpu)
 {
     static u32 last;
     const u32 now = (u32)cpu->cycle;
     if (now - last >= PROGRAM_SLEEP / 8) {
         last = now;
+        program_besides_share();
         for (ProgramSlot *s = program_slot; s < program_slot + PROGRAM_SLOTS; s++) {
-            if (!s->awake || now - s->used < PROGRAM_SLEEP) continue;
+            if (!s->awake || (!s->stored && s->beside <= s->proven + s->paid) || now - s->used < PROGRAM_SLEEP) continue;
+            s->paid += s->beside;
             program = s;
             program_unmark(s, s->place);
             program_clear();
-            s->awake = false;
+            s->awake = s->stored = false;
         }
     }
     if (program_active && now - program_active->slot->used >= PROGRAM_IDLE) program_active = NULL;
     return program_active;
 }
 
+static u32 program_accepted(void);
+
 static void program_lose(u32 function)
 {
-    program->accepted[function] = program->first[function] = 0;
+    ProgramProof *const p = program_proof(program, function);
+    program->proven -= program->accepted[function];
+    program->accepted[function] = 0;
+    if (p) p->first = 0;
+    program_rows_drop();
 }
 
 static void program_forget(u32 from, u32 to, const u8 *bytes, u32 function, u32 functions)
@@ -1385,6 +1623,16 @@ static const ProgramHomes *program_homes_of(u32 page)
     return h;
 }
 
+static void program_besides_share(void)
+{
+    for (ProgramGap *g = program_gap; g < program_gap + PROGRAM_GAPS; g++) {
+        if (!g->stores) continue;
+        const ProgramHomes *const h = program_homes_of(g->from >> 12);
+        for (u32 i = 0; i < h->n && i < PROGRAM_HOME; i++) program_slot[h->home[i].slot].beside += g->stores;
+        g->stores = 0;
+    }
+}
+
 static bool program_visit_at(CPUI386 *cpu, ProgramSlot *s, u32 k, u32 i, u32 from, u32 to, ProgramVisit *visit)
 {
     if (!s->place || k >= s->file.head.nsegment) return false;
@@ -1417,9 +1665,9 @@ static bool program_visit(CPUI386 *cpu, u32 from, u32 to, ProgramVisit *visit)
 
 static bool program_visit_forget(CPUI386 *cpu, ProgramPlace *place, u32 from, u32 to, const u8 *bytes)
 {
-    (void)cpu;
     u32 end;
     const u32 first = program_owners(place, from, to, &end);
+    program->stored |= (u32)cpu->cycle - program->used >= PROGRAM_SLEEP;
     program_forget(from, to, bytes, end ? first : place->function, end ? end - first : 0);
     return false;
 }
@@ -1499,7 +1747,7 @@ static bool program_covered(CPUI386 *cpu, u32 from, u32 to)
     if (g) return g->covered;
     const u32 page = from & ~4095u;
     if (to > page + 4096) return program_covered(cpu, from, page + 4096) || program_covered(cpu, page + 4096, to);
-    program_around = (ProgramGap){ page, page + 4096, program_places, false };
+    program_around = (ProgramGap){ page, page + 4096, program_places, 0, false };
     program_asked[0] = from;
     program_asked[1] = to;
     program_visit(cpu, page, page + 4096, program_visit_around);
@@ -1510,8 +1758,11 @@ static bool program_covered(CPUI386 *cpu, u32 from, u32 to)
 static bool program_beside(CPUI386 *cpu, u32 from, u32 to)
 {
     static u8 misses;
-    const ProgramGap *const g = program_gap_of(from, to);
-    if (g) return !g->covered;
+    ProgramGap *const g = program_gap_of(from, to);
+    if (g) {
+        g->stores++;
+        return !g->covered;
+    }
     return !(++misses % PROGRAM_STORES) && !program_covered(cpu, from, to);
 }
 
@@ -1586,25 +1837,24 @@ static bool program_ready(CPUI386 *cpu, u32 function, u32 ip)
         program_clear();
     }
     if (program->accepted[function]) return true;
-    if (program->first[function]) return false;
-    if (program->tries[function] >= PROGRAM_TRIES) {
-        program->tries[function] = program->tries[function] + 1 < PROGRAM_PAUSE ? program->tries[function] + 1 : PROGRAM_TRIES - 1;
+    ProgramProof *proof = program_proof(program, function);
+    if (proof && proof->first) return false;
+    if (proof && proof->tries >= PROGRAM_TRIES) {
+        proof->tries = (u8)(proof->tries + 1 < PROGRAM_PAUSE ? proof->tries + 1 : PROGRAM_TRIES - 1);
         return false;
     }
     if (program_same(cpu, function)) {
-        program->tries[function] = 0;
+        program_proof(program, function)->tries = 0;
         return true;
     }
-    program->tries[function]++;
-    if (!program->first[function]) return false;
+    proof = program_proof_new(program, function);
+    proof->tries++;
+    if (!proof->first) return false;
     bart_changed++;
-    if (program->file.dos.kind == BARTFILE_SELECTOR) program_selector[(cpu->seg[SEG_CS].sel >> 3) & (PROGRAM_SELECTORS - 1)].tried = ((u32)cpu->cycle - PROGRAM_AGAIN) | 1;
+    if (program->file.dos.kind == BARTFILE_SELECTOR) program_selector_of(cpu->seg[SEG_CS].sel, false)->known = false;
     if (!system && !program_signs(cpu, program->owner, program->rs))
         for (int i = 0; i < PROGRAM_SELECTORS; i++) if (program_selector[i].slot == program) program_selector[i] = (ProgramSelector){ 0 };
-    if (program_flat() && !program_fits_at(cpu, program->owner, program->segment, program->lo)) {
-        program->place[program->segment - 1].placed = false;
-        program_span_drop(program, program->segment);
-    }
+    if (program_flat() && !program_fits_at(cpu, program->owner, program->segment, program->lo)) program_unplace(program, program->segment);
     return false;
 }
 
@@ -1644,8 +1894,9 @@ static void program_patched_words(CPUI386 *cpu, u32 *tag)
     }
 }
 
-static void program_linear_find(CPUI386 *cpu, u32 *filled, u32 top)
+static void program_linear_find(CPUI386 *cpu, u32 *word, u32 top)
 {
+    u32 *const filled = &word[BARTFILE_FILLED / 4];
     static struct { u32 gen, marks, places, top; uword cr0, cr3; const void *rows; } last;
     if (last.top == top && last.gen == tlb_gen && last.marks == bart_code_marks && last.places == program_places && last.cr0 == cpu->cr0 && last.cr3 == cpu->cr3 && last.rows == ftlb) return;
     if (*filled || last.places != program_places || last.top != top) {
@@ -1653,35 +1904,31 @@ static void program_linear_find(CPUI386 *cpu, u32 *filled, u32 top)
         bart.live.linear_clears++;
     }
     *filled = 0;
+    word[BARTFILE_WORDS_MASK / 4] = BARTFILE_WHOLE_WORD;
     last.top = top, last.gen = tlb_gen, last.marks = bart_code_marks, last.places = program_places, last.cr0 = cpu->cr0, last.cr3 = cpu->cr3, last.rows = ftlb;
 }
 
 static const ProgramSlot *program_last;
 static u32 program_last_segment;
 
-static bool program_knows(void)
-{
-    for (ProgramRows *r = program_rows; r < program_rows + PROGRAM_TABLES; r++)
-        if (r->slot == program && r->segment == program->segment) {
-            program_known_rows = r;
-            return true;
-        }
-    return false;
-}
+static ProgramPlace *program_here(void) { return &program->place[program->segment - 1]; }
 
-static u32 program_rows_worth(const ProgramRows *r) { return r->slot && r->slot->owner ? program_worth(r->slot->owner) : 0; }
+static bool program_knows(void) { return program_here()->known_turn == program_rows_turn; }
 
 static u32 program_slot_of(const ProgramSlot *s) { return (u32)(s - program_slot); }
+
+static u32 *program_known_from(void) { return program_rows.row + 2 * program_here()->known; }
 
 static void program_table(void)
 {
     if (program_knows()) return;
-    program_known_rows = program_rows;
-    for (ProgramRows *r = program_rows + 1; r < program_rows + PROGRAM_TABLES; r++) if (program_rows_worth(r) < program_rows_worth(program_known_rows)) program_known_rows = r;
-    program_known_rows->link[BARTFILE_LINK_ARRIVE] = 0;
-    program_known_rows->slot = program;
-    program_known_rows->segment = program->segment;
-    bartfile_forget(program_known_rows->row);
+    if (program_rows_apart == PROGRAM_APARTS) {
+        program_rows_drop();
+        program_rows_apart = 0;
+        program_rows_turn++;
+    }
+    program_here()->known = 2 * program_rows_apart++;
+    program_here()->known_turn = program_rows_turn;
 }
 
 static void program_close(u32 *word, u32 linear)
@@ -1689,7 +1936,7 @@ static void program_close(u32 *word, u32 linear)
     const u32 top = program->lo >> BARTFILE_LINEAR_BITS;
     word[BARTFILE_OPEN / 4] = linear - (top << (BARTFILE_LINEAR_BITS - 9));
     word[BARTFILE_OPEN_BYTES / 4] = 0;
-    word[BARTFILE_OPEN_AT / 4] = top;
+    word[BARTFILE_OPEN_AT / 4] = top << BARTFILE_LINEAR_BITS;
 }
 
 static bool program_linked;
@@ -1701,8 +1948,19 @@ static void program_links_check(void)
     epoch = aot_code_check_epoch;
     places = program_places;
     program_linked = false;
-    for (ProgramRows *r = program_rows; r < program_rows + PROGRAM_TABLES; r++) r->link[BARTFILE_LINK_ARRIVE] = 0;
+    for (int i = 0; i < PROGRAM_SLOTS; i++) program_rows.link[i][BARTFILE_LINK_ARRIVE] = 0;
 }
+
+static void program_reach_check(const CPUI386 *cpu)
+{
+    if (program->reach_gen == tlb_gen && program->reach_cpl == cpu->cpl) return;
+    program->reach_gen = tlb_gen;
+    program->reach_cpl = cpu->cpl;
+    for (; program->reached; program->reached &= program->reached - 1) program->reach[BARTFILE_REACH_WORDS * __builtin_ctzll(program->reached) + BARTFILE_REACH_SLOT] = 0;
+}
+
+static u32 program_reach_at(void);
+static u32 program_rows_at(const u32 *row);
 
 static void program_words(u32 *word, u32 accepted, u32 entries, u32 pages, u32 video, u32 linear, u32 known)
 {
@@ -1714,7 +1972,7 @@ static void program_words(u32 *word, u32 accepted, u32 entries, u32 pages, u32 v
     const bool chains = program_chains();
     word[BARTFILE_FROM / 4] = program->rs;
     word[BARTFILE_ONLY / 4] = sel;
-    word[BARTFILE_LINKS / 4] = chains && !aot_paged;
+    word[BARTFILE_LINKS / 4] = program_flat() ? program_reach_at() : chains && !aot_paged ? program_rows_at(*program_rows.link) : 0;
     word[BARTFILE_AT_SLOT / 4] = 0;
     if (program_flat()) word[BARTFILE_FROM / 4] = program->segment << 20;
     else if (program->file.dos.kind == BARTFILE_SELECTOR) word[BARTFILE_FROM / 4] = sel - program->segment;
@@ -1724,8 +1982,9 @@ static void program_words(u32 *word, u32 accepted, u32 entries, u32 pages, u32 v
     word[BARTFILE_VIDEO / 4] = video;
     word[BARTFILE_KNOWN / 4] = known;
     if (!program_flat()) return;
+    program_reach_check(aot_cpu);
     program_open_find(aot_cpu);
-    program_linear_find(aot_cpu, &word[BARTFILE_FILLED / 4], program->lo >> BARTFILE_LINEAR_BITS);
+    program_linear_find(aot_cpu, word, program->lo >> BARTFILE_LINEAR_BITS);
     if (!program_open_ram.bytes) {
         program_close(word, linear);
         return;
@@ -1739,18 +1998,23 @@ static void program_words(u32 *word, u32 accepted, u32 entries, u32 pages, u32 v
 static u32 *const program_word = aot_storage.word;
 static u32 program_accepted(void) { return (u32)program->accepted; }
 static u32 program_entries(void) { return (u32)program->file.entry; }
+static u32 program_reach_at(void) { return (u32)program->reach; }
 static u32 program_rows_at(const u32 *row) { return (u32)row; }
 static u32 program_enter(AotState *s, u32 at)
 {
     static const u32 closed[offsetof(VgaWindow, marks) / 4];
-    program_words(program_word, program_accepted(), program_entries(), (u32)ftlb, program_video(aot_cpu) ? (u32)pc_video_window(aot_cpu->cb.iomem) : (u32)closed, (u32)program_linear, (u32)program_known_rows->row);
+    program_words(program_word, program_accepted(), program_entries(), (u32)ftlb, program_video(aot_cpu) ? (u32)pc_video_window(aot_cpu->cb.iomem) : (u32)closed, (u32)program_linear, (u32)program_known_from());
     return ((u32 (*)(AotState *, u32))(BARTFILE_ADDRESS + program->file.at + program->file.word[BARTFILE_ENTER]))(s, at);
 }
 #else
 #include "dos-bartfile-rv.h"
 #endif
 
-static void aot_vga_lend(u32 open) { program_word[BARTFILE_PORTS / 4] = open; }
+static void aot_vga_lend(void)
+{
+    program_word[BARTFILE_PORTS / 4] = aot_vga.pair >> (BARTFILE_GRAPHICS_PORT - VGA_PORTS) & aot_vga.pair >> (BARTFILE_SEQUENCER_PORT - VGA_PORTS) & 1;
+    program_word[BARTFILE_STATUS / 4] = aot_vga.open >> (BARTFILE_STATUS_PORT - VGA_PORTS) & 1 ? BARTFILE_STATUS_PORT : 0;
+}
 
 static void program_store_beside(u32 from, u32 to, u32 at, u32 *low, u32 *high)
 {
@@ -1771,8 +2035,11 @@ static void program_store_window(AotState *s)
     if (i == 4) {
         u32 low = 0, high = 0xa0000;
         for (const ProgramSlot *p = program_slot; p < program_slot + PROGRAM_SLOTS; p++) {
-            for (u32 f = 0; p->owner && !program_system(p->file.dos.kind) && f < p->file.head.nfunction; f++)
-                if (p->first[f]) program_store_beside(p->origin + ((p->first[f] - 1) << 4), p->origin + ((p->last[f] + 1) << 4), at, &low, &high);
+            const bool apart = !p->owner || !p->proof || program_system(p->file.dos.kind) || (p->lo & ~15u) >= high || ((p->lo + p->n + 15) & ~15u) <= low;
+            const u32 proofs = apart ? 0 : program_proofs(p);
+            for (const ProgramProof *f = p->proof; f < p->proof + proofs; f++)
+                if (f->first) program_store_beside(p->origin + ((f->first - 1) << 4), p->origin + ((f->last + 1) << 4), at, &low, &high);
+            for (u32 k = 0; !apart && k < p->losts; k++) program_store_beside(p->origin + (p->lost[k].from << 4), p->origin + ((p->lost[k].to + 1) << 4), at, &low, &high);
             for (u32 k = 0; p->place && program_system(p->file.dos.kind) && k < p->file.head.nsegment; k++)
                 for (u32 i = 0; i < p->place[k].size / 4096 + 2; i++) {
                     const u32 page = p->frame[p->place[k].frame + i];
@@ -1802,16 +2069,27 @@ static void program_learn(CPUI386 *cpu, u32 a, u32 n)
     program->patched[BARTFILE_PATCHES + i] = page;
 }
 
+static u32 *program_row(u32 *known, u32 key) { return known[0] != key && known[2] == key ? known + 2 : known; }
+
+static u32 *program_row_for(u32 *known, u32 key)
+{
+    static u32 turn;
+    u32 *row = program_row(known, key);
+    if (row[0] != key) row += 2 * (turn++ & 1);
+    row[0] = key;
+    return row;
+}
+
 static u32 *program_known(u32 sel, u32 ip, u32 *key)
 {
     *key = program_flat() ? ip : sel << 16 | (ip & 0xffff);
-    return &program_known_rows->row[4 * ((program_flat() ? ip : ip ^ sel) & (BARTFILE_KNOWN_ENTRIES - 1))];
+    return program_row(program_known_from() + 2 * bartfile_known(*key), *key);
 }
 
 static void program_unknow(u32 sel, u32 ip)
 {
     u32 key, *const known = program_known(sel, ip, &key);
-    if (known[0] == key) known[0] = key ^ 1;
+    if (known[0] == key) known[0] = bartfile_unknown((u32)(known - program_rows.row) / 2);
 }
 
 static void program_take(CPUI386 *cpu, AotState *s)
@@ -1826,13 +2104,18 @@ static void program_take(CPUI386 *cpu, AotState *s)
 
 static noinline void program_arrived(void)
 {
-    ProgramSlot *const now = program_slot + program_word[BARTFILE_AT_SLOT / 4] - 1;
+    const u32 segment = program_word[BARTFILE_AT_SLOT / 4] >> 20;
+    ProgramSlot *const now = program_slot + (program_word[BARTFILE_AT_SLOT / 4] & 0xfffff) - 1;
     program_word[BARTFILE_AT_SLOT / 4] = 0;
+    if (segment) {
+        program_at(now, segment);
+        program_last_segment = segment;
+        return;
+    }
     if (now == program) return;
     program = now;
     program_active = program->owner;
     program_take(aot_cpu, &aot_s);
-    for (program_known_rows = program_rows; program_known_rows->slot != program;) program_known_rows++;
 }
 
 static inline void program_follow(void) { if (unlikely(program_word[BARTFILE_AT_SLOT / 4])) program_arrived(); }
@@ -1860,42 +2143,64 @@ static u32 program_stub(const ProgramSlot *s, u32 jump) { return AOT_M32(s->file
 
 static void program_join(ProgramSlot *from, u32 sel, u32 ip)
 {
-    ProgramRows *r = program_rows;
-    while (r < program_rows + PROGRAM_TABLES && r->slot != from) r++;
-    if (r == program_rows + PROGRAM_TABLES) return;
-    u32 *const link = program_known_rows->link, *const known = &r->row[4 * ((ip ^ sel) & (BARTFILE_KNOWN_ENTRIES - 1))];
+    const ProgramPlace *const place = &from->place[from->segment - 1];
+    if (place->known_turn != program_rows_turn || !program_stub(from, BARTFILE_ACROSS)) return;
+    u32 *const link = program_rows.link[program_slot_of(program)];
     program_links_check();
     link[BARTFILE_LINK_ACCEPTED] = program_accepted();
     link[BARTFILE_LINK_ENTRIES] = program_entries();
     link[BARTFILE_LINK_SETS] = program->file.sets - 1;
-    link[BARTFILE_LINK_KNOWN] = program_rows_at(program_known_rows->row);
+    link[BARTFILE_LINK_KNOWN] = program_rows_at(program_known_from());
     link[BARTFILE_LINK_RS] = program->rs;
     link[BARTFILE_LINK_SLOT] = program_slot_of(program) + 1;
     link[BARTFILE_LINK_ARRIVE] = program_stub(program, BARTFILE_ARRIVE);
-    link[BARTFILE_LINK_OPEN] = 1;
     program_linked = true;
-    known[0] = sel << 16 | (ip & 0xffff);
-    known[1] = program_rows_at(&link[BARTFILE_LINK_OPEN]);
-    known[2] = program_stub(from, BARTFILE_ACROSS);
-    known[3] = program_rows_at(link);
+    const u32 key = sel << 16 | (ip & 0xffff);
+    program_row_for(program_rows.row + 2 * (place->known + bartfile_known(key)), key)[1] = program_stub(from, BARTFILE_ACROSS) + 2 * program_slot_of(program);
 }
 
-static void program_know(u32 sel, u32 ip, u32 bank, u32 function)
+static void program_objects_take(AotState *s)
+{
+    for (int i = 0; i < BARTFILE_OBJECTS; i++) s->object[i] = program->place[program->segment - 1].object[i];
+    program_last_segment = program->segment;
+}
+
+static bool program_object(const CPUI386 *cpu, u32 ip)
+{
+    const ProgramSpan *span = program_shares(program) && program_spans_paged == !!(cpu->cr0 & CR0_PG) ? program_span_of(ip) : NULL;
+    if (!span || span->slot != program) return false;
+    program_at(span->slot, span->segment);
+    return true;
+}
+
+static void program_reach(AotState *s, u32 segment)
+{
+    const ProgramPlace *const from = &program->place[segment - 1];
+    program_table();
+    program_objects_take(s);
+    s->rs = program->rs;
+    if (!program_learns || from->known_turn != program_rows_turn || !program_stub(program, BARTFILE_ACROSS) || (from->origin + from->start) >> BARTFILE_LINEAR_BITS != program->lo >> BARTFILE_LINEAR_BITS) return;
+    const u32 at = BARTFILE_REACH_WORDS * (program->segment - 1);
+    u32 *const reach = program->reach + at;
+    program_reach_check(aot_cpu);
+    reach[BARTFILE_REACH_RS] = program->rs;
+    reach[BARTFILE_REACH_FROM] = program->segment << 20;
+    reach[BARTFILE_REACH_KNOWN] = program_rows_at(program_known_from());
+    reach[BARTFILE_REACH_SLOT] = program->segment << 20 | (program_slot_of(program) + 1);
+    memcpy(reach + BARTFILE_REACH_OBJECT, s->object, 4 * BARTFILE_OBJECTS);
+    program->reached |= 1ull << (program->segment - 1);
+    program_row_for(program_rows.row + 2 * (from->known + bartfile_known(s->eip)), s->eip)[1] = program_stub(program, BARTFILE_ACROSS) + 2 * (program->segment - 1);
+}
+
+static void program_know(u32 sel, u32 ip, u32 bank)
 {
     u32 key, *const known = program_known(sel, ip, &key);
-    known[0] = key;
-    known[1] = program_accepted() + function;
-    known[2] = BARTFILE_ADDRESS + program->file.at + bank;
+    program_row_for(known, key)[1] = BARTFILE_ADDRESS + program->file.at + bank;
 }
 
 static bool program_entry(u32 sel, u32 ip, u32 *bank, u32 *function)
 {
-    u32 key;
-    const u32 *const known = program_knows() ? program_known(sel, ip, &key) : NULL;
-    if (!known || known[0] != key) return bartfile_dos_entry(&program->file, program_key(sel, ip), bank, function);
-    *bank = known[2] - BARTFILE_ADDRESS - program->file.at;
-    *function = known[1] - program_accepted();
-    return true;
+    return bartfile_dos_entry(&program->file, program_key(sel, ip), bank, function);
 }
 
 static bool program_builds(void) { return program_chains() && program->file.built != 0xffffffff; }
@@ -1903,7 +2208,7 @@ static bool program_builds(void) { return program_chains() && program->file.buil
 static u32 program_ahead_of(const AotState *s)
 {
     const u32 sel = s->sel[SEG_CS];
-    const ProgramSelector *k = &program_selector[(sel ^ sel >> 8) & (PROGRAM_SELECTORS - 1)];
+    const ProgramSelector *k = program_selector_of(sel, true);
     const bool known = (k->known && k->sel == sel) || (sel << 4) + s->eip - program->lo < program->n;
     return !known ? sel << 16 | (s->eip & 0xffff) : ~0u;
 }
@@ -1911,7 +2216,7 @@ static u32 program_ahead_of(const AotState *s)
 static bool program_next(CPUI386 *cpu, AotState *s, u32 *bank, u32 *function)
 {
     const u32 sel = s->sel[SEG_CS];
-    const ProgramSelector *k = &program_selector[(sel ^ sel >> 8) & (PROGRAM_SELECTORS - 1)];
+    const ProgramSelector *k = program_selector_of(sel, true);
     if (!k->known || k->limit || k->sel != sel || !k->slot) return program_builds() && bartfile_dos_entry(&program->file, BARTFILE_BUILT, bank, function);
     if (k->slot == program || k->slot->lo >= 0x100000 || (sel << 4) + s->eip - k->slot->lo >= k->slot->n) return false;
     program = k->slot;
@@ -2017,13 +2322,13 @@ static int program_exec(CPUI386 *cpu, int stepcount)
         if (b && !changed) {
             u32 ret;
             if (program_last != program || program_last_segment != program->segment || !program_knows())
-                for (int i = 0; program_flat() && i < BARTFILE_OBJECTS; i++) s->object[i] = program->place[program->segment - 1].object[i];
+                if (program_flat()) program_objects_take(s);
             program_last = program;
             program_last_segment = program->segment;
             program_table();
             aot_take(cpu, left);
             program_take(cpu, s);
-            if (built || !stepped) program_know(s->sel[SEG_CS], s->eip, bank, function);
+            if (built || !stepped) program_know(s->sel[SEG_CS], s->eip, bank);
             stepped = false;
             if (paging || remapped) s->ram_end = s->store_from = program_word[BARTFILE_STORE_TO / 4] = 0;
             else program_store_window(s);
@@ -2060,12 +2365,14 @@ static int program_exec(CPUI386 *cpu, int stepcount)
                 PROF_OUT(0);
 #endif
                 if (ret != AOT_LEAVE || s->steps <= 0 || aot_waiting(s) || (system && (code->base != code_base || code->sel != code_selector || (cpu->flags & VM))) || (hma && s->sel[SEG_CS] != cpu->seg[SEG_CS].sel)) break;
-                if (program_flat() && s->eip - program->lo >= program->n) break;
                 ProgramSlot *const from = program;
+                const u32 segment = program_flat() && s->eip - program->lo >= program->n ? program->segment : 0;
+                if (segment && !program_object(cpu, s->eip)) break;
                 const bool own = program_flat() || (s->sel[SEG_CS] << 4) + s->eip - program->lo < program->n;
                 if (own ? !program_entry(s->sel[SEG_CS], s->eip, &bank, &function) : !program_chains() || remapped || !program_next(cpu, s, &bank, &function)) break;
                 if (!program_ready(cpu, function, s->eip)) break;
-                program_know(s->sel[SEG_CS], s->eip, bank, function);
+                if (segment) program_reach(s, segment);
+                program_know(s->sel[SEG_CS], s->eip, bank);
                 if (from != program) program_join(from, s->sel[SEG_CS], s->eip);
                 if (!paging && !remapped) program_store_window(s);
             }
@@ -2082,6 +2389,7 @@ static int program_exec(CPUI386 *cpu, int stepcount)
 #endif
             program->owner->ran += (u32)(left - s->steps);
             ran = program->owner->index + 1;
+            program->owner->native += (u32)(left - s->steps);
             program_native += (u32)(left - s->steps);
             left = s->steps;
             cpu->cycle = deadline - left;

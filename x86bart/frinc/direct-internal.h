@@ -200,14 +200,15 @@ typedef struct {
 } Pick;
 
 enum {
-    REG_ZERO = 0, REG_RA = 1, REG_T0 = 5, REG_T1 = 6, REG_S0 = 8, REG_A0 = 10, REG_A1 = 11, REG_A4 = 14, REG_A6 = 16, REG_T2 = 7, REG_S10 = 26, REG_S11 = 27,
+    REG_ZERO = 0, REG_RA = 1, REG_T0 = 5, REG_T1 = 6, REG_S0 = 8, REG_A0 = 10, REG_A1 = 11, REG_A4 = 14, REG_A6 = 16, REG_T2 = 7, REG_S10 = 26, REG_S11 = 27, REG_T3 = 28,
 };
 
 enum {
     AT_CS_BASE = 56, AT_STEPS = 108, AT_RS = 116, AT_OK = 128, AT_ARGS = BARTFILE_ARGS, AT_CELLS = BARTFILE_CELLS, AT_SAVE = BARTFILE_SAVED, AT_CELL_VALUE = BARTFILE_VALUE,
 };
 
-enum { SYM_MEMORY = 0, SYM_HELPER = 96, SYM_CHECK = 1024, SYM_GUARD, SYM_INTERP, SYM_NEAR_LOAD, SYM_NEAR_STORE, SYM_VIDEO, SYM_DRAWN = SYM_VIDEO + 2, SYM_BODY = 2048, SYM_KEEP_RA = 1 << 20, SYM_INLINE = 1 << 21 };
+enum { SYM_MEMORY = 0, SYM_HELPER = 96, SYM_CHECK = 1024, SYM_GUARD, SYM_INTERP, SYM_NEAR_LOAD, SYM_NEAR_STORE, SYM_VIDEO, SYM_DRAWN = SYM_VIDEO + 2, SYM_NEAR_STACK, SYM_BODY = 2048, SYM_KEEP_RA = 1 << 20, SYM_INLINE = 1 << 21, SYM_BYTE = 1 << 22, SYM_FLAGS = SYM_KEEP_RA | SYM_INLINE | SYM_BYTE };
+enum { LOADED_BYTES = 4 };
 enum { MEMORY_ROUTINES = 9, NO_SEGMENT = 7 };
 
 enum { OPEN_LABEL = 1 << 16, VIDEO_LABEL = 1 << 17, DRAWN_LABEL, LATE_LABEL, LEFT_LABEL };
@@ -215,13 +216,17 @@ enum { OPEN_LABEL = 1 << 16, VIDEO_LABEL = 1 << 17, DRAWN_LABEL, LATE_LABEL, LEF
 typedef struct {
     int block, from, to, hot, gain, bytes, place, again;
     bool more, opened, video;
-    double worth;
+    double worth, heat;
     Code body, stub;
 } Trace;
 
 _Noreturn void give_up(const char *format, ...);
 void *take(size_t size);
+void *resize(void *old, size_t size);
 void push(Ops *list, Op op);
+void recycle(const Ops *list);
+void forget_lowering(void);
+void forget_traces(void);
 
 typedef struct {
     Code body, stub;
@@ -240,6 +245,7 @@ typedef struct {
 } Shared;
 
 static inline bool same(Val a, Val b) { return a.kind == b.kind && a.v == b.v && a.param == b.param; }
+static inline int mask_shift(uint32_t v) { return v > 2047 && !(v & (v + 1)) ? __builtin_clz(v) : 0; }
 static inline Val val(ValKind kind, uint32_t v) { return (Val){ .kind = (uint8_t)kind, .v = v }; }
 static inline bool is_zero(Val a) { return a.kind == V_CONST && !a.v; }
 static inline bool fits(int32_t v, int bits) { return v >= -(1 << (bits - 1)) && v < 1 << (bits - 1); }
@@ -263,14 +269,16 @@ int lower_block(const Ir *ir, const IrBlock *in, Block **out);
 int position(const Ir *ir, uint32_t key);
 bool find_built(const IrBlock *b);
 void print_built(FILE *out);
-extern bool full_registers, segmented, paged;
-extern bool memory_used[NO_SEGMENT * MEMORY_ROUTINES];
+extern bool full_registers, segmented, paged, timed;
+extern bool memory_used[NO_SEGMENT * MEMORY_ROUTINES], near_used[2], byte_used[2];
 extern unsigned flat_segments;
 extern bool own_stack;
 extern const uint8_t *const *segment_image;
 
 int text_size(const Rv *rv);
 Code generate(const Op *op, int n, const uint8_t *param, int params, bool body, bool fast);
+void print_charge(FILE *f, int count);
+void print_uncharged(FILE *f);
 void print_rv(FILE *f, const Rv *rv, const char *scope, int id);
 const char *symbol_name(int symbol, char name[48]);
 

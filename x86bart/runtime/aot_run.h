@@ -142,7 +142,7 @@ static noinline u32 aot_load(CPUI386 *cpu, u32 lin, int size)
 	if (where == 2)
 		return fast_io_read(cpu, paddr, size);
 	if (size == 1)
-		return 0xff;
+		return 0;
 	size >>= 1;
 	return aot_load(cpu, lin, size) | aot_load(cpu, lin + size, size) << (size * 8);
 }
@@ -771,12 +771,12 @@ static struct { u32 open, pair, checked, writes; unsigned changes; const GuestCl
 
 extern uint32_t i8257_memory_writes;
 
-static void aot_vga_lend(u32 open);
+static void aot_vga_lend(void);
 
 static void aot_vga_forget(void)
 {
 	aot_vga.open = aot_vga.pair = aot_vga.checked = 0;
-	aot_vga_lend(0);
+	aot_vga_lend();
 }
 
 enum { AOT_ACCEPTED = 32, AOT_AS_DATA = 0, AOT_AS_STACK, AOT_AS_CODE };
@@ -1006,12 +1006,14 @@ static bool aot_out_of_reach(const CPUI386 *cpu, const u32 *page, u32 n)
 	return true;
 }
 
+static bool aot_ports_free(const CPUI386 *cpu) { return !(cpu->cr0 & 1) || (!(cpu->flags & VM) && cpu->cpl <= get_IOPL(cpu)); }
+
 static u32 aot_vga_ports(CPUI386 *cpu)
 {
 #if defined(AOT_VERIFY) && !(defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS))
 	return 0;
 #endif
-	if (!(cpu->cr0 & 1) || (!(cpu->flags & VM) && cpu->cpl <= get_IOPL(cpu))) return 0xffffffff;
+	if (aot_ports_free(cpu)) return 0xffffffff;
 	const struct I386Segment *task = &cpu->seg[SEG_TR];
 	const u8 *const base = task->limit < 103 ? NULL : aot_task_word(cpu, task->base + 102);
 	if (!base) return 0;
@@ -1038,11 +1040,12 @@ static noinline void aot_vga_count(CPUI386 *cpu)
 		aot_vga.changes = seg_changes;
 		aot_vga.writes = i8257_memory_writes;
 		aot_vga.vga = pc_vga(cpu->cb.io, &aot_vga.clock);
-	} else if (aot_vga.checked == VGA_PORT_CHECKS - 1) {
+	}
+	if (aot_vga.checked == VGA_PORT_CHECKS - 1 || (aot_vga.checked == 1 && aot_ports_free(cpu))) {
 		aot_vga.checked = VGA_PORT_CHECKS;
 		aot_vga.open = aot_vga_ports(cpu);
 		aot_vga.pair = aot_vga.open & aot_vga.open >> 1;
-		aot_vga_lend(aot_vga.pair >> (BARTFILE_GRAPHICS_PORT - VGA_PORTS) & aot_vga.pair >> (BARTFILE_SEQUENCER_PORT - VGA_PORTS) & 1);
+		aot_vga_lend();
 	}
 }
 
@@ -1072,7 +1075,7 @@ static bool aot_port(AotState *s, u32 port, u32 size)
 #if defined(AOT_VERIFY) && !(defined(AOT_VERIFY_EXACT) && defined(NATIVE_PROGRAMS))
 	return false;
 #endif
-	if ((cpu->cr0 & 1) && ((cpu->flags & VM) || cpu->cpl > get_IOPL(cpu)) && !aot_port_open(cpu, port, size) && !fast_port(cpu, port, size * 8)) return AOT_REFUSED(REFUSED_PORT), false;
+	if (!aot_ports_free(cpu) && !aot_port_open(cpu, port, size) && !fast_port(cpu, port, size * 8)) return AOT_REFUSED(REFUSED_PORT), false;
 	cpu->cycle = aot_deadline - s->steps;
 	return true;
 }

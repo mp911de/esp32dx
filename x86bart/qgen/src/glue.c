@@ -145,6 +145,7 @@ static int translate(int argc, char **argv)
     const char *why = cle_file_read(data, size, &c);
     if (why) return cli_fail(&cli, input, why);
     if (c.layout != CLE_LAYOUT_REAL_MODE && list) return cli_fail(&cli, input, "--starts is not for a program with segments");
+    if (c.layout != CLE_LAYOUT_REAL_MODE && resident) return cli_fail(&cli, input, "--resident is not for a program with segments");
     uint32_t lo = base * 16 + c.origin;
     if (c.layout == CLE_LAYOUT_REAL_MODE && lo + c.size > MEMORY) return cli_fail(&cli, input, "image does not fit at that segment");
 

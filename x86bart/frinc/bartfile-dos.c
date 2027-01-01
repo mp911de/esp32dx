@@ -117,7 +117,7 @@ typedef struct {
     bool interpreted, checked, counted;
 } Head;
 
-static __attribute__((noinline)) uint32_t head(const BartfileProgram *p, uint32_t *at, Head *k)
+static __attribute__((noinline)) uint32_t head(const BartfileProgram *p, uint32_t *at, Head *k, Stream *lengths)
 {
     if (bartfile_marks_data(half(p->bank + *at))) *at += 2;
     uint32_t w = half(p->bank + *at), to = called(p, *at, w);
@@ -128,11 +128,15 @@ static __attribute__((noinline)) uint32_t head(const BartfileProgram *p, uint32_
         w = half(p->bank + *at);
         to = called(p, *at, w);
     }
-    if ((w & 0xef83) == (1 | 26 << 7)) {
+    if (p->timer) {
+        uint32_t n = 0;
+        unsigned part;
+        do n += part = nibble(lengths); while (part == 15);
+        if (n) return n;
+    } else if ((w & 0xef83) == (1 | 26 << 7)) {
         *at += 2;
         return (w >> 12 & 1) * 32 - (w >> 2 & 31);
-    }
-    if (w == (0x13 | 26 << 7 | (26 << 15 & 0xffff)) && (p->bank[*at + 2] & 15) == 26 >> 1) {
+    } else if (w == (0x13 | 26 << 7 | (26 << 15 & 0xffff)) && (p->bank[*at + 2] & 15) == 26 >> 1) {
         *at += 4;
         return 0x1000 - (half(p->bank + *at - 2) >> 4);
     }
@@ -167,7 +171,7 @@ bool bartfile_dos_next(const BartfileProgram *p, BartfileWalk *w, BartfileBlock 
     if (!w->functions || w->functions > p->head.nfunction) w->bad = true;
     *k = (BartfileBlock){ .bank = at, .key = w->key, .function = w->functions - 1, .inner = inner };
     Head how;
-    const uint32_t n = head(p, &at, &how), from = w->key & mask;
+    const uint32_t n = head(p, &at, &how, &w->lengths), from = w->key & mask;
     uint32_t ip = from;
     k->checked = how.checked;
     k->counted = how.counted;
@@ -198,7 +202,7 @@ bool bartfile_dos_next(const BartfileProgram *p, BartfileWalk *w, BartfileBlock 
 }
 
 typedef struct {
-    uint32_t key, bank, function, left;
+    uint32_t key, bank, function, left, lengths;
     bool inner, counted;
 } Place;
 
@@ -226,27 +230,29 @@ __attribute__((always_inline)) static inline bool skip(const BartfileProgram *p,
         }
         left--;
         if (by_key && key >= target && !inner) {
-            *out = (Place){ .key = key, .bank = (uint32_t)(at - bank), .function = functions - 1 };
+            *out = (Place){ .key = key, .bank = (uint32_t)(at - bank), .function = functions - 1, .lengths = next };
             return key == target;
         }
         uint32_t n, h = half(at);
         bool counted = true;
-        if (h >> 7 == (32 | 26) && (h & 3) == 1) {
+        if (!p->timer && h >> 7 == (32 | 26) && (h & 3) == 1) {
             n = 32 - (h >> 2 & 31);
             at += 2;
-        } else if (h == p->calls[INTERP]) {
+        } else if (!p->timer && h == p->calls[INTERP]) {
             n = 1;
             counted = false;
         } else {
             Head how;
             uint32_t place = (uint32_t)(at - bank);
-            n = head(p, &place, &how);
+            Stream s = { .at = lengths, .end = p->stream[BARTFILE_LENGTHS + 1], .n = next };
+            n = head(p, &place, &how, &s);
+            next = s.n;
             at = bank + place;
             counted = how.counted;
         }
         if (!by_key) *out = (Place){ .key = key, .inner = inner, .counted = counted };
         do {
-            if (!by_key && at < to) {
+            if (!by_key && at + 1 < to) {
                 out->key = key;
                 out->left = n;
             }
@@ -559,6 +565,8 @@ const char *bartfile_dos_join(const uint8_t *data, const uint8_t *bank, size_t s
     if (h->size != size || h->bank > size - sizeof *h || cle_crc32(cle_crc32(0, data + BARTFILE_CRC_START, size - h->bank - BARTFILE_CRC_START), bank, h->bank) != h->crc) return "checksum differs";
     if (h->ncover || h->nslot || h->flat32 || h->address != BARTFILE_ADDRESS) return "a Bartfile of the C back end";
     memcpy(&p->dos, data + sizeof *h, sizeof p->dos);
+    p->timer = p->dos.kind & BARTFILE_TIMER;
+    p->dos.kind &= ~(uint32_t)BARTFILE_TIMER;
     if (p->dos.kind >= BARTFILE_KINDS) return "the address kind is not known";
     if (!h->nsegment || h->nsegment >= 0x1000 || (p->dos.kind == BARTFILE_PARAGRAPH && h->nsegment != 1)) return "the segments do not fit";
     if (p->dos.kind != BARTFILE_PARAGRAPH && p->dos.base != 1) return "the first segment is not 1";
@@ -673,7 +681,9 @@ bool bartfile_dos_find(const BartfileProgram *p, uint32_t key, BartfileBlock *ou
     Head how;
     if (!skip(p, &w, true, key, &at)) return false;
     *out = (BartfileBlock){ .key = at.key, .bank = at.bank, .function = at.function };
-    head(p, &at.bank, &how);
+    Stream s = stream(p, BARTFILE_LENGTHS, 0);
+    s.n = at.lengths;
+    head(p, &at.bank, &how, &s);
     out->interpreted = how.interpreted;
     out->checked = how.checked;
     out->counted = how.counted;

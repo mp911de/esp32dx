@@ -14,7 +14,7 @@ enum {
 	RV_LB, RV_LH, RV_LW, RV_LBU, RV_LHU, RV_SB, RV_SH, RV_SW,
 	RV_ADDI, RV_SLLI, RV_SLTI, RV_SLTIU, RV_XORI, RV_SRLI, RV_SRAI, RV_ORI, RV_ANDI,
 	RV_ADD, RV_SUB, RV_SLL, RV_SLT, RV_SLTU, RV_XOR, RV_SRL, RV_SRA, RV_OR, RV_AND,
-	RV_MUL, RV_MULH, RV_MULHSU, RV_MULHU, RV_DIV, RV_DIVU, RV_REM, RV_REMU, RV_JT, RV_JVT
+	RV_MUL, RV_MULH, RV_MULHSU, RV_MULHU, RV_DIV, RV_DIVU, RV_REM, RV_REMU, RV_JT, RV_JVT, RV_CYCLE
 };
 enum { RV_SLOT = 0x4a000000, RV_RAM = 0x30000000 };
 #define RV_END 0xdead0000u
@@ -22,6 +22,7 @@ typedef struct {
 	u8 op, rd, a, b;
 	u8 size, known;
 	u32 imm;
+	uint16_t clock;
 } RvOp;
 typedef struct {
 	u32 base, size;
@@ -32,13 +33,16 @@ typedef struct BartRv {
 	const u8* payload;
 	u32 size;
 	RvOp* ops;
-	RvArea area[8 + 2 * 24];
+	RvArea area[9 + 2 * 24];
 	unsigned areas;
 	u32 jvt;
 	u32 x[32];
 	void* context;
 	bool allow_misaligned;
 	bool (*call)(struct BartRv*, u32 pc);
+	void (*charge)(struct BartRv*, u32 clock);
+	u32 (*cycle)(const struct BartRv*);
+	bool passed;
 	u32 pc;
 } BartRv;
 unsigned long long bart_rv_retired;
@@ -73,7 +77,7 @@ static RvOp rv_wide(u32 v) {
 			break;
 		}
 		case 0x73:
-			o.op = fn == 1 && !o.rd && v >> 20 == 0x17 ? RV_JVT : RV_BAD;
+			o.op = fn == 1 && !o.rd && v >> 20 == 0x17 ? RV_JVT : fn == 2 && !o.a && v >> 20 == 0xc00 ? RV_CYCLE : RV_BAD;
 			break;
 		case 0x23:
 			o.op = fn > 2 ? RV_BAD : RV_SB + fn;
@@ -234,7 +238,7 @@ static u8* rv_at(BartRv* m, u32 address, u32 width, bool write) {
 static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 	u32* x = m->x;
 	unsigned done = 0;
-	bool ended = false;
+	bool ended = false, passed = m->passed;
 	while (done < budget) {
 		m->pc = pc;
 		const u32 at = pc - RV_SLOT;
@@ -247,10 +251,12 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 				break;
 			}
 			pc = x[1];
+			passed = false;
 			continue;
 		}
-		RvOp now, *o = m->ops ? &m->ops[at >> 1] : &now;
+		RvOp now = {0}, *o = m->ops ? &m->ops[at >> 1] : &now;
 		if (!m->ops || !o->known) {
+			const uint16_t clock = o->clock;
 			uint16_t low;
 			memcpy(&low, m->payload + at, 2);
 			if ((low & 3) != 3) {
@@ -260,7 +266,10 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 			} else {
 				break;
 			}
+			o->clock = clock;
 		}
+		if (o->clock && !passed) m->charge(m, o->clock & 0x7fff);
+		passed = o->clock >> 15;
 		const u32 a = x[o->a], b = x[o->b], imm = o->imm;
 		u32 to = 0, next = pc + o->size;
 		u8 rd = o->rd;
@@ -304,6 +313,7 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 				memcpy(&to, p, 4);
 				break;
 			}
+			case RV_CYCLE: if (!m->cycle) goto out; to = m->cycle(m); break;
 			case RV_JVT: rd = 0; if (a & 63) goto out; m->jvt = a; break;
 			case RV_SB:
 			case RV_SH:
@@ -350,6 +360,8 @@ static bool bart_rv_run(BartRv* m, u32 pc, unsigned budget) {
 		pc = next;
 	}
 out:
+	m->pc = pc;
+	m->passed = passed;
 	bart_rv_retired += done;
 	return ended;
 }

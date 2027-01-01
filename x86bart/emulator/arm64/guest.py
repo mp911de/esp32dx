@@ -178,7 +178,7 @@ def is_ne(data):
 
 def is_flat(bartfile):
     data = bartfile.read_bytes()[:84]
-    return int.from_bytes(data[80:84], "little") == 2
+    return int.from_bytes(data[80:84], "little") & 3 == 2
 
 
 def is_pmodew(data):

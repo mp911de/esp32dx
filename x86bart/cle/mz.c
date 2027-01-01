@@ -55,6 +55,7 @@ static int remove_packer(struct cle_program *program, enum layer *layer, char er
     else if (nested && (result = cle_unpack_wwpack(in->data, in->size, in->cs, in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_WWPACK;
     else if (nested && (result = cle_unpack_ainexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_AINEXE;
     else if (nested && (result = cle_unpack_ucexe_image(in, &out, error)) != CLE_NOT_PACKED) packer = CLE_UCEXE;
+    else if (!mz && (result = cle_unpack_pklite_com(in->data, in->size, &out, error)) != CLE_NOT_PACKED) packer = CLE_PKLITE;
     else if ((result = cle_unpack_diet(in->data, in->size, &mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_DIET;
     else if (mz && (result = cle_unpack_upx(in->data, in->size, in->cs * 16u + in->ip, &out, error)) != CLE_NOT_PACKED) packer = CLE_UPX;
     else if ((result = cle_unpack_apack(in->data, in->size, !mz, &out, error)) != CLE_NOT_PACKED) packer = CLE_APACK;
@@ -96,7 +97,6 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     long long header = cle_u16(data + 8) * 16ll;
     long long end = ((long long)pages - 1) * 512 + (last ? last : 512);
     unsigned ip = cle_u16(data + 20), cs = cle_u16(data + 22), table = cle_u16(data + 24);
-    unsigned overlay = cle_u16(data + 26);
     if ((flags & CLE_SHORT_FINAL_PAGE) && ((long long)pages - 1) * 512 < (long long)size && (long long)size < end) {
         out->short_by = (size_t)(end - (long long)size);
         end = (long long)size;
@@ -104,8 +104,6 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     if (!pages || last > 511 || header < 28 || header >= end || end > (long long)size)
         return cle_fail(error, "invalid MZ image extent");
     if (nr && (table < 28 || table + 4ll * nr > header)) return cle_fail(error, "invalid MZ relocation table");
-    if (overlay && !cle_diet_stream_at(data + header, (size_t)(end - header)))
-        return cle_fail(error, "secondary MZ overlay has no standalone load address");
     if (flags & CLE_DOS_PRIMARY) {
         uint32_t extra = cle_u32(data + 60);
         if (table < 64 || header < 64 || header > (long long)extra || !signature(data, size, extra, "NELEW3"))
@@ -149,11 +147,34 @@ static int read_mz(const uint8_t *data, size_t size, unsigned flags, struct cle_
     return remove_packers(out, error);
 }
 
+static int read_converted(struct cle_program *program, char error[CLE_ERROR])
+{
+    enum { PROGRAM = 16 };
+    const struct cle_image *in = &program->image;
+    const uint8_t *file = in->data + PROGRAM;
+    if (in->size < PROGRAM + 28 || in->data[0] != 0xe9 || !is_mz(file, in->size - PROGRAM)) return 0;
+    const size_t loader = 3u + cle_u16(in->data + 1), last = cle_u16(file + 2);
+    const size_t end = PROGRAM + cle_u16(file + 4) * 512u - (last ? 512 - last : 0);
+    if (loader < end || loader - end >= 16 || loader + 4 > in->size || memcmp(in->data + loader, "\xe8\0\0\x5b", 4)) return 0;
+    struct cle_program inner = {0};
+    if (read_mz(file, end - PROGRAM, 0, &inner, error)) {
+        cle_image_free(&inner.image);
+        return -1;
+    }
+    cle_image_free(&program->image);
+    program->image = inner.image;
+    program->mz = true;
+    for (size_t i = 0; i < inner.npacker && program->npacker < CLE_PACKERS; i++) program->packer[program->npacker++] = inner.packer[i];
+    return 0;
+}
+
 int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_program *out, char error[CLE_ERROR])
 {
     *out = (struct cle_program){0};
     if ((flags & CLE_DOS_PRIMARY) && (size < 64 || !is_mz(data, size))) return cle_fail(error, not_primary);
     if (!is_mz(data, size)) {
+        if (size >= 8 && !memcmp(data, "SZDD\x88\xf0\x27\x33", 8))
+            return cle_fail(error, "compressed by Microsoft COMPRESS, not a program");
         if (!(flags & CLE_COM) || !size || size > 0xff00)
             return cle_fail(error, "expected a DOS MZ or a 1..65280 byte flat COM file");
         copy_image(&out->image, data, size);
@@ -161,6 +182,7 @@ int cle_read(const uint8_t *data, size_t size, unsigned flags, struct cle_progra
     }
     out->mz = is_mz(data, size);
     int status = out->mz ? read_mz(data, size, flags, out, error) : remove_packers(out, error);
+    if (!status && !out->mz) status = read_converted(out, error);
     if (status) cle_image_free(&out->image);
     return status ? -1 : 0;
 }

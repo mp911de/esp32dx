@@ -589,7 +589,7 @@ static u32 near_misses(int number)
     set(BARTFILE_PAGES, PAGES);
     set(BARTFILE_OPEN, open_ram.bytes ? open_ram.from : LINEAR - (top << (BARTFILE_LINEAR_BITS - 9)));
     set(BARTFILE_OPEN_BYTES, open_ram.bytes);
-    set(BARTFILE_OPEN_AT, open_ram.bytes ? RV_RAM : top);
+    set(BARTFILE_OPEN_AT, open_ram.bytes ? RV_RAM : top << BARTFILE_LINEAR_BITS);
     u8 was[sizeof state];
     memcpy(was, state, sizeof state);
     u32 wrong = 0;
@@ -811,9 +811,10 @@ static void set_state(const Start *t)
     set(BARTFILE_PORTS, lent);
     set(BARTFILE_OPEN, open_ram.bytes ? open_ram.from : LINEAR - (top << (BARTFILE_LINEAR_BITS - 9)));
     set(BARTFILE_OPEN_BYTES, open_ram.bytes);
-    set(BARTFILE_OPEN_AT, open_ram.bytes || !flat ? RV_RAM : top);
+    set(BARTFILE_OPEN_AT, open_ram.bytes || !flat ? RV_RAM : top << BARTFILE_LINEAR_BITS);
+    set(BARTFILE_WORDS_MASK, BARTFILE_WHOLE_WORD);
     set(BARTFILE_KNOWN, STATE + BARTFILE_STATE);
-    bartfile_forget((u32 *)(state + BARTFILE_STATE));
+    bartfile_forget((u32 *)(state + BARTFILE_STATE), BARTFILE_KNOWN_ROWS);
     memset((u32 *)state + BARTFILE_PATCHED / 4, 0xff, 4 * BARTFILE_PATCHES);
 }
 
@@ -828,7 +829,8 @@ static bool live_state(const BartRv *m)
     }
     for (size_t i = 0; i < sizeof word / sizeof *word; i++) {
         const u32 object = word[i].at == 52 ? 0 : word[i].at == 60 ? 1 : word[i].at == 64 ? 2 : BARTFILE_OBJECTS;
-        if (flat && object < BARTFILE_OBJECTS) ok &= m->x[word[i].reg] == get(BARTFILE_OBJECT + 4 * object);
+        if (flat && object == 2) ok &= m->x[28] == BARTFILE_WHOLE_WORD;
+        else if (flat && object < BARTFILE_OBJECTS) ok &= m->x[word[i].reg] == get(BARTFILE_OBJECT + 4 * object);
         else set(word[i].at, m->x[word[i].reg]);
     }
     return ok;

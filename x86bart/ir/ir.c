@@ -879,18 +879,22 @@ bool ir_bind_base(Ir* ir, unsigned base, char* error, size_t size) {
 		return fail(error, size, "the program does not fit at that segment",
 					NULL);
 	}
+	bool built = LIN(IR_BUILT) < ir->lo || LIN(IR_BUILT) >= ir->hi;
 	ir->lo = (uint32_t)(ir->lo + shift);
 	ir->hi = (uint32_t)(ir->hi + shift);
 	for (int i = 0; i < ir->nblock; i++) {
 		IrBlock* block = &ir->block[i];
-		block->key = rebase_key(block->key, delta);
-		block->next = rebase_key(block->next, delta);
+		if (!built || block->key != IR_BUILT) {
+			block->key = rebase_key(block->key, delta);
+			block->next = rebase_key(block->next, delta);
+		}
 		for (int j = 0; j < block->nop; j++) {
 			for (int k = 0; k < block->op[j].n; k++) {
 				IrArg* a = &block->op[j].args[k];
 				uint32_t v = (uint32_t)a->value;
 				if (a->kind == IR_ARG_MOVING_KEY) {
-					*a = (IrArg){.value = rebase_key(v, delta),
+					bool stays = built && v == IR_BUILT;
+					*a = (IrArg){.value = stays ? v : rebase_key(v, delta),
 								 .kind = IR_ARG_KEY};
 				} else if (a->kind == IR_ARG_SELECTOR) {
 					*a = (IrArg){.value = (v + delta) & 0xffff,

@@ -81,6 +81,8 @@ Translation IR. The two files must belong together.
   -w DIR           working folder for the files in between,
                    default the current folder. It must exist.
   --backend=NAME   c (default, the cross compiler) or direct
+  --clock=NAME     counted (default, the code counts Guest instructions) or
+                   timer (it only tests whether it was asked to leave)
   -j N             run N compile jobs
   -n               print the steps and run nothing
   -v               print each step, how long it took, and each file written
@@ -88,6 +90,8 @@ Translation IR. The two files must belong together.
 ```
 
 The back end `direct` takes every kind of program: DOS programs, the DOS kernel, 16-bit protected mode and 32-bit programs. The CLE file tells the kind, so no option does. One Bartfile of a 32-bit program runs with and without paging. The loader looks at the paging bit when it enters the code.
+
+`--clock=timer` needs the back end `direct`. It also writes `frinc.clock` to the working folder: the number of Guest instructions at each address of the code, for the Mac model.
 
 ## clets
 
@@ -236,5 +240,5 @@ Print what is in a CLE file or a Bartfile.
 | `qgen` | Built |
 | CRC of the program in the CLE file, CRC of the CLE file in the Translation IR | Built. `clets` and `qgen` write them, and `frinc-dump` prints the first. `frinc` refuses a pair that does not match |
 | `frinc` builds the Bartfile | Built. The one-file form `frinc FILE` is not built |
-| `--backend=c` | Built for every kind of program, and written as format 18. Functions that do not fit into the Bank stay with the interpreter, and `frinc` prints how many |
-| `--backend=direct` | Built for every kind of program, and written as format 18. `frinc-dump` prints the kind as `paragraph`, `selector` or `flat` |
+| `--backend=c` | Built for every kind of program, and written as format 19. Functions that do not fit into the Bank stay with the interpreter, and `frinc` prints how many |
+| `--backend=direct` | Built for every kind of program, and written as format 19. `frinc-dump` prints the kind as `paragraph`, `selector` or `flat` |

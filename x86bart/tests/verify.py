@@ -116,7 +116,11 @@ gate("segments", 5, *([build / f"frinc/cle/{check}", build / "frinc/cle/clets", 
                       for check in ("qgen-ne", "qgen-le", "qgen-flat", "qgen-dos")))
 gate("le-patch", 5, [build / "runtime/le-patch", build / "frinc/cle/clets", qemu / "build/qgen", build / "lisa/lisa",
                      build / "frinc/frinc"])
-gate("glue", 5, [build / "runtime/glue", build / "frinc/cle/clets", qemu / "build/qgen", build / "frinc/frinc"])
+gate("fold", 5, [build / "frinc/fold"])
+glue = [build / "runtime/glue", build / "frinc/cle/clets", qemu / "build/qgen", build / "frinc/frinc"]
+gate("glue", 5, glue)
+gate("glue-timer", 5, [*glue, "timer"])
+gate("output", 5, [*python, tests / "check-output.py", build])
 gate("late", 5, [*python, tests / "check-late.py", build, "2000"])
 gate("random", 5, [*python, tests / "check-random.py", build, "30"])
 record(next((line for line in (logs / "random.log").read_text().splitlines() if line.startswith("seed ")), "No seed."))

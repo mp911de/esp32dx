@@ -102,8 +102,11 @@ void print_built(FILE *out)
         fprintf(out, "slli t2,a0,22\nsrli t2,t2,18\nlw t3,%d(s0)\nadd t2,t2,t3\nlw t3,0(t2)\nbne t3,a0,7f\nlw t2,8(t2)\nadd t2,t2,a6\nj 2f\n1:\nadd t2,s11,a6\n2:\n", BARTFILE_PAGES);
         fprintf(out, "lw t3,%d(s0)\nsub t3,t3,a6\nsub a0,a5,a6\nj 5b\n", base);
     }
-    fprintf(out, "7:\nlw a0,%d(s0)\nsub a0,a0,a3\nsub s10,s10,a0\nlw a0,%d(s0)\nsub a2,a2,s11\nsub a2,a2,a0\nsw a2,%d(s0)\nlw a0,%d(s0)\nandi a0,a0,-256\nor x%d,x%d,a0\n",
-            AT_COUNT, state_offset(IR_ES_BASE + 1), state_offset(IR_EIP), AT_VALUE, value, value);
+    fprintf(out, "7:\n");
+    if (timed) print_charge(out, CLOCK_BUILT);
+    else fprintf(out, "lw a0,%d(s0)\nsub a0,a0,a3\nsub s10,s10,a0\n", AT_COUNT);
+    fprintf(out, "lw a0,%d(s0)\nsub a2,a2,s11\nsub a2,a2,a0\nsw a2,%d(s0)\nlw a0,%d(s0)\nandi a0,a0,-256\nor x%d,x%d,a0\n",
+            state_offset(IR_ES_BASE + 1), state_offset(IR_EIP), AT_VALUE, value, value);
     fprintf(out, "lw t6,%d(s0)\nlw t5,%d(s0)\nlw t4,%d(s0)\nlw a7,%d(s0)\nlw s9,%d(s0)\nlw t3,%d(s0)\nlw t0,%d(s0)\n", state_offset(IR_CC_DST), state_offset(IR_CC_SRC), state_offset(IR_CC_OP),
             state_offset(IR_ES_BASE), state_offset(IR_SS_BASE), state_offset(IR_DS_BASE), AT_LINK);
     fprintf(out, "8:\nlw t2,%d(s0)\nlw a6,%d(s0)\nbnez a3,9f\nblez s10,x_leave\n9:\njr t0\n", BARTFILE_STORE_FROM, BARTFILE_STORE_TO);

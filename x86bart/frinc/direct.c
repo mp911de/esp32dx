@@ -7,8 +7,19 @@
 
 enum { ARENA = 1 << 22 };
 
+typedef struct Chunk {
+    struct Chunk *next;
+    _Alignas(16) char data[];
+} Chunk;
+
+typedef struct Old {
+    struct Old *next;
+} Old;
+
+static Old *old[32];
 static char error[512];
 static jmp_buf stop;
+static Chunk *chunk;
 static char *arena;
 static size_t left;
 
@@ -21,28 +32,65 @@ _Noreturn void give_up(const char *format, ...)
     longjmp(stop, 1);
 }
 
+static void *add_chunk(size_t size)
+{
+    Chunk *c = calloc(1, sizeof *c + size);
+    if (!c) give_up("out of memory");
+    c->next = chunk;
+    chunk = c;
+    return c->data;
+}
+
+static void release(void)
+{
+    for (Chunk *next; chunk; chunk = next) {
+        next = chunk->next;
+        free(chunk);
+    }
+    left = 0;
+    memset(old, 0, sizeof old);
+    forget_lowering();
+    forget_traces();
+}
+
 void *take(size_t size)
 {
     size = (size + 15) & ~(size_t)15;
-    if (size > ARENA / 4) {
-        void *large = calloc(1, size);
-        if (!large) give_up("out of memory");
-        return large;
-    }
+    if (size > ARENA / 4) return add_chunk(size);
     if (size > left) {
-        arena = calloc(1, ARENA);
-        if (!arena) give_up("out of memory");
+        arena = add_chunk(ARENA);
         left = ARENA;
     }
     left -= size;
     return arena + left;
 }
 
+void *resize(void *old, size_t size)
+{
+    void *now = realloc(old, size);
+    if (!now) give_up("out of memory");
+    return now;
+}
+
+static int old_size(int room) { return 31 - __builtin_clz((unsigned)room / 8 + 1); }
+
+void recycle(const Ops *list)
+{
+    if (!list->room) return;
+    Old *now = (Old *)list->op, **to = &old[old_size(list->room)];
+    now->next = *to;
+    *to = now;
+}
+
 void push(Ops *list, Op op)
 {
     if (list->n == list->room) {
-        Op *more = take((size_t)(list->room * 2 + 8) * sizeof *more);
+        Old **from = &old[old_size(list->room * 2 + 8)];
+        Op *more = (Op *)*from;
+        if (more) *from = (*from)->next;
+        else more = take((size_t)(list->room * 2 + 8) * sizeof *more);
         if (list->n) memcpy(more, list->op, (size_t)list->n * sizeof *more);
+        recycle(list);
         list->op = more;
         list->room = list->room * 2 + 8;
     }
@@ -90,7 +138,7 @@ typedef struct {
 } Call;
 
 typedef struct {
-    int instructions, body;
+    int instructions, body, head;
 } Unit;
 
 static FILE *out;
@@ -146,6 +194,10 @@ static void state_registers(bool store)
     const char *const save = full_registers ? "sw" : "sh", *const load = full_registers ? "lw" : "lhu";
     for (int i = 0; i < GPRS; i++) fprintf(out, "%s %s,%d(s0)\n", store ? save : load, wide_reg[i], 4 * i);
     for (size_t i = 0; i < sizeof word_reg / sizeof *word_reg; i++) {
+        if (full_registers && word_reg[i].at == state_offset(IR_DS_BASE)) {
+            if (!store) fprintf(out, "lw t3,%d(s0)\n", BARTFILE_WORDS_MASK);
+            continue;
+        }
         const int object = full_registers ? object_in(word_reg[i].at) : -1;
         if (object < 0) fprintf(out, "%s %s,%d(s0)\n", store ? "sw" : "lw", word_reg[i].reg, word_reg[i].at);
         else if (!store) fprintf(out, "lw %s,%d(s0)\n", word_reg[i].reg, state_offset(IR_OBJECT0 + (uint32_t)object));
@@ -202,6 +254,11 @@ static void print_own_stack(void)
         fprintf(out, "%s_r:\nmv t0,ra\n%s:\nlw t1,%d(s0)\nbgeu a0,t1,interp\nlw t1,%d(s0)\nadd a0,a0,t1\n", name, name,
                 AT_OK + 24 * STACK + 12 * (kind > 2) + 4 * (kind % 3), state_offset(IR_SS_BASE));
         fprintf(out, "j %s\n", symbol_name(SYM_MEMORY + kind, name));
+    }
+    for (int store = 0; store < 2; store++) {
+        if (!near_used[store]) continue;
+        fprintf(out, "%s:\nlw t2,%d(s0)\nbgeu a0,t2,9f\nsub t2,t2,a0\nbgeu t1,t2,9f\nlw t2,%d(s0)\nadd a0,a0,t2\nj near_%s\n9:\nlw t2,%d(s0)\nli a0,0\njr t0\n",
+                symbol_name(SYM_NEAR_STACK + store, name), AT_OK + 24 * STACK + 12 * store + 8, state_offset(IR_SS_BASE), store ? "store" : "load", BARTFILE_OPEN);
     }
 }
 
@@ -260,6 +317,18 @@ static void print_video(int kind, bool cell)
     if (kind == 6) fprintf(out, "lw t2,%d(a6)\nbltu t1,t2,x_masked\n", BARTFILE_WINDOW_MASKED);
 }
 
+static void print_byte(int kind)
+{
+    char name[48];
+    symbol_name(SYM_MEMORY + kind, name);
+    fprintf(out, "b_%s:\nsrli t1,a0,17\naddi t1,t1,-5\nbnez t1,i_%s\nlui t1,0xa0\nsub t1,a0,t1\nlw a6,%d(s0)\nlw t2,%d(a6)\nbgeu t1,t2,1f\n", name, name, BARTFILE_VIDEO, BARTFILE_WINDOW_READ);
+    fprintf(out, "slli t1,t1,2\nlw t2,%d(a6)\nadd t1,t1,t2\nlw t2,0(t1)\nsw t2,%d(a6)\nlw t2,%d(a6)\nadd t1,t1,t2\nlbu a0,0(t1)\n", BARTFILE_WINDOW_CELLS, BARTFILE_WINDOW_LATCH, BARTFILE_WINDOW_PLANE);
+    print_window();
+    fprintf(out, "jr %d(t0)\n1:\n", LOADED_BYTES);
+    print_window();
+    fprintf(out, "j i_%s\n", name);
+}
+
 static void print_drawn(void)
 {
     fprintf(out, "x_drawn:\nbge a2,a1,1f\nmv a5,a1\nmv a1,a2\nmv a2,a5\n1:\nadd a2,a2,a3\nlw a3,%d(s0)\nlw a5,%d(a3)\nbgez a1,1f\nli a1,0\n1:\nbltu a2,a5,1f\naddi a2,a5,-1\n1:\n", BARTFILE_VIDEO, BARTFILE_WINDOW_ONE);
@@ -278,7 +347,7 @@ static void print_masked(void)
     fprintf(out, "lw a0,%d(a6)\nadd a0,a0,t1\nlw t2,%d(a6)\nli a4,0x01010101\nbnez t2,1f\n", BARTFILE_WINDOW_CELLS, BARTFILE_WINDOW_COLORS);
     fprintf(out, "andi t1,a1,0xff\nmul t1,t1,a4\nlw t2,%d(a6)\nlw a4,%d(a6)\nnot t2,t2\nand t1,t1,t2\nor t1,t1,a4\n2:\n", BARTFILE_WINDOW_SET_MASK, BARTFILE_WINDOW_SET_VALUE);
     fprintf(out, "lw t2,%d(a6)\nlw a4,%d(a6)\nxor t1,t1,t2\nand t1,t1,a4\nxor t1,t1,t2\n", BARTFILE_WINDOW_LATCH, BARTFILE_WINDOW_BITS);
-    fprintf(out, "lw t2,0(a0)\nlw a4,%d(a6)\nxor t1,t1,t2\nand t1,t1,a4\nxor t1,t1,t2\nsw t1,0(a0)\nli a4,0xffff\n", BARTFILE_WINDOW_MASK);
+    fprintf(out, "lw a4,%d(a6)\naddi t2,a4,1\nbeqz t2,3f\nlw t2,0(a0)\nxor t1,t1,t2\nand t1,t1,a4\nxor t1,t1,t2\n3:\nsw t1,0(a0)\nli a4,0xffff\n", BARTFILE_WINDOW_MASK);
     print_window();
     fprintf(out, "addi a0,s0,%d\nsub a0,a0,s11\njr t0\n", AT_CELL_VALUE);
     fprintf(out, "1:\nandi t1,a1,15\nli t2,0x204081\nmul t1,t1,t2\nand t1,t1,a4\nslli t2,t1,8\nsub t1,t2,t1\nj 2b\n");
@@ -293,8 +362,10 @@ static void print_graphics(void)
             BARTFILE_WINDOW_SINGLE, BARTFILE_WINDOW_WRITE, BARTFILE_WINDOW_ONE);
     print_window();
     fprintf(out, "jr t0\n");
-    fprintf(out, "x_bits:\nsb t2,%d(a6)\nli t1,0x01010101\nmul t1,t1,t2\nlw t2,%d(a6)\nand t1,t1,t2\nsw t1,%d(a6)\nj 1f\n",
-            BARTFILE_WINDOW_GRAPHICS + BARTFILE_GRAPHICS_BITS, BARTFILE_WINDOW_OPEN_BITS, BARTFILE_WINDOW_BITS);
+    fprintf(out, "x_bits:\nsb t2,%d(a6)\nli t1,0x01010101\nmul t1,t1,t2\nlw t2,%d(a6)\nand t1,t1,t2\nsw t1,%d(a6)\nlw a0,%d(a6)\nbnez a0,1f\naddi a0,t1,1\nbeqz a0,1f\n",
+            BARTFILE_WINDOW_GRAPHICS + BARTFILE_GRAPHICS_BITS, BARTFILE_WINDOW_OPEN_BITS, BARTFILE_WINDOW_BITS, BARTFILE_WINDOW_WRITE);
+    print_window();
+    fprintf(out, "jr t0\n");
     fprintf(out, "x_set:\nandi t2,t2,15\nadd t1,t1,a6\nsb t2,%d(t1)\nlbu t1,%d(a6)\nlbu t2,%d(a6)\nand t2,t2,t1\nli a0,0x204081\nli a4,0x01010101\nsw t0,%d(s0)\n",
             BARTFILE_WINDOW_GRAPHICS, BARTFILE_WINDOW_GRAPHICS + 1, BARTFILE_WINDOW_GRAPHICS, AT_CELL_VALUE);
     print_spread("t1", "t1");
@@ -328,11 +399,14 @@ static void print_fill(int own, const char *miss, const char *end)
     fprintf(out, "lw t1,8(a6)\nlw t2,%d(s0)\nsrli a6,a0,9\nandi a6,a6,-8\nadd a6,a6,t2\nsw t1,%d(a6)\nsw a6,%d(s0)\nli a6,0\nadd a0,a0,t1\n%s", BARTFILE_OPEN, own, BARTFILE_FILLED, end);
 }
 
+static const char region_check[] = "xor t1,a0,s11\nsrli t1,t1,%d\nbnez t1,%s\n";
+
 static void print_near(bool store)
 {
     fprintf(out, "near_%s:\nadd t2,a0,t1\nxor t2,t2,a0\nsrli t2,t2,12\nbnez t2,9f\nlw t2,%d(s0)\nbnez a6,8f\n", store ? "store" : "load", BARTFILE_OPEN);
     if (store) fprintf(out, "srli t1,a0,17\naddi t1,t1,-5\nbeqz t1,9f\n");
-    fprintf(out, "srli t1,a0,%d\nbne t1,s11,9f\nsrli t1,a0,9\nandi t1,t1,-8\nadd t1,t1,t2\nlw t1,%d(t1)\nbeqz t1,1f\nadd a0,a0,t1\njr t0\n1:\n", BARTFILE_LINEAR_BITS, 4 * store);
+    fprintf(out, region_check, BARTFILE_LINEAR_BITS, "9f");
+    fprintf(out, "srli t1,a0,9\nandi t1,t1,-8\nadd t1,t1,t2\nlw t1,%d(t1)\nbeqz t1,1f\nadd a0,a0,t1\njr t0\n1:\n", 4 * store);
     print_fill(4 * store, "2f", "jr t0\n");
     fprintf(out, "8:\nsub a0,a0,t2\nadd t1,t1,a0\nbgeu a0,a6,9f\nbgeu t1,a6,9f\nadd a0,a0,t2\nadd a0,a0,s11\njr t0\n2:\nli a6,0\n9:\nlw t2,%d(s0)\nli a0,0\njr t0\n", BARTFILE_OPEN);
 }
@@ -340,14 +414,17 @@ static void print_near(bool store)
 static void print_linear(int kind, bool cell)
 {
     const int last = (1 << kind % 3) - 1, own = 4 * (kind > 5);
-    char way[8], miss[16], end[64];
+    char way[8], other[16], miss[16], end[64];
     snprintf(way, sizeof way, "%c%d", cell ? 'i' : 'd', kind);
+    snprintf(other, sizeof other, "r_%s", way);
     if (cell) snprintf(end, sizeof end, "sub a0,a0,s11\njr t0\n");
     else snprintf(end, sizeof end, "%s,0(a0)\njr t0\n", page_access[kind]);
     fprintf(out, "t_%s:\n", way);
-    if (last) fprintf(out, "andi t1,a0,%d\nbnez t1,r_%s\n", last, way);
+    if (last == 1) fprintf(out, "andi t1,a0,1\nbnez t1,%s\n", other);
     if (kind == 6 || kind == 7) fprintf(out, "srli t1,a0,17\naddi t1,t1,-5\nbeqz t1,r_%s\n", way);
-    fprintf(out, "srli t1,a0,%d\nbne t1,s11,r_%s\nsrli t1,a0,9\nandi t1,t1,-8\nadd t1,t1,t2\nlw t1,%d(t1)\nbeqz t1,1f\nadd a0,a0,t1\n%s1:\n", BARTFILE_LINEAR_BITS, way, own, end);
+    if (last == 3) fprintf(out, "and t1,a0,t3\nbne t1,s11,%s\n", other);
+    else fprintf(out, region_check, BARTFILE_LINEAR_BITS, other);
+    fprintf(out, "srli t1,a0,9\nandi t1,t1,-8\nadd t1,t1,t2\nlw t1,%d(t1)\nbeqz t1,1f\nadd a0,a0,t1\n%s1:\n", own, end);
     if (own) {
         fprintf(out, "srli t1,a0,9\nandi t1,t1,-8\nadd t1,t1,t2\nlw a6,0(t1)\nbeqz a6,1f\nandi t1,a0,%d\nslli t1,t1,2\nadd t1,t1,s0\nlw t1,%d(t1)\n", BARTFILE_PATCHES - 1, BARTFILE_PATCHED);
         if (kind > 6) fprintf(out, "lui t2,0x%x\nxor t1,t1,t2\nlw t2,%d(s0)\n", (kind - 6u) << 18, BARTFILE_OPEN);
@@ -424,12 +501,12 @@ static void print_flags(const Helper *h)
 
 static void print_lookup(void)
 {
-    fprintf(out, "x_leave:\nblez s10,4f\n");
-    if (full_registers) fprintf(out, "lw a1,%d(s0)\nbnez a1,4f\n", BARTFILE_AWAY);
+    fprintf(out, "x_leave:\nblez s10,5f\n");
+    if (full_registers) fprintf(out, "lw a1,%d(s0)\nbnez a1,5f\n", BARTFILE_AWAY);
     if (full_registers) fprintf(out, "lw a0,%d(s0)\n", state_offset(IR_EIP));
-    else fprintf(out, "lw a2,%d(s0)\nlhu a0,%d(s0)\nxor a1,a0,a2\nslli a2,a2,16\nor a0,a0,a2\n", state_offset(IR_ES_BASE + 1) + 24, state_offset(IR_EIP));
-    fprintf(out, "lw a2,%d(s0)\nandi a1,%s,%d\nslli a1,a1,4\nadd a1,a1,a2\nlw a2,0(a1)\nlw a3,4(a1)\nbne a2,a0,4f\nlbu a3,0(a3)\nlw a5,8(a1)\nbeqz a3,4f\njr a5\n4:\nli t1,3\n",
-            BARTFILE_KNOWN, full_registers ? "a0" : "a1", BARTFILE_KNOWN_ENTRIES - 1);
+    else fprintf(out, "lw a2,%d(s0)\nlhu a0,%d(s0)\nslli a2,a2,16\nor a0,a0,a2\n", state_offset(IR_ES_BASE + 1) + 24, state_offset(IR_EIP));
+    fprintf(out, "x_known:\nlw a2,%d(s0)\nli a1,%u\nmul a1,a1,a0\nsrli a1,a1,%d\nslli a1,a1,3\nadd a1,a1,a2\nlw a2,0(a1)\nlw a5,4(a1)\nbne a2,a0,4f\njr a5\n4:\nlw a2,8(a1)\nlw a5,12(a1)\nbne a2,a0,5f\njr a5\n5:\nli t1,3\n",
+            BARTFILE_KNOWN, BARTFILE_KNOWN_MIX, 32 - BARTFILE_KNOWN_BITS);
     const int sel = state_offset(IR_ES_BASE + 1) + 24;
     fprintf(out, "blez s10,x_exit\n");
     if (full_registers) fprintf(out, "lw a3,%d(s0)\nbnez a3,x_exit\nlw a2,%d(s0)\nsub a0,a0,a2\nsrli a2,a0,20\nbnez a2,x_exit\nlw a2,%d(s0)\nor a0,a0,a2\n", BARTFILE_AWAY, AT_RS, BARTFILE_FROM);
@@ -444,27 +521,59 @@ static void print_lookup(void)
                  "2:\naddi a1,a1,%d\naddi t0,t0,-1\nbnez t0,1b\nj x_exit\n", BARTFILE_ENTRY);
     fprintf(out, "3:\nandi a2,a2,7\nsrli a3,a3,20\nslli a3,a3,3\nor a3,a3,a2\nlw a2,%d(s0)\nadd a3,a3,a2\nlbu a2,0(a3)\nbeqz a2,x_exit\n"
                  "srli a5,a5,11\nlla a2,jump_table-%d\nadd a5,a5,a2\n", BARTFILE_ACCEPTED, BARTFILE_JUMPS);
-    if (full_registers) fprintf(out, "lw a0,%d(s0)\nmv a1,a0\n", state_offset(IR_EIP));
-    else fprintf(out, "lw a2,%d(s0)\nlhu a0,%d(s0)\nxor a1,a0,a2\nslli a2,a2,16\nor a0,a0,a2\n", sel, state_offset(IR_EIP));
-    fprintf(out, "lw a2,%d(s0)\nandi a1,a1,%d\nslli a1,a1,4\nadd a1,a1,a2\nsw a0,0(a1)\nsw a3,4(a1)\nsw a5,8(a1)\njr a5\n", BARTFILE_KNOWN, BARTFILE_KNOWN_ENTRIES - 1);
+    if (full_registers) fprintf(out, "lw a0,%d(s0)\n", state_offset(IR_EIP));
+    else fprintf(out, "lw a2,%d(s0)\nlhu a0,%d(s0)\nslli a2,a2,16\nor a0,a0,a2\n", sel, state_offset(IR_EIP));
+    fprintf(out, "lw a2,%d(s0)\nli t0,%u\nmul a1,t0,a0\nsrli a1,a1,%d\nslli a1,a1,3\nadd a1,a1,a2\nmul t0,t0,s10\nsrli t0,t0,31\nslli t0,t0,3\nadd a1,a1,t0\nsw a0,0(a1)\nsw a5,4(a1)\njr a5\n",
+            BARTFILE_KNOWN, BARTFILE_KNOWN_MIX, 32 - BARTFILE_KNOWN_BITS);
 }
 
-static void print_next(void)
+static void print_reach(void)
+{
+    static const struct { int from, to; } word[] = { { BARTFILE_REACH_RS, AT_RS }, { BARTFILE_REACH_FROM, BARTFILE_FROM }, { BARTFILE_REACH_KNOWN, BARTFILE_KNOWN } };
+    fprintf(out, "lw a2,%d(a1)\nli t1,3\nbeqz a2,x_exit\nsw a2,%d(s0)\n", 4 * BARTFILE_REACH_SLOT, BARTFILE_AT_SLOT);
+    for (size_t i = 0; i < sizeof word / sizeof *word; i++) fprintf(out, "lw a2,%d(a1)\nsw a2,%d(s0)\n", 4 * word[i].from, word[i].to);
+    for (uint32_t i = 0; i < BARTFILE_OBJECTS; i++) {
+        const int home = fixed_register(IR_OBJECT0 + i), reg = home ? home : 12;
+        fprintf(out, "lw x%d,%d(a1)\nsw x%d,%d(s0)\n", reg, 4 * (int)(BARTFILE_REACH_OBJECT + i), reg, state_offset(IR_OBJECT0 + i));
+    }
+    fprintf(out, "j x_known\n");
+}
+
+static uint32_t reaches(const Ir *ir)
+{
+    uint32_t last = 0;
+    if (!segmented) return BARTFILE_SLOTS_LINKED;
+    for (int b = 0; full_registers && b < ir->nblock; b++) {
+        const uint32_t segment = (ir->block[b].key - ir_offset(ir, ir->block[b].key)) >> 20;
+        if (segment > last) last = segment;
+    }
+    return last <= BARTFILE_REACHES ? last : 0;
+}
+
+static void print_across(uint32_t places)
+{
+    fprintf(out, "across:\n");
+    for (uint32_t i = 0; i < places; i++) fprintf(out, "c.jal x_across\n");
+    fprintf(out, "x_across:\n");
+    if (places) fprintf(out, "lla a1,across+2\nsub a1,ra,a1\nslli a1,a1,4\nlw a2,%d(s0)\n%sadd a1,a1,a2\n", BARTFILE_LINKS, segmented ? "" : "li t1,3\nbeqz a2,x_exit\n");
+}
+
+static void print_next(uint32_t places)
 {
     print_lookup();
-    fprintf(out, "x_across:\n");
+    print_across(places);
     if (!segmented) {
         static const struct { int from, to; } word[] = {
             { BARTFILE_LINK_ACCEPTED, BARTFILE_ACCEPTED }, { BARTFILE_LINK_ENTRIES, BARTFILE_ENTRIES }, { BARTFILE_LINK_SETS, BARTFILE_SETS }, { BARTFILE_LINK_KNOWN, BARTFILE_KNOWN },
             { BARTFILE_LINK_RS, AT_RS }, { BARTFILE_LINK_RS, BARTFILE_FROM }, { BARTFILE_LINK_SLOT, BARTFILE_AT_SLOT },
         };
-        fprintf(out, "lw a2,%d(s0)\nlw a1,12(a1)\nli t1,3\nbeqz a2,x_exit\nlw a5,%d(a1)\nbeqz a5,x_exit\n", BARTFILE_LINKS, 4 * BARTFILE_LINK_ARRIVE);
+        fprintf(out, "lw a5,%d(a1)\nbeqz a5,x_exit\n", 4 * BARTFILE_LINK_ARRIVE);
         for (size_t i = 0; i < sizeof word / sizeof *word; i++) {
             if (!i || word[i].from != word[i - 1].from) fprintf(out, "lw a2,%d(a1)\n", 4 * word[i].from);
             fprintf(out, "sw a2,%d(s0)\n", word[i].to);
         }
         fprintf(out, "jr a5\n");
-    }
+    } else if (full_registers) print_reach();
     fprintf(out, "x_arrive:\nlla a0,jump_table\ncsrw 0x017,a0\nj x_leave\n");
 }
 
@@ -504,6 +613,13 @@ static void print_port(const Helper *h)
             fprintf(out, "bnez t1,5f\nandi t1,s1,7\nsb t1,%d(a6)\nj 7b\n5:\naddi t1,t1,-1\nbnez t1,8f\nlbu t1,%d(a6)\nandi t2,s1,0xff\n", BARTFILE_WINDOW_SEQUENCER_INDEX, BARTFILE_WINDOW_SEQUENCER_INDEX);
         } else fprintf(out, "bnez t1,8f\nandi t1,s1,7\nsb t1,%d(a6)\nsrli t2,s1,8\nandi t2,t2,0xff\n", BARTFILE_WINDOW_SEQUENCER_INDEX);
         fprintf(out, "li a0,%d\nbeq t1,a0,x_mask\n8:\n", BARTFILE_SEQUENCER_MASK);
+    } else if (h->size == 1) {
+        fprintf(out, "blez s10,8f\nlhu t1,%d(s0)\nlw a0,%d(s0)\nbne t1,a0,8f\nbeqz a0,8f\nlw a6,%d(s0)\n", AT_ARGS, BARTFILE_STATUS, BARTFILE_VIDEO);
+        fprintf(out, "csrr a0,cycle\nlw t1,%d(a6)\nlw t2,%d(a6)\nsub a0,a0,t1\nbgeu a0,t2,8f\nlbu a0,%d(a6)\nsw zero,%d(a6)\n",
+                BARTFILE_WINDOW_HOLD, BARTFILE_WINDOW_HOLD + 4, BARTFILE_WINDOW_STATUS, BARTFILE_WINDOW_FLIP_FLOP);
+        print_port_value(1);
+        print_window();
+        fprintf(out, "jr t0\n8:\n");
     }
     print_port_registers("sw");
     fprintf(out, "sw s10,%d(s0)\nlhu a1,%d(s0)\n", AT_STEPS, AT_ARGS);
@@ -521,9 +637,8 @@ static void print_port(const Helper *h)
     fprintf(out, "sw a0,%d(s0)\nj x_exit\n", state_offset(IR_EIP));
 }
 
-static void print_stubs(bool handlers)
+static void print_enter(bool handlers)
 {
-    char name[48];
     fprintf(out, "enter:\n");
     if (flat_segments) print_segment_check(handlers);
     fprintf(out, "addi sp,sp,-64\n");
@@ -531,14 +646,27 @@ static void print_stubs(bool handlers)
     fprintf(out, "mv s0,a0\nmv t1,a1\nlla a0,jump_table\ncsrw 0x017,a0\n");
     state_registers(false);
     fprintf(out, "lw s11,%d(s0)\njr t1\n", full_registers ? BARTFILE_OPEN_AT : BARTFILE_MEM);
-    print_next();
-    fprintf(out, "interp_r:\nmv t0,ra\ninterp:\nli t1,2\nj x_exit\n"
-                 "guard:\nblez s10,1f\nlhu a0,0(ra)\nlw a1,%d(s0)\nadd a0,a0,a1\nlbu a0,0(a0)\nbeqz a0,1f\njr 2(ra)\n"
-                 "check:\nblez s10,1f\nret\n1:\nli t1,%d\nx_exit:\n", BARTFILE_ACCEPTED, BARTFILE_RESUME);
+}
+
+static void print_exit(void)
+{
+    fprintf(out, "x_exit:\n");
     state_registers(true);
     fprintf(out, "x_out:\nsw ra,%d(s0)\nsw t0,%d(s0)\nmv a0,t1\n", BARTFILE_PC, BARTFILE_LINK);
     saved_registers("lw");
     fprintf(out, "addi sp,sp,64\nret\n");
+}
+
+static void print_stubs(bool handlers, bool drawn, uint32_t places)
+{
+    char name[48];
+    if (!timed) print_enter(handlers);
+    print_next(places);
+    fprintf(out, "interp_r:\nmv t0,ra\ninterp:\nli t1,2\nj x_exit\n"
+                 "guard:\nblez s10,1f\nlhu a0,0(ra)\nlw a1,%d(s0)\nadd a0,a0,a1\nlbu a0,0(a0)\nbeqz a0,1f\njr 2(ra)\n"
+                 "check:\nblez s10,1f\nret\n1:\nli t1,%d\n", BARTFILE_ACCEPTED, BARTFILE_RESUME);
+    if (timed) fprintf(out, "j x_exit\n");
+    else print_exit();
     if (paged) print_paged_memory();
     for (int store = 0; full_registers && store < 2; store++) print_near(store);
     if (handlers) print_own_stack();
@@ -570,8 +698,9 @@ static void print_stubs(bool handlers)
         fprintf(out, "jr t0\n");
     }
     fprintf(out, "x_write:\naddi sp,sp,-16\nsw ra,12(sp)\nlw t1,%d(s0)\njalr t1\nmv a1,a0\nlw ra,12(sp)\naddi sp,sp,16\nret\n", AT_CELL_VALUE);
+    for (int i = 0; !paged && i < 2; i++) if (byte_used[i]) print_byte(3 * i);
     print_masked();
-    if (full_registers) print_drawn();
+    if (drawn) print_drawn();
     bool writes = false;
     for (int i = 0; i < helper_count(); i++) writes |= is_port(i) && helper_at(i)->code == IR_OP_PORT_WRITE;
     if (writes) print_graphics();
@@ -1013,7 +1142,7 @@ static void print_traces(const Trace *trace, int ntrace, int nopen, const Block 
         if (!t->from && !t->opened) {
             fprintf(out, "E%d:\n", t->block);
             if (checked[t->block]) fprintf(out, "blez s10,T%d\n", t->block);
-            fprintf(out, "addi s10,s10,-%d\n", k->count);
+            print_charge(out, k->count);
         }
         fprintf(out, "%c%d_%d:\n", t->video ? 'V' : t->opened ? 'O' : 'F', t->block, t->from);
         for (int j = 0; j < t->body.n; j++) print_rv(out, &t->body.rv[j], "f", i);
@@ -1041,7 +1170,7 @@ static void print_traces(const Trace *trace, int ntrace, int nopen, const Block 
             const int twin = t->body.n && t->body.rv[0].code == R_BNEZ ? t->body.rv[0].imm : 0;
             if (twin >= OPEN_LABEL) fprintf(out, ".Lf%d_%d:\nj %c%d_%d\n", from, twin, twin == VIDEO_LABEL ? 'V' : 'O', t->block, t->from);
             if (t->video) fprintf(out, ".Lf%d_%d:\njal ra,.Lf%d_%d\nj %s\n.Lf%d_%d:\njal ra,.Lf%d_%d\nj T%d\n", from, LEFT_LABEL, from, DRAWN_LABEL, left[from], from, LATE_LABEL, from, DRAWN_LABEL, t->block);
-            if (t->video) fprintf(out, ".Lf%d_%d:\nj %c%d_%d\n", from, OPEN_LABEL, t->more ? 'O' : 'S', t->block, t->from);
+            if (t->video) fprintf(out, ".Lf%d_%d:\n", from, OPEN_LABEL), print_uncharged(out), fprintf(out, "j %c%d_%d\n", t->more ? 'O' : 'S', t->block, t->from);
             if (!t->from && !t->opened && checked[t->block]) fprintf(out, "T%d:\nj L%d\n", t->block, t->block);
         }
     }
@@ -1200,7 +1329,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
     char name[48];
     out = open_file(work, "direct.S");
     fprintf(out, ".section .header,\"a\"\n.word enter,code_start,code_stop,stubs,check,guard,interp_r,%s\n.space %d\n", full_registers ? "near_load,near_store" : "0,0", BARTFILE_JUMPS - 4 * BARTFILE_WORDS - 8);
-    fprintf(out, ".option norelax\n.option arch,+zcb,+zcmt\n.text\n.globl enter\n.balign 64\njump_table:\n.word x_leave,x_across,x_arrive\n");
+    fprintf(out, ".option norelax\n.option arch,+zcb,+zcmt\n.text\n.globl enter\n.balign 64\njump_table:\n.word x_leave,across,x_arrive\n");
     for (int i = BARTFILE_ARRIVE + 1; i < FIRST_SLOT; i++) fprintf(out, ".word 0\n");
     for (int i = 0; i < SLOTS; i++)
         fprintf(out, ".word %s\n", i < ncall && call[i].slot ? symbol_name(call[i].symbol, name) : "0");
@@ -1225,27 +1354,36 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
         } else if (head[b] && !paged) print_call(SYM_CHECK);
         if (guarded[b] || head[b]) fprintf(out, "P%d:\n", b);
         if (k->count > 2048) give_up("block %08x has too many instructions", k->ir->key);
-        if (k->count) fprintf(out, "addi s10,s10,-%d\n", k->count);
+        if (k->count) print_charge(out, k->count);
         const int first = nunit;
+        bool bare = !k->count || (timed && !marks && !guarded[b] && !(head[b] && !paged));
         while (next_trace < ntrace && trace[next_trace].block < b) next_trace++;
         const bool traced = next_trace < ntrace && trace[next_trace].block == b;
         for (int i = 0, own = -1; i < k->npart; i++) {
             const int u = use[at++];
             if (k->own[i] != own) {
                 own = k->own[i];
-                unit[nunit++] = (Unit){ 0, -1 };
+                unit[nunit++] = (Unit){ 0, -1, 0 };
                 if (built && !i && !k->inner && k->ir->key == IR_BUILT) {
                     fprintf(out, "jal t0,built\n");
                     unit[nunit - 1].instructions++;
+                    bare = false;
                 }
                 if (traced && trace_at(trace, ntrace, b, own)) {
+                    if (timed && bare) {
+                        fprintf(out, "nop\n");
+                        unit[nunit - 1].instructions++;
+                    }
+                    print_uncharged(out);
                     fprintf(out, "jal x0,F%d_%d\n", b, own);
                     unit[nunit - 1].instructions++;
+                    bare = false;
                 }
                 if (traced) fprintf(out, "S%d_%d:\n", b, own);
                 if (next_site < shared.nsite && shared.site[next_site].block == b && shared.site[next_site].from == own) {
                     fprintf(out, "jal ra,R%d\n", shared.site[next_site++].run);
                     unit[nunit - 1].instructions++;
+                    bare = false;
                 }
             }
             if (u < 0) continue;
@@ -1256,12 +1394,13 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
                 now->instructions++;
                 print_call(SYM_BODY + it->pattern);
                 print_constants(it, &pick.body[it->pattern].shape);
+                bare = false;
                 continue;
             }
             inlined++;
             now->body = -1;
             const int start = it->code.n ? it->code.rv[0].code : 0;
-            if (!k->count && !now->instructions && nunit - 1 == first && start >= R_BEQZ && start <= R_BGEU) {
+            if (bare && !now->instructions && (timed || nunit - 1 == first) && start >= R_BEQZ && start <= R_BGEU) {
                 fprintf(out, "nop\n");
                 now->instructions++;
             }
@@ -1271,10 +1410,11 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
                 if (rv->code == R_LINK_RA) print_call(rv->imm);
                 else print_rv(out, rv, "i", inlined);
             }
+            bare &= !now->instructions;
         }
-        if (!k->count && k->inner && nunit - 1 == first && !unit[first].instructions && (k->term.kind == T_BRANCH || k->term.kind == T_JUMP)) {
+        if (bare && (timed || (k->inner && nunit - 1 == first && !unit[first].instructions)) && (k->term.kind == T_BRANCH || k->term.kind == T_JUMP)) {
             fprintf(out, "nop\n");
-            unit[first].instructions++;
+            unit[nunit - 1].instructions++;
         }
         if (k->term.kind == T_INTERP) {
             unit[nunit - 1].instructions++;
@@ -1283,7 +1423,13 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
         } else if (k->term.kind == T_JUMP) {
             const uint32_t to = k->term.next.to;
             const bool past = (guarded[to] || head[to]) && owner[to] == owner[b] && !block[to].inner && shadows_next(k->ir);
+            int done = !timed;
+            for (int i = first; i < nunit; i++) done += unit[i].instructions;
             if (past || to != (uint32_t)b + 1) fprintf(out, "j %c%u\n", past ? 'P' : 'L', (unsigned)to);
+            else if (!done) {
+                fprintf(out, "nop\n");
+                unit[nunit - 1].instructions++;
+            }
         } else if (k->term.kind == T_BRANCH) {
             char taken[16], next[16];
             snprintf(taken, sizeof taken, "L%u", (unsigned)k->term.taken.to);
@@ -1291,6 +1437,7 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
             print_branch(&k->term, taken, next, k->term.next.to == (uint32_t)b + 1, k->term.taken.to == (uint32_t)b + 1);
         }
 
+        unit[first].head = k->count + 1;
         const bool starts = !k->inner && owner[b] != last_function;
         const uint32_t key = segment | k->ip[0];
         Stream *starts_at = &map->stream[BARTFILE_STARTS];
@@ -1326,8 +1473,10 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
         for (int k = 0; k < code->n; k++) print_rv(out, &code->rv[k], "b", order[i]);
     }
     fprintf(out, "stubs:\n");
-    print_stubs(handlers);
-    if (built) print_built(out);
+    bool drawn = false;
+    for (int i = 0; i < ntrace + nopen; i++) drawn |= trace[i].video;
+    print_stubs(handlers, drawn, reaches(ir));
+    if (built && !timed) print_built(out);
     print_traces(trace, ntrace, nopen, block, owner, checked, past);
     print_runs(&shared, &pick, open);
     if (handlers) {
@@ -1340,6 +1489,11 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
             else fprintf(out, "code_stop-L%d\n", enterable[from]);
         }
         fprintf(out, ".word 0\n");
+    }
+    if (timed) {
+        print_enter(handlers);
+        print_exit();
+        if (built) print_built(out);
     }
     fprintf(out, ".section .bodies,\"aR\"\n");
     for (int i = 0; i < pick.nbody; i++) fprintf(out, ".word B%d\n", order[i]);
@@ -1360,6 +1514,11 @@ static void emit(const Ir *ir, const int *function, const char *work, long room_
     }
     Packed hit = { .to = &map->stream[BARTFILE_EXPECTED], .width = 1 }, other = { .to = &map->stream[BARTFILE_LENGTHS], .width = 4 };
     for (int i = 0; i < nunit; i++) {
+        if (timed && unit[i].head) {
+            int count = unit[i].head - 1;
+            for (; count >= 15; count -= 15) pack(&other, 15);
+            pack(&other, (unsigned)count);
+        }
         const bool usual_length = unit[i].body >= 0 && unit[i].instructions == 1 && expected[unit[i].body] == length[i];
         pack(&hit, usual_length);
         if (usual_length) continue;
@@ -1381,6 +1540,7 @@ static void begin(const Ir *ir, const uint8_t *const *segment)
     full_registers = ir->addressing == IR_FLAT32;
     segmented = ir->segments;
     paged = segmented && !full_registers;
+    timed = false;
     segment_image = segment;
 }
 
@@ -1388,8 +1548,10 @@ const char *direct_emit(Ir *ir, const uint8_t *const *segment, const int *functi
 {
     if (setjmp(stop)) return error;
     begin(ir, segment);
+    timed = map->timer;
     keep_shadows(ir, function, false);
     emit(ir, function, work, room, spare, map);
+    release();
     return NULL;
 }
 
@@ -1409,7 +1571,7 @@ static void print_border(void)
 {
     fprintf(out, "stubs:\nenter:\naddi sp,sp,-16\nsw ra,12(sp)\nsw s0,8(sp)\nsw s10,4(sp)\nmv s0,a0\nsw zero,%d(s0)\nlla ra,x_done\njr a1\n", BARTFILE_AWAY);
     fprintf(out, "x_done:\nmv t1,a0\nlw s10,%d(s0)\nbeqz t1,x_leave\nsw zero,%d(s0)\n", AT_STEPS, BARTFILE_PC);
-    fprintf(out, "x_exit:\nmv a0,t1\nlw ra,12(sp)\nlw s0,8(sp)\nlw s10,4(sp)\naddi sp,sp,16\nret\ninterp:\nsw ra,%d(s0)\nli t1,2\nj x_exit\nx_across:\nli t1,3\nj x_exit\n", BARTFILE_PC);
+    fprintf(out, "x_exit:\nmv a0,t1\nlw ra,12(sp)\nlw s0,8(sp)\nlw s10,4(sp)\naddi sp,sp,16\nret\ninterp:\nsw ra,%d(s0)\nli t1,2\nj x_exit\n", BARTFILE_PC);
     print_lookup();
 }
 
@@ -1432,7 +1594,7 @@ const char *compiled_enter(const Ir *ir, const int *function, const uint8_t *ent
 {
     if (setjmp(stop)) return error;
     out = open_file(work, "tiles.S");
-    fprintf(out, ".section .header,\"a\"\n.word enter,code_start,stubs,stubs,stubs,stubs,interp,0,0\n.space %d\n.text\n.globl enter\n.balign 64\njump_table:\n.word x_leave,x_across\n.space %d\ncode_start:\n",
+    fprintf(out, ".section .header,\"a\"\n.word enter,code_start,stubs,stubs,stubs,stubs,interp,0,0\n.space %d\n.text\n.globl enter\n.balign 64\njump_table:\n.word x_leave,0\n.space %d\ncode_start:\n",
             BARTFILE_JUMPS - 4 * BARTFILE_WORDS - 8, 4 * (FIRST_SLOT + SLOTS - 2));
     Stream *const starts = &map->stream[BARTFILE_STARTS];
     Packed hit = { .to = &map->stream[BARTFILE_EXPECTED], .width = 1 }, length = { .to = &map->stream[BARTFILE_LENGTHS], .width = 4 };

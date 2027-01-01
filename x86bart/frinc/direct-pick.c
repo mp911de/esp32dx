@@ -34,6 +34,8 @@ static int nuser, roomuser;
 static int *cost, *chosen, *owner;
 static Bid *heap;
 static int nheap;
+static Op *draft;
+static int roomdraft;
 
 int param_bytes(int kind) { return kind == P_BYTE ? 1 : kind == P_WORD ? 4 : 2; }
 
@@ -41,9 +43,7 @@ static void *grow(void *old, int *room, size_t size)
 {
     const int was = *room;
     *room = was * 2 + 1024;
-    char *now = take((size_t)*room * size);
-    if (was) memcpy(now, old, (size_t)was * size);
-    return now;
+    return resize(was ? old : NULL, (size_t)*room * size);
 }
 
 static uint32_t hash(const Shape *s)
@@ -78,13 +78,26 @@ static int *find(Table *t, const Shape *s, const void *rows, size_t stride, int 
     return &t->slot[h];
 }
 
+static Op *copy_ops(const Op *op, int n)
+{
+    while (n > roomdraft) draft = grow(draft, &roomdraft, sizeof *draft);
+    return n ? memcpy(draft, op, (size_t)n * sizeof *op) : draft;
+}
+
+static void keep_ops(Shape *s)
+{
+    Op *op = take((size_t)s->n * sizeof *op);
+    s->op = memcpy(op, s->op, (size_t)s->n * sizeof *op);
+}
+
 Shape canonical(const Ops *ops)
 {
-    Shape s = { .op = take((size_t)ops->n * sizeof(Op)), .n = ops->n };
-    Op *to = (Op *)s.op;
-    uint32_t *name = take((size_t)(ops->n ? ops->n : 1) * 5 * sizeof *name);
+    static uint32_t *name;
+    static int roomname;
+    Op *to = copy_ops(ops->op, ops->n);
+    const Shape s = { .op = to, .n = ops->n };
+    while (5 * ops->n > roomname) name = grow(name, &roomname, sizeof *name);
     int names = 0;
-    memcpy(to, ops->op, (size_t)ops->n * sizeof(Op));
     for (int i = 0; i < s.n; i++)
         for (int j = -1; j < to[i].n; j++) {
             Val *v = j < 0 ? &to[i].d : &to[i].s[j];
@@ -111,8 +124,7 @@ static void add_pattern(Table *table, int from, const Shape *shape, const Val *v
 {
     Shape s = { .n = shape->n, .params = n };
     User u = { .item = from, .next = -1 };
-    Op *op = take((size_t)shape->n * sizeof *op);
-    memcpy(op, shape->op, (size_t)shape->n * sizeof *op);
+    Op *op = copy_ops(shape->op, shape->n);
     s.op = op;
     for (int pass = 0, at = 0; pass < 2; pass++)
         for (int i = 0; i < n; i++) {
@@ -129,6 +141,7 @@ static void add_pattern(Table *table, int from, const Shape *shape, const Val *v
     if (npattern == roompattern) pattern = grow(pattern, &roompattern, sizeof *pattern);
     int *slot = find(table, &s, pattern, sizeof *pattern, npattern);
     if (!*slot) {
+        keep_ops(&s);
         const Code code = generate(s.op, s.n, s.param, s.params, true, false);
         pattern[npattern] = (Pattern){ .shape = s, .code = code, .first = -1, .last = -1 };
         *slot = ++npattern;
@@ -327,10 +340,11 @@ Pick pick_bodies(const Block *block, int nblock, int *use)
         for (int i = 0; i < block[b].npart; i++, use++) {
             *use = -1;
             if (!block[b].part[i].n) continue;
-            const Shape s = canonical(&block[b].part[i]);
+            Shape s = canonical(&block[b].part[i]);
             if (nitem == roomitem) item = grow(item, &roomitem, sizeof *item);
             int *slot = find(&items, &s, item, sizeof *item, nitem);
             if (!*slot) {
+                keep_ops(&s);
                 item[nitem] = (Item){ .shape = s, .code = generate(s.op, s.n, NULL, 0, false, false), .pattern = -1 };
                 if (item[nitem].code.why) give_up("block %08x: %s", block[b].ir->key, item[nitem].code.why);
                 *slot = ++nitem;
@@ -353,7 +367,7 @@ Pick pick_bodies(const Block *block, int nblock, int *use)
     int *order = take((size_t)(npattern + 1) * sizeof *order);
     for (int i = 0; i < 3 && choose_again(order); i++) continue;
 
-    Pick pick = { .item = item, .nitem = nitem };
+    Pick pick = { .item = take((size_t)nitem * sizeof *item), .nitem = nitem };
     int *body = take((size_t)npattern * sizeof *body);
     pick.body = take((size_t)nitem * sizeof *pick.body);
     for (int i = 0; i < nitem; i++) {
@@ -367,6 +381,10 @@ Pick pick_bodies(const Block *block, int nblock, int *use)
         pick.body[body[p] - 1].uses += item[i].count;
         memcpy(item[i].value, user[chosen[i]].value, sizeof item[i].value);
     }
+    memcpy(pick.item, item, (size_t)nitem * sizeof *item);
+    free(item);
+    free(pattern);
+    free(user);
     if (!paged) speed_up(&pick);
     return pick;
 }

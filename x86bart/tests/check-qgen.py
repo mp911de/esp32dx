@@ -207,6 +207,357 @@ def translated(args, folder, data, suffix):
     return cle, marked
 
 
+def cle_file(first, image, entries, fixups=(), sizes=()):
+    width = 2 if first >> 30 == 3 else 1
+    data = struct.pack("<4I", first, len(image), len(fixups) // width, len(entries) // 2)
+    data += struct.pack(f"<{len(sizes)}I", *sizes) + image + struct.pack(f"<{len(fixups)}I", *fixups)
+    data += struct.pack(f"<{len(entries)}{'I' if width == 2 else 'H'}", *entries) + bytes(4)
+    return data + struct.pack("<I", zlib.crc32(data))
+
+
+def com_cle(code):
+    return cle_file(0x100, code, (0x100, 0))
+
+
+def ne_cle(*segments, fixups=(), entries=(0, 1)):
+    return cle_file(0x80000000 | len(segments), b"".join(segments), entries, fixups, [len(s) for s in segments])
+
+
+def flat_cle(*segments, fixups=()):
+    return cle_file(0xC0000000 | len(segments), b"".join(segments), (1, 0), fixups, [len(s) for s in segments])
+
+
+def translate(args, path, data, *options):
+    cle, marked = path.with_suffix(".cle"), path.with_suffix(".ir")
+    cle.write_bytes(data)
+    try:
+        done = subprocess.run([args.qgen, *options, cle, "-o", marked], capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return "hangs", {}, ""
+    if done.returncode:
+        return f"exit {done.returncode} {done.stderr[-100:]!r}", {}, ""
+    text = marked.read_text()
+    blocks = re.findall(r"^block (\S+) (\S+) (\S+) (\d+) ", text, re.M)
+    return None, {int(key, 16): (kind, int(following, 16), int(count)) for key, kind, following, count in blocks}, text
+
+
+def check_long_code(args, work):
+    count, failures = collections.Counter(), []
+    interrupt, end = bytes.fromhex("cd20"), b"\xc3"
+    cases = [(f"{n} POPA", com_cle(b"\x61" * n + interrupt), 0x20000100, n + 1) for n in (80, 200)]
+    for n in (120, 400):
+        code = b"".join(b"\xc7\x05" + struct.pack("<2I", 4 * i, 0x11220000 + i) for i in range(n)) + end
+        fixups = [word for i in range(n) for word in (10 * i + 2, 4 << 16)]
+        cases.append((f"{n} relocated MOV", flat_cle(code, bytes(4 * n), fixups=fixups), 0x00100000, n + 1))
+    steps = b"".join(b"\xb8" + struct.pack("<H", 0x1234 + 7 * i) + b"\xa3" + struct.pack("<H", 0x4000 + 2 * i) for i in range(10))
+    cases.append(("ENTER in a block with 511 temporaries", com_cle(bytes.fromhex("c8100000") + b"\x61" * 74 + steps + interrupt), 0x20000100, 96))
+    for index, (name, data, at, instructions) in enumerate(cases):
+        wrong, blocks, _ = translate(args, work / f"long{index}", data)
+        count["long straight programs"] += 1
+        got = 0
+        while at in blocks and blocks[at][0] != "interp":
+            _, following, n = blocks.pop(at)
+            at, got = following, got + n
+        if wrong or got != instructions or blocks:
+            failures.append(f"{name}: {wrong or f'{got} of {instructions} instructions translated in one row'}")
+    return count, failures
+
+
+def check_shadows_at_the_end(args, work):
+    count, failures = collections.Counter(), []
+    (work / "compare.exe").write_bytes(mz_program(bytes.fromhex("fb3d0000"), 2))
+    run_allowing_exit_1([args.clets, work / "compare.exe", "-o", work / "compare.cle"], check=True)
+    cases = (
+        ("STI before a relocated CMP", (work / "compare.cle").read_bytes(), 0x20000000),
+        ("STI at the end of a COM file", com_cle(b"\xfb"), 0x20000100),
+        ("STI at the end of a segment", ne_cle(b"\xfb"), 0x00010000),
+        ("MOV SS at the end of a segment", ne_cle(bytes.fromhex("8ed0")), 0x00010000),
+        ("INC and MOV SS at the end of a COM file", com_cle(bytes.fromhex("408ed0")), 0x20000101),
+    )
+    for index, (name, data, at) in enumerate(cases):
+        wrong, blocks, _ = translate(args, work / f"shadow{index}", data)
+        count["interrupt shadows without a next block"] += 1
+        if wrong or blocks.get(at, ("missing",))[0] != "interp":
+            failures.append(f"{name}: {wrong or 'the instruction is not left to the interpreter'}")
+    return count, failures
+
+
+def check_segment_end(args, work):
+    count, failures = collections.Counter(), []
+    for index, (name, at, code) in enumerate((("RET at FFFF", 0xFFFF, "c3"), ("STI at FFFF", 0xFFFF, "fb"), ("XOR up to FFFF", 0xFFFE, "31c0"))):
+        segment = bytearray(b"\xe9" + struct.pack("<H", at - 3)).ljust(0x10000, b"\0")
+        segment[at:] = bytes.fromhex(code)
+        wrong, blocks, _ = translate(args, work / f"top{index}", ne_cle(bytes(segment)))
+        count["instructions at the end of a 64 KiB segment"] += 1
+        if wrong or blocks.keys() != {0x00010000} or any(following <= key for key, (_, following, _) in blocks.items()):
+            failures.append(f"{name} of a segment: {wrong or f'blocks {blocks}'}")
+    return count, failures
+
+
+def check_ends_of_code(args, work):
+    count, failures = collections.Counter(), []
+    text = b"text that is no code"
+    after = bytes.fromhex("40c3")
+    cases = (
+        ("VMMjmp", flat_cle(bytes.fromhex("cd2001800100") + text), {0x00100000}),
+        ("VMMcall", flat_cle(bytes.fromhex("cd2001000100") + after), {0x00100000, 0x00100006}),
+        ("relocated far jump", ne_cle(bytes.fromhex("ea07000100") + after, fixups=(3, 4)), {0x00010000}),
+        ("relocated far call", ne_cle(bytes.fromhex("9a07000100") + after, fixups=(3, 4)), {0x00010000, 0x00010005}),
+        ("32-bit jump out of the segment", com_cle(bytes.fromhex("66e900000100") + after), {0x20000100}),
+        ("invalid instruction", com_cle(bytes.fromhex("0fff") + after), {0x20000100}),
+        ("LAR of 32 bits in a real mode program", com_cle(bytes.fromhex("660f02db") + after), {0x20000100, 0x20000104}),
+        ("INT 27h", com_cle(bytes.fromhex("ba0002cd27") + after), {0x20000100, 0x20000103}),
+        ("INT 28h", com_cle(bytes.fromhex("ba0002cd28") + after), {0x20000100, 0x20000103, 0x20000105}),
+    )
+    for index, (name, data, expected) in enumerate(cases):
+        wrong, blocks, _ = translate(args, work / f"end{index}", data)
+        count["instructions that end or do not end a path"] += 1
+        if wrong or blocks.keys() != expected:
+            failures.append(f"{name}: {wrong or f'blocks at {[hex(key) for key in blocks]}'}")
+    return count, failures
+
+
+def check_stack_after_popf(args, work):
+    count, failures = collections.Counter(), []
+    for name, pop in (("POPF", 0x9D), ("POP AX", 0x58)):
+        code = bytes([0xBC, 0x00, 0x02, pop]) + bytes.fromhex("89e2b88025cd21c3")
+        wrong, blocks, _ = translate(args, work / name, com_cle(code + bytes(0x100 - len(code)) + bytes(4 * [0x90]) + b"\xcf"))
+        count["handlers at an address taken from the stack pointer"] += 1
+        if wrong or 0x20000202 not in blocks:
+            failures.append(f"{name}: {wrong or f'no block at the handler, blocks at {[hex(key) for key in blocks]}'}")
+    return count, failures
+
+
+def check_bswap(args, work):
+    count, failures = collections.Counter(), []
+    narrow, wide = bytes.fromhex("0fc8c3"), bytes.fromhex("660fc8c3")
+    cases = (("16-bit code", com_cle(wide), 0x20000100, True), ("16-bit code, no size prefix", com_cle(narrow), 0x20000100, False),
+             ("flat code", flat_cle(narrow), 0x00100000, True), ("flat code, size prefix", flat_cle(wide), 0x00100000, False))
+    for index, (name, data, at, translates) in enumerate(cases):
+        wrong, blocks, text = translate(args, work / f"bswap{index}", data)
+        count["BSWAP instructions"] += 1
+        if wrong or (blocks[at][0] == "code", "\n  bswap32 " in text) != (translates, translates):
+            failures.append(f"BSWAP in {name}: {wrong or blocks[at][0]}")
+    return count, failures
+
+
+def check_resident(args, work):
+    count, failures = collections.Counter(), []
+    for name, data, refused in (("a real mode program", com_cle(b"\xc3"), False), ("an NE program", ne_cle(b"\xc3"), True), ("a flat program", flat_cle(b"\xc3"), True)):
+        wrong, _, _ = translate(args, work / name.replace(" ", "-"), data, "--resident")
+        count["uses of --resident"] += 1
+        if bool(wrong) != refused or (refused and "with segments" not in wrong):
+            failures.append(f"--resident for {name}: {wrong or 'taken without a word'}")
+    return count, failures
+
+
+def exepack_program(ip, skipped, start, load):
+    prefix, tail = b"\xe9\x1a\x00", b"\xb4\x4c\xcd\x21" + bytes(15)
+    stream = prefix + b"X\x1a\x00\xb1" + tail + struct.pack("<H", len(tail)) + b"\xb2"
+    packed = stream.ljust(32, b"\xff") + bytes(16 * (skipped - 1))
+    stub = bytearray(load + 64)
+    struct.pack_into("<7H", stub, 0, 0, 0, 0, load + 64 + 34, 0x100, 8, 3 + skipped - 1)
+    if ip == 18:
+        struct.pack_into("<H", stub, 14, skipped)
+    stub[ip - 2 : ip + len(start)] = b"RB" + start
+    stub[load : load + 5] = b"\xbe" + struct.pack("<H", load + 64) + b"\x0e\x1f"
+    stub += struct.pack("<HH", 1, 7) + bytes(30)
+    data = packed + bytes(stub)
+    size = 32 + len(data)
+    header = struct.pack("<2s15H", b"MZ", size % 512, (size + 511) // 512, 0, 2, 0, 0xFFFF, 8, 0x100, 0, ip, len(packed) // 16, 28, 0, 0, 0)
+    return header + data, prefix + b"X" * 26 + tail
+
+
+def check_exepack(args, work):
+    count, failures = collections.Counter(), []
+    cases = (
+        ("header of 16 bytes", 16, 1, "8be88cc0", 0xA1),
+        ("header of 18 bytes", 18, 1, "8cc0", 0x9E),
+        ("header of 16 bytes and another start", 16, 1, "958cc0", 0x90),
+        ("header of 18 bytes and another start", 18, 1, "958cc0", 0xB0),
+        ("header of 18 bytes and paragraphs to skip", 18, 5, "8cc0", 0x9E),
+    )
+    for index, (name, ip, skipped, start, load) in enumerate(cases):
+        data, image = exepack_program(ip, skipped, bytes.fromhex(start), load)
+        cle, marked = translated(args, work / f"exepack{index}", data, ".exe")
+        count["EXEPACK stubs"] += 1
+        _, got, _, entries, fixups = parse_cle(cle.read_bytes())
+        if got != image or entries != [(0, 0)] or fixups != [7]:
+            failures.append(f"EXEPACK, {name}: {len(got)} bytes, entries {entries} and fixups {fixups}, not the program")
+        elif "\nblock 2000001d " not in marked.read_text():
+            failures.append(f"EXEPACK, {name}: the program is not translated")
+    return count, failures
+
+
+def pklite_com(code):
+    table = bytes.fromhex("09010200000304050600000000000000000708090a0b0c0d")
+    setup = bytes.fromhex("fd8bf84f4fbe000003f28bcad1e9f3a5")
+    image = bytearray(160 - len(table))
+    image[:6] = bytes.fromhex("b80000ba3412")
+    image[0x2E:0x36] = b"\x0e\x01PKLITE"
+    image[0x50 : 0x50 + len(setup)] = setup
+    struct.pack_into("<H", image, 0x56, 0x100 + 160 - 2)
+    return bytes(image) + table + b"\xc8\x06" + code + bytes.fromhex("03ff010000")
+
+
+def check_pklite_com(args, work):
+    count, failures = collections.Counter(), []
+    code = bytes.fromhex("31c0c3")
+    for index, suffix in enumerate((".com", ".exe")):
+        source, marked = work / f"pklite{index}{suffix}", work / f"pklite{index}.ir"
+        cle = work / f"pklite{index}.cle"
+        source.write_bytes(pklite_com(code))
+        count["COM files packed with PKLITE"] += 1
+        if run_allowing_exit_1([args.clets, source, "-o", cle]).returncode or run_allowing_exit_1([args.qgen, cle, "-o", marked]).returncode:
+            failures.append(f"PKLITE COM file named {suffix}: refused")
+            continue
+        _, got, origin, entries, _ = parse_cle(cle.read_bytes())
+        if got != 2 * code or (origin, entries) != (0x100, [(0, 0x100)]) or "\nblock 20000100 " not in marked.read_text():
+            failures.append(f"PKLITE COM file named {suffix}: {len(got)} bytes at {origin:x}, entries {entries}, not the program")
+        loaded = load_with_frinc(args, source.read_bytes(), suffix, work)
+        if not loaded or (bytes(loaded[0]), *loaded[1:]) != (2 * code, 0x100, [(0, 0x100)], []):
+            failures.append(f"PKLITE COM file named {suffix}: frinc " + ("does not load the program" if loaded else "refuses it"))
+    source = work / "compressed.exe"
+    source.write_bytes(bytes.fromhex("535a444488f02733") + bytes(24))
+    count["files of Microsoft COMPRESS refused"] += 1
+    if not run_allowing_exit_1([args.clets, source, "-o", work / "compressed.cle"]).returncode:
+        failures.append("a file of Microsoft COMPRESS is read as a COM file")
+    if load_with_frinc(args, source.read_bytes(), ".exe", work):
+        failures.append("frinc loads a file of Microsoft COMPRESS as a COM file")
+    return count, failures
+
+
+def check_converted_com(args, work):
+    code = bytes.fromhex("31c0b80000cb")
+    program = mz_program(code, 3)
+    program = program[:2] + struct.pack("<HH", len(program), 1) + program[6:]
+    loader = bytes.fromhex("e800005b508cc0051000ff6ff5")
+    source, cle, marked = work / "converted.com", work / "converted.cle", work / "converted.ir"
+    source.write_bytes(b"\xe9" + struct.pack("<H", 13 + len(program) + 8) + b"Converted\0\0\0\0" + program + bytes(8) + loader)
+    run_allowing_exit_1([args.clets, source, "-o", cle], check=True)
+    run_allowing_exit_1([args.qgen, cle, "-o", marked], check=True)
+    count, failures = collections.Counter({"EXE programs converted to COM": 1}), []
+    _, got, origin, entries, fixups = parse_cle(cle.read_bytes())
+    if (got, origin, entries, fixups) != (code, 0, [(0, 0)], [3]) or "\nblock 20000000 " not in marked.read_text():
+        failures.append(f"EXE converted to COM: {len(got)} bytes at {origin:x}, entries {entries} and fixups {fixups}, not the program")
+    return count, failures
+
+
+def check_overlay_number(args, work):
+    code = bytes.fromhex("31c0b80000cb")
+    program = bytearray(mz_program(code, 3))
+    struct.pack_into("<H", program, 26, 0x6A09)
+    source, cle = work / "overlay.exe", work / "overlay.cle"
+    source.write_bytes(program)
+    count, failures = collections.Counter({"EXE programs with an overlay number": 1}), []
+    refused = run_allowing_exit_1([args.clets, source, "-o", cle]).returncode
+    if refused or parse_cle(cle.read_bytes())[1:] != (code, 0, [(0, 0)], [3]):
+        failures.append("EXE with an overlay number: " + ("refused" if refused else "not the program"))
+    return count, failures
+
+
+def check_floating_point_calls(args, work):
+    count, failures = collections.Counter(), []
+    for index, code in enumerate(("cd34c0", "cd35062001", "cd394604", "cd3b867001", "cd3cd907", "cd3cdd062001", "cd3d", "cd3e02")):
+        call = bytes.fromhex(code)
+        for name, data, at in (("COM", com_cle(call + b"\x40\xc3"), 0x20000100), ("NE", ne_cle(call + b"\x40\xc3"), 0x00010000)):
+            wrong, blocks, _ = translate(args, work / f"float{index}{name}", data)
+            count["calls of the floating point emulator"] += 1
+            if wrong or blocks.keys() != {at, at + len(call)}:
+                failures.append(f"{code} in {name}: {wrong or f'blocks at {[hex(key) for key in blocks]}'}")
+    return count, failures
+
+
+def check_code_tables(args, work):
+    count, failures = collections.Counter(), []
+    code = bytes.fromhex("2eff970601c3") + struct.pack("<3H", 0x10E, 0x112, 0x116) + bytes.fromhex("0d0a") + bytes.fromhex("ffc0c390") * 3
+    wrong, blocks, _ = translate(args, work / "code-table", com_cle(code))
+    count["tables in the code segment called with an unknown index"] += 1
+    if wrong or any(0x20000000 + at not in blocks for at in (0x10E, 0x112, 0x116)):
+        failures.append(f"table in the code segment: {wrong or sorted(map(hex, blocks))}")
+    targets = (0x1F4, 0x1F6, 0x1F8, 0x1FA)
+    for name, index, expected in (("masked", "83e303d1e3", targets), ("whole byte", "32ffd0e390", ())):
+        code = bytes.fromhex("740ed0c58add" + index + "2effa71101f4") + struct.pack("<4H", *targets)
+        wrong, blocks, _ = translate(args, work / f"index-{name[:5]}", com_cle(code.ljust(0xF4, b"\x90") + b"\x40\xc3" * 4))
+        count["tables with an index of unknown origin"] += 1
+        if wrong or [at for at in targets if 0x20000000 + at in blocks] != list(expected):
+            failures.append(f"table with a {name} index: {wrong or sorted(map(hex, blocks))}")
+    return count, failures
+
+
+def check_handlers(args, work):
+    handler = bytes.fromhex("cf")
+    loops = {
+        "a table": lambda at: b"\x0e\x1f\xbe" + struct.pack("<H", at + 23) + bytes.fromhex("b86025b903002e8b1483c602cd2140e2f5c3") + struct.pack("<3H", *(at + n for n in (30, 32, 34))),
+        "constants that join": lambda at: b"\x0e\x1f\xba" + struct.pack("<H", at + 30) + b"\xbe" + struct.pack("<H", at + 32) + bytes.fromhex("7403ba") + struct.pack("<H", at + 34) + bytes.fromhex("b86025b90300cd2140e2fb8bd6cd21c390"),
+    }
+    count, failures = collections.Counter(), []
+    for name, build in loops.items():
+        for kind, program, at, base in (("COM", com_cle, 0x100, 0x20000000), ("NE", ne_cle, 0, 0x10000)):
+            code = build(at).ljust(30, b"\x90") + (handler + b"\x90") * 3
+            wrong, blocks, _ = translate(args, work / f"handlers-{len(name)}-{kind}", program(code))
+            count["handlers set in a loop"] += 1
+            missing = [n for n in (30, 32, 34) if base + at + n not in blocks]
+            if wrong or missing:
+                failures.append(f"{kind}, handlers from {name}: {wrong or f'no code at {missing} in {sorted(map(hex, blocks))}'}")
+    code = bytes.fromhex("ba0e000e1fb86025cd21c39090cc") + b"\xcf"
+    wrong, blocks, _ = translate(args, work / "handler", ne_cle(code))
+    count["handlers of NE programs"] += 1
+    if wrong or 0x1000E not in blocks:
+        failures.append(f"NE, handler: {wrong or sorted(map(hex, blocks))}")
+    return count, failures
+
+
+def check_empty_areas(args, work):
+    count, failures = collections.Counter(), []
+    zeros, jump = 0x1000, b"\xc3".rjust(16, b"\x90")
+    far = b"".join(b"\x9a" + struct.pack("<2H", 0x100 - 16 * n + 0x40, n) for n in range(4))
+    for name, program, code, at in (
+        ("COM", com_cle, b"\xe8" + struct.pack("<H", 0x3D) + jump, 0x20000100),
+        ("NE", ne_cle, b"\xe8" + struct.pack("<H", 0x3D) + jump, 0x10000),
+        ("flat", flat_cle, b"\xe8" + struct.pack("<I", 0x3B) + jump, 0x00100000),
+        ("several segments", lambda data: cle_file(0x100, data, (0x100, 0), [0x100 + 5 * n + 3 for n in range(4)]), far + jump, 0x20000100),
+    ):
+        wrong, blocks, _ = translate(args, work / f"empty-{name[:4]}", program(code.ljust(0x40, b"\x90") + bytes(zeros) + b"\x40\xc3"))
+        count["calls into an area of zeros"] += 1
+        inside = [hex(k) for k in blocks if 0x40 <= ((k >> 16) - (at >> 16)) * (16 if program is not ne_cle else 0) + (k & 0xFFFF) - (at & 0xFFFF) < 0x40 + zeros - 16]
+        if wrong or inside or at not in blocks:
+            failures.append(f"{name}, call into zeros: {wrong or f'{len(inside)} blocks of zeros, first {inside[:3]}'}")
+    wrong, blocks, _ = translate(args, work / "few-zeros", com_cle(bytes.fromhex("eb0190") + bytes(8) + b"\xc3"))
+    count["short rows of zeros"] += 1
+    if wrong or sum(n for _, _, n in blocks.values()) != 6:
+        failures.append(f"8 zeros: {wrong or blocks}")
+    return count, failures
+
+
+def peak_bytes(args, path, data):
+    cle = path.with_suffix(".cle")
+    cle.write_bytes(data)
+    process = subprocess.Popen([args.qgen, cle, "-o", path.with_suffix(".ir")])
+    _, status, used = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return process.returncode, used.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
+def check_memory(args, work):
+    count, failures = collections.Counter(), []
+    blocks, limit = 20000, 4096
+    for name, program in (("real mode", com_cle), ("flat", flat_cle)):
+        small, least = peak_bytes(args, work / f"small-{name}", program(b"\xc3"))
+        large, most = peak_bytes(args, work / f"large-{name}", program(b"\xf4" * blocks + b"\xc3"))
+        count["programs of single instruction blocks held in little memory"] += 1
+        if small or large or most - least > blocks * limit:
+            failures.append(f"{name}: exit {small} and {large}, {(most - least) // blocks} bytes of memory for a block of one instruction, at most {limit}")
+    starts, limit = 400, 128 << 10
+    jumps = b"".join(b"\x0f\x84" + struct.pack("<H", 4 * (starts - i) + i - 4) for i in range(starts))
+    _, least = peak_bytes(args, work / "one-start", com_cle(b"\x40" * starts + b"\xc3"))
+    wrong, most = peak_bytes(args, work / "many-starts", com_cle(jumps + b"\x40" * starts + b"\xc3"))
+    count["runs entered at every instruction held in little memory"] += 1
+    if wrong or most - least > starts * limit:
+        failures.append(f"run entered at every instruction: exit {wrong}, {(most - least) // starts} bytes of memory for a start, at most {limit}")
+    return count, failures
+
+
 def limit_file_size():
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
@@ -386,7 +737,7 @@ def main():
     containers = list(gather([p.resolve() for p in args.inputs]))
     order = sorted(range(len(containers)), key=lambda index: -len(containers[index][2]))
     with ProcessPoolExecutor(os.cpu_count(), get_context("fork"), init_worker, (args, containers)) as pool:
-        extra = [pool.submit(run_in_tempdir, args, special) for special in (check_relocation_exits, check_plain_far_target, check_edge_cases)]
+        extra = [pool.submit(run_in_tempdir, args, special) for special in (check_relocation_exits, check_plain_far_target, check_edge_cases, check_long_code, check_shadows_at_the_end, check_segment_end, check_ends_of_code, check_exepack, check_pklite_com, check_converted_com, check_overlay_number, check_code_tables, check_handlers, check_empty_areas, check_memory, check_stack_after_popf, check_bswap, check_floating_point_calls, check_resident)]
         done = dict(zip(order, pool.map(check_container, order)))
     count, failures, large, items = collections.Counter(), [], [], {}
     for index in range(len(containers)):

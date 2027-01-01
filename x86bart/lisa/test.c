@@ -200,6 +200,26 @@ Test(ir, covers_moves_with_the_program) {
 	ir_free(ir);
 }
 
+Test(ir, built_code_stays_where_it_is) {
+	char error[512] = "failed";
+	Ir* ir = parse("built.move.ir",
+				   "bart-ir 2\nbase 2000\nrange 20000 30000\nreloc_exits 0\n"
+				   "block 20000100 code 20000110 1 0 0\n"
+				   "  insn 100 0\n  jump ffff0000!\nend\n"
+				   "block ffff0000 code ffff0001 1 0 0\n"
+				   "  insn 0 0\n  jump ffff0000!\nend\nblocks 2\n",
+				   error, sizeof error);
+	cr_assert(ir, "%s", error);
+	cr_assert(ir_bind_base(ir, 0x3000, error, sizeof error), "%s", error);
+	cr_assert(eq(u32, ir->block[0].key, 0x30000100));
+	cr_assert(eq(u32, ir->block[1].key, IR_BUILT));
+	cr_assert(eq(u32, ir->block[1].next, IR_BUILT + 1));
+	for (int i = 0; i < 2; i++) {
+		cr_assert(eq(u64, ir->block[i].op[1].args[0].value, IR_BUILT));
+	}
+	ir_free(ir);
+}
+
 Test(ir, covers_rejects_a_bad_range) {
 	static const char* const bad[] = {
 		COVERS("20000210!", "20000200!"), COVERS("20000200!", "20000200!"),

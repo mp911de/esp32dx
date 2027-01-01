@@ -8,15 +8,17 @@
 static const uint8_t *aot_mem;
 
 enum { B_CODE, B_NATIVE, B_INTERP };
-enum { VMM_SERVICE = 0x20, VMM_SERVICE_NUMBER = 4 };
-typedef struct {
+enum { FPEMU_SEGMENT = 0x3c, FPEMU_WAIT, FPEMU_SHORTCUT };
+enum { VMM_SERVICE = 0x20, VMM_SERVICE_NUMBER = 4, VMM_JUMPS = 0x80 };
+typedef struct Blk {
     uint32_t key;
     int kind;
     uint32_t next;
     GString *c;
     GArray *jumps;
     int icount;
-    const IrBlock *parsed;
+    const struct Blk *text;
+    IrBlock *parsed;
 } Blk;
 
 static GHashTable *aot_blk, *aot_proc, *aot_entry, *aot_open, *aot_endings;
@@ -27,7 +29,7 @@ typedef struct {
     int size, count;
     uint8_t value[PATCH_VALUES];
 } Patch;
-static GHashTable *aot_patches;
+static GHashTable *aot_patches, *aot_unpaired, *aot_invalid;
 static int aot_first_label;
 typedef struct {
     uint32_t start, next, place;
@@ -37,9 +39,11 @@ static Built *aot_built;
 
 static uint8_t aot_split[0x110000 + 16], aot_insn_state[0x110000 + 16];
 
-enum { INSNS = 400 };
+enum { INSNS = 400, RESERVE_TEMPS = 2 };
+enum { NO_SHADOW = ~0 };
 enum { INSN_PLAIN, INSN_REP, INSN_INTERP_OR_NATIVE, INSN_STARTS_BLOCK };
-enum { INSN_UNTRIED, INSN_INTERPRETED, INSN_HOLE };
+enum { INSN_UNTRIED, INSN_INTERPRETED, INSN_HOLE, INSN_EMPTY };
+enum { EMPTY_BYTES = 16 };
 enum { FIXUP_NONE, FIXUP_FIRST_BYTE, FIXUP_SECOND_BYTE };
 enum { COLLECTION_SETTLED, COLLECTION_RESTART };
 typedef struct {
@@ -57,11 +61,10 @@ typedef struct {
     const uint32_t *pc;
     int count, failed;
     uint32_t unmarked;
-    bool unparsed;
     Blk block;
     IrBlock parsed;
 } Part;
-static GHashTable *aot_runs, *aot_parts, *aot_length;
+static GHashTable *aot_runs, *aot_parts, *aot_parsed, *aot_length;
 static uint32_t aot_cs, aot_start_pc, aot_lo, aot_hi;
 static int aot_fail_insn, aot_collection;
 static char aot_error[1024];
@@ -80,7 +83,7 @@ static uint32_t aot_origin(uint32_t segment) { return aot_mode == QGEN_FLAT32 ? 
 static bool has(GHashTable *h, uint32_t k) { return g_hash_table_contains(h, P(k)); }
 static uint8_t aot_live[0x110000 + 16], aot_word[0x110000 + 16];
 
-static bool aot_is_hole(uint32_t at) { return aot_insn_state[at] == INSN_HOLE || aot_word[at]; }
+static bool aot_is_hole(uint32_t at) { return aot_insn_state[at] >= INSN_HOLE || aot_word[at]; }
 static Patch *aot_patch(uint32_t pc) { return g_hash_table_lookup(aot_patches, P(pc)); }
 
 static int aot_prefix(uint32_t pc, int *rep, int *seg, int *os32)
@@ -129,6 +132,7 @@ static int aot_stop_class(uint32_t pc)
     case 0xfa:
         return aot_mode != QGEN_REAL_MODE ? INSN_INTERP_OR_NATIVE : INSN_PLAIN;
     case 0x0f:
+        if (m >= 0xc8 && m <= 0xcf && !(os & 1) == (aot_mode == QGEN_FLAT32)) return INSN_PLAIN;
         return m <= 0x3f || m == 0xa2 || m == 0xaa || m >= 0xc0 ? INSN_INTERP_OR_NATIVE : INSN_PLAIN;
     case 0xf6: case 0xf7:
         return ((m >> 3) & 7) >= 6 ? INSN_STARTS_BLOCK : INSN_PLAIN;
@@ -137,6 +141,15 @@ static int aot_stop_class(uint32_t pc)
 }
 
 static bool aot_fpemu(uint32_t pc) { return aot_mem[pc] == 0xcd && aot_mem[pc + 1] >= 0x34 && aot_mem[pc + 1] <= 0x3e; }
+
+static uint32_t aot_after_operand(uint32_t pc, uint32_t end)
+{
+    if (aot_mode == QGEN_FLAT32 || !aot_fpemu(pc) || aot_mem[pc + 1] == FPEMU_WAIT) return end;
+    if (aot_mem[pc + 1] == FPEMU_SHORTCUT) return end + 1;
+    end += aot_mem[pc + 1] == FPEMU_SEGMENT;
+    const uint8_t mode = aot_mem[end] >> 6, base = aot_mem[end] & 7;
+    return end + 1 + (mode == 1 ? 1 : mode == 2 || (!mode && base == 6) ? 2 : 0);
+}
 
 static int aot_is_stop(uint32_t pc)
 {
@@ -557,6 +570,8 @@ static uint32_t aot_unmarked_pc(TCGContext *s, uint32_t endpc)
     return 0;
 }
 
+static bool aot_protected;
+
 static int aot_translate(CPUState *cpu, TCGContext *s, uint32_t key, int max, uint32_t *end)
 {
     static TranslationBlock tb;
@@ -565,7 +580,7 @@ static int aot_translate(CPUState *cpu, TCGContext *s, uint32_t key, int max, ui
     uint32_t off = pc & 0xfff;
     tb.pc = pc - off; tb.cs_base = aot_origin(aot_segment(key)) - off;
     tb.flags = HF_ADDSEG_MASK | HF_MP_MASK | HF_OSFXSR_MASK | (aot_mode == QGEN_FLAT32 ? HF_PE_MASK | HF_CS32_MASK | HF_SS32_MASK
-               : aot_mode != QGEN_REAL_MODE ? HF_PE_MASK | 3 << HF_CPL_SHIFT : 0);
+               : aot_mode != QGEN_REAL_MODE || aot_protected ? HF_PE_MASK | 3 << HF_CPL_SHIFT : 0);
     tb.cflags = CF_NOIRQ;
     tb_set_page_addr0(&tb, tb.pc); tb_set_page_addr1(&tb, -1);
     aot_start_pc = pc;
@@ -711,8 +726,9 @@ static int aot_generate(CPUState *cpu, TCGContext *s, uint32_t key, int max, uin
     aot_move_sites(pc, last, false, false);
     status = aot_translate(cpu, s, key, max, end);
     aot_move_sites(pc, last, false, true);
-    if (!status) aot_rebase_all(s, shown, args);
-    return status;
+    if (status || sigsetjmp(s->jmp_trans, 0)) return -1;
+    aot_rebase_all(s, shown, args);
+    return 0;
 }
 
 static bool aot_any_live(uint32_t from, uint32_t to)
@@ -775,6 +791,30 @@ static bool aot_operand(TCGContext *s, TCGOp *start, TCGOp *end, uint32_t at, ui
     return is[PLAIN] || is[WIDE] || is[TARGET];
 }
 
+static bool aot_open_operands(TCGContext *s, uint32_t last, GString *to, int *insn)
+{
+    if (sigsetjmp(s->jmp_trans, 0)) return false;
+    for (TCGOp *start = QTAILQ_FIRST(&s->ops), *next; start; start = next) {
+        if (start->opc != INDEX_op_insn_start) {
+            next = QTAILQ_NEXT(start, link);
+            continue;
+        }
+        next = aot_insn_end(start);
+        ++*insn;
+        const uint32_t from = start->args[0], end = next ? next->args[0] : last;
+        g_string_append_printf(to, "@%x\n", from);
+        for (uint32_t at = from; at < end; at++) {
+            if (!aot_live[at]) continue;
+            uint32_t n = 1, value = 0;
+            while (at + n < end && aot_live[at + n] == n + 1) n++;
+            memcpy(&value, aot_mem + at, n);
+            if (aot_live[at] != 1 || n == 3 || n > 4 || (at + n == end && aot_live[end] > 1) || !aot_operand(s, start, next, at, n, value, at + n == end, to)) return false;
+            at += n - 1;
+        }
+    }
+    return true;
+}
+
 static int aot_operands(CPUState *cpu, TCGContext *s, uint32_t key, int count, uint32_t *end)
 {
     static const uint32_t probe[2] = { 0x9bd3a5e9, 0xacb7c6d5 };
@@ -789,26 +829,8 @@ static int aot_operands(CPUState *cpu, TCGContext *s, uint32_t key, int count, u
         for (uint32_t at = pc; at < was; at++)
             if (aot_live[at]) mem[at] = (uint8_t)(probe[k] >> 8 * (aot_live[at] - 1));
         if (aot_generate(cpu, s, key, count, end) < 0 || *end != was) failed = 1;
-        TCGOp *start, *next;
         int insn = 0;
-        for (start = failed ? NULL : QTAILQ_FIRST(&s->ops); start && !failed; start = next) {
-            if (start->opc != INDEX_op_insn_start) {
-                next = QTAILQ_NEXT(start, link);
-                continue;
-            }
-            next = aot_insn_end(start);
-            insn++;
-            const uint32_t from = start->args[0], to = next ? next->args[0] : was;
-            g_string_append_printf(text[k], "@%x\n", from);
-            for (uint32_t at = from; at < to; at++) {
-                if (!aot_live[at]) continue;
-                uint32_t n = 1, value = 0;
-                while (at + n < to && aot_live[at + n] == n + 1) n++;
-                memcpy(&value, mem + at, n);
-                if (aot_live[at] != 1 || n == 3 || n > 4 || (at + n == to && aot_live[to] > 1) || !aot_operand(s, start, next, at, n, value, at + n == to, text[k])) failed = insn;
-                at += n - 1;
-            }
-        }
+        if (!failed && !aot_open_operands(s, was, text[k], &insn)) failed = insn;
     }
     memcpy(mem + pc, kept, was - pc);
     if (failed || !strcmp(one->str, two->str)) return failed;
@@ -915,8 +937,9 @@ static void aot_settle_all(TCGContext *s)
         if (op->opc == INDEX_op_insn_start) aot_settle(s, op, aot_insn_end(op));
 }
 
-static void aot_optimize_and_mark(TCGContext *s, uint32_t end)
+static bool aot_optimize_and_mark(TCGContext *s, uint32_t end)
 {
+    if (sigsetjmp(s->jmp_trans, 0)) return false;
     aot_settle_all(s);
     if (aot_reloc && aot_mode == QGEN_REAL_MODE) aot_mark_sources(s, end);
     tcg_optimize(s);
@@ -925,6 +948,31 @@ static void aot_optimize_and_mark(TCGContext *s, uint32_t end)
     liveness_pass_1(s);
     if (s->nb_indirects > 0 && liveness_pass_2(s)) liveness_pass_1(s);
     if (aot_reloc && aot_mode == QGEN_REAL_MODE) aot_mark_ljmp(s, end);
+    return s->nb_temps + RESERVE_TEMPS <= TCG_MAX_TEMPS;
+}
+
+static bool aot_illegal(TCGContext *s)
+{
+    TCGOp *op;
+    QTAILQ_FOREACH(op, &s->ops, link)
+        if (op->opc == INDEX_op_call && !strncmp(tcg_call_info(op)->name, "raise_exception", 15) && aot_const(op->args[TCGOP_CALLO(op) + 1], EXCP06_ILLOP)) return true;
+    return false;
+}
+
+static bool aot_legal_when_protected(CPUState *cpu, TCGContext *s, uint32_t key, uint32_t *end)
+{
+    aot_protected = true;
+    const bool legal = !aot_translate(cpu, s, key, 1, end) && !aot_illegal(s);
+    aot_protected = false;
+    return legal;
+}
+
+static bool aot_goes_on(uint32_t pc)
+{
+    int rep, seg, os, n = aot_prefix(pc, &rep, &seg, &os);
+    const uint8_t *const at = aot_mem + pc + n, group = at[1] >> 3 & 7;
+    if (aot_mode == QGEN_FLAT32 && at[0] == 0xcd && at[1] == VMM_SERVICE) return !(at[3] & VMM_JUMPS);
+    return at[0] != 0xc2 && at[0] != 0xc3 && at[0] != 0xca && at[0] != 0xcb && at[0] != 0xcf && at[0] != 0xe9 && at[0] != 0xea && at[0] != 0xeb && (at[0] != 0xff || (group != 4 && group != 5));
 }
 
 static uint32_t aot_insn_after(CPUState *cpu, TCGContext *s, uint32_t key)
@@ -932,6 +980,7 @@ static uint32_t aot_insn_after(CPUState *cpu, TCGContext *s, uint32_t key)
     uint32_t end = GPOINTER_TO_UINT(g_hash_table_lookup(aot_length, P(key)));
     if (end) return end;
     if (aot_generate(cpu, s, key, 1, &end) < 0) end = LIN(key) + 1;
+    else if (aot_illegal(s) && !aot_legal_when_protected(cpu, s, key, &end)) g_hash_table_add(aot_invalid, P(LIN(key)));
     g_hash_table_insert(aot_length, P(key), P(end));
     return end;
 }
@@ -956,6 +1005,8 @@ static Run *aot_decode_run(CPUState *cpu, TCGContext *s, uint32_t key)
 
 static bool aot_parse(const Blk *b, IrBlock *into)
 {
+    for (const char *at = b->c->str; (at = strchr(at, '\n')); at++) into->room++;
+    into->op = g_new(IrOp, into->room);
     for (char *line = b->c->str, *end; (end = strchr(line, '\n')); line = end + 1) {
         *end = 0;
         bool good = ir_add_op(into, line);
@@ -966,7 +1017,45 @@ static bool aot_parse(const Blk *b, IrBlock *into)
     return true;
 }
 
-static const Part *aot_part(CPUState *cpu, TCGContext *s, uint32_t key, int max)
+static void aot_free_run(gpointer data)
+{
+    Run *run = data;
+    g_array_free(run->pc, true);
+    g_free(run);
+}
+
+static void aot_free_part(gpointer data)
+{
+    Part *part = data;
+    g_string_free(part->block.c, true);
+    g_array_free(part->block.jumps, true);
+    g_free(part->parsed.op);
+    g_free(part);
+}
+
+static void aot_free_parsed(gpointer data)
+{
+    IrBlock *b = data;
+    g_free(b->op);
+    g_free(b);
+}
+
+static void aot_free_block(gpointer data)
+{
+    Blk *b = data;
+    g_string_free(b->c, true);
+    g_array_free(b->jumps, true);
+    g_free(b);
+}
+
+static void aot_forget_parts(void)
+{
+    g_hash_table_remove_all(aot_parts);
+    g_hash_table_remove_all(aot_parsed);
+    qgen_forget();
+}
+
+static Part *aot_part(CPUState *cpu, TCGContext *s, uint32_t key, int max)
 {
     Run *run = g_hash_table_lookup(aot_runs, P(key));
     bool fresh = !run;
@@ -981,14 +1070,11 @@ static const Part *aot_part(CPUState *cpu, TCGContext *s, uint32_t key, int max)
     if (!(fresh && n == run->count) && aot_generate(cpu, s, key, n, &end) < 0) return NULL;
     part = g_new0(Part, 1);
     *part = (Part){ .id = id, .pc = pc, .count = n, .block = { .key = key, .c = g_string_new(""), .jumps = g_array_new(false, false, 4) } };
-    if (!(part->failed = aot_operands(cpu, s, key, n, &end))) aot_optimize_and_mark(s, end);
+    if (!(part->failed = aot_operands(cpu, s, key, n, &end)) && !aot_optimize_and_mark(s, end)) part->failed = n / 2 + 1;
+    g_hash_table_insert(aot_parts, &part->id, part);
     if (part->failed) return part;
     if (!aot_emit(s, &part->block)) part->failed = aot_fail_insn;
-    else {
-        if (aot_mode == QGEN_REAL_MODE) part->unmarked = aot_unmarked_pc(s, end);
-        part->unparsed = !aot_parse(&part->block, &part->parsed);
-    }
-    g_hash_table_insert(aot_parts, &part->id, part);
+    else if (aot_mode == QGEN_REAL_MODE) part->unmarked = aot_unmarked_pc(s, end);
     return part;
 }
 
@@ -1039,7 +1125,7 @@ static uint32_t aot_dynamic_pc(const uint32_t *pc, int count, uint32_t end)
 
 static uint32_t aot_wrapping_pc(const uint32_t *pc, int count, uint32_t end)
 {
-    uint32_t top = aot_mode != QGEN_REAL_MODE ? aot_hi : MIN(aot_hi, aot_cs * 16 + 0xffff);
+    uint32_t top = aot_mode == QGEN_FLAT32 ? aot_hi : MIN(aot_hi, aot_cs * 16 + 0xffff);
     if (end <= top) return 0;
     int i = 0;
     while (i + 1 < count && pc[i + 1] <= top) i++;
@@ -1076,7 +1162,7 @@ static uint32_t aot_system(Blk *b, uint32_t key)
     OUT("insn %x 0\nsystem %x $%x $0 %x\n", aot_offset(key), what | (sized && wide ? AOT_SYSTEM_WIDE : 0), op == 0xcd ? aot_mem[pc + 1] : op == 0xcc ? 3 : 0, aot_offset(next));
     if (what == AOT_SYSTEM_INT || what == AOT_SYSTEM_IRET) OUT("leave\n");
     else aot_jump(b, next);
-    return next + aot_origin(aot_cs);
+    return aot_after_operand(pc, next + aot_origin(aot_cs));
 }
 
 static bool aot_variants(CPUState *cpu, TCGContext *s, Blk *b, const Part *part)
@@ -1093,8 +1179,7 @@ static bool aot_variants(CPUState *cpu, TCGContext *s, Blk *b, const Part *part)
         *byte = patch->value[i];
         if (aot_stop_class(pc) == INSN_PLAIN && !aot_generate(cpu, s, b->key, part->count + 1, &end) && end == pc + patch->size && !aot_operands(cpu, s, b->key, part->count + 1, &end)) {
             Blk one = { .key = b->key, .c = g_string_new(""), .jumps = g_array_new(false, false, 4) };
-            aot_optimize_and_mark(s, end);
-            if (aot_emit(s, &one)) {
+            if (aot_optimize_and_mark(s, end) && aot_emit(s, &one)) {
                 any = true;
                 memcpy(&word, aot_mem + pc, patch->size);
                 OUT("insn %x 0\nadd 32 t0 %s $%x\nload 32 t1 t0 %du\nbrcond 32 ne t1 $%x %d\ncount %d\n%slabel %d\n",
@@ -1117,7 +1202,7 @@ static int aot_switch(CPUState *cpu, TCGContext *s, Blk *b, Patch *patch)
     const uint32_t pc = LIN(b->key);
     uint8_t *byte = (uint8_t *)aot_mem + pc;
     const uint8_t was = *byte;
-    const Part *part = aot_part(cpu, s, b->key, INSNS);
+    Part *part = aot_part(cpu, s, b->key, INSNS);
     while (part && part->failed > 1) part = aot_part(cpu, s, b->key, part->failed - 1);
     if (!part || part->failed) return 0;
     OUT("insn %x 0\nfetch 32 t0 %x 8u\n", aot_offset(b->key), pc - aot_origin(aot_cs));
@@ -1127,8 +1212,7 @@ static int aot_switch(CPUState *cpu, TCGContext *s, Blk *b, Patch *patch)
         *byte = patch->value[i];
         if (aot_stop_class(pc) == INSN_PLAIN && !aot_generate(cpu, s, b->key, count, &end) && !aot_operands(cpu, s, b->key, count, &end)) {
             Blk one = { .key = b->key, .c = g_string_new(""), .jumps = g_array_new(false, false, 4) };
-            aot_optimize_and_mark(s, end);
-            if (aot_emit(s, &one)) {
+            if (aot_optimize_and_mark(s, end) && aot_emit(s, &one)) {
                 OUT("brcond 32 ne t0 $%x %d\ncount %d\n%slabel %d\n", patch->value[i], other, count, one.c->str, other);
                 g_array_append_vals(b->jumps, one.jumps->data, one.jumps->len);
             }
@@ -1146,11 +1230,11 @@ static int aot_switch(CPUState *cpu, TCGContext *s, Blk *b, Patch *patch)
 
 static bool aot_service(CPUState *cpu, TCGContext *s, Blk *b)
 {
-    enum { CALL = 0x15ff, JUMP = 0x25ff, JUMPS = 0x80, BYTES = 2 + VMM_SERVICE_NUMBER };
+    enum { CALL = 0x15ff, JUMP = 0x25ff, BYTES = 2 + VMM_SERVICE_NUMBER };
     const uint32_t pc = LIN(b->key), own = aot_offset(b->key);
     uint8_t *at = (uint8_t *)aot_mem + pc, was[BYTES];
     if (aot_mode != QGEN_FLAT32 || pc + BYTES > aot_hi || at[0] != 0xcd || at[1] != VMM_SERVICE) return false;
-    const int rewritten = at[3] & JUMPS ? JUMP : CALL;
+    const int rewritten = at[3] & VMM_JUMPS ? JUMP : CALL;
     uint32_t end;
     memcpy(was, at, BYTES);
     stw_le_p(at, rewritten);
@@ -1158,10 +1242,7 @@ static bool aot_service(CPUState *cpu, TCGContext *s, Blk *b)
     aot_first_label = 1;
     OUT("insn %x 0\nfetch 32 t0 %x 16u\nbrcond 32 ne t0 $%x 0\ncount 1\n", own, own, rewritten);
     bool good = !aot_generate(cpu, s, b->key, 1, &end) && end == pc + BYTES && !aot_operands(cpu, s, b->key, 1, &end);
-    if (good) {
-        aot_optimize_and_mark(s, end);
-        good = aot_emit(s, b);
-    }
+    if (good) good = aot_optimize_and_mark(s, end) && aot_emit(s, b);
     aot_first_label = 0;
     memcpy(at, was, BYTES);
     if (good) OUT("label 0\ncount 1\ninterp %x\n", own);
@@ -1183,7 +1264,7 @@ static void aot_translate_block(CPUState *cpu, TCGContext *s, uint32_t key)
     int ic = 1, cls = aot_stop_class(pc), rep, seg, os;
     Patch *patch = aot_patch(pc);
     if (patch && aot_mode == QGEN_FLAT32 && (ic = aot_switch(cpu, s, b, patch))) {
-        const Part *part = aot_part(cpu, s, key, ic);
+        Part *part = aot_part(cpu, s, key, ic);
         variants = true;
         insn = part->pc;
         end = insn[ic];
@@ -1220,9 +1301,10 @@ interp:
         end = aot_insn_after(cpu, s, key);
         int n = aot_prefix(pc, &rep, &seg, &os);
         if (aot_mode == QGEN_FLAT32 && aot_mem[pc + n] == 0xcd && aot_mem[pc + n + 1] == VMM_SERVICE) end += VMM_SERVICE_NUMBER;
+        end = aot_after_operand(pc + n, end);
         OUT("interp %x\n", aot_offset(key));
     } else {
-        const Part *part = aot_part(cpu, s, key, INSNS);
+        Part *part = aot_part(cpu, s, key, INSNS);
         while (part && part->failed > 1) part = aot_part(cpu, s, key, part->failed - 1);
         if (!part) goto interp;
         if (part->failed) {
@@ -1231,8 +1313,11 @@ interp:
         }
         variants = aot_variants(cpu, s, b, part);
         if (!variants) g_string_truncate(b->c, 0);
-        b->parsed = part->unparsed || variants ? NULL : &part->parsed;
-        if (!b->parsed) g_string_append_len(b->c, part->block.c->str, part->block.c->len);
+        if (variants) g_string_append_len(b->c, part->block.c->str, part->block.c->len);
+        else {
+            b->text = &part->block;
+            b->parsed = &part->parsed;
+        }
         if (part->block.jumps->len) g_array_append_vals(b->jumps, part->block.jumps->data, part->block.jumps->len);
         insn = part->pc; ic = part->count; end = insn[ic]; unmarked = part->unmarked;
     }
@@ -1240,9 +1325,7 @@ interp:
     if (wrap) {
         aot_insn_state[wrap] = INSN_HOLE;
         if (wrap != pc) aot_queue_block(key, false);
-        g_string_free(b->c, true);
-        g_array_free(b->jumps, true);
-        g_free(b);
+        aot_free_block(b);
         return;
     }
     uint32_t dynamic = aot_mode != QGEN_REAL_MODE && b->kind == B_INTERP ? 0 : aot_dynamic_pc(insn, ic, end);
@@ -1253,20 +1336,17 @@ interp:
         dynamic |= over;
         aot_insn_state[dynamic] = aot_mode == QGEN_REAL_MODE || over ? INSN_HOLE : INSN_INTERPRETED;
         if (dynamic != pc || (aot_mode != QGEN_REAL_MODE && !over)) aot_queue_block(key, false);
-        g_string_free(b->c, true);
-        g_array_free(b->jumps, true);
-        g_free(b);
+        aot_free_block(b);
         return;
     }
     b->icount = variants ? 0 : ic;
     b->next = aot_key(aot_cs, end - aot_origin(aot_cs));
     g_hash_table_insert(aot_blk, P(key), b);
     for (guint i = 0; i < b->jumps->len; i++) aot_queue_block(g_array_index(b->jumps, uint32_t, i), false);
-    if (cls == INSN_INTERP_OR_NATIVE && b->kind != B_INTERP) { if (aot_mem[pc + aot_prefix(pc, &rep, &seg, &os)] != 0xcf && !has(aot_endings, key)) aot_queue_block(b->next, true); return; }
+    if (cls == INSN_INTERP_OR_NATIVE && b->kind != B_INTERP) { if (aot_goes_on(pc) && !has(aot_endings, key)) aot_queue_block(b->next, true); return; }
     if (b->kind == B_INTERP) {
         int n = aot_prefix(pc, &rep, &seg, &os);
-        uint8_t op = aot_mem[pc + n];
-        if (op != 0xcf && !aot_fpemu(pc + n)) aot_queue_block(b->next, true);
+        if ((patch || (aot_goes_on(pc) && !has(aot_invalid, pc))) && !(aot_mode == QGEN_FLAT32 && aot_fpemu(pc + n))) aot_queue_block(b->next, true);
         return;
     }
 
@@ -1309,12 +1389,23 @@ static void aot_drain(CPUState *cpu, TCGContext *s)
     while (!g_queue_is_empty(aot_work)) aot_translate_block(cpu, s, GPOINTER_TO_UINT(g_queue_pop_head(aot_work)));
 }
 
+static void aot_leave_empty(void)
+{
+    for (uint32_t at = aot_hi, zeros = 0; at-- > aot_lo;) {
+        zeros = aot_mem[at] || (aot_reloc && aot_reloc[at]) || (aot_object && aot_object[at]) ? 0 : zeros + 1;
+        if (zeros >= EMPTY_BYTES) aot_insn_state[at] = INSN_EMPTY;
+    }
+}
+
 static void aot_reset_pass(void)
 {
-    aot_blk = g_hash_table_new(NULL, NULL); aot_proc = g_hash_table_new(NULL, NULL);
-    aot_entry = g_hash_table_new(NULL, NULL); aot_work = g_queue_new();
+    g_hash_table_remove_all(aot_blk); g_hash_table_remove_all(aot_proc);
+    g_hash_table_remove_all(aot_entry); g_queue_clear(aot_work);
     memset(aot_split, 0, sizeof aot_split);
     memset(aot_insn_state, INSN_UNTRIED, sizeof aot_insn_state);
+    aot_leave_empty();
+    g_autoptr(GArray) unpaired = aot_keys(aot_unpaired);
+    for (guint i = 0; i < unpaired->len; i++) aot_insn_state[g_array_index(unpaired, uint32_t, i)] = INSN_INTERPRETED;
     aot_reloc_exits = 0;
 }
 
@@ -1439,7 +1530,8 @@ static bool aot_shape_text(CPUState *cpu, const Shape *shape, uint32_t start, GS
         if (!good) break;
         built.place = start + at;
         built.next = end - origin;
-        aot_optimize_and_mark(tcg_ctx, end);
+        good = aot_optimize_and_mark(tcg_ctx, end);
+        if (!good) break;
         aot_built = &built;
         good = !strstr(text->str + begin, "leave") && aot_emit(tcg_ctx, &one) && !one.jumps->len;
         aot_built = NULL;
@@ -1582,19 +1674,38 @@ static Ir *aot_collect(CPUState *cpu, GArray *seeds);
 static void aot_restore(GHashTable *h, const GArray *keys);
 static Ir *aot_collect_from_all_blocks(CPUState *cpu, GArray *entries);
 
+static void aot_make_tables(void)
+{
+    aot_blk = g_hash_table_new_full(NULL, NULL, NULL, aot_free_block);
+    aot_proc = g_hash_table_new(NULL, NULL);
+    aot_entry = g_hash_table_new(NULL, NULL);
+    aot_work = g_queue_new();
+    aot_runs = g_hash_table_new_full(NULL, NULL, NULL, aot_free_run);
+    aot_parts = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL, aot_free_part);
+    aot_parsed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, aot_free_parsed);
+}
+
+static void aot_take_operations(const Ir *ir)
+{
+    for (int i = 0; i < ir->nblock; i++) {
+        Blk *b = g_hash_table_lookup(aot_blk, P(ir->block[i].key));
+        if (b) b->parsed->op = NULL;
+    }
+}
+
 Ir *aot_program(CPUState *cpu, const QgenProgram *program, const char **why)
 {
     aot_mem = program->memory;
     aot_lo = program->lo;
     aot_hi = program->hi;
     memset(aot_word, 0, sizeof aot_word);
+    aot_unpaired = g_hash_table_new(NULL, NULL);
+    aot_invalid = g_hash_table_new(NULL, NULL);
+    if (!aot_blk) aot_make_tables();
     aot_reset_pass();
-    aot_runs = g_hash_table_new(NULL, NULL);
     aot_patches = g_hash_table_new(NULL, NULL);
     memset(aot_live, 0, sizeof aot_live);
-    aot_parts = g_hash_table_new(g_int64_hash, g_int64_equal);
     aot_length = g_hash_table_new(NULL, NULL);
-    qgen_forget();
     aot_marked = g_hash_table_new(NULL, NULL);
     aot_open = g_hash_table_new(NULL, NULL);
     aot_endings = g_hash_table_new(NULL, NULL);
@@ -1640,34 +1751,33 @@ Ir *aot_program(CPUState *cpu, const QgenProgram *program, const char **why)
     }
     if (!ir) *why = aot_error;
     if (ir && aot_mode == QGEN_REAL_MODE && !aot_add_built(cpu, ir)) *why = aot_error, ir = NULL;
+    if (ir) aot_take_operations(ir);
+    aot_forget_parts();
+    g_hash_table_remove_all(aot_runs);
     return ir;
 }
 
-static bool aot_find_shadows(const Ir *ir, GHashTable *continuation)
+static void aot_drop(Ir *ir)
 {
-    g_autofree int *fn = g_new(int, ir->nblock + 1), *first = g_new(int, ir->nblock + 1);
-    g_autofree uint8_t *entry = g_new(uint8_t, ir->nblock + 1);
-    qgen_layout(ir, fn, entry, first);
+    g_free(ir->block);
+    g_free(ir);
+}
+
+static uint32_t aot_shadowed(const IrBlock *b)
+{
+    bool shadow = false;
+    for (int j = 0; j < b->nop; j++)
+        shadow |= b->op[j].code == IR_OP_NATIVE_STI || (b->op[j].code == IR_OP_SYSTEM && (b->op[j].args[0].value == AOT_SYSTEM_STI || b->op[j].args[0].value == IR_SEL2)) || (b->op[j].code == IR_OP_SETENV && b->op[j].args[0].value == IR_SEL2);
+    if (!shadow) return NO_SHADOW;
+    return b->op[b->nop - 1].code == IR_OP_JUMP ? (uint32_t)b->op[b->nop - 1].args[0].value : b->key;
+}
+
+static void aot_find_shadows(const Ir *ir, GHashTable *continuation)
+{
     for (int i = 0; i < ir->nblock; i++) {
-        const IrBlock *b = &ir->block[i];
-        bool shadow = false;
-        for (int j = 0; j < b->nop; j++)
-            shadow |= b->op[j].code == IR_OP_NATIVE_STI || (b->op[j].code == IR_OP_SYSTEM && (b->op[j].args[0].value == AOT_SYSTEM_STI || b->op[j].args[0].value == IR_SEL2)) || (b->op[j].code == IR_OP_SETENV && b->op[j].args[0].value == IR_SEL2);
-        if (!shadow) continue;
-        int t = -1;
-        uint32_t k = 0;
-        if (b->nop && b->op[b->nop - 1].code == IR_OP_JUMP) {
-            k = (uint32_t)b->op[b->nop - 1].args[0].value;
-            for (int j = 0; j < ir->nblock && t < 0; j++)
-                if (ir->block[j].key == k) t = j;
-        }
-        if (t < 0 || (fn[t] == fn[i] && k <= b->key)) {
-            snprintf(aot_error, sizeof aot_error, "unresolved interrupt shadow at %08x", b->key);
-            return false;
-        }
-        g_hash_table_add(continuation, P(aot_key(aot_segment(b->key), k)));
+        const uint32_t to = aot_shadowed(&ir->block[i]);
+        if (to != NO_SHADOW) g_hash_table_add(continuation, P(to));
     }
-    return true;
 }
 
 static void aot_layout_continuations(const Ir *ir, GHashTable *continuation)
@@ -1708,19 +1818,19 @@ static Ir *aot_recollect(CPUState *cpu, GArray *keys, GHashTable *continuation)
 static Ir *aot_collect_from_all_blocks(CPUState *cpu, GArray *entries)
 {
     Ir *ir = aot_collect(cpu, entries);
-    GHashTable *continuation = g_hash_table_new(NULL, NULL);
-    for (;;) {
-        if (!ir || !aot_find_shadows(ir, continuation)) return NULL;
-        GArray *keys = g_array_new(false, false, 4);
+    g_autoptr(GHashTable) continuation = g_hash_table_new(NULL, NULL);
+    for (int blocks = -1; ir;) {
+        const guint known = g_hash_table_size(continuation);
+        aot_find_shadows(ir, continuation);
+        if (blocks >= 0 && (aot_resident || blocks > 1024)) aot_layout_continuations(ir, continuation);
+        if (ir->nblock <= blocks && g_hash_table_size(continuation) == known) break;
+        g_autoptr(GArray) keys = g_array_new(false, false, 4);
         for (int i = 0; i < ir->nblock; i++) g_array_append_val(keys, ir->block[i].key);
-        if (aot_resident || keys->len > 1024) {
-            ir = aot_recollect(cpu, keys, continuation);
-            if (!ir) return NULL;
-            aot_layout_continuations(ir, continuation);
-        }
+        blocks = ir->nblock;
+        aot_drop(ir);
         ir = aot_recollect(cpu, keys, continuation);
-        if (!ir || ir->nblock <= (int)keys->len) return ir;
     }
+    return ir;
 }
 
 static uint32_t aot_last_insn(const IrBlock *b)
@@ -1764,7 +1874,7 @@ static void aot_classify_blocks(const Ir *ir, uint8_t *calls, uint8_t *open)
     }
 }
 
-static void aot_add_table(const Ir *ir, int block, const uint8_t *used)
+static void aot_add_table(const Ir *ir, int block, const uint8_t *used, bool compared)
 {
     const IrBlock *b = &ir->block[block];
     bool call = aot_ends_in_call(b);
@@ -1772,7 +1882,7 @@ static void aot_add_table(const Ir *ir, int block, const uint8_t *used)
     while (first < 0xffff && !used[first]) first++;
     for (int i = 0; i < ir->nblock; i++) {
         uint32_t at = LIN(ir->block[i].key) - (b->key >> 16) * 16;
-        if (at > first && at < stop) stop = at;
+        if (at > first && at < stop && (compared || ir->block[i].proc)) stop = at;
     }
     for (uint32_t at = first; at + 1 < stop; at++) {
         uint32_t l = (b->key >> 16) * 16 + at;
@@ -1783,6 +1893,39 @@ static void aot_add_table(const Ir *ir, int block, const uint8_t *used)
     }
 }
 
+static void aot_note_stores(const Ir *ir, uint8_t *stored)
+{
+    for (int i = 0; i < ir->nblock; i++) {
+        const IrBlock *b = &ir->block[i];
+        uint32_t place[IR_MAX_TEMPS] = { 0 };
+        for (int j = 0; j < b->nop; j++) {
+            const IrOp *o = &b->op[j];
+            const IrArg *a = o->args;
+            if (o->code == IR_OP_STORE && a[2].kind == IR_ARG_TEMP && place[a[2].value]) {
+                const uint32_t at = place[a[2].value];
+                stored[at] = MAX(stored[at], (uint8_t)(a[3].value / 8));
+            }
+            const int to = ir_forms[o->code].dest;
+            if (to < 0 || a[to].kind != IR_ARG_TEMP) continue;
+            place[a[to].value] = 0;
+            if (o->code != IR_OP_ADD || a[2].kind != IR_ARG_REG || (a[2].value != IR_CS_BASE && (!aot_resident || a[2].value != IR_DS_BASE)) || a[3].kind != IR_ARG_CONST) continue;
+            const uint32_t at = LIN(b->key) - aot_offset(b->key) + (uint32_t)a[3].value;
+            if (a[3].value <= 0xffff && at > aot_lo && at < aot_hi) place[a[to].value] = at;
+        }
+    }
+}
+
+static uint8_t *aot_stored;
+
+static bool aot_table_word(uint32_t key, uint16_t *value)
+{
+    const uint32_t at = LIN(key);
+    if (at < aot_lo || at + 1 >= aot_hi || aot_stored[at] || aot_stored[at + 1] || (at && aot_stored[at - 1] > 1)) return false;
+    if (aot_reloc && (aot_reloc[at] != FIXUP_NONE || aot_reloc[at + 1] != FIXUP_NONE)) return false;
+    *value = lduw_le_p(aot_mem + at);
+    return *value;
+}
+
 static bool aot_discover(const Ir *ir)
 {
     guint known = g_hash_table_size(aot_entry);
@@ -1790,7 +1933,10 @@ static bool aot_discover(const Ir *ir)
     aot_classify_blocks(ir, calls, open);
     qgen_tables(ir, calls, open, aot_add_table);
     for (int i = 0; i < ir->nblock; i++) open[i] = has(aot_open, ir->block[i].key);
-    qgen_vectors(ir, calls, open, aot_add_handler);
+    aot_stored = g_malloc0(sizeof aot_live);
+    aot_note_stores(ir, aot_stored);
+    qgen_vectors(ir, calls, open, aot_table_word, aot_add_handler);
+    g_free(aot_stored);
     return g_hash_table_size(aot_entry) > known;
 }
 
@@ -1802,14 +1948,6 @@ typedef struct {
     uint16_t number;
     bool fixed;
 } Immediate;
-
-static bool aot_illegal(TCGContext *s)
-{
-    TCGOp *op;
-    QTAILQ_FOREACH(op, &s->ops, link)
-        if (op->opc == INDEX_op_call && !strncmp(tcg_call_info(op)->name, "raise_exception", 15) && aot_const(op->args[TCGOP_CALLO(op) + 1], EXCP06_ILLOP)) return true;
-    return false;
-}
 
 static bool aot_unlikely(uint32_t pc, uint32_t end)
 {
@@ -1883,6 +2021,7 @@ static bool aot_follow(CPUState *cpu, uint32_t key, bool sure, GArray *insns)
         const uint32_t k = g_array_index(work, uint32_t, work->len - 1), origin = aot_origin(aot_cs);
         g_array_set_size(work, work->len - 1);
         uint32_t pc = LIN(k);
+        if (k != key && pc >= aot_lo && pc < aot_hi && aot_insn_state[pc] == INSN_EMPTY) continue;
         for (bool on = true; on;) {
             uint32_t end;
             int rep, seg, os;
@@ -1895,7 +2034,8 @@ static bool aot_follow(CPUState *cpu, uint32_t key, bool sure, GArray *insns)
             if (aot_known[pc] || has(inside, pc) || insns->len >= 2 * GUESS_INSNS) return false;
             if (aot_generate(cpu, s, aot_key(aot_cs, pc - origin), 1, &end) < 0 || end <= pc || end > MIN(aot_hi, origin + 0xffff) || aot_illegal(s) || aot_unlikely(pc, end)) return false;
             const int n = aot_prefix(pc, &rep, &seg, &os);
-            const uint8_t op = aot_mem[pc + n], m = aot_mem[pc + n + 1], group = (m >> 3) & 7;
+            const uint8_t op = aot_mem[pc + n], m = aot_mem[pc + n + 1];
+            end = aot_after_operand(pc + n, end);
             for (uint32_t at = pc + 1; at < end; at++) {
                 if (aot_known[at] || has(start, at)) return false;
                 g_hash_table_add(inside, P(at));
@@ -1911,10 +2051,8 @@ static bool aot_follow(CPUState *cpu, uint32_t key, bool sure, GArray *insns)
                 const uint32_t next = aot_key(aot_cs, (uint32_t)(to - origin));
                 g_array_append_val(work, next);
             }
-            const bool returns = op == 0xc2 || op == 0xc3 || op == 0xca || op == 0xcb || op == 0xcf;
-            const bool jumps = op == 0xeb || op == 0xe9 || op == 0xea || (op == 0xff && (group == 4 || group == 5));
-            ends |= returns || op == 0xea || (op == 0xff && jumps) || aot_fpemu(pc);
-            on = !returns && !jumps && !aot_fpemu(pc);
+            on = aot_goes_on(pc) && !(aot_mode == QGEN_FLAT32 && aot_fpemu(pc));
+            ends |= !on && op != 0xe9 && op != 0xeb;
             pc = end;
         }
     }
@@ -1989,6 +2127,17 @@ static void aot_guess_data(CPUState *cpu)
             aot_guess(cpu, (uint32_t)lduw_le_p(aot_mem + at) << 16 | lduw_le_p(aot_mem + at - 2), true);
 }
 
+static void aot_guess_code_table(CPUState *cpu, uint32_t segment, uint32_t first)
+{
+    for (uint32_t at = first, stop = 0xffff; at + 1 < stop; at += 2) {
+        const uint32_t l = segment * 16 + at;
+        if (l < aot_lo || l + 1 >= aot_hi || aot_known[l] || aot_known[l + 1]) return;
+        const uint32_t target = lduw_le_p(aot_mem + l), key = aot_key(segment, target);
+        if (!target || (!(aot_known[LIN(key)] & KNOWN_FUNCTION) && !aot_guess(cpu, key, true))) return;
+        if (target > first) stop = MIN(stop, target);
+    }
+}
+
 static void aot_guess_tables(CPUState *cpu, const Ir *ir)
 {
     enum { INDEXED = 0x90, STACK_BASED = 2, STACK_PLUS_INDEX = 3, BP_BASED = 6 };
@@ -2006,9 +2155,10 @@ static void aot_guess_tables(CPUState *cpu, const Ir *ir)
         uint32_t pc = aot_last_insn(b);
         pc += aot_prefix(pc, &rep, &seg, &os);
         const uint8_t m = aot_mem[pc + 1], base = m & 7;
-        if (aot_mem[pc] != 0xff || (m & 0xf8) != INDEXED || os || (seg >= 0 && seg != R_DS) || (seg < 0 && (base == STACK_BASED || base == STACK_PLUS_INDEX || base == BP_BASED))) continue;
+        if (aot_mem[pc] != 0xff || (m & 0xf8) != INDEXED || os || (seg >= 0 && seg != R_CS && seg != R_DS) || (seg < 0 && (base == STACK_BASED || base == STACK_PLUS_INDEX || base == BP_BASED))) continue;
         const uint32_t first = lduw_le_p(aot_mem + pc + 2);
-        for (guint k = 0; k < data->len; k++) {
+        if (seg == R_CS) aot_guess_code_table(cpu, aot_segment(b->key), first);
+        for (guint k = 0; seg != R_CS && k < data->len; k++) {
             const uint32_t from = g_array_index(data, uint32_t, k) * 16 + first;
             for (uint32_t at = from; at >= aot_lo && at + 1 < aot_hi && at < from + TABLE_BYTES && first + (at - from) < 0xffff; at += 2)
                 if (!aot_known[at] && !aot_known[at + 1] && lduw_le_p(aot_mem + at)) aot_guess(cpu, aot_key(aot_segment(b->key), lduw_le_p(aot_mem + at)), false);
@@ -2066,28 +2216,6 @@ static bool aot_opens(CPUState *cpu, uint32_t key, uint32_t next, uint32_t at, u
     }
     if (object) aot_object[at] = object;
     return false;
-}
-
-static void aot_note_stores(const Ir *ir, uint8_t *stored)
-{
-    for (int i = 0; i < ir->nblock; i++) {
-        const IrBlock *b = &ir->block[i];
-        uint32_t place[IR_MAX_TEMPS] = { 0 };
-        for (int j = 0; j < b->nop; j++) {
-            const IrOp *o = &b->op[j];
-            const IrArg *a = o->args;
-            if (o->code == IR_OP_STORE && a[2].kind == IR_ARG_TEMP && place[a[2].value]) {
-                const uint32_t at = place[a[2].value];
-                stored[at] = MAX(stored[at], (uint8_t)(a[3].value / 8));
-            }
-            const int to = ir_forms[o->code].dest;
-            if (to < 0 || a[to].kind != IR_ARG_TEMP) continue;
-            place[a[to].value] = 0;
-            if (o->code != IR_OP_ADD || a[2].kind != IR_ARG_REG || (a[2].value != IR_CS_BASE && (!aot_resident || a[2].value != IR_DS_BASE)) || a[3].kind != IR_ARG_CONST) continue;
-            const uint32_t at = LIN(b->key) - aot_offset(b->key) + (uint32_t)a[3].value;
-            if (a[3].value <= 0xffff && at > aot_lo && at < aot_hi) place[a[to].value] = at;
-        }
-    }
 }
 
 static bool aot_find_words(const Ir *ir)
@@ -2281,7 +2409,7 @@ static bool aot_find_operands(CPUState *cpu, const Ir *ir)
     }
     found |= aot_switched;
     aot_switched = false;
-    if (found) g_hash_table_remove_all(aot_parts);
+    if (found) aot_forget_parts();
     return found;
 }
 
@@ -2327,10 +2455,15 @@ static gboolean aot_is_cut(gpointer key, gpointer block, gpointer unused)
     return cut;
 }
 
-static void aot_drop(Ir *ir)
+static bool aot_find_unpaired(const Ir *ir)
 {
-    g_free(ir->block);
-    g_free(ir);
+    const guint known = g_hash_table_size(aot_unpaired);
+    for (int i = 0; i < ir->nblock; i++) {
+        const IrBlock *b = &ir->block[i];
+        const uint32_t to = aot_shadowed(b);
+        if (to != NO_SHADOW && (to <= b->key || aot_index(ir, to) < 0)) g_hash_table_add(aot_unpaired, P(b->kind == IR_CODE ? aot_last_insn(b) : LIN(b->key)));
+    }
+    return g_hash_table_size(aot_unpaired) > known;
 }
 
 static Ir *aot_build(CPUState *cpu)
@@ -2361,13 +2494,19 @@ static Ir *aot_build(CPUState *cpu)
         *o = (IrBlock){ .key = k, .next = b->next, .kind = (IrKind)b->kind, .icount = b->icount,
                         .proc = has(aot_proc, k), .seed = has(aot_entry, k) };
         if (!b->parsed) {
-            IrBlock *parsed = g_new0(IrBlock, 1);
-            if (!aot_parse(b, parsed)) return NULL;
+            char *text = g_strdup_printf("%08x %s", k, b->c->str);
+            IrBlock *parsed = g_hash_table_lookup(aot_parsed, text);
+            if (parsed) g_free(text);
+            else {
+                g_hash_table_insert(aot_parsed, text, parsed = g_new0(IrBlock, 1));
+                if (!aot_parse(b, parsed)) return NULL;
+            }
             b->parsed = parsed;
-        }
+        } else if (b->text && !b->parsed->op && !aot_parse(b->text, b->parsed)) return NULL;
         o->nop = o->room = b->parsed->nop;
         o->op = b->parsed->op;
     }
+    g_array_unref(keys);
     qgen_index(ir);
     return ir;
 }
@@ -2399,7 +2538,7 @@ static Ir *aot_collect(CPUState *cpu, GArray *seeds)
         aot_classify_blocks(ir, calls, open_blocks);
         aot_collection = COLLECTION_SETTLED;
         qgen_ends(ir, calls, open_blocks, aot_add_ending);
-        if (aot_collection == COLLECTION_SETTLED && !aot_find_words(ir) && !aot_find_operands(cpu, ir) && !aot_find_patches(ir) && !aot_find_data(ir)) return ir;
+        if (aot_collection == COLLECTION_SETTLED && !aot_find_unpaired(ir) && !aot_find_words(ir) && !aot_find_operands(cpu, ir) && !aot_find_patches(ir) && !aot_find_data(ir)) return ir;
         aot_drop(ir);
         aot_reset_pass();
         aot_restore(aot_proc, proc);

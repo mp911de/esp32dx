@@ -26,8 +26,15 @@ def bank_offset(data):
     return len(data) - struct.unpack_from("<I", data, HEADER - 4)[0]
 
 
+def spread(count):
+    width = count.bit_length()
+    turns = [*range(1, 1 << width), 0]
+    return list(dict.fromkeys(int(f"{turn:0{width}b}"[::-1], 2) * count >> width for turn in turns))
+
+
 def main():
-    modules, executed, fault = map(Path, sys.argv[1:])
+    modules, executed, fault = map(Path, sys.argv[1:4])
+    turn = int(sys.argv[4])
     places, read = [], {}
     for line in sorted(set(executed.read_text().splitlines())):
         path, offset = line.split()
@@ -42,7 +49,9 @@ def main():
                 places.append((module, *add))
     if not places:
         raise SystemExit("no executed LE place to break")
-    module, at, word, wrong = places[len(places) // 2]
+    if turn >= len(places):
+        raise SystemExit("no further executed LE place to break")
+    module, at, word, wrong = places[spread(len(places))[turn]]
     shutil.rmtree(fault, ignore_errors=True)
     fault.mkdir(parents=True)
     for other in modules.iterdir():
@@ -53,7 +62,7 @@ def main():
     struct.pack_into("<I", broken, at, wrong)
     struct.pack_into("<I", broken, 8, zlib.crc32(broken[CHECKED:]))
     (fault / module.name).write_bytes(broken)
-    print(f"{module.name}+{at - bank_offset(clean):x} {word:08x} to {wrong:08x}")
+    print(f"{module.name} {at - bank_offset(clean):x} {word:08x} to {wrong:08x}")
 
 
 main()

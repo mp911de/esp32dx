@@ -13,6 +13,7 @@ struct vga_quick {
 uint8_t* probe_text;
 void *probe_window, *probe_vga;
 void (*probe_port_write)(void* vga, uint32_t port, uint32_t value);
+uint32_t (*probe_port_read)(void* vga, uint32_t port);
 
 uint8_t* pc_text_window(void* iomem, uint32_t addr, uint32_t size, int write) {
 	return probe_text ? probe_text + (addr - 0xb8000) * 4 : NULL;
@@ -33,6 +34,7 @@ void* pc_vga(void* io, const GuestClock** clock) {
 }
 
 uint32_t vga_ioport_read(void* vga, uint32_t port) {
+	if (probe_port_read) return probe_port_read(vga, port);
 	if (!probe_vga_calls++) probe_vga_at = port;
 	return 0x5a;
 }

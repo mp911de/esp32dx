@@ -7,21 +7,28 @@ static enum cle_unpack_result reject(struct cle_image *out, char error[CLE_ERROR
     return CLE_UNPACK_REJECTED;
 }
 
+static size_t find_table_load(const uint8_t *stub, size_t size)
+{
+    for (size_t at = 0; at + 5 <= size; at++)
+        if (stub[at] == 0xbe && !memcmp(stub + at + 3, "\x0e\x1f", 2)) return at;
+    return 0;
+}
+
 enum cle_unpack_result cle_unpack_exepack(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR])
 {
     size_t stub = in->cs * 16u;
     if (stub > in->size || in->size - stub < 20) return CLE_NOT_PACKED;
     const uint8_t *header = in->data + stub;
-    size_t length = in->size - stub, table_load;
-    if (in->ip == 16 && !memcmp(header + 14, "RB\x8b\xe8\x8c\xc0", 6)) table_load = 0xa1;
-    else if (in->ip == 18 && !memcmp(header + 14, "\x01\x00RB\x8c\xc0", 6)) table_load = 0x9e;
-    else return CLE_NOT_PACKED;
+    if ((in->ip != 16 && in->ip != 18) || memcmp(header + in->ip - 2, "RB", 2)) return CLE_NOT_PACKED;
+    size_t length = in->size - stub, table_load = find_table_load(header, length);
     unsigned entry_ip = cle_u16(header), entry_cs = cle_u16(header + 2);
     size_t stub_size = cle_u16(header + 6), size = cle_u16(header + 12) * 16u;
-    if (length != stub_size || length < table_load + 5 || header[table_load] != 0xbe
-        || memcmp(header + table_load + 3, "\x0e\x1f", 2))
+    const size_t skipped = in->ip == 18 ? cle_u16(header + 14) * 16u - 16u : 0;
+    if (length != stub_size || !table_load)
         return reject(out, error, "unsupported EXEPACK decompressor");
-    if (!stub || stub > size) return reject(out, error, "invalid EXEPACK segment bounds");
+    if (skipped >= stub || stub > size) return reject(out, error, "invalid EXEPACK segment bounds");
+    stub -= skipped;
+    size -= skipped;
     const uint8_t *image = in->data;
     out->data = cle_alloc(size);
     out->size = size;

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Wed, 30 Dec 2026 12:00:00 +0100
+Subject: [PATCH] i8254: keep overdue ticks half a period apart
+
+A tick that waited while the host kept the Guest from running followed
+the one before it within 100 us. A handler that turns interrupts on
+before it ends was then interrupted by the next tick, and the next. The
+sound library in Doom allows four such levels and sends no end of
+interrupt from the fourth, so the timer line stayed in service and the
+program waited for ticks forever.
+
+A tick now comes at least half a period of real time after the last one.
+The schedule stays, so the ticks that waited still all come, at up to
+twice the rate, until the timer is on time again.
+
+A real 8254 does not wait. While the processor stands still the
+interrupt controller keeps one request and the other ticks are lost. The
+ticks are kept because here the host makes the pauses, and a program
+that counts ticks would fall behind for good.
+
+Gate: check-host.sh
+---
+--- a/i8254.c
++++ b/i8254.c
+@@ -62,6 +62,7 @@
+ 	GuestTimer timer;
+ 	unsigned phase;
+ 	uint64_t due;
++	uint64_t next;
+ 	long raised_at;
+ 	int raised;
+ 	void *pic;
+@@ -153,12 +154,17 @@
+ {
+ 	PITState *pit = opaque;
+ 	PITChannelState *s = pit->channels;
++	if (pit->raised && s->clock->present < pit->next) {
++		timer_mod(&pit->timer, pit->next);
++		return;
++	}
+ 	if (pit->raised && *s->clock->counter == pit->raised_at && i8259_waiting(pit->pic, s->irq)) {
+ 		uint64_t hold = (uint64_t)s->count * 250000000 / PIT_FREQ;
+ 		timer_mod(&pit->timer, clock_now(s->clock) + (hold < PIT_HOLD_NS ? hold + 1 : PIT_HOLD_NS));
+ 		return;
+ 	}
+ 	pit->raised = 1;
++	pit->next = s->clock->present + (uint64_t)s->count * 500000000 / PIT_FREQ;
+ 	pit->raised_at = *s->clock->counter;
+ 	pit->set_irq(pit->pic, s->irq, 1);
+ 	pit->set_irq(pit->pic, s->irq, 0);

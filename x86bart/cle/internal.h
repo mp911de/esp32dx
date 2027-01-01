@@ -111,6 +111,7 @@ enum cle_unpack_result { CLE_UNPACK_REJECTED = -1, CLE_NOT_PACKED = 0, CLE_UNPAC
 enum cle_unpack_result cle_unpack_lzexe_image(const struct cle_image *in, struct cle_image *out, char error[CLE_ERROR]);
 bool cle_is_pklite_image(const struct cle_image *in);
 enum cle_unpack_result cle_unpack_pklite(const uint8_t *data, size_t size, size_t header, struct cle_image *out, char error[CLE_ERROR]);
+enum cle_unpack_result cle_unpack_pklite_com(const uint8_t *data, size_t size, struct cle_image *out, char error[CLE_ERROR]);
 size_t cle_diet_stream_at(const uint8_t *data, size_t size);
 enum cle_unpack_result cle_unpack_diet(const uint8_t *data, size_t size, bool *mz, struct cle_image *out, char error[CLE_ERROR]);
 enum cle_unpack_result cle_unpack_upx(const uint8_t *body, size_t size, size_t entry, struct cle_image *out, char error[CLE_ERROR]);

@@ -295,6 +295,7 @@ static int ports(const char* mode, u32 wanted) {
 		cpu->next_ip = SHORT - BASE;
 		REGi(0) = 0x12345678;
 		REGi(2) = 0x103c8;
+		seg_changes++;
 		aot_import(cpu, 5);
 		const u32 got = run_native(&aot_s, 0);
 		const u32 status = k == 2 && wanted != AOT_INTERP ? AOT_LEAVE : wanted;
@@ -638,14 +639,14 @@ static int watched(void) {
 static int half_interrupt(void) {
 	enum { VECTOR = 0x40, WORDS = 3 };
 	static u8 accepted[1] = {1};
-	static u16 first[1] = {1 + ((LONG & 0xffff) >> 4)}, last[1] = {(LONG_END - 1 & 0xffff) >> 4};
+	static ProgramProof proof[2 * PROGRAM_PROOF_WAYS] = {{0, 1 + ((LONG & 0xffff) >> 4), (LONG_END - 1 & 0xffff) >> 4, 0}};
 	int half = 0, whole = 0;
 	AOT_M32(memory + VECTOR * 4) = 0x12340300;
 	static ProgramPlace place = {.origin = LONG & ~0xffff, .size = 0x1000, .functions = 1, .placed = true};
 	static u32 frame[2] = {LONG >> 12};
 	static __typeof__(*program->owner_of) owner[2] = {{0, 1}};
 	program = program_slot;
-	*program = (ProgramSlot){.origin = LONG & ~0xffff, .lo = LONG, .accepted = accepted, .first = first, .last = last, .place = &place, .frame = frame, .owner_of = owner, .pages = {1}};
+	*program = (ProgramSlot){.origin = LONG & ~0xffff, .lo = LONG, .accepted = accepted, .proof = proof, .place = &place, .frame = frame, .owner_of = owner, .pages = {1}};
 	program->file.head.nfunction = program->file.head.nsegment = 1;
 	program_places++;
 	bart_code_page[LONG >> 12] = BART_PAGE_CLEAN;

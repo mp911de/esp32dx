@@ -130,7 +130,7 @@ static DosProgram* program_of(const char* path, u32 functions, u32 code, unsigne
 	c->index = index++;
 	c->ran = 700 + functions;
 	c->lately = 900;
-	c->owed = 5;
+	c->price = 5;
 	c->next = programs;
 	return programs = c;
 }
@@ -218,7 +218,7 @@ static void the_published_copy(CPUI386* cpu) {
 	expect(strstr(panel, "[\"000F1234\",\"WOLF3D.EXE\",\"Instruction refused, port\",2,0]"), "the panel lists a site with its possible error");
 
 	const unsigned long long retired = wolf->retired;
-	const u32 ran = wolf->ran, lately = wolf->lately, owed = wolf->owed, native = program_native = 321, tick = program_tick;
+	const u32 ran = wolf->ran, lately = wolf->lately, price = wolf->price, native = program_native = 321, tick = program_tick;
 	const DosProgram* active = program_active;
 	before = *cpu;
 	const unsigned wanted = bart_stats_clear();
@@ -231,7 +231,7 @@ static void the_published_copy(CPUI386* cpu) {
 	for (u32 i = 0; i < again.programs; i++) zero &= !again.program[i].instructions;
 	expect(zero, "the totals, the reasons, the sites and the instructions of the programs are zero after the clearing");
 	expect(again.found == 2 && again.loaded == 1 && again.refused == 2 && named(&again, "WOLF3D.EXE") && named(&again, "WOLF3D.EXE")->functions == 412 && named(&again, "WOLF3D.EXE")->code == 90000 && named(&again, "WOLF3D.EXE")->loaded, "the facts of the programs stay");
-	expect(wolf->retired == retired && wolf->ran == ran && wolf->lately == lately && wolf->owed == owed && program_native == native && program_tick == tick && program_active == active && program_slot[0].owner == wolf, "the clearing leaves what decides about loading");
+	expect(wolf->retired == retired && wolf->ran == ran && wolf->lately == lately && wolf->price == price && program_native == native && program_tick == tick && program_active == active && program_slot[0].owner == wolf, "the clearing leaves what decides about loading");
 	expect(!memcmp(&before, cpu, sizeof before), "the clearing leaves the Guest's processor as it was");
 	wolf->retired += 40;
 	bart_calls += 2;

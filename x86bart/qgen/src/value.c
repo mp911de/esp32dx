@@ -64,6 +64,23 @@ bool value_is_word(const Value *v, uint16_t *plus)
     return v->sum || word;
 }
 
+bool value_compare(uint64_t condition, uint32_t a, uint32_t b)
+{
+    switch (condition) {
+    case IR_EQ: return a == b;
+    case IR_NE: return a != b;
+    case IR_LTU: return a < b;
+    case IR_GEU: return a >= b;
+    case IR_LEU: return a <= b;
+    case IR_GTU: return a > b;
+    case IR_LT: return (int32_t)a < (int32_t)b;
+    case IR_GE: return (int32_t)a >= (int32_t)b;
+    case IR_LE: return (int32_t)a <= (int32_t)b;
+    case IR_GT: return (int32_t)a > (int32_t)b;
+    default: return condition == IR_ALWAYS;
+    }
+}
+
 Value value_sum(Value a, Value b, bool minus)
 {
     if (a.kind > BASE || b.kind > BASE || (a.kind && b.kind) || (minus && (a.kind || b.kind))) return value_mixed();
@@ -221,7 +238,10 @@ void state_step(State *s, const IrOp *op)
             s->env[IR_DF] = value_mixed();
         } else s->code_segment_changed = true;
         return;
-    case IR_OP_NATIVE_POPF: s->env[IR_DF] = value_mixed(); return;
+    case IR_OP_NATIVE_POPF:
+        s->reg[IR_ESP] = value_sum(s->reg[IR_ESP], (Value){ .number = 2 }, false);
+        s->env[IR_DF] = value_mixed();
+        return;
     case IR_OP_REP:
         s->reg[IR_ECX] = s->reg[IR_ESI] = s->reg[IR_EDI] = value_mixed();
         if ((a[0].value & 0xff) == 0xa4 || (a[0].value & 0xff) == 0xaa || (a[0].value & 0xff) == 0x6c) state_drop_cells(s, true);
@@ -229,7 +249,15 @@ void state_step(State *s, const IrOp *op)
         return;
     case IR_OP_MOV: write_arg(s, &a[1], state_get(s, &a[2])); return;
     case IR_OP_ADD: case IR_OP_SUB: write_arg(s, &a[1], value_sum(state_get(s, &a[2]), state_get(s, &a[3]), op->code == IR_OP_SUB)); return;
-    case IR_OP_AND: case IR_OP_OR: case IR_OP_XOR: write_arg(s, &a[1], bits(op->code, state_get(s, &a[2]), state_get(s, &a[3]))); return;
+    case IR_OP_AND: case IR_OP_OR: case IR_OP_XOR: {
+        Value left = state_get(s, &a[2]);
+        const Value right = state_get(s, &a[3]);
+        if (op->code == IR_OP_AND && !left.kind && !right.kind && !value_origin(&right, 4) && right.number < 0x80) {
+            if (left.from[0] == MIXED) left = value_new_source(s, 1);
+            s->masked |= left.from[0] != FREE && SOURCE(left.from[0]) == s->source;
+        }
+        write_arg(s, &a[1], bits(op->code, left, right));
+        return; }
     case IR_OP_SHL: case IR_OP_SHR: write_arg(s, &a[1], shift(op->code, state_get(s, &a[2]), state_get(s, &a[3]))); return;
     case IR_OP_SEXT8: case IR_OP_SEXT16: case IR_OP_ZEXT8: case IR_OP_ZEXT16:
         write_arg(s, &a[1], narrow(state_get(s, &a[2]), op->code == IR_OP_SEXT8 || op->code == IR_OP_ZEXT8 ? 1 : 2,

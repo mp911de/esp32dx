@@ -150,6 +150,7 @@ static int convert(int argc, char **argv)
     const char *dot = strrchr(input, '.');
     unsigned base = !format && dot && !strcasecmp(dot, ".com") ? CLE_COM : 0;
     if (!base && size <= 0x10000 && add_driver_entries(data, size, false)) return save(0, data, size, NULL, 0);
+    if (!format && dot && !strcasecmp(dot, ".exe")) base = CLE_COM;
     enum attempt { STRICT, SHORT_FINAL_PAGE, DOS_PRIMARY, SHORT_DOS_PRIMARY, ATTEMPTS };
     static const unsigned flags[ATTEMPTS] = {
         [SHORT_FINAL_PAGE] = CLE_SHORT_FINAL_PAGE,

@@ -12,12 +12,17 @@ import sheet
 HERE = Path(__file__).parent
 STARTS = {"WIN.COM": "WIN386.EXE"}
 EXACT = ("ram", "video", "clocks")
+FAULTS = 16
+
+
+def play(folder, mode, *options):
+    (folder / mode).mkdir()
+    app.play(mode, *options, "--steps", folder / "steps", "--pictures", folder / mode, "--report", folder / f"{mode}.json")
 
 
 def play_twice(folder, modules, *options):
-    for mode, extra in (("run", ["--modules", modules, "--places", folder / "places", *options]), ("interpret", [])):
-        (folder / mode).mkdir()
-        app.play(mode, *extra, "--steps", folder / "steps", "--pictures", folder / mode, "--report", folder / f"{mode}.json")
+    play(folder, "run", "--modules", modules, "--places", folder / "places", *options)
+    play(folder, "interpret")
 
 
 def made(folder, key, make):
@@ -52,6 +57,11 @@ def limit():
     return guest.INTERPRETER_CLOCKS + max((int(((modules / name).resolve().parent / "overrun").read_text()) for name in ran), default=0)
 
 
+def end_state(folder, mode):
+    report = read(folder / f"{mode}.json")
+    return [report[name] for name in EXACT] if report else []
+
+
 def differences(folder):
     run, replay = read(folder / "run.json"), read(folder / "interpret.json")
     if not run or not replay:
@@ -82,19 +92,34 @@ def pictures_differ(folder):
     return [] if translated and translated == interpreted else ["The pictures differ."]
 
 
+def plant_visible_fault(folder):
+    for turn in range(FAULTS):
+        (folder / "code").mkdir()
+        broken = subprocess.run([sys.executable, "-B", HERE / "plant-fault.py", modules, proof / "places", folder / "modules", str(turn)],
+                                check=False, text=True, stdout=subprocess.PIPE)
+        if broken.returncode:
+            break
+        module, at, change = broken.stdout.strip().split(" ", 2)
+        play(folder / "code", "run", "--modules", folder / "modules", "--places", folder / "code" / "places")
+        ran = (folder / "code" / "places").exists() and f"./{module} {at}" in (folder / "code" / "places").read_text().splitlines()
+        end = end_state(folder / "code", "run")
+        if ran and end and end != end_state(proof, "run"):
+            return f"{module}+{at} {change}"
+        print(f"{module}+{at} {change}: {'the run ends in the same state' if ran and end else 'did not run to an end'}", flush=True)
+        shutil.rmtree(folder / "code")
+    raise SystemExit("No planted wrong instruction changed the end of the run.")
+
+
 def plant(folder):
-    broken = subprocess.run([sys.executable, "-B", HERE / "plant-fault.py", modules, proof / "places", folder / "modules"], check=False)
-    if broken.returncode:
-        raise SystemExit("No fault was planted.")
-    (folder / "code").mkdir()
-    play_twice(folder / "code", folder / "modules")
-    if not differences(folder / "code"):
-        raise SystemExit("The planted wrong instruction was not reported.")
+    fault = plant_visible_fault(folder)
+    play(folder / "code", "interpret")
+    if not any(" differs: " in line for line in differences(folder / "code")):
+        raise SystemExit(f"The planted wrong instruction {fault} was not reported.")
     (folder / "late").mkdir()
     play_twice(folder / "late", modules, "--delay", str(limit() + 1))
     if not too_late(folder / "late") or differences(folder / "late"):
         raise SystemExit("The planted late step was not reported as late alone.")
-    (folder / "result").write_text("\n".join(("Planted wrong instruction:", *differences(folder / "code"), "Planted late step:", *too_late(folder / "late"))))
+    (folder / "result").write_text("\n".join((f"Planted wrong instruction {fault}:", *differences(folder / "code"), "Planted late step:", *too_late(folder / "late"))))
     for part in ("modules", "code", "late"):
         shutil.rmtree(folder / part)
 
@@ -118,4 +143,4 @@ if problems:
         app.play("check", "--modules", modules)
     raise SystemExit("\n".join(problems))
 if any(guest.is_flat(modules / line.split()[0]) for line in set((proof / "places").read_text().splitlines())):
-    print((made(app.build / "records" / "planted", guest.digest(*emulator, *checker, HERE / "plant-fault.py"), plant) / "result").read_text())
+    print((made(app.build / "records" / "planted" / app.name, guest.digest((proof / "key").read_text(), HERE / "plant-fault.py"), plant) / "result").read_text())

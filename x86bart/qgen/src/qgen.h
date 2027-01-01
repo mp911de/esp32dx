@@ -23,9 +23,9 @@ bool qgen_returns(const struct Ir *ir, const uint8_t *calls, int block);
 void qgen_mark_open(const struct Ir *ir, const uint8_t *calls, uint8_t *open);
 void qgen_forget(void);
 void qgen_tables_forget(void);
-void qgen_tables(const struct Ir *ir, const uint8_t *calls, uint8_t *open, void (*found)(const struct Ir *ir, int block, const uint8_t *used));
+void qgen_tables(const struct Ir *ir, const uint8_t *calls, uint8_t *open, void (*found)(const struct Ir *ir, int block, const uint8_t *used, bool compared));
 void qgen_ends(const struct Ir *ir, const uint8_t *calls, uint8_t *open, void (*end)(uint32_t key));
-void qgen_vectors(const struct Ir *ir, const uint8_t *calls, uint8_t *open, void (*start)(uint32_t key));
+void qgen_vectors(const struct Ir *ir, const uint8_t *calls, uint8_t *open, bool (*word)(uint32_t key, uint16_t *value), void (*start)(uint32_t key));
 
 int qgen_layout(const struct Ir *ir, int *fn, uint8_t *entry, int *first);
 bool qgen_pushes_return(const struct Ir *ir, int block, int op, const uint8_t *const *segment);

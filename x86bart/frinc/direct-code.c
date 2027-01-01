@@ -2,10 +2,26 @@
 #include <string.h>
 #include "direct-internal.h"
 
-enum { MAX_TEMPS = 128, MAX_LINES = 512 };
+enum { MAX_TEMPS = 128, MAX_LINES = 512, GROUP_LEAST = 3, GROUP_MOST = 32, GROUP_BYTES = 256 };
 
 static const uint8_t pool[] = { 10, 11, 12, 13, 15 };
 enum { POOL = 1 << 10 | 1 << 11 | 1 << 12 | 1 << 13 | 1 << 15 };
+
+typedef struct {
+    int from, to, offset;
+    uint8_t reg, bits;
+    bool load;
+} Access;
+
+typedef struct {
+    int first, last, low, bytes, begin, end;
+    bool store;
+} Group;
+
+typedef struct {
+    uint32_t root;
+    int32_t offset;
+} Place;
 
 typedef struct {
     const Op *op;
@@ -17,6 +33,12 @@ typedef struct {
     int last[MAX_TEMPS];
     int scratch[16], nscratch;
     int offset[MAX_PARAMS], data;
+    Place temp[MAX_TEMPS], own[IR_REGS + 2];
+    uint32_t roots;
+    Access access[GROUP_MOST];
+    int naccess;
+    Group group;
+    bool grouped;
 } State;
 
 static State g;
@@ -27,7 +49,7 @@ static const char *stopped;
 static _Noreturn void cannot(const char *why)
 {
     stopped = why;
-    longjmp(stop, 1);
+    _longjmp(stop, 1);
 }
 
 static void put(RvCode code, int a, int b, int c, int32_t imm)
@@ -388,6 +410,108 @@ static void choose(const Op *o)
     else finish(d, r);
 }
 
+static Place *place_at(Val a)
+{
+    return a.kind == V_TEMP ? &g.temp[a.v] : (a.kind == V_REG || a.kind == V_LOW) && a.v < IR_REGS + 2 ? &g.own[a.v] : NULL;
+}
+
+static Place place_of(Val a)
+{
+    Place *const p = place_at(a);
+    if (!p) return (Place){ .root = ++g.roots };
+    if (!p->root) *p = (Place){ .root = ++g.roots };
+    return *p;
+}
+
+static void follow(const Op *o)
+{
+    Place *const d = place_at(o->d);
+    if (!d) return;
+    const bool add = o->code == O_ADD, sub = o->code == O_SUB, turned = add && o->s[0].kind == V_CONST;
+    const Val by = o->s[!turned];
+    if (o->code == O_MOV && o->d.kind != V_LOW && o->s[0].kind != V_LOW) *d = place_of(o->s[0]);
+    else if ((add || sub) && by.kind == V_CONST && o->d.kind != V_LOW && o->s[turned].kind != V_LOW) {
+        const Place from = place_of(o->s[turned]);
+        *d = (Place){ from.root, (int32_t)((uint32_t)from.offset + (sub ? 0u - by.v : by.v)) };
+    } else *d = (Place){ .root = ++g.roots };
+}
+
+static bool is_access(const Op *o) { return o->code == O_LOAD || o->code == O_LOAD_RMW || o->code == O_STORE; }
+
+static bool stays(const Op *o) { return (o->code >= O_MOV && o->code <= O_SETCOND) || (o->code >= O_GETENV && o->code <= O_SETENV) || o->code == O_GETX || o->code == O_SETX || is_access(o); }
+
+static bool find_group(void)
+{
+    if (!full_registers || !g.body || !is_access(&g.op[g.at]) || (g.op[g.at].sub && g.op[g.at].sub != 1 + STACK)) return false;
+    Place temp[MAX_TEMPS], own[IR_REGS + 2];
+    const uint32_t roots = g.roots;
+    memcpy(temp, g.temp, sizeof temp);
+    memcpy(own, g.own, sizeof own);
+    const Place first = place_of(g.op[g.at].s[g.op[g.at].code == O_STORE]);
+    int low = first.offset, high = low, n = 0;
+    Group found = { .first = g.at, .last = g.at };
+    for (int i = g.at; i < g.n && stays(&g.op[i]); i++) {
+        const Op *o = &g.op[i];
+        if (is_access(o)) {
+            const Place p = place_of(o->s[o->code == O_STORE]);
+            const int end = p.offset + (int)o->aux / 8;
+            if (o->sub != g.op[g.at].sub || p.root != first.root || n == GROUP_MOST || (end > high ? end : high) - (p.offset < low ? p.offset : low) > GROUP_BYTES) break;
+            if (p.offset < low) low = p.offset;
+            if (end > high) high = end;
+            found.store |= o->code != O_LOAD;
+            found.last = i;
+            n++;
+        }
+        follow(o);
+    }
+    memcpy(g.temp, temp, sizeof temp);
+    memcpy(g.own, own, sizeof own);
+    g.roots = roots;
+    found.low = low;
+    found.bytes = high - low;
+    g.group = found;
+    return n >= GROUP_LEAST;
+}
+
+static int holder(uint32_t root, int32_t *offset)
+{
+    for (int i = 0; i < IR_REGS + 2; i++)
+        if (g.own[i].root == root && is_fixed(val(V_REG, (uint32_t)i))) return *offset = g.own[i].offset, fixed_register((uint32_t)i);
+    for (int t = 0; t < MAX_TEMPS; t++)
+        if (g.temp[t].root == root && g.home[t] && g.home[t] != REG_A0) return *offset = g.temp[t].offset, g.home[t];
+    return 0;
+}
+
+static bool begin_group(void)
+{
+    const Op *o = &g.op[g.at];
+    const Val a = o->s[o->code == O_STORE];
+    const Place p = place_of(a);
+    int32_t offset = 0;
+    int reg = holder(p.root, &offset);
+    const bool again = a.kind == V_TEMP && g.home[a.v] == REG_A0 && reg;
+    if (!again && !is_free(REG_A0)) {
+        evict(REG_A0);
+        give(REG_A0);
+        reg = holder(p.root, &offset);
+    }
+    if (!reg || !fits(g.group.low - offset, 12) || !fits(p.offset - offset, 12)) return false;
+    const int slow = g.labels + 1;
+    g.labels += 2;
+    put(R_ADDI, REG_A0, reg, 0, g.group.low - offset);
+    put(R_LI, REG_T1, 0, 0, g.group.bytes - 1);
+    put(R_LINK_T0, 0, 0, 0, (o->sub ? SYM_NEAR_STACK : SYM_NEAR_LOAD) + g.group.store);
+    put(R_BEQZ, REG_A0, 0, 0, slow);
+    put(R_MV, REG_T0, REG_A0, 0, 0);
+    g.group.begin = g.lines;
+    put(R_BEQ, REG_ZERO, REG_ZERO, 0, slow + 1);
+    put(R_LABEL, 0, 0, 0, slow);
+    if (again) put(R_ADDI, REG_A0, reg, 0, p.offset - offset);
+    g.group.end = slow + 1;
+    g.naccess = 0;
+    return g.grouped = true;
+}
+
 static int memory_symbol(const Op *o)
 {
     const int width = o->aux == 8 ? 0 : o->aux == 16 ? 1 : 2;
@@ -395,9 +519,15 @@ static int memory_symbol(const Op *o)
     return SYM_MEMORY + o->sub * MEMORY_ROUTINES + (o->code == O_LOAD ? 0 : o->code == O_LOAD_RMW ? 3 : 6) + width;
 }
 
+static void accessed(const Op *o, int from, int reg)
+{
+    if (g.grouped) g.access[g.naccess++] = (Access){ .from = from, .to = g.lines, .offset = place_of(o->s[o->code == O_STORE]).offset, .reg = (uint8_t)reg, .bits = (uint8_t)o->aux, .load = o->code != O_STORE };
+}
+
 static void load(const Op *o)
 {
     move_to(REG_A0, o->s[0]);
+    const int from = g.lines;
     if (g.fast && !o->sub) {
         const int label = ++g.labels, r = is_fixed(o->d) ? fixed_register(o->d.v) : REG_A0;
         if (full_registers) put(R_SUB, REG_T1, REG_A0, REG_T2, 0);
@@ -406,8 +536,12 @@ static void load(const Op *o)
         put(R_LABEL, 0, 0, 0, label);
         put(R_ADD, REG_A0, REG_A0, REG_S11, 0);
         put(o->aux == 8 ? R_LBU : o->aux == 16 ? R_LHU : R_LW, r, REG_A0, 0, 0);
+        accessed(o, from, r);
         if (r != REG_A0) return;
-    } else call(memory_symbol(o));
+    } else {
+        call(memory_symbol(o));
+        accessed(o, from, REG_A0);
+    }
     if (o->d.kind == V_TEMP && g.last[o->d.v] < 0) {
         unscratch(REG_A0);
         give(REG_A0);
@@ -422,6 +556,7 @@ static void store(const Op *o)
         const int from = reg_of(v), slow = g.labels + 1, end = g.labels + 2;
         g.labels += 2;
         if (is_free(REG_A1) || from == REG_A1) {
+            const int line = g.lines;
             if (full_registers) put(R_SUB, REG_T1, REG_A0, REG_T2, 0);
             else put(R_BLTU, REG_A0, REG_T2, 0, slow);
             put(R_BLTU, full_registers ? REG_T1 : REG_A0, REG_A6, 0, end);
@@ -431,6 +566,7 @@ static void store(const Op *o)
             put(R_LABEL, 0, 0, 0, end);
             put(R_ADD, REG_A0, REG_A0, REG_S11, 0);
             put(o->aux == 8 ? R_SB : o->aux == 16 ? R_SH : R_SW, from, REG_A0, 0, 0);
+            accessed(o, line, from);
             return;
         }
         move_to(REG_A1, v);
@@ -439,6 +575,7 @@ static void store(const Op *o)
         g.labels += 2;
         move_to(REG_A1, v);
         move_to(REG_A0, a);
+        const int line = g.lines;
         if (full_registers) put(R_SUB, REG_T1, REG_A0, REG_T2, 0);
         else put(R_BLTU, REG_A0, REG_T2, 0, slow);
         put(R_BLTU, full_registers ? REG_T1 : REG_A0, REG_A6, 0, end);
@@ -447,6 +584,7 @@ static void store(const Op *o)
         put(R_LABEL, 0, 0, 0, end);
         put(R_ADD, REG_A0, REG_A0, REG_S11, 0);
         put(o->aux == 8 ? R_SB : o->aux == 16 ? R_SH : R_SW, REG_A1, REG_A0, 0, 0);
+        accessed(o, line, REG_A1);
         return;
     } else if (v.kind == V_TEMP && g.home[v.v] == REG_A0 && !(a.kind == V_TEMP && g.home[a.v] == REG_A1)) {
         move_to(REG_A1, v);
@@ -455,7 +593,9 @@ static void store(const Op *o)
         move_to(REG_A0, a);
         move_to(REG_A1, v);
     }
+    const int line = g.lines;
     call(memory_symbol(o));
+    accessed(o, line, REG_A1);
 }
 
 static bool is_home(Val a, uint32_t reg) { return a.kind == V_REG && a.v == reg; }
@@ -679,6 +819,41 @@ static bool dead_after(int line, int reg, uint32_t live)
     return !(live >> reg & 1);
 }
 
+static void end_group(void)
+{
+    static Rv fast[MAX_LINES];
+    static const uint8_t from[] = { [8] = R_LBU, [16] = R_LHU, [32] = R_LW }, to[] = { [8] = R_SB, [16] = R_SH, [32] = R_SW };
+    int n = 0, next = 0;
+    uint32_t live = ~(1u << REG_T1);
+    g.grouped = false;
+    for (int i = g.group.begin + 2; i < g.lines; i++) {
+        if (next == g.naccess || i < g.access[next].from) {
+            fast[n++] = out[i];
+            continue;
+        }
+        const Access *a = &g.access[next++];
+        const bool moved = !a->load && n && fast[n - 1].code == R_MV && fast[n - 1].a == a->reg;
+        const int reg = moved ? fast[n - 1].b : a->reg;
+        fast[n++] = (Rv){ a->load ? from[a->bits] : to[a->bits], (uint8_t)reg, REG_T0, 0, a->offset - g.group.low };
+        i = a->to - 1;
+    }
+    for (int i = 0; i < (int)sizeof pool; i++) if (is_free(pool[i])) live &= ~(1u << pool[i]);
+    for (int i = n - 1; i >= 0; i--) {
+        if (writes(&fast[i]) && !(live >> fast[i].a & 1)) {
+            n--;
+            memmove(&fast[i], &fast[i + 1], (size_t)(n - i) * sizeof *fast);
+            continue;
+        }
+        if (writes(&fast[i])) live &= ~(1u << fast[i].a);
+        live |= reads_of(&fast[i]);
+    }
+    put(R_LABEL, 0, 0, 0, g.group.end);
+    if (g.lines + n > MAX_LINES) cannot("an instruction is too long");
+    memmove(&out[g.group.begin + n], &out[g.group.begin], (size_t)(g.lines - g.group.begin) * sizeof *out);
+    memcpy(&out[g.group.begin], fast, (size_t)n * sizeof *fast);
+    g.lines += n;
+}
+
 static void drop_line(int line)
 {
     memmove(&out[line], &out[line + 1], (size_t)(--g.lines - line) * sizeof *out);
@@ -730,6 +905,17 @@ static bool move_up(int line)
     return true;
 }
 
+static void return_bytes(void)
+{
+    for (int i = 0; i + 3 < g.lines; i++) {
+        Rv *const v = &out[i];
+        const int kind = (v->imm & ~SYM_FLAGS) % MEMORY_ROUTINES;
+        if (v->code != R_LINK_T0 || !(v->imm & SYM_INLINE) || kind > 5 || kind % 3) continue;
+        const bool plain = v[1].code == R_LABEL && v[2].code == R_ADD && v[2].a == REG_A0 && v[2].b == REG_A0 && v[2].c == REG_S11 && v[3].code == R_LBU && v[3].a == REG_A0 && v[3].b == REG_A0 && !v[3].imm;
+        if (plain && text_size(&v[2]) + text_size(&v[3]) == LOADED_BYTES) v->imm |= SYM_BYTE;
+    }
+}
+
 static void tidy(void)
 {
     uint32_t live = 0;
@@ -753,7 +939,7 @@ Code generate(const Op *op, int n, const uint8_t *param, int params, bool body, 
 {
     g = (State){ .op = op, .n = n, .param = param, .body = body, .fast = fast, .free = POOL, .pool = POOL };
     memset(g.last, -1, sizeof g.last);
-    if (setjmp(stop)) return (Code){ .why = stopped };
+    if (_setjmp(stop)) return (Code){ .why = stopped };
     for (int i = 0; i < params; i++) {
         g.offset[i] = g.data;
         g.data += param_bytes(param[i]);
@@ -767,15 +953,19 @@ Code generate(const Op *op, int n, const uint8_t *param, int params, bool body, 
     find_uses();
     for (g.at = 0; g.at < g.n; g.at++) {
         g.nscratch = 0;
+        if (!g.grouped && find_group()) begin_group();
         translate(&g.op[g.at]);
+        follow(&g.op[g.at]);
         for (int i = 0; i < g.nscratch; i++) give(g.scratch[i]);
         for (int t = 0; t < MAX_TEMPS; t++)
             if (g.home[t] && g.last[t] <= g.at) {
                 give(g.home[t]);
                 g.home[t] = 0;
             }
+        if (g.grouped && g.at == g.group.last) end_group();
     }
     tidy();
+    if (!full_registers) return_bytes();
     if (g.body && !(g.lines && out[g.lines - 1].code == R_LEAVE)) {
         if (g.lines && out[g.lines - 1].code == R_LINK_T0) {
             const int symbol = out[--g.lines].imm;
@@ -849,7 +1039,7 @@ const char *symbol_name(int symbol, char name[48])
 {
     static const char *const memory[MEMORY_ROUTINES] = { "ld8", "ld16", "ld32", "ldw8", "ldw16", "ldw32", "st8", "st16", "st32" };
     static const char *const segment[NO_SEGMENT] = { "", "_es", "_cs", "_ss", "_ds", "_fs", "_gs" };
-    const int id = symbol & ~(SYM_KEEP_RA | SYM_INLINE);
+    const int id = symbol & ~SYM_FLAGS;
     char helper[32];
     if (id >= SYM_BODY) snprintf(name, 48, "B%d", id - SYM_BODY);
     else if (id == SYM_CHECK) strcpy(name, "check");
@@ -858,13 +1048,28 @@ const char *symbol_name(int symbol, char name[48])
     else if (id == SYM_NEAR_LOAD || id == SYM_NEAR_STORE) strcpy(name, id == SYM_NEAR_LOAD ? "near_load" : "near_store");
     else if (id == SYM_VIDEO || id == SYM_VIDEO + 1) sprintf(name, "v_%d", id - SYM_VIDEO + 6);
     else if (id == SYM_DRAWN) strcpy(name, "x_drawn");
-    else if (id >= SYM_HELPER) snprintf(name, 48, "c_%s", helper_name(id - SYM_HELPER, helper));
+    else if (id == SYM_NEAR_STACK || id == SYM_NEAR_STACK + 1) {
+        near_used[id - SYM_NEAR_STACK] = true;
+        strcpy(name, id == SYM_NEAR_STACK ? "near_load_ss" : "near_store_ss");
+    } else if (id >= SYM_HELPER) snprintf(name, 48, "c_%s", helper_name(id - SYM_HELPER, helper));
     else {
         memory_used[id] = true;
-        snprintf(name, 48, "%s%s%s", symbol & SYM_INLINE ? "i_" : "", memory[id % MEMORY_ROUTINES], segment[id / MEMORY_ROUTINES]);
+        if (symbol & SYM_BYTE) byte_used[id % MEMORY_ROUTINES / 3] = true;
+        snprintf(name, 48, "%s%s%s", symbol & SYM_BYTE ? "b_" : symbol & SYM_INLINE ? "i_" : "", memory[id % MEMORY_ROUTINES], segment[id / MEMORY_ROUTINES]);
     }
     if (symbol & SYM_KEEP_RA) strcat(name, "_r");
     return name;
+}
+
+void print_charge(FILE *f, int count)
+{
+    if (timed) fprintf(f, "771:\n.pushsection .clock,\"aR\"\n.word 771b,%d\n.popsection\n", count);
+    else fprintf(f, "addi s10,s10,-%d\n", count);
+}
+
+void print_uncharged(FILE *f)
+{
+    if (timed) fprintf(f, "772:\n.pushsection .clock,\"aR\"\n.word 772b,%d\n.popsection\n", CLOCK_PASS);
 }
 
 void print_rv(FILE *f, const Rv *rv, const char *scope, int id)
@@ -901,12 +1106,13 @@ void print_rv(FILE *f, const Rv *rv, const char *scope, int id)
         return;
     case R_SLOW:
         if (rv->c) fprintf(f, "jal ra,.L%s%d_%d\n", scope, id, DRAWN_LABEL);
+        print_uncharged(f);
         fprintf(f, "j S%d_%d\n", (int)rv->imm, rv->a | rv->b << 8);
         return;
     case R_AGAIN:
         if (rv->c) fprintf(f, "blez s10,.L%s%d_%d\n", scope, id, LATE_LABEL);
         else fprintf(f, "blez s10,T%d\n", (int)rv->imm);
-        fprintf(f, "addi s10,s10,-%d\n", rv->a | rv->b << 8);
+        print_charge(f, rv->a | rv->b << 8);
         return;
     case R_LINK_T0:
     case R_LINK_RA:
@@ -920,6 +1126,7 @@ void print_rv(FILE *f, const Rv *rv, const char *scope, int id)
         fprintf(f, "%s %s,.L%s%d_%d\n", n, a, scope, id, (int)rv->imm);
         return;
     default:
+        if (rv->code == R_BEQ && !rv->a && !rv->b) print_uncharged(f);
         if (rv->code >= R_BEQ && rv->code <= R_BGEU) fprintf(f, "%s %s,%s,.L%s%d_%d\n", n, a, b, scope, id, (int)rv->imm);
         else if (rv->code >= R_LB && rv->code <= R_SW) fprintf(f, "%s %s,%d(%s)\n", n, a, (int)rv->imm, b);
         else if (rv->code >= R_ADDI && rv->code <= R_SRAI) fprintf(f, "%s %s,%s,%d\n", n, a, b, (int)rv->imm);

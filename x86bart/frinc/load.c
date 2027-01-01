@@ -20,7 +20,7 @@ static int named_com(const char *path)
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
     const char *dot = strrchr(name, '.');
-    return dot && dot != name && !strcasecmp(dot, ".com");
+    return dot && dot != name && (!strcasecmp(dot, ".com") || !strcasecmp(dot, ".exe"));
 }
 
 int export_loaded_image(const char *input, const char *image_path, const char *layout_path, int nflag, char **flag)

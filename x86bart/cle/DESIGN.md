@@ -32,8 +32,9 @@ without a recording of a real run is open, see
 - `--member` takes a driver out of a Dynamix resource file or volume and unpacks it.
 - A file that fails to read is tried again with `CLE_SHORT_FINAL_PAGE`, then
   `CLE_DOS_PRIMARY`, then both. The reason printed is the first one.
-- Without `--format`, a COM file is known by the `.com` name, so a COM file from
-  stdin is rejected.
+- Without `--format`, a COM file is known by the `.com` name, or by the `.exe`
+  name of a file without `MZ`, which DOS also runs as a COM file. A COM file from
+  stdin is rejected, and so is a file that Microsoft COMPRESS wrote.
 - `--format` overrides the file name and the content. `com` takes 1 to 65,280
   bytes as they are, also when they start with `MZ`. `exe` rejects a file that
   does not start with `MZ`. `driver` takes flat code that a program loads at
@@ -145,7 +146,7 @@ and decides what to reject. ADR 0010 names CLE as the fourth part of BART.
 | `cle_file_write(f, origin, image, size, fixup, nfixup, entry, nentry, program_crc, layout, segment, nsegment)` | a CLE file | none |
 | `cle_file_read(data, size, file)` | the parts of a CLE file, or the reason it is refused | none |
 
-Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
+Flags: `CLE_COM` (the name ends in `.com` or `.exe`), `CLE_SHORT_FINAL_PAGE`,
 `CLE_DOS_PRIMARY`.
 
 - Fixups stay in file order until `cle_place` sorts them.
@@ -153,7 +154,8 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
   field in the file does not name the encoding. Scrambled stubs are decoded
   first. Rejected: load-high files, files with uncompressed regions and files
   whose stored original header disagrees with the image. A COM file packed by
-  PKLITE has no MZ header and is read as a flat program. The format reference
+  PKLITE has no MZ header. It is known by the name PKLITE in its stub, behind the
+  version field. The format reference
   was `pklite.c` of the Deark project. No code was copied from it.
 - Packers stack. First the header packer, LZEXE, PKLITE, DIET, UPX, aPACK,
   WWPack, AINEXE or UCEXE. Then, only if no fixups remain, EXEPACK, SLR or
@@ -175,7 +177,9 @@ Flags: `CLE_COM` (the name ends in `.com`), `CLE_SHORT_FINAL_PAGE`,
   its depacker and reads every encoding parameter from that code. It knows the
   depackers of aPACK 1.00. A file with an unknown start or decoder is read as not
   packed. A known decoder followed by unknown code is rejected.
-- A COM file is unpacked only when it is known by its `.com` name. `--format com`
+- A COM file that holds a whole MZ file at offset 16 and jumps to the loader behind
+  it, as Microsoft converted FORMAT.COM, is read as that MZ file.
+- A COM file is unpacked only when it is known by its name. `--format com`
   takes the bytes as they are.
 - WWPack files of the commands `P` and `PR` are read, from 3.00 to 3.05 beta 5.
   Any other file with the `WWP ` mark is rejected.

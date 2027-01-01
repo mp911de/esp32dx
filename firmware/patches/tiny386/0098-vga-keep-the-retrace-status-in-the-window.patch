@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: esp386dx <noreply@localhost>
+Date: Tue, 29 Dec 2026 22:30:00 +0100
+Subject: [PATCH] vga: keep the retrace status in the window
+
+A program that waits for the retrace reads port 3DAh in a loop. The VGA
+keeps the answer until the clock can reach the next change, but only C
+could use it. The answer, the time it holds and the flip-flop that each
+read clears are now in the window that translated code already reads. The
+answer is held for the color address only, and a write to the
+miscellaneous output register drops it.
+
+Gate: check-host.sh
+---
+--- a/vga.c
++++ b/vga.c
+@@ -139,14 +139,12 @@
+     
+     uint8_t ar_index;
+     uint8_t ar[21];
+-    int ar_flip_flop;
+     uint8_t cr_index;
+     uint8_t cr[256]; /* CRT registers */
+     uint8_t msr; /* Misc Output Register */
+     uint8_t dac_mask; /* PEL mask, 3C6h */
+     uint8_t fcr; /* Feature Control Register */
+     uint8_t st00; /* status 0 */
+-    uint8_t st01; /* status 1 */
+     uint8_t dac_state;
+     uint8_t dac_sub_index;
+     uint8_t dac_read_index;
+@@ -1868,11 +1866,12 @@
+ static uint8_t vga_status(VGAState *s)
+ {
+     const uint32_t since = since_retrace(s), blank = RETRACE_PERIOD_NS - RETRACE_PULSE_NS;
+-    s->st01 = since < RETRACE_PULSE_NS ? ST01_V_RETRACE | ST01_DISP_ENABLE :
++    s->window.status = since < RETRACE_PULSE_NS ? ST01_V_RETRACE | ST01_DISP_ENABLE :
+         since >= blank ? ST01_DISP_ENABLE : 0;
+-    clock_hold(s->timer.clock, (since < RETRACE_PULSE_NS ? RETRACE_PULSE_NS :
+-        since < blank ? blank : RETRACE_PERIOD_NS) - since);
+-    return s->st01;
++    if (s->msr & MSR_COLOR_EMULATION)
++        clock_hold(s->timer.clock, &s->window.hold, (since < RETRACE_PULSE_NS ?
++            RETRACE_PULSE_NS : since < blank ? blank : RETRACE_PERIOD_NS) - since);
++    return s->window.status;
+ }
+ 
+ void vga_mark(VGAState *s, uint32_t addr, uint32_t len)
+@@ -2064,9 +2063,9 @@
+ {
+     int val, index;
+ 
+-    if (addr == 0x3da && (s->msr & MSR_COLOR_EMULATION) && clock_held(s->timer.clock)) {
+-        s->ar_flip_flop = 0;
+-        return s->st01;
++    if (addr == 0x3da && clock_held(s->timer.clock, &s->window.hold)) {
++        s->window.flip_flop = 0;
++        return s->window.status;
+     }
+     /* check port range access depending on color/monochrome mode */
+     if ((addr >= 0x3b0 && addr <= 0x3bf && (s->msr & MSR_COLOR_EMULATION)) ||
+@@ -2143,7 +2142,7 @@
+             /* just toggle to fool polling */
+ //            s->st01 ^= ST01_V_RETRACE | ST01_DISP_ENABLE;
+             val = vga_status(s);
+-            s->ar_flip_flop = 0;
++            s->window.flip_flop = 0;
+             break;
+         default:
+             val = 0x00;
+@@ -2160,7 +2159,7 @@
+ {
+     switch (addr) {
+     case 0x3c0:
+-        if (!s->ar_flip_flop)
++        if (!s->window.flip_flop)
+             return (s->ar_index ^ val) & 0x20;
+         return (s->ar_index & 0x1f) < sizeof(s->ar) &&
+             s->ar[s->ar_index & 0x1f] != val;
+@@ -2214,7 +2213,7 @@
+ 
+     switch(addr) {
+     case 0x3c0:
+-        if (s->ar_flip_flop == 0) {
++        if (s->window.flip_flop == 0) {
+             val &= 0x3f;
+             s->ar_index = val;
+         } else {
+@@ -2242,10 +2241,11 @@
+                 break;
+             }
+         }
+-        s->ar_flip_flop ^= 1;
++        s->window.flip_flop ^= 1;
+         break;
+     case 0x3c2:
+         s->msr = val & ~0x10;
++        s->window.hold.ticks = 0;
+         find_plain(s);
+         break;
+     case 0x3c4:
+--- a/vga.h
++++ b/vga.h
+@@ -21,6 +21,9 @@
+     uint32_t masked, bits, set_mask, set_value, colors;
+     uint32_t plain, open_bits, single;
+     uint8_t gr_index, gr[16], sr_index, sr[8];
++    uint8_t status;
++    uint32_t flip_flop;
++    ClockHold hold;
+     _Alignas(4) uint8_t marks[VGA_PIECES];
+ } VgaWindow;
+ VgaWindow *vga_window(VGAState *s);

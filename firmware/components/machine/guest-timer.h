@@ -10,15 +10,19 @@
 typedef struct GuestTimer GuestTimer;
 
 typedef struct {
+	uint32_t from, ticks;
+} ClockHold;
+
+typedef struct {
 	GuestTimer* head;
 	GuestTimer* running;
 	const long* counter;
 	uint32_t start;
 	uint32_t limit;
 	uint32_t ticks_per_ms;
-	uint32_t held_from;
-	uint32_t held_ticks;
+	ClockHold* held;
 	uint64_t now;
+	uint64_t present;
 	uint64_t (*sample)(void*);
 	void (*changed)(void*);
 	void* opaque;
@@ -48,18 +52,23 @@ static inline uint32_t clock_ticks(const GuestClock* clock) {
 #endif
 }
 
-static inline void clock_hold(GuestClock* clock, uint32_t ns) {
-	clock->held_ticks = 0;
+static inline void clock_hold(GuestClock* clock, ClockHold* hold, uint32_t ns) {
+	hold->ticks = 0;
 	if (clock->ticks_per_ms) {
-		clock->held_from = clock_ticks(clock);
-		clock->held_ticks =
-			(uint32_t)((uint64_t)ns * clock->ticks_per_ms / 1000000);
+		clock->held = hold;
+		hold->from = clock_ticks(clock);
+		hold->ticks = (uint32_t)((uint64_t)ns * clock->ticks_per_ms / 1000000);
 	}
 }
 
-static inline bool clock_held(const GuestClock* clock) {
-	return clock->held_ticks &&
-		   clock_ticks(clock) - clock->held_from < clock->held_ticks;
+static inline bool clock_held(const GuestClock* clock, const ClockHold* hold) {
+	return hold->ticks && clock_ticks(clock) - hold->from < hold->ticks;
+}
+
+static inline void clock_release(GuestClock* clock) {
+	if (clock->held) {
+		clock->held->ticks = 0;
+	}
 }
 
 #endif

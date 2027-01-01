@@ -35,12 +35,13 @@ typedef struct {
     int cells, bases, source, sources, mask;
     uint32_t value, limit;
     enum { PATH_OPEN, PATH_BOUNDED, PATH_IMPOSSIBLE, PATH_OTHER_BRANCH } path;
-    bool code_segment_changed;
+    bool code_segment_changed, masked;
     Test test;
 } State;
 
 bool value_is_word(const Value *v, uint16_t *plus);
 int value_origin(const Value *v, int bytes);
+bool value_compare(uint64_t condition, uint32_t a, uint32_t b);
 Value value_mixed(void);
 Value value_new_source(State *s, int bytes);
 Value value_new_base(State *s);

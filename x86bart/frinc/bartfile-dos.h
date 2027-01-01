@@ -79,7 +79,7 @@ typedef struct {
     BartfileUnit *unit;
     BartfileGap *gap;
     uint32_t npoint, nstep, nbody, nrun, ncover, nlive, sets, calls[3], last, stride, built;
-    bool lent;
+    bool lent, timer;
 } BartfileProgram;
 
 typedef struct {

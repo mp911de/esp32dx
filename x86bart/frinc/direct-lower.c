@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <string.h>
 #include "direct-internal.h"
 #include "qgen.h"
@@ -21,11 +22,13 @@ static Flat flat, spare;
 static uint32_t *need, *result, *width;
 static int *last, *born, *held, *cell, *copied, *copy;
 static int *upper, *upper_age, age[GPRS];
-static int temps, room;
+static int64_t *kind;
+static Val *stand;
+static int temps, room, nkind, nstand;
 static uint32_t at_key;
 static bool goes_on;
-bool full_registers, segmented, paged;
-bool memory_used[NO_SEGMENT * MEMORY_ROUTINES];
+bool full_registers, segmented, paged, timed;
+bool memory_used[NO_SEGMENT * MEMORY_ROUTINES], near_used[2], byte_used[2];
 unsigned flat_segments;
 bool own_stack;
 const uint8_t *const *segment_image;
@@ -41,7 +44,7 @@ int fixed_register(uint32_t reg)
                                            [IR_ESI] = 23, [IR_EDI] = 24, [IR_CC_DST] = 31, [IR_CC_SRC] = 30, [IR_CC_OP] = 29,
                                            [IR_ES_BASE] = 17, [IR_SS_BASE] = 25, [IR_DS_BASE] = 28,
                                            [IR_OBJECT0] = 17, [IR_OBJECT1] = 25, [IR_OBJECT2] = 28 };
-    return home[reg];
+    return full_registers && home[reg] == REG_T3 ? 0 : home[reg];
 }
 
 bool is_fixed(Val a) { return a.kind == V_REG && fixed_register(a.v); }
@@ -854,15 +857,13 @@ static uint32_t helper_mask(const Op *o, int64_t kind, int slot)
 
 static void demands(const Flat *f)
 {
-    static int64_t *kind;
-    static int nkind;
     if (nkind < f->n) {
         nkind = f->n + 64;
         kind = take((size_t)nkind * sizeof *kind);
     }
     int64_t now = -1;
     uint32_t flags[4];
-    memset(need, 0, (size_t)room * sizeof *need);
+    memset(need, 0, (size_t)(temps + 1) * sizeof *need);
     for (int i = 0; i < f->n; i++) {
         const Op *o = &f->item[i].op;
         kind[i] = now;
@@ -910,7 +911,8 @@ static void swap(void)
 static Val fresh(void)
 {
     if (temps + 1 >= room) give_up("block %08x is too large for the direct back end", at_key);
-    return val(V_TEMP, (uint32_t)++temps);
+    upper[++temps] = 0;
+    return val(V_TEMP, (uint32_t)temps);
 }
 
 static uint32_t bits_of(Val a)
@@ -935,7 +937,6 @@ static void name_values(const Ops *part, int nparts)
 {
     static int name[NAMES];
     memset(name, 0, sizeof name);
-    memset(upper, 0, (size_t)room * sizeof *upper);
     spare.n = 0;
     for (int p = 0; p < nparts; p++)
         for (int i = 0; i < part[p].n; i++) {
@@ -1080,14 +1081,12 @@ static bool written_between(uint32_t reg, int from, int to)
 
 static void forward_copies(void)
 {
-    static Val *stand;
-    static int nstand;
     if (nstand < room) {
         nstand = room;
         stand = take((size_t)room * sizeof *stand);
     }
-    memset(stand, 0, (size_t)room * sizeof *stand);
-    memset(last, -1, (size_t)room * sizeof *last);
+    memset(stand, 0, (size_t)(temps + 1) * sizeof *stand);
+    memset(last, -1, (size_t)(temps + 1) * sizeof *last);
     for (int i = 0; i < flat.n; i++)
         for (int j = 0; j < flat.item[i].op.n; j++) if (flat.item[i].op.s[j].kind == V_TEMP) last[flat.item[i].op.s[j].v] = i;
     int n = 0;
@@ -1105,7 +1104,7 @@ static void forward_copies(void)
         flat.item[n++] = it;
     }
     flat.n = n;
-    memset(last, -1, (size_t)room * sizeof *last);
+    memset(last, -1, (size_t)(temps + 1) * sizeof *last);
     for (int i = 0; i < flat.n; i++)
         for (int j = 0; j < flat.item[i].op.n; j++) if (flat.item[i].op.s[j].kind == V_TEMP) last[flat.item[i].op.s[j].v] = i;
     n = 0;
@@ -1191,7 +1190,7 @@ static void cross_parts(void)
 {
     int ncell = blockcells;
     demands(&flat);
-    for (int t = 0; t < room; t++) held[t] = cell[t] = copied[t] = -1;
+    for (int t = 0; t <= temps; t++) held[t] = cell[t] = copied[t] = -1;
     for (int i = 0; i < flat.n; i++) if (flat.item[i].op.d.kind == V_TEMP) born[flat.item[i].op.d.v] = flat.item[i].part;
     for (int i = 0; i < flat.n; i++) {
         const int part = flat.item[i].part;
@@ -1370,6 +1369,12 @@ static int64_t lazy_flags(Ops *insn, uint32_t *lazy, int n, int64_t real)
     return real;
 }
 
+void forget_lowering(void)
+{
+    flat = spare = (Flat){ 0 };
+    room = nkind = nstand = 0;
+}
+
 static void make_room(int ops)
 {
     temps = 0;
@@ -1431,7 +1436,8 @@ static void split(const Ir *ir, const IrBlock *in)
         insns += c == IR_OP_INSN;
         pieces += c == IR_OP_LABEL || c == IR_OP_COUNT || c == IR_OP_BRCOND;
     }
-    piece = take((size_t)pieces * sizeof *piece);
+    piece = calloc((size_t)pieces, sizeof *piece);
+    if (!piece) give_up("out of memory");
     npiece = 0;
     Piece *p = open_piece(insns, -1, NULL);
     p->ip[0] = ir_offset(ir, in->key);
@@ -1589,6 +1595,7 @@ static void find_live(void)
                 written[o.d.v] = true;
                 if (p->live[o.d.v]) push(&now, with(OP(O_SETX, NONE, o.d), 0, (uint32_t)cells[o.d.v]));
             }
+            recycle(&p->insn[k]);
             p->insn[k] = now;
         }
     }
@@ -1624,6 +1631,7 @@ static bool break_up(Piece *p, const Block *b)
             if (k == (from + to) / 2) push(&now, make(O_SPLIT, NONE, 0, NULL));
             push(&now, insn->op[k]);
         }
+        recycle(insn);
         *insn = now;
         broken = true;
     }
@@ -1699,5 +1707,7 @@ int lower_block(const Ir *ir, const IrBlock *in, Block **out)
         if (b->term.taken.inner) b->term.taken.to = (uint32_t)place[b->term.taken.to];
         if (b->term.next.inner) b->term.next.to = (uint32_t)place[b->term.next.to];
     }
+    for (int i = 0; i < npiece; i++) for (int k = 0; k < piece[i].n; k++) recycle(&piece[i].insn[k]);
+    free(piece);
     return n;
 }

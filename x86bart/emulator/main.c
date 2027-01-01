@@ -580,6 +580,21 @@ static void send_key(int code, int down) {
 	machine_key(machine, down, code);
 	run_for(30);
 }
+static bool move_mouse(const char* order) {
+	int dx, dy, buttons;
+	if (sscanf(order, "%d,%d,%d", &dx, &dy, &buttons) != 3) {
+		return false;
+	}
+	do {
+		const int x = dx < -127 ? -127 : dx > 127 ? 127 : dx;
+		const int y = dy < -127 ? -127 : dy > 127 ? 127 : dy;
+		machine_mouse(machine, x, y, 0, buttons);
+		run_for(30);
+		dx -= x;
+		dy -= y;
+	} while (dx != 0 || dy != 0);
+	return true;
+}
 static void type(const char* text) {
 	for (; *text; text++) {
 		char c = *text;
@@ -625,6 +640,11 @@ static bool command(char* line) {
 		for (char* at = strtok(rest, ","); at != NULL; at = strtok(NULL, ",")) {
 			const int code = atoi(at);
 			send_key(code < 0 ? -code : code, code > 0);
+		}
+	} else if (strcmp(line, "mouse") == 0) {
+		if (!move_mouse(rest)) {
+			say("ERROR", "script", "mouse needs DX,DY,BUTTONS, not %s", rest);
+			return false;
 		}
 	} else if (strcmp(line, "german") == 0) {
 		german = atoi(rest) != 0;

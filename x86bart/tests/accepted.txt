@@ -356,6 +356,7 @@ sokoban/soko.ptl
 sokoban/start.com
 wolf3d/INSTALL.EXE
 wolf3d/W3D1_BBS._1:CATALOG.EXE
+wolf3d/W3D1_BBS._1:DEALERS.EXE
 wolf3d/W3D1_BBS._1:SWCBBS.EXE
 wolf3d/W3D1_BBS._1:WOLF3D.EXE
 xwing/XWing_Disk1.zip:DETECT.EXE
