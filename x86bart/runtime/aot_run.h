@@ -997,7 +997,7 @@ static bool aot_out_of_reach(const CPUI386 *cpu, const u32 *page, u32 n)
 		if (page[i] > hi) hi = page[i];
 	}
 	if (!(cpu->cr0 & 0x80000000u)) return lo >= AOT_REAL_END >> 12;
-	const u32 *const table = (const u32 *)(cpu->phys_mem + (page[n - 1] << 12)), from = lo << 12, bytes = (hi - lo + 1) << 12;
+	const u32 *const table = (const u32 *)(cpu->phys_mem + cpui386_host(page[n - 1] << 12)), from = lo << 12, bytes = (hi - lo + 1) << 12;
 #pragma GCC unroll 8
 	for (u32 i = 0; i < AOT_REAL_END >> 12; i++) {
 		if (likely(table[i] - from >= bytes) || (table[i] & 7) != 7) continue;
@@ -1021,11 +1021,11 @@ static u32 aot_vga_ports(CPUI386 *cpu)
 	const u8 *const low = at + 3 < task->limit ? aot_task_word(cpu, task->base + at) : NULL;
 	const u8 *const high = low ? aot_task_word(cpu, task->base + at + 2) : NULL;
 	if (!high) return 0;
-	u32 page[] = { (base - cpu->phys_mem) >> 12, (low - cpu->phys_mem) >> 12, (high - cpu->phys_mem) >> 12, 0, 0 }, n = 3;
+	u32 page[] = { bart_guest_of((base - cpu->phys_mem) >> 12), bart_guest_of((low - cpu->phys_mem) >> 12), bart_guest_of((high - cpu->phys_mem) >> 12), 0, 0 }, n = 3;
 	if (cpu->cr0 & 0x80000000u) {
 		const u32 directory = cpu->cr3 & ~4095u;
 		if (directory >= (u32)cpu->phys_mem_size) return 0;
-		const u32 table = AOT_M32(cpu->phys_mem + directory);
+		const u32 table = AOT_M32(cpu->phys_mem + cpui386_host(directory));
 		if ((table & 0x81) != 1 || table >= (u32)cpu->phys_mem_size) return 0;
 		page[n++] = directory >> 12;
 		page[n++] = table >> 12;

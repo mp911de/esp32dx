@@ -131,6 +131,7 @@ target_include_directories(timer-ticks PRIVATE "${tree}" "${COMPONENTS}/machine"
 add_test(NAME timer-ticks COMMAND timer-ticks)
 add_executable(mouse-command "${BART}/tests/mouse-command.c")
 add_dependencies(mouse-command emulator-bios emulator)
+add_dependencies(runtime-tests mouse-command)
 add_test(NAME mouse-command COMMAND mouse-command $<TARGET_FILE:emulator> "${CMAKE_BINARY_DIR}/bios.bin" "${CMAKE_BINARY_DIR}/vgabios.bin")
 foreach(name enter smc-notify le-patch glue)
     target_compile_definitions(${name} PRIVATE BART_PRIMARY_RV32)

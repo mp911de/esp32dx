@@ -1,8 +1,8 @@
-static bool bart_hma_page_ok(CPUI386 *cpu, u32 addr)
+static noinline bool bart_hma_page_ok(CPUI386 *cpu, u32 addr)
 {
     u32 limit = cpu->phys_mem_size - 4096, dir = cpu->cr3 & ~4095u;
     if (dir > limit || !direct_page(cpu, dir)) return false;
-    u32 pde = pload32(cpu, dir);
+    u32 pde = pload32(cpu, cpui386_host(dir));
     u32 tab = pde & ~4095u, pg = addr >> 12;
     if ((pde & 0x81u) != 1 || tab > limit || !direct_page(cpu, tab)) return false;
     u8 *pd, *pt;

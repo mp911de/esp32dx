@@ -249,18 +249,79 @@ static bool program_fits(const BartfileProgram *p)
     return !memcmp(p->head.firmware, built, sizeof built) && p->nentry && p->low < p->high && p->high <= most[p->dos.kind];
 }
 
+static bool program_learns = true;
+static struct { u32 lo, bytes, marks; uintptr_t at; } program_open_ram;
+
+enum { PROGRAM_MAP_PAGES = 1 << (BARTFILE_LINEAR_BITS - 12), PROGRAM_MAP_TABLES = PROGRAM_MAP_PAGES / 1024, PROGRAM_MAP_USED = 0x60, PROGRAM_MAP_REST = 1 << 20, PROGRAM_MAP_MOST = 1 << 24 };
+static struct {
+    u32 gen, top, cr3, moves, tried, rest, pages, table[PROGRAM_MAP_TABLES + 1];
+    bool ready, changed, split;
+} program_map;
+
+static bool program_map_table(u32 page)
+{
+    for (u32 i = 0; page && i <= PROGRAM_MAP_TABLES; i++) if (program_map.table[i] == page) return true;
+    return false;
+}
+
+static bool program_page_used(u32 page)
+{
+    if (program_map_table(page)) return true;
+    for (const ProgramSlot *s = program_slot; s < program_slot + PROGRAM_SLOTS; s++)
+        for (const u32 *f = s->frame; f && f < s->frame + s->place[s->file.head.nsegment - 1].frame + s->place[s->file.head.nsegment - 1].size / 4096 + 2; f++) if (*f == page) return true;
+    return false;
+}
+
+static noinline void program_unwatch(u32 page)
+{
+    if (!page || program_page_used(page)) return;
+    bart_code_page[page] = BART_PAGE_UNWATCHED;
+    program_map.split = true;
+}
+
+static noinline void program_map_change(void)
+{
+    for (u32 i = 0; i <= PROGRAM_MAP_TABLES; i++) {
+        const u32 page = program_map.table[i];
+        program_map.table[i] = 0;
+        program_unwatch(page);
+    }
+    program_map.changed = true;
+}
+
+static noinline void program_map_written(u32 from, u32 to)
+{
+    const u32 first = from % 4096 / 4, last = (to - 1) % 4096 / 4, lo = (program_open_ram.lo >> 12) % PROGRAM_MAP_PAGES, n = (program_open_ram.bytes + 3) >> 12;
+    bool changed = program_map.table[PROGRAM_MAP_TABLES] == from >> 12 && last >= program_map.top * PROGRAM_MAP_TABLES && first < (program_map.top + 1) * PROGRAM_MAP_TABLES;
+    for (u32 i = 0; i < PROGRAM_MAP_TABLES; i++) changed |= program_map.table[i] == from >> 12 && i * 1024 + last >= lo && i * 1024 + first < lo + n;
+    if (changed) program_map_change();
+    else program_map.split = true;
+}
+
+static void program_watch(CPUI386 *cpu, u32 page)
+{
+    if (bart_code_page[page] != BART_PAGE_UNWATCHED) return;
+    const u32 at = page - (u32)((program_open_ram.at + program_open_ram.lo - (uintptr_t)cpu->phys_mem) >> 12), n = (program_open_ram.bytes + 3) >> 12;
+    if (at < n) {
+        const u32 after = n - at - 1, keep = at > after ? at : after;
+        if (keep == after) program_open_ram.lo += (at + 1) << 12;
+        program_open_ram.bytes = keep ? (keep << 12) - 3 : 0;
+        program_map.split = true;
+    }
+    bart_code_page[page] = BART_PAGE_CLEAN;
+    bart_code_marks++;
+    bart_code_watch = true;
+    ftlb_flush(cpu);
+}
+
 static void program_unmark(const ProgramSlot *own, ProgramPlace *place)
 {
     const u32 pages = place->size / 4096 + 2;
     u32 *frame = own->frame + place->frame;
     for (u32 i = 0; i < pages; i++) {
         const u32 page = frame[i];
-        bool used = false;
-        if (!page) continue;
         frame[i] = 0;
-        for (const ProgramSlot *s = program_slot; s < program_slot + PROGRAM_SLOTS; s++)
-            for (const u32 *f = s->frame; f && !used && f < s->frame + s->place[s->file.head.nsegment - 1].frame + s->place[s->file.head.nsegment - 1].size / 4096 + 2; f++) used = *f == page;
-        if (!used) bart_code_page[page] = BART_PAGE_UNWATCHED;
+        program_unwatch(page);
     }
 }
 
@@ -657,13 +718,13 @@ static const u8 *program_real_page(CPUI386 *cpu, u32 lin, u32 n)
     if (cpu->cr0 & CR0_PG) {
         const u32 root = cpu->cr3 & ~4095u;
         if (!bart_ne_ram(cpu, root)) return NULL;
-        memcpy(&entry, cpu->phys_mem + root + (page >> 22) * 4, 4);
+        memcpy(&entry, cpu->phys_mem + cpui386_host(root) + (page >> 22) * 4, 4);
         if ((entry & 0x85) != 5 || !bart_ne_ram(cpu, entry & ~4095u)) return NULL;
-        memcpy(&entry, cpu->phys_mem + (entry & ~4095u) + (page >> 12 & 1023) * 4, 4);
+        memcpy(&entry, cpu->phys_mem + cpui386_host(entry & ~4095u) + (page >> 12 & 1023) * 4, 4);
         if ((entry & 5) != 5) return NULL;
         page = entry & ~4095u;
     }
-    return page <= (u32)cpu->phys_mem_size - 4096 && direct_page(cpu, page) ? cpu->phys_mem + page + (lin & 4095) : NULL;
+    return page <= (u32)cpu->phys_mem_size - 4096 && direct_page(cpu, page) ? cpu->phys_mem + cpui386_host(page) + (lin & 4095) : NULL;
 }
 
 static bool program_real(const CPUI386 *cpu) { return !(cpu->cr0 & 1) || (cpu->flags & VM); }
@@ -695,10 +756,10 @@ static bool program_fetched(CPUI386 *cpu, u32 page)
     if (ftlb[page & (FTLB_N - 1)].rtag == page) return true;
     if (!program_page(cpu, page << 12, 1)) return false;
     if (!(cpu->cr0 & CR0_PG)) return true;
-    const u8 *root = cpu->phys_mem + (cpu->cr3 & ~4095u) + (page >> 10) * 4;
+    const u8 *root = cpu->phys_mem + cpui386_host(cpu->cr3 & ~4095u) + (page >> 10) * 4;
     u32 pde, pte;
     memcpy(&pde, root, 4);
-    memcpy(&pte, cpu->phys_mem + (pde & ~4095u) + (page & 1023) * 4, 4);
+    memcpy(&pte, cpu->phys_mem + cpui386_host(pde & ~4095u) + (page & 1023) * 4, 4);
     return pde & pte & 0x20;
 }
 
@@ -742,12 +803,7 @@ static bool program_mark(CPUI386 *cpu, u32 lin, const u8 *p)
         if (cpu->cpl != 3) program->place[program->segment - 1].user = false;
     }
     *frame = page;
-    if (bart_code_page[page] == BART_PAGE_UNWATCHED) {
-        bart_code_page[page] = BART_PAGE_CLEAN;
-        bart_code_marks++;
-        bart_code_watch = true;
-        ftlb_flush(cpu);
-    }
+    program_watch(cpu, page);
     return true;
 }
 
@@ -1197,13 +1253,147 @@ static u32 program_end(u32 ram)
     return end < ram ? end : ram;
 }
 
-static struct { u32 lo, bytes, marks; uintptr_t at; } program_open_ram;
+static u32 program_map_page(CPUI386 *cpu, u32 page)
+{
+    enum { OPEN = 7, READ = 0x20 };
+    const u32 table = program_map.table[page >> 10];
+    if (!table) return 0;
+    const u32 pde = ((const u32 *)(cpu->phys_mem + (program_map.table[PROGRAM_MAP_TABLES] << 12)))[program_map.top * PROGRAM_MAP_TABLES + (page >> 10)];
+    const u32 pte = ((const u32 *)(cpu->phys_mem + (table << 12)))[page & 1023], at = cpui386_host(pte & ~4095u);
+    if ((pte & OPEN) != OPEN || at >> 12 < BART_MOVE_FROM || at >> 12 >= BART_MOVE_PAGES || at >= (u32)cpu->phys_mem_size || bart_page_is_watched(at)) return 0;
+    return at | (pde & READ ? pte & PROGRAM_MAP_USED : 0);
+}
+
+static void program_map_watch(CPUI386 *cpu)
+{
+    enum { OPEN = 7, LARGE = 0x80 };
+    const u32 root = cpui386_host(cpu->cr3 & ~4095u);
+    program_map_change();
+    if (root < (u32)cpu->phys_mem_size) {
+        program_map.table[PROGRAM_MAP_TABLES] = root >> 12;
+        for (u32 i = 0; i < PROGRAM_MAP_TABLES; i++) {
+            const u32 pde = ((const u32 *)(cpu->phys_mem + root))[program_map.top * PROGRAM_MAP_TABLES + i], at = cpui386_host(pde & ~4095u);
+            if ((pde & (OPEN | LARGE)) == OPEN && at < (u32)cpu->phys_mem_size) program_map.table[i] = at >> 12;
+        }
+    }
+    for (u32 i = 0; i <= PROGRAM_MAP_TABLES; i++) if (program_map.table[i]) program_watch(cpu, program_map.table[i]);
+}
+
+static u32 program_map_free(const CPUI386 *cpu, u32 from, u32 most)
+{
+    u32 n = 0;
+    while (n < most && from + n < BART_MOVE_PAGES && from + n < (u32)cpu->phys_mem_size >> 12 && !bart_page_is_watched((from + n) << 12)) n++;
+    return n;
+}
+
+static bool program_map_take(CPUI386 *cpu, u32 page, u32 to, u32 placed, u32 n)
+{
+    const u32 is = program_map_page(cpu, page), at = is >> 12;
+    if ((is & PROGRAM_MAP_USED) != PROGRAM_MAP_USED) return false;
+    if (at == to) return true;
+    if (bart_stays || at - placed < n || to < BART_MOVE_FROM || !program_map_free(cpu, to, 1)) return false;
+    bart_swap_pages(cpu, at, to);
+    return true;
+}
+
+static void program_map_moved(CPUI386 *cpu)
+{
+    if (program_map.moves == bart_moves) return;
+    program_map.moves = bart_moves;
+    tlb_clear(cpu);
+    ftlb_check(cpu);
+}
+
+static void program_map_grow(CPUI386 *cpu)
+{
+    u32 from = program_open_ram.lo >> 12, to = from + ((program_open_ram.bytes + 3) >> 12), at = (u32)((program_open_ram.at + program_open_ram.lo - (uintptr_t)cpu->phys_mem) >> 12);
+    if (from == to) return;
+    while (to % PROGRAM_MAP_PAGES && program_map_take(cpu, to % PROGRAM_MAP_PAGES, at + to - from, at, to - from)) to++;
+    while (from % PROGRAM_MAP_PAGES && program_map_take(cpu, (from - 1) % PROGRAM_MAP_PAGES, at - 1, at, to - from)) from--, at--;
+    program_open_ram.lo = from << 12;
+    program_open_ram.bytes = ((to - from) << 12) - 3;
+    program_map_moved(cpu);
+}
+
+static void program_map_order(CPUI386 *cpu, u32 from, u32 n, u32 to)
+{
+    if (to < BART_MOVE_FROM || program_map_free(cpu, to, n) < n) {
+        u32 best = 0;
+        for (u32 at = BART_MOVE_FROM, room; at < BART_MOVE_PAGES && best < n; at += room + 1) if ((room = program_map_free(cpu, at, n)) > best) best = room, to = at;
+        n = best;
+    }
+    for (u32 i = 0; i < n; i++) program_map_take(cpu, from + i, to + i, 0, 0);
+}
+
+static void program_map_search(CPUI386 *cpu)
+{
+    for (bool ordered = bart_stays;; ordered = true) {
+        struct { u32 from, n, at; } open = { 0 }, whole = { 0 }, run = { 0 }, all = { 0 };
+        for (u32 page = 0; page <= PROGRAM_MAP_PAGES; page++) {
+            const u32 is = page < PROGRAM_MAP_PAGES ? program_map_page(cpu, page) : 0, at = is >> 12;
+            if (is && !all.n++) all.from = page;
+            if (!is) {
+                if (all.n > whole.n) whole = all;
+                all.n = 0;
+            }
+            const bool used = (is & PROGRAM_MAP_USED) == PROGRAM_MAP_USED;
+            if (used && run.n && at == run.at + run.n) run.n++;
+            else {
+                if (run.n > open.n) open = run;
+                run.from = page;
+                run.at = at;
+                run.n = used;
+            }
+        }
+        program_map.pages = whole.n;
+        program_open_ram.lo = program_map.top << BARTFILE_LINEAR_BITS | open.from << 12;
+        program_open_ram.bytes = open.n ? (open.n << 12) - 3 : 0;
+        program_open_ram.at = (uintptr_t)cpu->phys_mem + (open.at << 12) - program_open_ram.lo;
+        if (ordered) return;
+        program_map_order(cpu, whole.from, whole.n, open.from - whole.from < whole.n ? open.at - (open.from - whole.from) : 0);
+        if (program_map.moves == bart_moves) return;
+        program_map_moved(cpu);
+    }
+}
+
+static void program_map_close(void)
+{
+    program_map_change();
+    program_map.ready = false;
+    program_open_ram.bytes = 0;
+    if (program_map.rest > PROGRAM_MAP_REST) program_map.rest = PROGRAM_MAP_REST;
+}
+
+static noinline void program_map_find(CPUI386 *cpu)
+{
+    const u32 top = program->lo >> BARTFILE_LINEAR_BITS, now = (u32)cpu->cycle;
+    const bool same = program_map.ready && program_map.top == top && program_map.cr3 == cpu->cr3 && program_map.moves == bart_moves;
+    if (same && program_map.gen == tlb_gen) return;
+    if (program_map.ready && (!same || program_map.changed)) program_map_close();
+    if (program_map.ready) program_map_grow(cpu);
+    program_map.gen = tlb_gen;
+    if (program_map.ready && !program_map.split && (program_open_ram.bytes + 3) >> 12 >= program_map.pages) return;
+    if (now - program_map.tried < program_map.rest) return;
+    const u32 had = program_map.ready ? program_open_ram.bytes : 0;
+    program_map.top = top;
+    program_map.cr3 = cpu->cr3;
+    program_map.moves = bart_moves;
+    if (!program_map.ready) program_map_watch(cpu);
+    program_map_search(cpu);
+    program_map.rest = !program_map.ready || program_open_ram.bytes > had ? PROGRAM_MAP_REST : program_map.rest < PROGRAM_MAP_MOST ? 2 * program_map.rest : program_map.rest;
+    program_map.tried = now;
+    program_map.gen = tlb_gen;
+    program_map.ready = true;
+    program_map.changed = program_map.split = false;
+}
 
 static void program_open_find(CPUI386 *cpu)
 {
     const u32 top = (u32)cpu->phys_mem_size;
     if (aot_paged) {
-        program_open_ram.bytes = program_open_ram.marks = 0;
+        if (program_open_ram.marks || !program_learns) program_map_close();
+        program_open_ram.marks = 0;
+        if (program_learns) program_map_find(cpu);
         return;
     }
     if (program_open_ram.marks == bart_code_marks + 1 && program_open_ram.at == (uintptr_t)cpu->phys_mem) return;
@@ -1228,10 +1418,10 @@ static bool program_video(CPUI386 *cpu)
     root = cpu->cr3;
     const u32 need = cpu->cpl == 3 ? 0x67 : 0x63, pd = root & ~4095u;
     if (pd > (u32)cpu->phys_mem_size - 4096 || !direct_page(cpu, pd)) return good = false;
-    const u32 pde = pload32(cpu, pd), pt = pde & ~4095u;
+    const u32 pde = pload32(cpu, cpui386_host(pd)), pt = pde & ~4095u;
     if ((pde & need & ~0x40u) != (need & ~0x40u) || (pde & 0x80) || pt > (u32)cpu->phys_mem_size - 4096 || !direct_page(cpu, pt)) return good = false;
     for (u32 page = 0xa0; page < 0xb0; page++)
-        if ((pload32(cpu, pt + 4 * page) & (~4095u | need)) != (page << 12 | need)) return good = false;
+        if ((pload32(cpu, cpui386_host(pt) + 4 * page) & (~4095u | need)) != (page << 12 | need)) return good = false;
     return good = true;
 }
 
@@ -1682,8 +1872,6 @@ static bool program_visit_patch(CPUI386 *cpu, ProgramPlace *place, u32 from, u32
     return false;
 }
 
-static bool program_learns = true;
-
 static bool program_beside(CPUI386 *cpu, u32 from, u32 to);
 
 static bool program_patches(CPUI386 *cpu, u32 lin, u32 n)
@@ -1766,12 +1954,15 @@ static bool program_beside(CPUI386 *cpu, u32 from, u32 to)
     return !(++misses % PROGRAM_STORES) && !program_covered(cpu, from, to);
 }
 
-static void program_written(CPUI386 *cpu)
+static noinline void program_written(CPUI386 *cpu)
 {
-    if (bart_code_writes - program_writes_seen > BART_CODE_QUEUE) aot_code_check_epoch++;
-    else
+    if (bart_code_writes - program_writes_seen > BART_CODE_QUEUE) {
+        aot_code_check_epoch++;
+        program_map_change();
+    } else
         for (u32 i = program_writes_seen; i != bart_code_writes; i++) {
             const u32 at = i & (BART_CODE_QUEUE - 1);
+            if (program_map_table(bart_code_written[at])) program_map_written(bart_code_from[at], bart_code_to[at]);
             if (program_beside(cpu, bart_code_from[at], bart_code_to[at])) continue;
             program_hit = false;
             program_visit(cpu, bart_code_from[at], bart_code_to[at], program_visit_forget);
@@ -1786,8 +1977,8 @@ static const u32 *program_page_table(CPUI386 *cpu, u32 page)
 {
     enum { USED = 0x21, LARGE = 0x80 };
     if (!(cpu->cr0 & CR0_PG) || cpu->cpl) return NULL;
-    const u32 pde = *(const u32 *)(cpu->phys_mem + (cpu->cr3 & ~4095u) + (page >> 10) * 4);
-    return (pde & (USED | LARGE)) == USED && (pde & ~4095u) < (u32)cpu->phys_mem_size ? (const u32 *)(cpu->phys_mem + (pde & ~4095u)) : NULL;
+    const u32 pde = *(const u32 *)(cpu->phys_mem + cpui386_host(cpu->cr3 & ~4095u) + (page >> 10) * 4);
+    return (pde & (USED | LARGE)) == USED && (pde & ~4095u) < (u32)cpu->phys_mem_size ? (const u32 *)(cpu->phys_mem + cpui386_host(pde & ~4095u)) : NULL;
 }
 
 static noinline void program_remapped(CPUI386 *cpu, ProgramPlace *place)
@@ -1803,7 +1994,7 @@ static noinline void program_remapped(CPUI386 *cpu, ProgramPlace *place)
         if (frame == first || !(page & 1023)) table = program_page_table(cpu, page);
         if (!*frame) continue;
         const u32 pte = table ? table[page & 1023] : 0;
-        if ((pte & USED) == USED && pte >> 12 == *frame) continue;
+        if ((pte & USED) == USED && cpui386_host(pte) >> 12 == *frame) continue;
         const u8 *p = program_page(cpu, page << 12, 1);
         if (p && (u32)(p - cpu->phys_mem) >> 12 == *frame && program_fetched(cpu, page)) continue;
         *frame = 0;
@@ -1824,7 +2015,10 @@ static bool program_ready(CPUI386 *cpu, u32 function, u32 ip)
     extern uint32_t i8257_memory_writes;
     static u32 writes;
     const bool system = program_system(program->file.dos.kind);
-    if (writes != i8257_memory_writes) aot_code_check_epoch++;
+    if (writes != i8257_memory_writes) {
+        aot_code_check_epoch++;
+        program_map_change();
+    }
     writes = i8257_memory_writes;
     if (system) {
         const u32 page = (cpu->seg[SEG_CS].base + ip) >> 12;
@@ -1865,10 +2059,10 @@ static u32 program_writable(CPUI386 *cpu, u32 page)
     if (!(cpu->cr0 & CR0_PG)) return page;
     const u32 needs = cpu->cpl == 3 ? 7 : 3;
     u32 pde, pte;
-    memcpy(&pde, cpu->phys_mem + (cpu->cr3 & ~4095u) + (page >> 10) * 4, 4);
+    memcpy(&pde, cpu->phys_mem + cpui386_host(cpu->cr3 & ~4095u) + (page >> 10) * 4, 4);
     if ((pde & needs) != needs || pde & 0x80 || pde >= (u32)cpu->phys_mem_size) return ~0u;
-    memcpy(&pte, cpu->phys_mem + (pde & ~4095u) + (page & 1023) * 4, 4);
-    return (pte & (needs | 0x40)) == (needs | 0x40) ? pte >> 12 : ~0u;
+    memcpy(&pte, cpu->phys_mem + cpui386_host(pde & ~4095u) + (page & 1023) * 4, 4);
+    return (pte & (needs | 0x40)) == (needs | 0x40) ? cpui386_host(pte) >> 12 : ~0u;
 }
 
 static void program_patched_words(CPUI386 *cpu, u32 *tag)
@@ -1964,6 +2158,7 @@ static u32 program_rows_at(const u32 *row);
 
 static void program_words(u32 *word, u32 accepted, u32 entries, u32 pages, u32 video, u32 linear, u32 known)
 {
+    if (program_flat()) program_open_find(aot_cpu);
     program_patched_words(aot_cpu, word + BARTFILE_PATCHED / 4);
     word[BARTFILE_ACCEPTED / 4] = accepted;
     word[BARTFILE_ENTRIES / 4] = entries;
@@ -1983,7 +2178,6 @@ static void program_words(u32 *word, u32 accepted, u32 entries, u32 pages, u32 v
     word[BARTFILE_KNOWN / 4] = known;
     if (!program_flat()) return;
     program_reach_check(aot_cpu);
-    program_open_find(aot_cpu);
     program_linear_find(aot_cpu, word, program->lo >> BARTFILE_LINEAR_BITS);
     if (!program_open_ram.bytes) {
         program_close(word, linear);

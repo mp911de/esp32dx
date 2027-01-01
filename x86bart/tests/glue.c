@@ -3271,6 +3271,154 @@ static int check_held(char** argv, bool open) {
 }
 
 
+enum { MOVED_FROM = 0x120, MOVED_TO = 0x1a0, MOVED_LOAD = 0x130, MOVED_STORE = 0x131, MOVED_ENTRY = PAGES + 4 * MOVED_LOAD, MOVED_ELSEWHERE = 0x7f000, MOVED_STEPS = 2200, MOVED_WARM = 8, MOVED_TARGET = HELD_HANDLER + 3, MOVED_VALUE = HELD_HANDLER + 7, MOVED_ROOT = HELD_HANDLER + 16 };
+
+static const u8 paged_bytes[HELD_SIZE] = {
+	0xbe, 0x00, 0x00, 0x13, 0x00, 0xbf, 0x00, 0x10, 0x13, 0x00, 0x31, 0xc0, 0x31, 0xed, 0xb9, 0xc8, 0x00, 0x00, 0x00,
+	0x03, 0x06, 0x03, 0x6f, 0x08, 0x89, 0x07, 0x33, 0x6e, 0x04, 0xff, 0x46, 0x08, 0x83, 0xc6, 0x04, 0x83, 0xc7, 0x04, 0x49, 0x75, 0xea,
+	[0x29] = 0xeb, 0x3d, [HELD_FINISH] = 0xeb, 0xfe, [HELD_POINTER] = HELD_HANDLER, [HELD_HANDLER] = 0x57, 0xc7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x0f, 0x20, 0xdf, 0x81, 0xf7, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x22, 0xdf, 0x5f, 0xcf,
+};
+
+static const struct MovedCase {
+	const char *name, *file;
+	u32 at, value, root;
+	bool alias, fault;
+} moved_cases[] = {
+	{"a page table entry that an interrupt rewrites in moved memory", "entry.386", MOVED_ENTRY, HELD_LATER | 0x67, 0},
+	{"another page directory that an interrupt loads over moved memory", "root.386", MOVED_ELSEWHERE, 0, DIRECTORY ^ HELD_DIRECTORY},
+	{"a moved page that an interrupt takes away", "gone.386", MOVED_ENTRY, 0, 0, .fault = true},
+	{"a moved page that an interrupt makes read only", "fixed.386", MOVED_ENTRY, (MOVED_FROM + MOVED_TO - 1 - MOVED_LOAD) << 12 | 0x65, 0, .fault = true},
+	{"a moved page at two addresses", "twice.386", MOVED_ELSEWHERE, 0, 0, .alias = true},
+}, *moved_case;
+
+static u32 moved_frame(u32 page) {
+	if (moved_case->alias && page == MOVED_LOAD) page = MOVED_STORE;
+	return page - MOVED_FROM < MOVED_TO - MOVED_FROM ? MOVED_FROM + MOVED_TO - 1 - page : page;
+}
+
+static u8* guest_page(u32 page) { return memory + cpui386_host(page << 12); }
+
+static bool moved_open(void) {
+	const u32 page = MOVED_STORE << 12;
+	return bart_moved && page - program_open_ram.lo < program_open_ram.bytes && program_open_ram.at + page == (uintptr_t)guest_page(moved_frame(MOVED_STORE));
+}
+
+static Pages run_moved(int slice, int interrupt) {
+	const u32 part[] = {moved_frame(MOVED_LOAD), moved_frame(MOVED_STORE), HELD_LATER >> 12, HELD_OTHER >> 12};
+	start();
+	for (u32 i = 0; i < 4; i++)
+		for (u32 at = 0; at < 4096; at += 4) AOT_M32(guest_page(part[i]) + at) = (at + 1) * 0x9e3779b9u * (part[i] + 1);
+	for (u32 page = 0; page < 1024; page++) AOT_M32(memory + PAGES + page * 4) = AOT_M32(memory + HELD_PAGES + page * 4) = moved_frame(page) << 12 | 0x67;
+	AOT_M32(memory + HELD_PAGES + MOVED_LOAD * 4) = HELD_OTHER | 0x67;
+	AOT_M32(memory + DIRECTORY) = PAGES | 0x67;
+	AOT_M32(memory + HELD_DIRECTORY) = HELD_PAGES | 0x67;
+	bart_note_write(PAGES, 4096);
+	cpu->cr0 |= CR0_WP;
+	cpu->cr2 = 0;
+	cpu->stop = CPU_RUNNING;
+	cpu->cr3 = DIRECTORY;
+	tlb_clear(cpu);
+	const unsigned long from = (unsigned long)cpu->cycle;
+	const u64 before = insns_interp, built = bart_rv_retired;
+	Pages r = {0};
+	bool finished = false;
+	for (int i = 0; i < 2 * MOVED_STEPS && !finished; i++) {
+		const int left = interrupt - (int)((unsigned long)cpu->cycle - from);
+		if (interrupt >= 0 && left <= 0 && saved_ip < 0) {
+			r.raised = (u32)((unsigned long)cpu->cycle - from);
+			cpu->intr = true;
+		}
+		program_map.rest = 0;
+		cpui386_step(cpu, left > 0 && left < slice ? left : slice);
+		finished = cpu->stop == CPU_HALTED || (cpu->next_ip == the->finish && (interrupt < 0 || saved_ip >= 0));
+	}
+	if (cpu->shutdown || !finished) fail("%s: the program stops at %x", the->name, cpu->ip);
+	if (cpu->stop == CPU_HALTED) memcpy(r.frame, memory + cpu->gprx[4].r32, sizeof r.frame);
+	r.frame[3] &= ~AF;
+	r.entry = cle_crc32(0, memory + PAGES, 4096);
+	r.cr2 = cpu->cr2;
+	r.cr3 = cpu->cr3;
+	refresh_flags(cpu);
+	for (int i = 0; i < 8; i++) r.r[i] = cpu->gprx[i].r32;
+	r.flags = cpu->flags & ~AF;
+	for (u32 i = 0; i < 4; i++) r.memory = cle_crc32(r.memory, guest_page(part[i]), 4096);
+	r.instructions = (u32)((unsigned long)cpu->cycle - from);
+	r.interpreted = (u32)(insns_interp - before);
+	if (saved_ip >= 0) r.delivered = delivered - (u32)from;
+	r.built = bart_rv_retired - built;
+	return r;
+}
+
+static Pages moved_want[MOVED_STEPS];
+
+static bool asked_moved(void) {
+	const Pages r = run_moved(MOVED_STEPS, LEAVE_ANYWHERE);
+	u32 last = 0;
+	for (int i = 0; i < MOVED_STEPS; i++) {
+		if (moved_want[i].instructions && moved_want[i].delivered == r.delivered) return !memcmp(&r, &moved_want[i], offsetof(Pages, delivered));
+		if (moved_want[i].delivered > last) last = moved_want[i].delivered;
+	}
+	return r.delivered > last;
+}
+
+static int check_moved(char** argv, const struct MovedCase* with) {
+	static u8 code[HELD_SIZE];
+	static struct Case one;
+	moved_case = with;
+	memcpy(code, paged_bytes, HELD_SIZE);
+	AOT_M32(code + MOVED_TARGET) = with->at;
+	AOT_M32(code + MOVED_VALUE) = with->value;
+	AOT_M32(code + MOVED_ROOT) = with->root;
+	one = holding;
+	one.name = with->name;
+	one.file = with->file;
+	one.code = code;
+	the = &one;
+	enter_work();
+	prepare_held();
+	const Pages plain = run_moved(1, -1);
+	int last = 0, other = 0, faults = 0;
+	for (u32 at = 0; at < MOVED_STEPS; at++) {
+		const Pages r = run_moved(MOVED_STEPS, (int)at);
+		if (r.raised >= plain.instructions - HELD_WARM) break;
+		moved_want[r.raised] = r;
+		last = (int)r.raised;
+		other += r.memory != plain.memory || memcmp(r.r, plain.r, sizeof r.r);
+		faults += r.cr2 != 0;
+	}
+	if (bart_calls) fail("the reference runs translated");
+	translate_flat(argv);
+	Pages now;
+	for (int i = 0; i < 64 && !bart_calls; i++) run_moved(MOVED_STEPS, -1);
+	for (int i = 0; i < MOVED_WARM; i++) now = run_moved((int)plain.instructions, -1);
+	bool open = moved_open();
+	int slices = 0, interrupts = 0, unknown = 0, second = 0;
+	for (int slice = 1; slice <= HELD_LONGEST; slice++) {
+		const Pages r = run_moved(slice, -1);
+		slices += memcmp(&r, &plain, offsetof(Pages, raised)) != 0;
+	}
+	for (int at = 1; at < last; at++) {
+		const Pages r = run_moved(MOVED_STEPS, at);
+		note_lateness(r.raised, at);
+		if (r.raised > (u32)last) continue;
+		unknown += !moved_want[r.raised].instructions;
+		interrupts += memcmp(&r, &moved_want[r.raised], offsetof(Pages, raised)) != 0;
+	}
+	const int asked = asked_anywhere(the->name, asked_moved, now.built, 23);
+	for (u32 page = MOVED_FROM; page < MOVED_TO; page++) memset(guest_page(page), (int)page, 4096);
+	cpui386_reset(cpu);
+	for (u32 page = MOVED_FROM; page < MOVED_TO; page++)
+		for (u32 at = 0; at < 4096; at++) second += memory[(page << 12) + at] != (u8)page;
+	protect();
+	for (int i = 0; i < MOVED_WARM; i++) now = run_moved((int)plain.instructions, -1);
+	second += memcmp(&now, &plain, offsetof(Pages, raised)) != 0;
+	open &= moved_open();
+	const bool right = open && !slices && !interrupts && !unknown && !second && last && (other || with->alias) && !with->fault == !faults && latest <= late_limit;
+	printf("%s: %s, memory %s, %d of %d slices differ, %d of %d interrupts differ, %d unknown, %d of them change the result, %d fault, %d wrong after a reset, at most %u of %u clocks late\n", the->name, right ? "ok" : "wrong", open ? "in place" : "not in place", slices, HELD_LONGEST, interrupts, last, unknown, other, faults, second, latest, late_limit);
+	return !right || asked;
+}
+
 static int check_shifts(char** argv) {
 	the = &shifts;
 	enter_work();
@@ -3871,7 +4019,8 @@ int main(int argc, char** argv) {
 	timer_clock = argc == 5 && !strcmp(argv[4], "timer");
 	if (argc != 4 && !timer_clock) fail("Usage: glue CLETS QGEN FRINC [timer]");
 	enum { CASES = sizeof cases / sizeof *cases };
-	pid_t child[CASES + 36];
+	enum { MOVED_CASES = sizeof moved_cases / sizeof *moved_cases };
+	pid_t child[CASES + 36 + MOVED_CASES];
 	memory = reserve();
 	int bad = window() + more_proofs_than_fit() + two_share_a_row();
 	*program_slot = (ProgramSlot){0};
@@ -3917,7 +4066,8 @@ int main(int argc, char** argv) {
 	if (!(child[CASES + 33] = fork())) exit(resized(argv));
 	if (!(child[CASES + 34] = fork())) exit(beside_zeros(argv));
 	if (!(child[CASES + 35] = fork())) exit(remembered_segment(argv));
-	for (int i = 0, status; i <= CASES + 35; i++) {
+	for (int i = 0; i < MOVED_CASES; i++) if (!(child[CASES + 36 + i] = fork())) exit(check_moved(argv, moved_cases + i));
+	for (int i = 0, status; i < CASES + 36 + MOVED_CASES; i++) {
 		if (child[i] < 0 || waitpid(child[i], &status, 0) != child[i]) fail("cannot run a case");
 		bad |= status;
 	}

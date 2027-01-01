@@ -488,10 +488,19 @@ static bool picture_is(const char* size) {
 	return strcmp(now, size) == 0;
 }
 
-static uint32_t hash_bytes(const uint8_t* at, size_t size) {
-	uint32_t value = 2166136261u;
+static uint32_t hash_more(uint32_t value, const uint8_t* at, size_t size) {
 	for (size_t i = 0; i < size; i++) {
 		value = (value ^ at[i]) * 16777619u;
+	}
+	return value;
+}
+
+static uint32_t hash_bytes(const uint8_t* at, size_t size) { return hash_more(2166136261u, at, size); }
+
+static uint32_t hash_ram(void) {
+	uint32_t value = 2166136261u;
+	for (uint32_t at = 0; at < RAM; at += 4096) {
+		value = hash_more(value, arena + cpui386_host(at), 4096);
 	}
 	return value;
 }
@@ -667,7 +676,11 @@ static bool command(char* line) {
 		}
 	} else if (strcmp(line, "memory") == 0) {
 		FILE* out = fopen(path_from_start(rest), "wb");
-		if (out == NULL || fwrite(arena, 1, RAM, out) != RAM || fclose(out) != 0) {
+		bool kept = out != NULL;
+		for (uint32_t at = 0; kept && at < RAM; at += 4096) {
+			kept = fwrite(arena + cpui386_host(at), 4096, 1, out) == 1;
+		}
+		if (out == NULL || fclose(out) != 0 || !kept) {
 			say("ERROR", "script", "no memory file %s", rest);
 			return false;
 		}
@@ -854,7 +867,7 @@ int main(int argc, char** argv) {
 				"\"translated\": %llu, \"interpreted\": %llu, \"rv32\": %llu, \"checked\": %llu, "
 				"\"mismatches\": %llu, \"steps\": %u, \"latest\": %lld, \"seconds\": %.2f, \"programs\": {",
 				argv[1], ok ? "true" : "false", (unsigned long long)(machine_clock_us() / 1000),
-				(unsigned long long)machine_clocks(machine), hash_bytes(arena, RAM), hash_bytes(arena + RAM, VRAM),
+				(unsigned long long)machine_clocks(machine), hash_ram(), hash_bytes(arena + RAM, VRAM),
 				(unsigned long long)insns_native, (unsigned long long)insns_interp, bart_rv_retired, checked, mismatches, steps, (long long)latest, seconds);
 		if (translated) {
 			bart_programs(write_program);
