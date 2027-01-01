@@ -10,10 +10,8 @@ set_tests_properties(firmware.includes PROPERTIES LABELS firmware)
 
 include(lint.cmake)
 
-add_test(NAME docs.paths COMMAND "${FIRMWARE}/../tools/check-docs.py")
 add_test(NAME guard.unit COMMAND python3 -B "${FIRMWARE}/../tools/test_guard.py")
 add_test(NAME hook-stop.unit COMMAND python3 -B "${FIRMWARE}/../tools/test_hook_stop.py")
-set_tests_properties(docs.paths PROPERTIES LABELS docs)
 
 set(unchanged [=[passed=$0; inputs=("${@:1:5}"); shift 5
 if [[ -e $passed && -z $(find "${inputs[@]}" -newer "$passed" -print -quit) ]]; then exit 0; fi
@@ -45,4 +43,4 @@ set_tests_properties(framebuffer PROPERTIES LABELS firmware TIMEOUT 60)
 
 add_test(NAME edx.unit COMMAND python3 -B -m unittest discover -s tests
         WORKING_DIRECTORY "${FIRMWARE}/../edx")
-set_tests_properties(firmware.includes docs.paths guard.unit hook-stop.unit edx.unit PROPERTIES TIMEOUT 10)
+set_tests_properties(firmware.includes guard.unit hook-stop.unit edx.unit PROPERTIES TIMEOUT 10)

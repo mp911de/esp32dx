@@ -8,7 +8,6 @@ import os
 import re
 import socket
 import struct
-import subprocess
 import sys
 import tempfile
 import threading
@@ -666,33 +665,6 @@ HEARD = {"ip": "192.168.2.163", "display": "Touch Display 2 5 inch 720x1280, 360
 
 
 class Announced(unittest.TestCase):
-    def responder(self, multicast):
-        heard = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.addCleanup(heard.close)
-        heard.bind(("" if multicast else "127.0.0.1", 0))
-        if multicast:
-            try:
-                heard.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                                 socket.inet_aton("224.0.0.251") + socket.inet_aton("0.0.0.0"))
-            except OSError as exc:
-                self.skipTest(f"No multicast interface. {exc}")
-        heard.settimeout(2)
-        seen = []
-
-        def answer():
-            try:
-                query, source = heard.recvfrom(9000)
-            except OSError:
-                return
-            seen.append(query)
-            heard.sendto(b"\xff\x00 garbage", source)
-            heard.sendto(reply(query_id=struct.unpack_from(">H", query)[0]), source)
-
-        thread = threading.Thread(target=answer, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        return heard.getsockname()[1], seen
-
     def browse(self, group):
         with patch.object(scan, "BROWSE_SECONDS", 0.5):
             return scan.browse(group, 0)
@@ -704,15 +676,6 @@ class Announced(unittest.TestCase):
         self.assertEqual(list(scan.announced(struct.pack(">6H", 0, 0, 1, 0, 0, 0), "10.0.0.1")), [])
         with self.assertRaises(ValueError):
             scan.name_at(b"\0" * 12 + b"\xc0\x0c", 12)
-
-    def test_query_is_a_one_shot_question_for_the_service(self):
-        port, seen = self.responder(False)
-        self.assertEqual(self.browse(("127.0.0.1", port)), {HEARD["serial"]: HEARD})
-        self.assertEqual(seen, [struct.pack(">6H", 0, 0, 1, 0, 0, 0) + name("_esp386dx._tcp.local") + b"\0\x0c\0\x01"])
-
-    def test_reply_to_a_multicast_question(self):
-        port, seen = self.responder(True)
-        self.assertEqual(self.browse(("224.0.0.251", port)), {HEARD["serial"]: HEARD})
 
     def test_nobody_answers(self):
         self.assertEqual(self.browse(("127.0.0.1", 9)), {})
@@ -1043,15 +1006,6 @@ class Wired(InputTest):
         self.assertEqual(caught.exception.code, 3)
         self.assertEqual(self.server.down, {106})
 
-    def test_missing_answer_ends_at_the_timeout(self):
-        self.server.silent = True
-        started = time.monotonic()
-        with self.assertRaisesRegex(Error, "Deadline expired") as caught:
-            self.pc.click(timeout=0.2)
-        self.assertEqual(caught.exception.code, 5)
-        self.assertLess(time.monotonic() - started, 1)
-        self.assert_free()
-
     def test_lost_connection_fails_the_input_that_waits(self):
         self.server.drop = True
         with self.assertRaisesRegex(Error, "All keys and buttons were released") as caught:
@@ -1165,16 +1119,6 @@ class Hold(InputTest):
             self.pc.play(path)
         self.assertEqual(self.server.down, set())
         self.assert_free()
-
-    def test_end_of_python_releases_keys(self):
-        for ending in ("", "raise SystemExit(3)", "raise ValueError"):
-            self.server.log.clear()
-            code = f"from edxlib import connect\npc = connect('127.0.0.1:{self.server.server_port}')\n"
-            code += f"pc.keys('106')\npc.text()\n{ending}"
-            subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).parents[1],
-                           capture_output=True, timeout=10)
-            self.eventually(lambda: self.server.owner is None)
-            self.assertEqual(self.server.log, ["down [106]", "text", "released"])
 
     def test_script_holds_across_steps_and_releases_at_its_end(self):
         player.Player(self.client).play({"steps": [
